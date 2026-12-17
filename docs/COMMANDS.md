@@ -659,19 +659,24 @@ codemie-claude
 codemie-claude --profile personal
 ```
 
-When Claude asks to add the temporary command directory, accept it to
-enable the slash command for this session. The launcher removes the directory
-on exit. Plain `claude` sessions and one-shot tasks stay unchanged.
+The launcher loads a temporary plugin named `codemie-cli` with `--plugin-dir`
+to provide the slash command for this session, and removes it on exit. Plain
+`claude` sessions and one-shot tasks stay unchanged.
+
+The `codemie-cli` plugin is separate from the installed `codemie` plugin;
+merging the skill into `codemie` was considered and rejected. Tested with
+Claude 2.1.351 (as reported by the requester). Unverified until the
+end-to-end run: that two `--plugin-dir` flags work together, that no trust
+dialog appears, and that the hook fires.
 
 After a completed reply, enter the following in the session:
 
 ```text
-/codemie-switch-profile codemie
+/codemie-cli:switch-profile codemie
 ```
 
 The launcher validates the profile and restarts Claude in the same terminal
-with `--resume --fork-session`. Claude may ask to add the command directory
-again. Every switch creates a new Claude session UUID that carries the
+with `--resume --fork-session`. Every switch creates a new Claude session UUID that carries the
 conversation, and the original session stays untouched with its previous
 profile. CodeMie analytics count only what happens after the switch, not the
 inherited history. The next switch forks from the current copy, including
@@ -684,7 +689,7 @@ CodeMie profile or other active sessions.
 
 #### Stream-JSON sessions
 
-The same slash command works for initialized sessions
+The slash command `/codemie-switch-profile <profile>` works for initialized sessions
 with stream-JSON input and output and an explicit UUID (`--session-id` or
 `--resume`). The stream keeps reporting the original UUID after a switch, so
 the client needs no change. The launcher remembers the current fork: restarting
