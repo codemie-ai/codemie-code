@@ -149,6 +149,38 @@ function withoutOptions(options, flags) {
   return clean;
 }
 
+// Launch overrides a profile switch drops from a restart (flag: config name), and the config-only ones it keeps.
+// Together they cover AgentCLI's CONFIG_ONLY_OPTIONS.
+export const SWITCH_REMOVED_OPTIONS = {
+  '--profile': 'profile', '--provider': 'provider', '--base-url': 'baseUrl',
+  '--api-key': 'apiKey', '--jwt-token': 'jwtToken', '--model': 'model', '-m': 'model',
+};
+export const SWITCH_KEPT_OPTIONS = ['timeout', 'silent', 'status', 'reasoningEffort', 'analyticsReport'];
+
+export function splitOverrides(args) {
+  const rest = [];
+  const named = new Set();
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '--') {
+      rest.push(...args.slice(index));
+      break;
+    }
+    // Commander also accepts an attached value and a preceding -s: -mX, -smX, -sm X.
+    const short = /^-(s*)m(.*)$/s.exec(arg);
+    const flag = short ? '-m' : Object.keys(SWITCH_REMOVED_OPTIONS)
+      .find((name) => arg === name || arg.startsWith(name + '='));
+    if (!flag) {
+      rest.push(arg);
+      continue;
+    }
+    named.add(SWITCH_REMOVED_OPTIONS[flag]);
+    if (short?.[1]) rest.push('-' + short[1]);
+    if (short ? !short[2] : arg === flag) index += 1;
+  }
+  return { rest, named };
+}
+
 // A launcher that was killed hard (a force-quit, a crash, a power loss) leaves its socket file behind, and
 // listening on a path that exists fails. A file nobody answers on is stale and goes; one that answers belongs to
 // a launcher that is still running this session, which must not be taken over.
@@ -465,7 +497,7 @@ async function runTerminal(entry, args) {
       });
       const code = await waitForExit(child);
       if (stopped || !next) return code;
-      options = withoutOptions(args, ['--profile', '--model', '-m', '--session-id', '--resume', '-r'])
+      options = withoutOptions(splitOverrides(args).rest, ['--session-id', '--resume', '-r'])
         .filter(arg => arg !== '-c' && arg !== '--continue');
       forkId = randomUUID();
       options.push('--profile', next.profile, '--resume', next.id, '--fork-session', '--session-id', forkId);
