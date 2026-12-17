@@ -17,7 +17,7 @@ export const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
 export type Frame = Record<string, any>;
 
 // Env switches: FAKE_INIT_DELAY, FAKE_EXIT_DELAY (after stdin ends), FAKE_REPLAY_DELAY (milliseconds),
-// FAKE_RECORD_SESSION, FAKE_FAIL_REPLAY, FAKE_IGNORE_EOF.
+// FAKE_RECORD_SESSION, FAKE_FAIL_REPLAY, FAKE_IGNORE_EOF (restarted child only).
 const FAKE_ENTRY = `
 const fs = require('node:fs');
 const { join } = require('node:path');
@@ -48,7 +48,8 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
   if (replay) later('FAKE_REPLAY_DELAY', reply); else later('FAKE_INIT_DELAY', reply);
 }).on('close', () => {
   note({ eof: true });
-  if (env.FAKE_IGNORE_EOF) setInterval(() => {}, 1000); else later('FAKE_EXIT_DELAY', () => process.exit(0));
+  const restarted = argv.includes('--resume') && !argv.includes('--fork-session');
+  if (env.FAKE_IGNORE_EOF && restarted) setInterval(() => {}, 1000); else later('FAKE_EXIT_DELAY', () => process.exit(0));
 });
 `;
 
@@ -143,13 +144,13 @@ export function startRelay(options: { home: string; entry: string; args: string[
     /** Sends `initialize` and waits for its response. */
     async init(): Promise<void> {
       send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize' } });
-      await until(() => frames.some((f) => f.type === 'control_response'), 'initialize response: ' + stderr);
+      await until(() => frames.some((f) => f.type === 'control_response'), 'initialize response: ' + stderr());
     },
     /** Sends a user message and returns the result that answers it. */
     async say(text: string, session: string): Promise<Frame> {
       const count = frames.filter((f) => f.type === 'result').length;
       send({ type: 'user', session_id: session, parent_tool_use_id: null, message: { role: 'user', content: [{ type: 'text', text }] } });
-      await until(() => frames.filter((f) => f.type === 'result').length > count, 'result of ' + text + ': ' + stderr);
+      await until(() => frames.filter((f) => f.type === 'result').length > count, 'result of ' + text + ': ' + stderr());
       return frames.filter((f) => f.type === 'result')[count];
     },
     /** Kills the launcher and every child it recorded, then removes the home. */

@@ -1,0 +1,49 @@
+// Signal pass-through of the stream relay: children run in their own groups, so the relay is their only source.
+const DOUBLE_INTERRUPT_MS = 2000; // the wrapper's window
+const BACKSTOP_MS = 30000; // above its 10 s kill, 2 s grace and session end
+const SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+
+// Signals the whole process group of a child that has not exited yet.
+function killGroup(child, signal) {
+  if (!child?.process.pid || child.code !== undefined) return;
+  try {
+    process.kill(-child.process.pid, signal);
+  } catch (error) {
+    if (error.code !== 'ESRCH') throw error;
+  }
+}
+
+/**
+ * Forwards signals to the current child of one session. A single SIGINT interrupts it; anything else, or a
+ * second SIGINT, marks the session as shutting down.
+ *
+ * @param {{ child?: object, switching: boolean, shutdown?: boolean }} state the session; `shutdown` is set here
+ * @returns {{ receive: (signal: string) => void, dispose: () => void }} dispose stops a live child and
+ *   removes every listener
+ */
+export function relaySignals(state) {
+  let interruptedAt = -Infinity;
+  let timer;
+  const receive = (signal) => {
+    const shutdown = signal !== 'SIGINT' || Date.now() - interruptedAt < DOUBLE_INTERRUPT_MS;
+    if (signal === 'SIGINT') interruptedAt = Date.now();
+    const child = state.child;
+    if (shutdown) {
+      state.shutdown = true;
+      timer ??= setTimeout(() => killGroup(state.child, 'SIGKILL'), BACKSTOP_MS).unref();
+    } else if (state.switching || state.shutdown || !child?.ready || child.process.stdin.writableEnded) {
+      return;
+    }
+    child?.process.kill(signal);
+  };
+  const atExit = () => killGroup(state.child, 'SIGTERM');
+  for (const signal of SIGNALS) process.on(signal, receive);
+  process.on('exit', atExit);
+  const dispose = () => {
+    atExit();
+    clearTimeout(timer);
+    for (const signal of SIGNALS) process.removeListener(signal, receive);
+    process.removeListener('exit', atExit);
+  };
+  return { receive, dispose };
+}

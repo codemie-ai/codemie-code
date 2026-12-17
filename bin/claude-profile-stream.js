@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
 import { assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
+import { relaySignals } from './claude-profile-signals.js';
 import { ensureStateDir } from './claude-profile-state-dir.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
@@ -173,23 +174,24 @@ function startChild(state, launchArgs, resume, forkId) {
   if (forkId) options.push('--fork-session', '--session-id', forkId);
   const provider = spawn(process.execPath, [state.entry, ...options], {
     env: launchEnv(forkId),
+    detached: true,
     stdio: ['pipe', 'pipe', 'inherit'],
   });
   provider.stdin.on('error', (error) => {
     if (error.code !== 'EPIPE') console.error(error.message);
   });
+  const child = { process: provider, exited: waitForExit(provider), code: undefined, ready: false };
   const output = createInterface({ input: provider.stdout, crlfDelay: Infinity });
   output.on('line', (line) => {
+    child.ready ||= frame(line) !== null;
     const forwarded = clientLine(state, line, nativeId);
     if (forwarded !== undefined) process.stdout.write(forwarded + '\n');
   });
-  const exited = waitForExit(provider);
-  const child = { process: provider, exited, code: undefined };
   const ended = (code) => {
     child.code = code;
     if (!state.switching) state.finish(code);
   };
-  exited.then(ended, () => ended(1));
+  child.exited.then(ended, () => ended(1));
   return child;
 }
 
@@ -255,7 +257,11 @@ async function prepareSwitch(state, nextProfile) {
 
 async function startSwitched(state, nextProfile, selected) {
   state.child.process.stdin.end();
-  await state.child.exited;
+  const code = await state.child.exited;
+  if (state.shutdown) {
+    state.finish(code);
+    throw new Error('The session is shutting down.');
+  }
   const forkId = randomUUID();
   state.child = startChild(state, selected, true, forkId);
   await restoreSettings(state, true);
@@ -271,6 +277,10 @@ async function startSwitched(state, nextProfile, selected) {
 async function restartPrevious(state) {
   state.child.process.stdin.end();
   await state.child.exited.catch(() => {});
+  if (state.shutdown) {
+    state.finish(1);
+    return;
+  }
   try {
     state.child = startChild(state, state.running, true);
     await restoreSettings(state);
@@ -343,15 +353,28 @@ async function relayInput(state) {
     else send(state, line);
   });
   input.on('close', () => { state.inputClosed = true; flush(state); });
-  const terminate = () => state.child.process.kill('SIGTERM');
-  const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'];
-  for (const signal of signals) process.once(signal, terminate);
   try {
     return await state.done;
   } finally {
     input.close();
     process.stdin.pause();
-    for (const signal of signals) process.removeListener(signal, terminate);
+  }
+}
+
+// Claims the session's socket and runs its first child.
+async function serve(state) {
+  const server = controlServer(state);
+  await claimSocket(state.paths.socket);
+  server.listen(state.paths.socket);
+  await once(server, 'listening');
+  try {
+    if (state.shutdown) return 1;
+    state.child = startChild(state, state.running, state.activeId !== state.id);
+    return await relayInput(state);
+  } finally {
+    await rm(state.paths.socket, { force: true });
+    await rm(state.settingsDir, { recursive: true, force: true });
+    server.close();
   }
 }
 
@@ -366,16 +389,10 @@ export async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   await ensureStateDir(stateDir);
   const state = createState(entry, args, id, paths, await loadSelection(paths.profile));
-  const server = controlServer(state);
-  await claimSocket(paths.socket);
-  server.listen(paths.socket);
-  await once(server, 'listening');
-  state.child = startChild(state, state.running, state.activeId !== id);
+  const signals = relaySignals(state);
   try {
-    return await relayInput(state);
+    return await serve(state);
   } finally {
-    await rm(paths.socket, { force: true });
-    await rm(state.settingsDir, { recursive: true, force: true });
-    server.close();
+    signals.dispose();
   }
 }
