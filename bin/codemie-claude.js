@@ -1,18 +1,22 @@
 #!/usr/bin/env node
 
-/**
- * Claude Code Agent Entry Point
- * Direct entry point for codemie-claude command
- */
+import { handleClaudeProfileSwitch } from './claude-profile-switch.js';
 
-import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
-import { AgentRegistry } from '../dist/agents/registry.js';
+async function main() {
+  if (await handleClaudeProfileSwitch(process.argv[1], process.argv.slice(2))) return;
 
-const agent = AgentRegistry.getAgent('claude');
-if (!agent) {
-  console.error('✗ Claude agent not found in registry');
-  process.exit(1);
+  const { AgentCLI } = await import('../dist/agents/core/AgentCLI.js');
+  const { AgentRegistry } = await import('../dist/agents/registry.js');
+  const agent = AgentRegistry.getAgent('claude');
+  if (!agent) {
+    throw new Error('Claude agent not found in registry.');
+  }
+  await new AgentCLI(agent).run(process.argv);
 }
 
-const cli = new AgentCLI(agent);
-await cli.run(process.argv);
+try {
+  await main();
+} catch (error) {
+  console.error(error.message);
+  process.exitCode = 1;
+}
