@@ -443,10 +443,10 @@ async function runTerminal(entry, args) {
       'disable-model-invocation: true', '---',
       'If the local switch hook is disabled, report that profile switching is unavailable.',
     ].join('\n'));
-    const settings = join(dir, 'settings.json');
     const hook = fileURLToPath(new URL('./claude-profile-hook.js', import.meta.url));
     const invoke = [process.execPath, hook].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ');
-    await writeFile(settings, JSON.stringify({
+    await mkdir(join(pluginDir, 'hooks'), { recursive: true });
+    await writeFile(join(pluginDir, 'hooks', 'hooks.json'), JSON.stringify({
       hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: invoke, timeout: 10 }] }] },
     }));
     server.listen(socketPath);
@@ -459,7 +459,7 @@ async function runTerminal(entry, args) {
     let forkId;
     while (true) {
       next = undefined;
-      child = spawn(process.execPath, [entry, ...options, '--settings', settings, '--plugin-dir', pluginDir], {
+      child = spawn(process.execPath, [entry, ...options, '--plugin-dir', pluginDir], {
         stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
         env: { ...launchEnv(forkId), CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
       });

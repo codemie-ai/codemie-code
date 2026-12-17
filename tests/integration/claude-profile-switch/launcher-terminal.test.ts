@@ -17,7 +17,11 @@ if (!built) console.warn('launcher-terminal.test.ts skipped: run npm run build f
 type Run = {
   argv: string[];
   env: { CODEMIE_CLAUDE_PROFILE_FORK: string | null; CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD: string | null };
-  plugin?: { manifest: { name: string }; skill: string };
+  plugin?: {
+    manifest: { name: string };
+    skill: string;
+    hooks: { hooks: { UserPromptSubmit: Array<{ hooks: Array<{ type: string; command: string; timeout: number }> }> } };
+  };
 };
 
 const FAKE_ENTRY = `
@@ -36,6 +40,8 @@ if (runs === 0 && argv.includes('--plugin-dir')) {
   entry.plugin = {
     manifest: JSON.parse(readFileSync(join(dir, '.claude-plugin', 'plugin.json'), 'utf8')),
     skill: readFileSync(join(dir, 'skills', 'switch-profile', 'SKILL.md'), 'utf8'),
+    hooks: existsSync(join(dir, 'hooks', 'hooks.json'))
+      ? JSON.parse(readFileSync(join(dir, 'hooks', 'hooks.json'), 'utf8')) : undefined,
   };
 }
 appendFileSync(record, JSON.stringify(entry) + '\\n');
@@ -108,9 +114,9 @@ describe.skipIf(!built)('terminal launcher temporary plugin', () => {
 
   const pluginDirs = (run: Run) => run.argv.filter(arg => arg === '--plugin-dir');
 
-  it('spawns with --settings and --plugin-dir and no --add-dir', () => {
+  it('spawns with --plugin-dir and neither --settings nor --add-dir', () => {
     const first = runs[0];
-    expect(first.argv).toContain('--settings');
+    expect(first.argv).not.toContain('--settings');
     expect(pluginDirs(first)).toHaveLength(1);
     expect(first.argv).not.toContain('--add-dir');
     expect(first.plugin?.manifest.name).toBe('codemie-cli');
@@ -119,6 +125,11 @@ describe.skipIf(!built)('terminal launcher temporary plugin', () => {
     expect(skill).toContain('argument-hint: "<profile>"');
     expect(skill).toContain('disable-model-invocation: true');
     expect(skill).toContain('If the local switch hook is disabled, report that profile switching is unavailable.');
+  });
+
+  it('carries the switch hook in the temporary plugin', () => {
+    const [{ hooks }] = runs[0].plugin!.hooks.hooks.UserPromptSubmit;
+    expect(hooks).toEqual([{ type: 'command', command: expect.stringContaining('claude-profile-hook.js'), timeout: 10 }]);
   });
 
   it('announces the command without asking to accept a directory', () => {
