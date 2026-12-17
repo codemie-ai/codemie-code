@@ -670,12 +670,10 @@ merging the skill into `codemie` was considered and rejected. Tested with
 Claude 2.1.351 (as reported by the requester). The `SessionStart` hook of a
 forked session was observed with `source` `fork` and the new session id on
 Claude 2.1.351 in headless mode (`claude -p`); analytics also accept `resume`
-when the id matches the launcher's fork. On 2026-12-17, a hook in a
-`--plugin-dir` plugin was verified to fire and block on real Claude 2.1.351 in
-headless `-p` mode; an interactive run was not covered. Unverified until the
-end-to-end run: that two `--plugin-dir` flags work together, that no trust
-dialog appears, that the hook fires in an interactive terminal, and the
-`SessionStart` source there.
+when the id matches the launcher's fork. On 2026-12-17, the hook in the temporary
+`--plugin-dir` plugin was verified on real Claude 2.1.351 to fire and switch in
+an interactive terminal with the `codemie` plugin also loaded, and to fire and
+block in headless `-p` mode. Both runs used a stub endpoint.
 
 After a completed reply, enter the following in the session:
 
