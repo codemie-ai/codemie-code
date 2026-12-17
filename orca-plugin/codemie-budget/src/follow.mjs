@@ -111,6 +111,8 @@ async function addPath(ctx, name, connector, path, report) {
 // of the command. That is only safe when nothing above the path is a repository (the command would drop that
 // one instead), when the list does not become empty (CodeMie then removes every setting), and when the list
 // is read again straight before and after, because the command's own result does not say what it removed.
+// Returns false when the removal failed and should be tried again, true when it is settled (removed, not
+// tracked, or deliberately kept).
 async function dropPath(ctx, name, path) {
   const entry = { connector: name, label: ctx.label(path) }
   const tracked = async () => {
@@ -119,25 +121,35 @@ async function dropPath(ctx, name, path) {
     return Promise.all(connector.trackedProjects.map(item => canonical(ctx, item)))
   }
   const before = await tracked()
-  if (!before?.includes(path)) return
-  if (before.length < 2) return record(ctx, { ...entry, kind: 'kept', detail: 'last tracked path' })
+  if (!before?.includes(path)) return true
+  if (before.length < 2) return record(ctx, { ...entry, kind: 'kept', detail: 'last tracked path' }).then(() => true)
   if (await canonical(ctx, ctx.api.resolveProjectRoot(path)) !== path) {
-    return record(ctx, { ...entry, kind: 'kept', detail: 'inside another repository' })
+    return record(ctx, { ...entry, kind: 'kept', detail: 'inside another repository' }).then(() => true)
   }
   if (!await stat(dirname(path)).then(() => true, () => false)) {
-    return record(ctx, { ...entry, kind: 'kept', detail: 'parent folder is gone' })
+    return record(ctx, { ...entry, kind: 'kept', detail: 'parent folder is gone' }).then(() => true)
   }
   const exists = await stat(path).then(() => true, () => false)
   try {
     if (!exists) await mkdir(path)
     await ctx.api.run(['disconnect', connectorFlag(name), '--scope', 'project', '--yes'], path)
   } catch {
-    return record(ctx, { ...entry, kind: 'failed', detail: 'could not remove' })
+    await record(ctx, { ...entry, kind: 'failed', detail: 'could not remove' })
+    return false
   } finally {
     if (!exists) await rmdir(path).catch(() => {})
   }
   const after = await tracked()
-  await record(ctx, after?.includes(path) ? { ...entry, kind: 'failed', detail: 'still tracked' } : { ...entry, kind: 'removed' })
+  const stillTracked = Boolean(after?.includes(path))
+  await record(ctx, stillTracked ? { ...entry, kind: 'failed', detail: 'still tracked' } : { ...entry, kind: 'removed' })
+  return !stillTracked
+}
+
+// Drops the path for every followed connector; true only when none of them needs another attempt.
+async function dropEverywhere(ctx, names, path) {
+  let settled = true
+  for (const name of names) settled = (await dropPath(ctx, name, path)) && settled
+  return settled
 }
 
 async function findRow(ctx, event) {
@@ -170,13 +182,15 @@ export async function reconcile(ctx, { projectId, reportId = null } = {}) {
         await addPath(ctx, name, (await readConnectors(ctx.api))[name], path, row.id === reportId)
       }
     }
-    // Only a complete list can say that a workspace is gone.
-    if (truncated) continue
-    const present = new Set(current.map(row => row.id))
+    // Only a complete list can say that a workspace is gone, and an empty one (Orca still starting) says nothing.
+    if (truncated || !rows.length) continue
+    const listed = new Set(rows.map(row => row.id))
     for (const [workspaceId, entry] of Object.entries(registry)) {
-      if (entry.projectId !== id || present.has(workspaceId)) continue
-      for (const name of Object.keys(follow[id])) await dropPath(ctx, name, entry.path)
-      delete registry[workspaceId]
+      if (entry.projectId !== id) continue
+      // Still listed, perhaps under another project: not removed.
+      if (listed.has(workspaceId)) continue
+      // A failed removal stays remembered, so a later pass tries again.
+      if (await dropEverywhere(ctx, Object.keys(follow[id]), entry.path)) delete registry[workspaceId]
     }
   }
   await ctx.storage.set('registry', registry)
@@ -203,7 +217,7 @@ export async function onRemoved(ctx, event) {
   }
   const entry = registry[id]
   const followed = (await readFollow(ctx.storage))[entry.projectId]
-  for (const name of Object.keys(followed ?? {})) await dropPath(ctx, name, entry.path)
+  if (!await dropEverywhere(ctx, Object.keys(followed ?? {}), entry.path)) return
   for (const item of ids) delete registry[item]
   await ctx.storage.set('registry', registry)
 }

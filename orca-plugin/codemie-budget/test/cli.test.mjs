@@ -92,7 +92,7 @@ test('CODEMIE_PACKAGE_ROOT wins over the marker, and both are yielded once each'
   assert.deepEqual((await found()).map(install => install.root), [fromEnv])
 })
 
-test('the marker comes before the PATH search', async () => {
+test('the marker comes before the PATH search', { skip: process.platform === 'win32' && 'needs a POSIX symlink' }, async () => {
   const codemieHome = await isolate()
   const onPath = await fakePackage('path-pkg')
   const bin = await tempDir('bin')
