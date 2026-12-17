@@ -361,6 +361,8 @@ async function runSwitchable(entry, args, id) {
       await rename(temporary, paths.profile);
       activeId = forkId;
       running = selected;
+      // Keep what the new child received: a later failed switch restarts it with exactly this.
+      for (const [subtype, saved] of settings) settings.set(subtype, withoutProfileSettings(saved));
     } catch (error) {
       child.process.stdin.end();
       await child.exited.catch(() => {});

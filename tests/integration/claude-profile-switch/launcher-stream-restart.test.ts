@@ -306,6 +306,17 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
     expect(replayedSettings(run)).toEqual([flagSettings]);
   });
 
+  it('does not replay the earlier profile bindings when a switch fails after a successful one', async () => {
+    failSwitchTo('c');
+    const run = await lifetime(randomUUID(), undefined,
+      ['hello', applySettings, '/codemie-switch-profile b', '/codemie-switch-profile c']);
+    const filtered = { permissions: { allow: ['Read'] }, env: { MY_FLAG: '1', AWS_REGION: 'r' } };
+    // The switched child, then the one restarted after c failed at its replayed initialize.
+    expect(replayedSettings(run)).toEqual([filtered, filtered]);
+    expect(run.seen.filter(e => e.line.request_id === 'codemie-switch-apply_flag_settings').map(e => e.session))
+      .toEqual([run.starts[1].session, run.starts[1].session]);
+  });
+
   /** A socket file with nobody behind it: what a launcher killed hard leaves in the state folder. */
   async function leaveStaleSocket(path: string) {
     const holder = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(path)}, () => console.log('up'))`],
