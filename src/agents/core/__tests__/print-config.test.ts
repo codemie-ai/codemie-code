@@ -4,6 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { extractGeneratedConfig, hasUserSuppliedOpenCodeConfig } from '../print-config.js';
 import { redactSecrets } from '../config-redaction.js';
+import { emitNotices } from '../opencode-notices.js';
 
 const BASE = { CODEMIE_BASE_URL: 'http://localhost:3000' };
 
@@ -115,13 +116,23 @@ describe('extractGeneratedConfig', () => {
     const stdoutSpy = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     const infoSpy = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     try {
+      emitNotices(
+        [{ path: '/x/opencode.json', kind: 'malformed', code: 'CloseBraceExpected', offset: 7 }],
+        1,
+        false,
+      );
       const printed = JSON.stringify(redactSecrets(extractGeneratedConfig(env)));
       expect(printed).not.toContain('s3cr3t');
       expect(JSON.parse(printed)).toEqual({
         myApiKey: '***REDACTED***',
         nested: { token: '***REDACTED***' },
       });
+      expect(errorSpy).toHaveBeenCalledWith(
+        '[codemie] OpenCode config malformed: /x/opencode.json (CloseBraceExpected at offset 7); ignored',
+      );
+      expect(errorSpy).toHaveBeenCalledWith('[codemie] OpenCode experimental.subagent_depth 1 raised to 2');
       expect(stdoutSpy).not.toHaveBeenCalled();
       expect(logSpy).not.toHaveBeenCalled();
       expect(infoSpy).not.toHaveBeenCalled();
@@ -129,6 +140,7 @@ describe('extractGeneratedConfig', () => {
       stdoutSpy.mockRestore();
       logSpy.mockRestore();
       infoSpy.mockRestore();
+      errorSpy.mockRestore();
     }
   });
 });
