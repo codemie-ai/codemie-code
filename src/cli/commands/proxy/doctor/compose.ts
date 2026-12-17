@@ -46,6 +46,7 @@ import {
   type Sections,
 } from './sections.js';
 import { deliverySections } from './delivery-sections.js';
+import { gradeLiveness, replyPid, type LivenessContact } from './graders.js';
 import { stoppedSections } from './stopped-sections.js';
 import { PROXY_DOCTOR_GROUPS } from './groups.js';
 import { projectSessionLines } from '../session-lines.js';
@@ -154,45 +155,22 @@ function recordedHealthIssue(state: DaemonState): Sections {
 }
 
 async function contactDaemon(state: DaemonState): Promise<DaemonContact> {
-  let body: unknown;
+  let reply: LivenessContact['reply'];
+  let failure: unknown;
   try {
     const res = await fetchProxyHealth(state.port);
-    if (!res.ok) {
-      return {
-        verified: false,
-        sections: [{
-          id: 'daemon',
-          status: 'error',
-          message: `Proxy health endpoint returned ${res.status}`,
-          hint: renderHint({ reason: 'the proxy is not healthy', command: RESTART_COMMAND }),
-        }],
-      };
-    }
-    body = await res.json().catch(() => undefined);
+    reply = { status: res.status, body: res.ok ? await res.json().catch(() => undefined) : undefined };
   } catch (error) {
-    return {
-      verified: false,
-      sections: [{
-        id: 'daemon',
-        status: 'error',
-        message: `Proxy not responding on ${state.url}: ${errorText(error)}`,
-        hint: renderHint({ reason: 'the proxy is not responding', command: RESTART_COMMAND }),
-      }],
-    };
+    failure = error;
   }
-  const replyPid = typeof body === 'object' && body !== null ? (body as { pid?: unknown }).pid : undefined;
-  if (replyPid !== state.pid) {
-    return {
-      verified: false,
-      sections: [{
-        id: 'daemon',
-        status: 'error',
-        message: typeof replyPid === 'number'
-          ? `Port ${state.port} is answered by another process (pid ${replyPid}), not the proxy (pid ${state.pid})`
-          : `The process on port ${state.port} did not confirm it is the proxy (pid ${state.pid})`,
-        hint: renderHint({ reason: 'the proxy does not own its port', command: RESTART_COMMAND }),
-      }],
-    };
+  const grade = gradeLiveness({
+    reply,
+    expectedPid: state.pid,
+    watcherUnhealthy: state.health === 'unhealthy' && Boolean(state.healthReason),
+    outdated: !state.version,
+  });
+  if (grade.level === 'error') {
+    return { verified: false, sections: [livenessError(state, reply, failure)] };
   }
   const running = `Running at ${state.url} (pid ${state.pid}, ${state.mode === 'local' ? 'local folder' : `profile ${state.profile}`}`;
   const recorded = recordedHealthIssue(state);
@@ -204,7 +182,36 @@ async function contactDaemon(state: DaemonState): Promise<DaemonContact> {
       message: `${running}, started by an older CLI)`,
       hint: renderHint({ reason: 'older proxy', command: RESTART_COMMAND }),
     };
-  return { verified: true, sections: [daemon, ...recorded], reply: parseAnalyticsReply(body, state.pid) };
+  return { verified: true, sections: [daemon, ...recorded], reply: parseAnalyticsReply(reply?.body, state.pid) };
+}
+
+/** The daemon line of a liveness error: no answer, a failed `/health`, or a port the proxy does not own. */
+function livenessError(state: DaemonState, reply: LivenessContact['reply'], failure: unknown): ProxyDoctorSection {
+  if (!reply) {
+    return {
+      id: 'daemon',
+      status: 'error',
+      message: `Proxy not responding on ${state.url}: ${errorText(failure)}`,
+      hint: renderHint({ reason: 'the proxy is not responding', command: RESTART_COMMAND }),
+    };
+  }
+  if (reply.status < 200 || reply.status >= 300) {
+    return {
+      id: 'daemon',
+      status: 'error',
+      message: `Proxy health endpoint returned ${reply.status}`,
+      hint: renderHint({ reason: 'the proxy is not healthy', command: RESTART_COMMAND }),
+    };
+  }
+  const pid = replyPid(reply.body);
+  return {
+    id: 'daemon',
+    status: 'error',
+    message: typeof pid === 'number'
+      ? `Port ${state.port} is answered by another process (pid ${pid}), not the proxy (pid ${state.pid})`
+      : `The process on port ${state.port} did not confirm it is the proxy (pid ${state.pid})`,
+    hint: renderHint({ reason: 'the proxy does not own its port', command: RESTART_COMMAND }),
+  };
 }
 
 async function authSections(state: DaemonState, reply: AnalyticsHealthReply | undefined, authProbe: boolean): Promise<Sections> {

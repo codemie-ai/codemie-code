@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 const backendPolicy = new BackendPolicy();
+let codemieHome = '';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../claude-code-otlp.allowlist.js', () => ({
@@ -26,6 +27,13 @@ beforeEach(() => {
     kind: 'ok',
     value: { version: 1, enabled: true, excludedProjects: [] },
   });
+  // The learned command names live under the CodeMie home: keep every test off the real one.
+  codemieHome = mkdtempSync(join(tmpdir(), 'codemie-home-'));
+  process.env.CODEMIE_HOME = codemieHome;
+});
+afterEach(() => {
+  delete process.env.CODEMIE_HOME;
+  rmSync(codemieHome, { recursive: true, force: true });
 });
 vi.mock('@/utils/processes.js', () => ({
   detectGitBranch: vi.fn(async () => 'main'),
@@ -1758,17 +1766,18 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
   });
 
   it('stamps command_name, story_marker, ticket_mentions and prompt_length', async () => {
-    await plugin.processOtlpEvent(promptEvent('/sdlc-factory:sdlc-standard story: abc-12 and see XYZ-3, abc-12'), {
+    // A bundled command, so the name does not depend on which plugins the machine running the test has installed.
+    await plugin.processOtlpEvent(promptEvent('/simplify story: abc-12 and see XYZ-3, abc-12'), {
       policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
 
     const [forwarded] = forwardedEvents();
-    expect(forwarded['command_name']).toBe('sdlc-factory:sdlc-standard');
+    expect(forwarded['command_name']).toBe('simplify');
     expect(forwarded['story_marker']).toBe('ABC-12');
     expect(forwarded['ticket_mentions']).toEqual(['ABC-12', 'XYZ-3']);
-    expect(forwarded['prompt_length']).toBe('/sdlc-factory:sdlc-standard story: abc-12 and see XYZ-3, abc-12'.length);
+    expect(forwarded['prompt_length']).toBe('/simplify story: abc-12 and see XYZ-3, abc-12'.length);
   });
 
   it('derives prompt_length from the full prompt, not the 200-char prompt_body', async () => {
@@ -1825,6 +1834,220 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     const [forwarded] = forwardedEvents();
     expect(forwarded['prompt_length']).toBe(5);
     expect(forwarded['command_name']).toBe('');
+  });
+
+  describe('command_name needs a command that exists (EPMCDME-19111)', () => {
+    let project = '';
+    let fakeHome = '';
+    let realHome: string | undefined;
+    let realUserProfile: string | undefined;
+    let realClaudeConfigDir: string | undefined;
+    beforeEach(() => {
+      project = mkdtempSync(join(tmpdir(), 'claude-cmd-project-'));
+      fakeHome = mkdtempSync(join(tmpdir(), 'claude-cmd-home-'));
+      realHome = process.env.HOME;
+      realUserProfile = process.env.USERPROFILE;
+      realClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+      process.env.HOME = fakeHome;
+      process.env.USERPROFILE = fakeHome;
+      // The user folder is CLAUDE_CONFIG_DIR when set (the unit project sets it), else ~/.claude: drop it so ~ decides.
+      delete process.env.CLAUDE_CONFIG_DIR;
+    });
+    afterEach(() => {
+      if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
+      if (realUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = realUserProfile;
+      if (realClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = realClaudeConfigDir;
+      rmSync(project, { recursive: true, force: true });
+      rmSync(fakeHome, { recursive: true, force: true });
+    });
+
+    const run = async (raw: string): Promise<void> => {
+      await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
+    };
+    const expansion = (commandName: string, type: 'slash_command' | 'mcp_prompt' = 'slash_command'): string =>
+      JSON.stringify({
+        session_id: 's',
+        prompt_id: 'p1',
+        transcript_path: '',
+        cwd: project,
+        hook_event_name: 'UserPromptExpansion',
+        expansion_type: type,
+        command_name: commandName,
+        command_args: 'hello',
+        command_source: 'builtin',
+        prompt: `/${commandName} hello`,
+      });
+    const submit = (text: string): string => promptEvent(text, { cwd: project, prompt_id: 'p1' });
+    const submitEvents = (): Record<string, unknown>[] =>
+      vi.mocked(forwardOtlpEventsToSpool).mock.calls
+        .flatMap((call) => call[0] as Record<string, unknown>[])
+        .filter((event) => event['hook_event_name'] === 'UserPromptSubmit');
+    const writeCommand = (name: string): void => {
+      mkdirSync(join(project, '.claude', 'commands'), { recursive: true });
+      writeFileSync(join(project, '.claude', 'commands', `${name}.md`), 'do it');
+    };
+    const writeSkill = (name: string): void => {
+      mkdirSync(join(project, '.claude', 'skills', name), { recursive: true });
+      writeFileSync(join(project, '.claude', 'skills', name, 'SKILL.md'), '# skill');
+    };
+
+    it.each(['/acme-bank is full', '/tmp is full of acme files', '/acme.bank folder is empty'])(
+      'gives an empty command_name to %j',
+      async (text) => {
+        await run(submit(text));
+
+        expect(submitEvents()[0]['command_name']).toBe('');
+      }
+    );
+
+    it.each([
+      ['expansion first (Claude Code 2.1.281)', ['expansion', 'submit']],
+      ['submit first (Claude Code 2.1.337 and later)', ['submit', 'expansion']],
+    ] as const)('keeps a bundled command name when the hooks fire %s', async (_label, order) => {
+      for (const step of order) {
+        await run(step === 'expansion' ? expansion('simplify') : submit('/simplify hello'));
+      }
+
+      expect(submitEvents()[0]['command_name']).toBe('simplify');
+    });
+
+    it('keeps the name of a project command found on disk, whatever the hook order', async () => {
+      writeCommand('review-pr');
+      await run(submit('/review-pr !456 check'));
+      expect(submitEvents()[0]['command_name']).toBe('review-pr');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(expansion('review-pr'));
+      await run(submit('/review-pr !456 check'));
+      expect(submitEvents()[0]['command_name']).toBe('review-pr');
+    });
+
+    it('keeps the name of a project skill found on disk', async () => {
+      writeSkill('my-skill');
+      await run(submit('/my-skill now'));
+
+      expect(submitEvents()[0]['command_name']).toBe('my-skill');
+    });
+
+    it('finds a command in a parent directory of the working directory', async () => {
+      writeCommand('review-pr');
+      const nested = join(project, 'packages', 'app');
+      mkdirSync(nested, { recursive: true });
+      await run(promptEvent('/review-pr !456 check', { cwd: nested }));
+
+      expect(submitEvents()[0]['command_name']).toBe('review-pr');
+    });
+
+    it('keeps the name of a user command found in ~/.claude', async () => {
+      mkdirSync(join(fakeHome, '.claude', 'commands'), { recursive: true });
+      writeFileSync(join(fakeHome, '.claude', 'commands', 'ship-it.md'), 'do it');
+      await run(submit('/ship-it now'));
+
+      expect(submitEvents()[0]['command_name']).toBe('ship-it');
+    });
+
+    it('keeps the name of an installed plugin command and of an MCP prompt with no expansion at all', async () => {
+      mkdirSync(join(fakeHome, '.claude', 'plugins'), { recursive: true });
+      writeFileSync(
+        join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'),
+        JSON.stringify({ version: 2, plugins: { 'sdlc-factory@sdlc-factory': [{ scope: 'user' }] } })
+      );
+      await run(submit('/sdlc-factory:sdlc-light task'));
+      await run(submit('/mcp__server__prompt args'));
+
+      expect(submitEvents().map((event) => event['command_name'])).toEqual(['sdlc-factory:sdlc-light', 'mcp__server__prompt']);
+    });
+
+    it('learns an unseen command from its expansion, whichever hook came first', async () => {
+      await run(submit('/team-flow go'));
+      expect(submitEvents()[0]['command_name']).toBe('');
+
+      await run(expansion('team-flow'));
+      forwardOtlpEventsToSpool.mockClear();
+      await run(submit('/team-flow go'));
+      expect(submitEvents()[0]['command_name']).toBe('team-flow');
+    });
+
+    it.each(['/acme-bank.internal:8443 is down', '/10.0.0.1:8080 hangs'])(
+      'gives an empty command_name to the host or address %j',
+      async (text) => {
+        await run(submit(text));
+
+        expect(submitEvents()[0]['command_name']).toBe('');
+      }
+    );
+
+    it('learns a plugin skill typed without its prefix from its namespaced expansion', async () => {
+      await run(submit('/plug-skill now'));
+      expect(submitEvents()[0]['command_name']).toBe('');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(expansion('demo-plugin:plug-skill'));
+      expect(forwardedEvents()[0]['skill_name']).toBe('demo-plugin:plug-skill');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(submit('/plug-skill now'));
+      expect(submitEvents()[0]['command_name']).toBe('plug-skill');
+    });
+
+    it('learns the name of an mcp_prompt expansion without forwarding it as a skill dispatch', async () => {
+      await run(expansion('some-mcp-prompt', 'mcp_prompt'));
+      expect(forwardedEvents()).toEqual([]);
+
+      await run(submit('/some-mcp-prompt go'));
+      expect(submitEvents()[0]['command_name']).toBe('some-mcp-prompt');
+    });
+
+    it('matches a learned or bundled name without regard to case', async () => {
+      await run(submit('/Simplify hello'));
+
+      expect(submitEvents()[0]['command_name']).toBe('Simplify');
+    });
+
+    it('does not learn a name that could leave the state directory', async () => {
+      await run(expansion('../../escape'));
+      await run(submit('/escape go'));
+
+      expect(submitEvents()[0]['command_name']).toBe('');
+    });
+
+    it('does not change the agent.skill.dispatch payload of the expansion', async () => {
+      await run(expansion('simplify'));
+
+      const [forwarded] = forwardedEvents();
+      expect(forwarded['type']).toBe('agent.skill.dispatch');
+      expect(forwarded['skill_name']).toBe('simplify');
+      expect(forwarded['command_name']).toBe('simplify');
+    });
+
+    describe('with analytics reduction on', () => {
+      beforeEach(() => {
+        mkdirSync(join(project, '.codemie'));
+        writeFileSync(join(project, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+      });
+
+      it.each(['/acme-bank is full', '/tmp is full of acme files', '/acme.bank folder is empty'])('sends %j as "Chatted with the agent"', async (text) => {
+        await run(promptEvent(text, { cwd: project, session_id: 'reduced-path', prompt_id: 'p1' }));
+
+        const [forwarded] = forwardedEvents();
+        expect(forwarded['command_name']).toBe('');
+        expect(forwarded['prompt_body']).toBe('Chatted with the agent');
+      });
+
+      it.each([
+        ['a bundled command', '/simplify hello', 'simplify'],
+        ['a project command', '/review-pr !456 check', 'review-pr'],
+        ['a project skill', '/my-skill now', 'my-skill'],
+      ])('keeps the command phrase for %s', async (_label, text, name) => {
+        writeCommand('review-pr');
+        writeSkill('my-skill');
+        await run(promptEvent(text, { cwd: project, session_id: 'reduced-cmd', prompt_id: 'p1' }));
+
+        const [forwarded] = forwardedEvents();
+        expect(forwarded['command_name']).toBe(name);
+        expect(String(forwarded['prompt_body'])).toMatch(new RegExp(`^/${name}( !456)? · `));
+      });
+    });
   });
 
   describe('pasted-content markup', () => {
@@ -2071,6 +2294,8 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
 
     it('sends the command and refs only, from the typed text, and redacts unknown fields', async () => {
       const injected = '<ide_opened_file>The user opened /repo/ABC-777.ts in the IDE.</ide_opened_file>';
+      mkdirSync(join(project, '.claude', 'commands'), { recursive: true });
+      writeFileSync(join(project, '.claude', 'commands', 'review-pr.md'), 'do it');
       await plugin.processOtlpEvent(
         promptEvent(`${injected}\n/review-pr !456 secret`, { cwd: project, future_field: 'private text', git_branch: 'feature/acme-bank-migration' }),
         { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }

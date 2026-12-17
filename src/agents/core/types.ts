@@ -323,6 +323,12 @@ export interface AgentMetadata {
    */
   ownedSubcommands?: string[];
 
+  /**
+   * The agent's own subcommands that run a task with nobody to answer (codex `exec`, opencode `run`). A launch with
+   * one counts as unattended, as `--task` does, so `codemie msgraph` refuses `--yes` writes in it.
+   */
+  batchSubcommands?: readonly string[];
+
   // === Runtime Behavior ===
   /** Declarative mapping for multiple CLI flags */
   flagMappings?: FlagMappings;
