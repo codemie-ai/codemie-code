@@ -701,6 +701,12 @@ restarted Claude gets a private filtered copy. A switch is refused when a
 which can include file contents. Switching does not change the default
 CodeMie profile or other active sessions.
 
+A chat that CodeMie has no record of cannot be switched; the session keeps
+running with its current profile. CodeMie records a chat through session hooks,
+so this covers chats on providers without them (LiteLLM, Bedrock, Ollama and
+Moonshot subscription) and external resumes you confirmed. A switch into one of
+those providers therefore cannot be switched back.
+
 #### Stream-JSON sessions
 
 The slash command `/codemie-switch-profile <profile>` works for initialized sessions
