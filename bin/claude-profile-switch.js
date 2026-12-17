@@ -7,7 +7,9 @@ import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { STREAM_COMMAND_NAME } from './claude-profile-commands.js';
+import {
+  STREAM_COMMAND_NAME, TERMINAL_COMMAND_NAME, TERMINAL_PLUGIN_NAME, TERMINAL_SKILL_NAME,
+} from './claude-profile-commands.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
@@ -375,8 +377,9 @@ function supportsTerminalSwitching(args) {
 async function runTerminal(entry, args) {
   const dir = await mkdtemp(join(tmpdir(), 'cm-'));
   const socketPath = join(dir, 'switch');
-  const skills = join(dir, 'commands');
-  const skill = join(skills, '.claude', 'skills', command.name);
+  // Stays inside the 0700 mkdtemp dir: that is what makes skipping the plugin trust dialog safe.
+  const pluginDir = join(dir, 'plugin');
+  const skill = join(pluginDir, 'skills', TERMINAL_SKILL_NAME);
   let child;
   let next;
   let stopped = false;
@@ -392,7 +395,7 @@ async function runTerminal(entry, args) {
     lines.once('line', async line => {
       try {
         const { id, profile, transcript } = JSON.parse(line);
-        if (!profile) throw new Error('Usage: /' + command.name + ' ' + command.argumentHint);
+        if (!profile) throw new Error('Usage: /' + TERMINAL_COMMAND_NAME + ' ' + command.argumentHint);
         await validateProfile(profile);
         if (!uuid.test(id) || !transcript || !(await stat(transcript).catch(() => null))?.size) {
           throw new Error('Finish a conversation turn before switching profiles.');
@@ -409,7 +412,11 @@ async function runTerminal(entry, args) {
     });
   });
   try {
+    await mkdir(join(pluginDir, '.claude-plugin'), { recursive: true });
     await mkdir(skill, { recursive: true });
+    await writeFile(join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({
+      name: TERMINAL_PLUGIN_NAME, description: 'CodeMie CLI session commands.', version: '1.0.0',
+    }));
     await writeFile(join(skill, 'SKILL.md'), [
       '---', 'description: ' + command.description, 'argument-hint: "' + command.argumentHint + '"',
       'disable-model-invocation: true', '---',
@@ -423,7 +430,7 @@ async function runTerminal(entry, args) {
     }));
     server.listen(socketPath);
     await once(server, 'listening');
-    console.log('To enable /codemie-switch-profile, accept the temporary command directory: ' + skills);
+    console.log('To switch profiles, type /' + TERMINAL_COMMAND_NAME + ' <profile>');
     process.on('SIGTERM', stop);
     process.on('SIGHUP', stop);
     process.on('SIGINT', stop);
@@ -431,7 +438,7 @@ async function runTerminal(entry, args) {
     let forkId;
     while (true) {
       next = undefined;
-      child = spawn(process.execPath, [entry, ...options, '--settings', settings, '--add-dir', skills], {
+      child = spawn(process.execPath, [entry, ...options, '--settings', settings, '--plugin-dir', pluginDir], {
         stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
         env: { ...launchEnv(forkId), CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
       });
