@@ -172,7 +172,8 @@ export async function chooseOverRecordedProfile(d: RecordedProfileDecision): Pro
   const other = running ?? recorded;
   const labels = {
     [active.name]: `${sanitizeDisplayText(active.name)} — active profile${await reportsToSuffix(active.name, active.config)}`,
-    [other]: `${sanitizeDisplayText(other)} — ${running ? 'running proxy' : 'last connect'}${await reportsToSuffix(other)}`,
+    // `running proxy` names a third profile only; a proxy running on the recorded profile is still the last connect.
+    [other]: `${sanitizeDisplayText(other)} — ${other !== recorded ? 'running proxy' : 'last connect'}${await reportsToSuffix(other)}`,
   };
   const picked = await promptForProfile([active.name, other], d.example, {
     message: 'Which profile should connect use?',

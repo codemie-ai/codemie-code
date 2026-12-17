@@ -1234,6 +1234,21 @@ describe('chooseConnectProfile — a recorded profile other than the SSO-backed 
     expect(r.recordNote).toEqual({ active: 'work', destinationStored: stored, keptAtPrompt: false });
   });
 
+  it('a daemon running on the recorded profile: the list labels it last connect, not running proxy', async () => {
+    const s = await arrangeStale({ daemon: 'prod' });
+    s.prompt.mockResolvedValueOnce({ profile: 'prod' });
+    const { chooseConnectProfile } = await import('../connect-destination.js');
+
+    const r = await chooseConnectProfile({ yes: false });
+
+    expect(question(s.prompt).choices).toEqual([
+      { name: 'work — active profile, reports to work-proj', value: 'work' },
+      { name: 'prod — last connect, reports to prod-proj', value: 'prod' },
+    ]);
+    expect(r).toMatchObject({ profileSource: 'record', config: { name: 'prod' } });
+    expect(r.recordNote).toEqual({ active: 'work', destinationStored: false, keptAtPrompt: true });
+  });
+
   it('a daemon running on a third profile: the list offers it as the running proxy; picking it uses it', async () => {
     const s = await arrangeStale({ profiles: ['work', 'prod', 'other'], daemon: 'other' });
     s.prompt.mockResolvedValueOnce({ profile: 'other' });
