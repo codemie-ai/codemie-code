@@ -17,6 +17,18 @@ async function main() {
 try {
   await main();
 } catch (error) {
-  console.error(error.message);
+  // No process.exit: the log file is written asynchronously and must flush.
   process.exitCode = 1;
+  try {
+    const { createErrorContext, formatErrorForUser } = await import('../dist/utils/errors.js');
+    const { logger } = await import('../dist/utils/logger.js');
+    const { sanitizeLogArgs } = await import('../dist/utils/security.js');
+    const context = createErrorContext(error);
+    // logger.error stringifies non-Error values, so an object would be logged as [object Object].
+    logger.error('Failed to launch codemie-claude', JSON.stringify(sanitizeLogArgs(context)[0]));
+    console.error(formatErrorForUser(context));
+  } catch {
+    // dist/ is unavailable, for example in an unbuilt checkout.
+    console.error(error instanceof Error ? error.message : String(error));
+  }
 }
