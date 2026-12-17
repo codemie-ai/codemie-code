@@ -1,7 +1,8 @@
 import { existsSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
-import { readdir, rename, stat, unlink, writeFile } from 'node:fs/promises';
+import { readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
+import { renameWithRetry } from '@/utils/atomic-write.js';
 import { getDirname } from '@/utils/paths.js';
 import { isProcessAlive, spawnDetached } from '@/utils/processes.js';
 import { logger } from '@/utils/logger.js';
@@ -131,7 +132,8 @@ async function tryCreateLock(lockPath: string, replacedSignIn?: CompletedSignIn)
 async function writeLockAtomically(lockPath: string, lock: LoginLock): Promise<void> {
   const tmpPath = `${lockPath}.${process.pid}.${randomUUID()}.tmp`;
   await writeFile(tmpPath, JSON.stringify(lock));
-  await rename(tmpPath, lockPath).catch(async (error) => {
+  // On Windows a concurrent reader holding the lock open makes the rename fail with EPERM for a moment: retry it.
+  await renameWithRetry(tmpPath, lockPath).catch(async (error) => {
     await unlink(tmpPath).catch(() => {});
     throw error;
   });

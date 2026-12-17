@@ -9,7 +9,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { LocalPolicy } from '../local-policy.js';
-import { markSessionExcluded } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-exclusion-mark.js';
+import { markSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 import { logger } from '@/utils/logger.js';
 
 let home: string;
@@ -117,6 +117,10 @@ describe('LocalPolicy, the other members', () => {
     expect(new LocalPolicy().scopeCorruptReason()).toBe(
       `connector scope configuration is corrupt; fix or delete ${join(home, 'copilot-connectors.json')} and run the \`codemie analytics sync install\` line your team lead shared`
     );
+  });
+
+  it("onBatchNotTaken answers 'pass'", () => {
+    expect(new LocalPolicy().onBatchNotTaken()).toBe('pass');
   });
 
   it('eventProject is empty', () => {

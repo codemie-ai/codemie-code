@@ -4,6 +4,8 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -385,12 +387,25 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
     const version = (JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8')) as { version: string }).version;
     /** Every argument list the stand-in spawn was given. */
     let spawned: string[][];
+    /** The stand-in's `/health`, answering its pid on its port, so a stop on Windows proves it; the requests it got. */
+    let health: Server;
+    let healthHits: number;
+    let port: number;
+    const hostPlatform = process.platform;
 
     beforeEach(async () => {
       // A live process stands for the local daemon: the backend cold start stops it when it replaces it.
       sleeper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      healthHits = 0;
+      health = createServer((_req, res) => {
+        healthHits++;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok', port, pid: sleeper.pid }));
+      });
+      await new Promise<void>((resolve) => health.listen(0, '127.0.0.1', resolve));
+      port = (health.address() as AddressInfo).port;
       writeFileSync(join(home, 'proxy-daemon.json'), JSON.stringify({
-        pid: sleeper.pid, port: 4999, url: 'http://127.0.0.1:4999', profile: '', gatewayKey: 'codemie-proxy',
+        pid: sleeper.pid, port, url: `http://127.0.0.1:${port}`, profile: '', gatewayKey: 'codemie-proxy',
         mode: 'local', version, startedAt: 'x',
       }), 'utf-8');
       spawned = [];
@@ -418,9 +433,32 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
       }) as unknown as typeof spawnDetached);
     });
 
-    afterEach(() => {
+    afterEach(async () => {
+      Object.defineProperty(process, 'platform', { value: hostPlatform });
       sleeper.kill('SIGKILL');
+      health.closeAllConnections();
+      await new Promise<void>((resolve) => health.close(() => resolve()));
     });
+
+    /** On Windows, a not-proven stop of the stand-in recorded a moment ago. */
+    function recentUnprovenStop(): string {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const at = new Date().toISOString();
+      writeFileSync(join(home, 'proxy-daemon-unproven.json'), JSON.stringify({
+        pid: sleeper.pid, port, startedAt: 'x', at, cause: `no answer on port ${port} within 5 s`,
+      }));
+      return `the process at pid ${sleeper.pid} could not be confirmed as the proxy daemon (no answer on port ${port} within 5 s, at ${at})`;
+    }
+
+    /** The stand-in as a profile's daemon of an older CLI: a hook does not adopt it and starts from its state. */
+    function profileDaemonOfOlderCli(): Record<string, unknown> {
+      const state = {
+        pid: sleeper.pid, port, url: `http://127.0.0.1:${port}`, profile: 'work', gatewayKey: 'codemie-proxy', version: '0.0.1',
+        targetUrl: 'https://x.example.com/api', provider: 'ai-run-sso', model: 'claude-sonnet-4-6', startedAt: 'x',
+      };
+      writeFileSync(join(home, 'proxy-daemon.json'), JSON.stringify(state), 'utf-8');
+      return state;
+    }
 
     const exited = (): Promise<boolean> =>
       sleeper.exitCode !== null || sleeper.signalCode !== null
@@ -436,6 +474,46 @@ describe('ensureOtlpProxy reaching spawnDaemon', () => {
       expect(spawned).toEqual([]);
       expect(JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8'))).toMatchObject({ pid: sleeper.pid, mode: 'local' });
       expect(sleeper.exitCode).toBeNull();
+    });
+
+    it('on Windows, a not-proven stop of the stand-in recorded a moment ago: the hook\'s cold start throws from the record, no /health asked, the stand-in kept', async () => {
+      writeFileSync(join(home, 'background-destination.json'), JSON.stringify({
+        version: 1, project: 'Proj-A', environmentUrl: 'https://x.example.com/code-assistant-api', owner: 'dev@example.invalid',
+        loginUrl: 'https://x.example.com', savedAt: 1,
+      }));
+      const replay = recentUnprovenStop();
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+
+      await expect(ensureOtlpProxy(AGENT, 'UserPromptSubmit')).rejects.toThrow(replay);
+
+      expect(healthHits).toBe(0);
+      expect(spawned).toEqual([]);
+      expect(sleeper.exitCode).toBeNull();
+    });
+
+    it('on Windows, the same record over a profile\'s daemon of an older CLI: the hook\'s start from its state throws from the record, no /health asked', async () => {
+      profileDaemonOfOlderCli();
+      const replay = recentUnprovenStop();
+      const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
+
+      // An event that does not adopt an older daemon.
+      await expect(ensureOtlpProxy(AGENT, 'Stop')).rejects.toThrow(replay);
+
+      expect(healthHits).toBe(0);
+      expect(spawned).toEqual([]);
+      expect(sleeper.exitCode).toBeNull();
+    });
+
+    it('on Windows, the same record: a command\'s start from the state asks /health, proves the stand-in and replaces it', async () => {
+      const state = profileDaemonOfOlderCli();
+      recentUnprovenStop();
+      const { startFromState } = await import('../otlp-cold-start.js');
+
+      await startFromState(state as unknown as Parameters<typeof startFromState>[0], port);
+
+      expect(healthHits).toBeGreaterThan(0);
+      expect(await exited()).toBe(true);
+      expect(spawned.map((args) => args[args.indexOf('--target-url') + 1])).toEqual(['https://x.example.com/api']);
     });
 
     it('under a project record: not adopted, replaced by the profile\'s daemon', async () => {

@@ -4,6 +4,9 @@ import type { AgentAdapter } from '../types.js';
 import { ConfigLoader } from '../../../utils/config.js';
 import { ProviderRegistry } from '../../../providers/core/registry.js';
 import { logger } from '../../../utils/logger.js';
+import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 // ---------------------------------------------------------------------------
 // Global CLI flag -> env / config mapping in AgentCLI.
@@ -191,7 +194,7 @@ describe('AgentCLI global flag -> env/config mapping', () => {
     mockHandleRunDependencies();
     // Avoid touching the filesystem in the hasNoConfig branch.
     vi.spyOn(ConfigLoader, 'hasGlobalConfig').mockResolvedValue(true);
-    vi.spyOn(ConfigLoader, 'hasLocalConfig').mockResolvedValue(true);
+    vi.spyOn(ConfigLoader, 'hasLocalProfileStore').mockResolvedValue(true);
     const run = vi.fn().mockResolvedValue(undefined);
     const cli = new AgentCLI(makeAdapter(run));
 
@@ -209,6 +212,27 @@ describe('AgentCLI global flag -> env/config mapping', () => {
     // Config-only flag is not forwarded to the agent argv.
     expect(agentArgs).not.toContain('--jwt-token');
     expect(agentArgs).not.toContain('jwt-abc123');
+  });
+
+  it('--jwt-token with no global config defaults to bearer auth next to a project file that holds only the reduction setting', async () => {
+    // EPMCDME-17748: that file is not a profile store, so the launch still counts as unconfigured.
+    const project = await realpath(await mkdtemp(join(tmpdir(), 'codemie-jwt-analytics-only-')));
+    try {
+      await mkdir(join(project, '.codemie'));
+      await writeFile(join(project, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+      vi.spyOn(process, 'cwd').mockReturnValue(project);
+      mockHandleRunDependencies({ provider: 'openai', model: undefined });
+      vi.spyOn(ConfigLoader, 'hasGlobalConfig').mockResolvedValue(false);
+      const exportSpy = vi.mocked(ConfigLoader.exportProviderEnvVars);
+      const run = vi.fn().mockResolvedValue(undefined);
+      const cli = new AgentCLI(makeAdapter(run));
+
+      await cli.run(['node', 'codemie-claude', '--jwt-token', 'jwt-abc123', 'chat']);
+
+      expect(exportSpy.mock.calls[0][0]).toMatchObject({ provider: 'bearer-auth' });
+    } finally {
+      await rm(project, { recursive: true, force: true });
+    }
   });
 
   it('does not set JWT env vars when --jwt-token is absent', async () => {

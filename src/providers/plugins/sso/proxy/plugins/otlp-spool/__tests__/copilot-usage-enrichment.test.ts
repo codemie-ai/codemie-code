@@ -9,6 +9,7 @@ vi.mock('@/utils/logger.js', () => ({
 }));
 
 import { logger } from '@/utils/logger.js';
+import { createStatus, readStatus, writeStatus } from '../session-status.js';
 import { readSessionState, updateSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
 import { appendSpool } from '../spool-io.js';
 
@@ -17,6 +18,7 @@ import {
   MAX_WAIT_MS,
   POLL_INTERVAL_MS,
   enrichSessionUsage,
+  repeatedRunEnd,
   resetScheduledForTests,
   scheduleCopilotUsageEnrichment,
 } from '../copilot-usage-enrichment.js';
@@ -143,6 +145,48 @@ describe('enrichSessionUsage', () => {
         developer_name: 'dev@example.com',
       });
       expect(e.event_id).not.toBe('hook-event-id');
+    }
+  });
+
+  it('reduces every row and the summary when the hook-built template is reduced', async () => {
+    await writeFile(eventsFile, `${startLine}\n${shutdownLine(END_MS + 1200)}\n`);
+    const clock = fakeClock();
+    expect(await enrichSessionUsage(sessionEnd({ analytics_reduction: true }), clock.sleep, clock.now)).toBe('enriched');
+
+    const events = await spooled();
+    expect(events.map((e) => e.type)).toEqual(['agent.usage.request', 'agent.session.summary']);
+    for (const e of events) {
+      expect(e.analytics_reduction).toBe(true);
+      expect(e).toMatchObject({ session_id: SID, platform: 'copilot-cli', codemie_project_name: 'github_copilot_analytics' });
+      expect(e).not.toHaveProperty('developer_name', 'dev@example.com');
+    }
+    expect(events[0]).toMatchObject({ input_tokens: 6, output_tokens: 67 });
+  });
+
+  it('binds reduction in a status whose hooks were already scanned unstamped when the template is reduced', async () => {
+    await writeFile(eventsFile, `${startLine}\n${shutdownLine(END_MS + 1200)}\n`);
+    await writeStatus(SID, { ...createStatus(), reductionScanned: true });
+    const clock = fakeClock();
+    expect(await enrichSessionUsage(sessionEnd({ analytics_reduction: true }), clock.sleep, clock.now)).toBe('enriched');
+
+    expect((await readStatus(SID))?.reduction).toBe(true);
+  });
+
+  it('reduces when the template has no flag but the session binding says reduced', async () => {
+    await writeFile(eventsFile, `${startLine}\n${shutdownLine(END_MS + 1200)}\n`);
+    await writeStatus(SID, { ...createStatus(), reduction: true });
+    const clock = fakeClock();
+    await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now);
+    for (const e of await spooled()) expect(e.analytics_reduction).toBe(true);
+  });
+
+  it('leaves rows unchanged when neither the template nor the session is reduced', async () => {
+    await writeFile(eventsFile, `${startLine}\n${shutdownLine(END_MS + 1200)}\n`);
+    const clock = fakeClock();
+    await enrichSessionUsage(sessionEnd(), clock.sleep, clock.now);
+    for (const e of await spooled()) {
+      expect(e).not.toHaveProperty('analytics_reduction');
+      expect(e.developer_name).toBe('dev@example.com');
     }
   });
 
@@ -434,5 +478,56 @@ describe('scheduleCopilotUsageEnrichment', () => {
     scheduleCopilotUsageEnrichment('claude-code-otlp', [sessionEnd()]);
     await new Promise((r) => setTimeout(r, 100));
     expect(await spooled()).toEqual([]);
+  });
+});
+
+describe('repeatedRunEnd', () => {
+  const NO_TRANSCRIPT_LINE =
+    '[otlp-ingest] copilot late end skipped with no transcript events: its run is read from the held start hooks only (none held: the whole session is one run)';
+  const heldStart = { type: 'agent.session.start', session_id: SID, timestamp: new Date(END_MS - 60_000).toISOString() };
+  const heldEnd = sessionEnd();
+  const repeated = sessionEnd({ event_id: 'repeated-end-id', timestamp: new Date(END_MS + 10).toISOString() });
+  const held = async (): Promise<Record<string, unknown>[]> => [heldStart, heldEnd];
+
+  beforeEach(() => vi.mocked(logger.debug).mockClear());
+
+  it('no transcript, a held start and end, a repeated end → the held end, and the debug line once', async () => {
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], held)).toEqual({ end: heldEnd, summarized: false });
+
+    const lines = vi.mocked(logger.debug).mock.calls.filter(([message]) => message === NO_TRANSCRIPT_LINE);
+    expect(lines).toEqual([[NO_TRANSCRIPT_LINE, { sessionId: SID, heldStarts: 1 }]]);
+  });
+
+  it('no transcript, no held start, a held end and a repeated end → the held end, and the debug line once', async () => {
+    const endOnly = async (): Promise<Record<string, unknown>[]> => [heldEnd];
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], endOnly)).toEqual({ end: heldEnd, summarized: false });
+
+    const lines = vi.mocked(logger.debug).mock.calls.filter(([message]) => message === NO_TRANSCRIPT_LINE);
+    expect(lines).toEqual([[NO_TRANSCRIPT_LINE, { sessionId: SID, heldStarts: 0 }]]);
+  });
+
+  it('no transcript, a held start and no held end, a repeated end → undefined, no such debug line', async () => {
+    const startOnly = async (): Promise<Record<string, unknown>[]> => [heldStart];
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], startOnly)).toBeUndefined();
+
+    expect(vi.mocked(logger.debug)).not.toHaveBeenCalledWith(NO_TRANSCRIPT_LINE, expect.anything());
+  });
+
+  it('no transcript, no held start, two held ends a minute apart, a repeated end → the earlier end, the debug line once', async () => {
+    const earlierEnd = sessionEnd({ event_id: 'earlier-end-id', timestamp: new Date(END_MS - 60_000).toISOString() });
+    const twoEnds = async (): Promise<Record<string, unknown>[]> => [heldEnd, earlierEnd];
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], twoEnds)).toEqual({ end: earlierEnd, summarized: false });
+
+    const lines = vi.mocked(logger.debug).mock.calls.filter(([message]) => message === NO_TRANSCRIPT_LINE);
+    expect(lines).toEqual([[NO_TRANSCRIPT_LINE, { sessionId: SID, heldStarts: 0 }]]);
+  });
+
+  it('a transcript with events → the same held end, no such debug line', async () => {
+    const transcriptStart = new Date(END_MS - 30_000).toISOString();
+    await writeFile(eventsFile, `${JSON.stringify({ type: 'session.start', timestamp: transcriptStart, data: { startTime: transcriptStart } })}\n`);
+
+    expect(await repeatedRunEnd(COPILOT_CLI_OTLP_AGENT, SID, [repeated], held)).toEqual({ end: heldEnd, summarized: false });
+
+    expect(vi.mocked(logger.debug)).not.toHaveBeenCalledWith(NO_TRANSCRIPT_LINE, expect.anything());
   });
 });

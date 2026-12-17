@@ -1,0 +1,274 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round: approve, CR-001 resolved at 70c254c5. Approved by the requester on 2026-12-10; CR-002 is fixed in the same commit, CR-003 and CR-004 are not fixed, each with its reason, CR-005 is answered."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Final round: request-changes on one blocking test gap, CR-001: no test pinned the wait between the two launchctl print checks. The fix-up was asked for."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round: approve, CR-001 resolved at 70c254c5. Approved by the requester on 2026-12-10; CR-002 is fixed in the same commit, CR-003 and CR-004 are not fixed, each with its reason, CR-005 is answered."
+    }
+  ],
+  "reviewed_head": "70c254c5fa8d7201a26791e0145b8132f0f76f0a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The only blocking finding, CR-001, is resolved: at HEAD 70c254c5 both refused-bootout darwin tests pass a recording sleep and assert exactly one 1000 ms wait after two exec calls, pinning it between the two launchctl print checks (scheduler.test.ts:378-404, index.ts:334-336). No fix set was supplied, so advisory CR-002..CR-005 were not re-graded; business and standards reviews carried forward unchanged.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/sync/scheduler/__tests__/scheduler.test.ts",
+      "line": 389,
+      "title": "Bootout re-check wait not pinned by tests",
+      "problem": "unregisterDarwin sleeps BOOTSTRAP_RETRY_DELAY_MS between the two launchctl print checks after a failed bootout (index.ts:334-335), which is the whole mechanism of the spec's 'bootout in progress' requirement. The new darwin tests (scheduler.test.ts:375-394) use baseDeps, whose sleep is a no-op (line 107), and assert only the return value and exec calls; nothing records or asserts the sleep. Gap shape: regression-gap.",
+      "impact": "If the sleep is dropped or moved after the second print, both tests still pass, yet a bootout launchd is still completing would be re-probed immediately and reported as not removed: runUninstall (uninstall.ts:138-146) names the job as left and exits 1 although it is going away.",
+      "recommendation": "In 'darwin: a bootout that answers as failed and finishes a moment later is reported removed' and 'darwin: a job launchd refuses to boot out is not reported removed, its plist is', pass a recording sleep (as the bootstrap retry test does at scheduler.test.ts:198-207: `sleep: async (ms: number) => void sleeps.push(ms)`) and assert `expect(sleeps).toEqual([1000])` (BOOTSTRAP_RETRY_DELAY_MS), ideally also that it falls between the two print calls.",
+      "status": "decided",
+      "check_notes": "Both refused-bootout darwin tests record sleep with exec-call count and assert [{ms:1000, afterCalls:2}]; dropping or moving the wait after the second print now fails them.",
+      "decision": {
+        "outcome": "fixed in code (commit 70c254c5, test(analytics): pin the wait between the two checks of a refused bootout)",
+        "rationale": "src/cli/commands/analytics/sync/scheduler/__tests__/scheduler.test.ts: the cases 'darwin: a job launchd refuses to boot out is not reported removed, its plist is' and 'darwin: a bootout that answers as failed and finishes a moment later is reported removed' pass a sleep that records its delay and the number of exec calls made before it, and assert exactly one wait of 1000 ms after two calls - the bootout and the first launchctl print - so the wait is pinned between the two prints. Dropping the sleep or moving it after the second print fails both cases."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/scheduler/__tests__/scheduler.test.ts",
+      "line": 366,
+      "title": "Not-loaded test does not prove single probe",
+      "problem": "'darwin: removes a plist that is not loaded and still reports it removed' queues fakeExec([FAIL, FAIL]); the first failing print already returns true, so the second FAIL is never consumed and the exec calls are not asserted.",
+      "impact": "Narrow: a regression that always probes twice (and sleeps) on a not-loaded job would still pass this test; behaviour outcome is unchanged, so only the extra 1 s delay would go unnoticed.",
+      "recommendation": "Queue only [FAIL, FAIL] for bootout + one print and assert `calls` equals bootout then a single print (and no sleep).",
+      "status": "unresolved",
+      "disposition": {
+        "rationale": "Fixed in commit 70c254c5: the case of a plist that is not loaded asserts one bootout and one print, and no wait.",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/scheduler/index.ts",
+      "line": 348,
+      "title": "Unreadable is-active treated as stopped timer",
+      "problem": "unregisterLinux maps every non-zero exit of `systemctl --user is-active` to 'not active', so when disable --now failed because the user bus is unreachable, the same probe fails for the same reason and the timer is reported removed. Unlike existsLinux, stdout ('inactive'/'failed') is not checked to separate inactive from could-not-ask.",
+      "impact": "Narrow trigger: user systemd bus unreachable (e.g. shell without XDG_RUNTIME_DIR) while the timer runs; uninstall then prints 'was removed' and exits 0. Same outcome as before this change, and the macOS analogue is accepted by the spec; reachability of a running timer with an unreachable bus unconfirmed.",
+      "recommendation": "Treat the timer as gone only when is-active's stdout is 'inactive' or 'failed' (or the unit is unknown); otherwise report it as not removed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "We decided not to change it: with no user bus neither disable --now nor is-active can ask systemd, so a running timer cannot be told from no timer; reporting the job as not removed would end every uninstall with exit 1 on a machine with no user systemd. The outcome is the one before this change.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/uninstall.ts",
+      "line": 143,
+      "title": "Slow bootout reported as job not found",
+      "problem": "When a failed-answering bootout finishes after the 1 s re-check, unregister() returns false; for the settings' job the caller then calls exists(), which now sees it gone ('absent'), so nothing is pushed to removed and noJobLine prints 'No OS job named X was found'.",
+      "impact": "Narrow trigger: launchd taking more than ~1 s to finish a bootout it answered as failed. Exit code is correct (0) and the job is gone, but the summary wrongly says no job was found instead of that it was removed.",
+      "recommendation": "Have the caller treat an 'absent' answer after a false unregister() of a job it knew from settings as removed, or have unregisterDarwin return a three-way result (removed / left / not found).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "We decided not to change it: the trigger needs launchd to answer a bootout as failed and take more than a second to finish it; measured on macOS, a bootout of a job whose process ignores the stop signal answered 0 at once and is reported as removed. The exit code is right and the job is gone; only the summary line differs.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Manual retest owner and timing",
+      "problem": "Process step: the PR's 'How to check' (refused launchctl bootout with print still finding the job -> 'could not be removed' header and exit 1; failing print -> 'was removed' and exit 0; retest checks 1-7 unchanged) needs a person on a build of this PR; the PR checklist leaves manual testing unchecked.",
+      "impact": "Without it, the macOS/Linux behaviour is verified only by unit tests with mocked launchctl/systemctl.",
+      "recommendation": "Who runs the 'How to check' steps on QA for a build of this PR, and when, before merge?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "QA retests EPMCDME-18112 by the How to check steps on a build of this pull request's branch once it is open, as for #988.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC16: local mode, the job and the clients' CodeMie hooks are removed together",
+      "status": "pass",
+      "notes": "delivered by #988; teardown path in uninstall.ts unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "After uninstall the --task-name job is unloaded and its plist deleted, settings {} or deleted",
+      "status": "pass",
+      "notes": "lostSettingsJobs path from #988; plist deletion kept in unregisterDarwin"
+    },
+    {
+      "kind": "story-ac",
+      "item": "When the job cannot be found, the summary says so (with its name when known), exit 0",
+      "status": "pass",
+      "notes": "noJobLine in uninstall.ts unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "The summary names only what was really removed",
+      "status": "pass",
+      "notes": "unregisterDarwin returns false when bootout failed and print still finds the job; caller puts it in jobsLeft"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Separate job line and settings line, each printed only when removed; old combined line gone",
+      "status": "pass",
+      "notes": "uninstall.ts printSummary unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "A job with another CODEMIE_HOME, or a default-name job running another program, is left alone",
+      "status": "pass",
+      "notes": "from #988; unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "QA retest: settings deleted, bootout fails, job still loaded -> 'could not be removed' header, exit 1",
+      "status": "pass",
+      "notes": "two print checks -> false -> jobsLeft -> header and exit 1"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Same not-removed report for the job the settings name",
+      "status": "pass",
+      "notes": "unregister false -> exists() via launchctl print -> present -> jobsLeft"
+    },
+    {
+      "kind": "spec",
+      "item": "macOS: the plist is deleted as before even when bootout fails",
+      "status": "pass",
+      "notes": "removeFile runs before the bootedOut check"
+    },
+    {
+      "kind": "spec",
+      "item": "macOS: bootout in progress re-asked one second later; gone by then -> reported removed",
+      "status": "pass",
+      "notes": "sleep(BOOTSTRAP_RETRY_DELAY_MS) between print checks; wait itself untested (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "macOS: launchctl print failing after a failed bootout -> reported removed, exit 0",
+      "status": "pass",
+      "notes": "first failing print returns true"
+    },
+    {
+      "kind": "spec",
+      "item": "Linux: timer disable --now did not stop and still active -> not removed; units removed and daemon-reload as before",
+      "status": "pass",
+      "notes": "is-active probe after removal and daemon-reload"
+    },
+    {
+      "kind": "spec",
+      "item": "Linux: presence check answers present for an active timer with no unit file",
+      "status": "pass",
+      "notes": "existsLinux probes is-active on not-found"
+    },
+    {
+      "kind": "spec",
+      "item": "Windows: no change",
+      "status": "pass",
+      "notes": "no win32 hunk"
+    },
+    {
+      "kind": "spec",
+      "item": "sync install does not read the removal answer and behaves as before",
+      "status": "pass",
+      "notes": "install.ts:250 and :305 discard unregister()'s result"
+    },
+    {
+      "kind": "spec",
+      "item": "Kept behaviours with settings lost (unparseable default-name command; no CODEMIE_HOME under a set CODEMIE_HOME)",
+      "status": "na",
+      "notes": "author decisions on QA questions; no code change claimed or required"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: refused bootout, bootout in progress, timer stays active, disable failed and gone, active timer presence",
+      "status": "pass",
+      "notes": "five new tests in scheduler.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "CHANGELOG.md: one Fixed entry",
+      "status": "pass",
+      "notes": "one line added under Fixed"
+    },
+    {
+      "kind": "spec",
+      "item": "Retest 'How to check' on a build of this PR",
+      "status": "na",
+      "notes": "process step: manual check on a PR build (CR-005)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "1 subject in range uses allowed type fix and allowed scope analytics in <type>(<scope>): <subject> form, imperative, under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed functions in src/cli/commands/analytics/sync/scheduler/index.ts (unregisterDarwin, unregisterLinux, unregister JSDoc) keep explicit return types, stay under 50 lines, comments explain why, no console.log, no new imports; CHANGELOG and test file raise no guide rule"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "change only alters launchctl/systemctl result handling via deps.exec with fixed argument arrays; no secrets, logging, attribution headers, or user-derived paths introduced"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (standards all pass); one major test gap blocks: no test pins the 1 s wait between the two launchctl print checks that the spec's 'bootout in progress' behaviour depends on. 5 findings (1 blocking, 4 advisory incl. one process-step question on the manual retest), 0 deferred, 11 dismissed as already handled by uninstall.ts exists(), intended per spec, or noise (see code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

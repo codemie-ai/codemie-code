@@ -4,6 +4,33 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+## [0.17.9] - 2026-12-16
+
+### Added
+
+- An opt-in analytics privacy setting, `analytics.promptReduction`: with it on, every analytics route sends a fixed list of safe fields (command, skill and agent names, ticket and merge request numbers, model names, metrics) in place of prompt text, tool input and output, file paths, error text and branch names; it is off by default and is turned on globally or for one project from `codemie setup`
+- `codemie msgraph`: native Microsoft 365 commands — `auth`, `me`, `mail`, `calendar`, `people`, `meetings`, `teams`, `search` and a read-only `graph get`; they share the token cache of the `msgraph` skill script, so a signed-in user stays signed in
+
+### Changed
+
+- On a machine with the local folder, `codemie proxy doctor`, `codemie doctor` and `codemie proxy status` count the sessions of the lookback in one row (`Sessions of the last 7 days: 3 not moved yet, 1 move not finished, 12 moved — 10 delivered, 2 not delivered yet`) in place of one row per session, in `proxy doctor --json` too; `proxy doctor --verbose` adds the rows per session and `codemie proxy analytics status` keeps its list; when a part of the local sessions cannot be read (the sync settings, a target's last-sent marker, the local spool or the move markers), `codemie proxy analytics status` fails with that error and exits 1, and `--json` prints no document (until now an unreadable settings file, marker or spool listing read as empty)
+- When the sync email changes, `codemie analytics sync run` logs `warn sync email changed from <old> to <new>: …` and `codemie analytics sync status` prints the same sentence until a run delivers under the new email; the sessions of the lookback go out under the new email
+- `codemie install codex` installs Codex CLI 0.175.0, and `codemie-codex` requires at least 0.154.0
+- The Claude plugin is 1.0.35 and its `msgraph` skill is the one of `codemie-public-skills` 0.2.0: `channels --send` takes `--subject` and `--mentions-json`, times outside the calendar print as UTC with a `(UTC)` label, a throttled request (HTTP 429) is retried for writes and uploads too, and a request that goes idle times out
+
+### Fixed
+
+- Claude Code prompts that start with a one-part path such as `/tmp` or `/acme-bank` are no longer sent with the folder name as `command_name` or in the reduced prompt; they are sent as "Chatted with the agent". A first word counts as a command when it is an MCP prompt, namespaced by an installed or already seen plugin (a host or address such as `/acme-bank.internal:8443` or `/10.0.0.1:8080` is not a command), bundled, found in `.claude/commands` or `.claude/skills` (project or `~/.claude`), or already seen expanding on this machine, whatever the order of Claude Code's `UserPromptSubmit` and `UserPromptExpansion` hooks (the first use of an unseen, unnamespaced plugin command reports no name once); this also restores the command name that the earlier version of this fix dropped for every real command on Claude Code 2.1.337 and later
+- On a machine with the local folder, a repeated or late Copilot CLI session end is no longer stored a second time and adds no summary, and the usage rows and summary rebuilt from the folder carry the session id and the developer's identity
+- On a machine with the local folder, Copilot CLI and Copilot Chat no longer block a prompt or a tool call when the local proxy does not take the event: the event is dropped with one line in the CodeMie log; the block texts of an internal error name the log file and `codemie proxy doctor`, and `codemie proxy doctor` reports a local proxy that failed to start, with its reason and log, while hooks wait 30 s before starting it again
+- `codemie analytics` and `codemie analytics sync run` no longer read a `~/.codemie/sessions` that cannot be listed as empty: `codemie analytics` fails with the error, and the run's line is `fail export JSON report not built …` with the marker kept and exit 1
+- On Windows, stopping the proxy daemon (`codemie proxy stop` / `restart` / `connect`, `codemie analytics sync install` / `uninstall`, a hook replacing an older daemon) no longer signals a process whose id Windows gave to another program: the daemon's `/health` must prove it first; a stale state is cleared without a signal, and a process that cannot be proven is left running with an error naming it and the cause
+- `codemie proxy clients` shows the stable and the Insiders VS Code Claude Code extensions on separate rows, each with its own state and disconnect command; an Insiders-only route no longer marks the stable row as routed
+- Sessions of agents that send hook events and no OpenTelemetry (Copilot CLI, Copilot Chat, Claude Desktop Cowork) are forwarded to CodeMie on the first send cycle; they used to wait three cycles, about 6 minutes
+- The `codemie-analytics` skill script reads the credentials of a JWT login as well as those of an SSO login, so a user logged in with a JWT is no longer left without credentials
+
+## [0.17.8] - 2026-12-11
+
 ### Added
 
 - A team with no CodeMie backend can gather the proxy's analytics with no login: `codemie analytics sync install` makes the local folder the destination of the machine's background proxy when it sets up at least one of Claude Code, Copilot CLI and Copilot Chat, a local proxy stores finished sessions under `~/.codemie/analytics/sessions/` as OTLP JSON lines, and the daily job delivers them as `codemie-analytics-<email slug>-<8 hex>-<UTC date>.otlp.jsonl.gz` — in parts of at most 50 MB — beside the JSON report. A CodeMie profile on the machine is no obstacle, and a launcher on a CodeMie profile goes on sending to its project ([docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#the-local-folder))
@@ -25,7 +52,10 @@ All notable changes to this project are documented in this file, following [Keep
 - With a background destination saved, a stopped proxy is started again by the next hook after the profile the last connect recorded was deleted
 - `codemie proxy doctor` and `codemie proxy analytics status` name a Claude Code hook whose recorded command is gone, with the command to run
 - `codemie analytics sync uninstall` finds the scheduled job by its command when the sync settings are lost, whatever the job's name, and its summary names what it removed: each job, the settings, or that no job was found
+- `codemie analytics sync uninstall` no longer reports a scheduled job as removed when the OS refused to stop it: the summary names the job as not removed with the OS's message and the command exits 1; only the names of the jobs left or not checked stay in the sync settings file, so running the uninstall again finds them, and `codemie analytics sync install` over such a job stops and asks to run the uninstall again
 - `codemie-codex` requests through the CodeMie gateway no longer fail with HTTP 400 `The 'search_content_types' field is not supported for web search tools`: the model catalog CodeMie writes for Codex declares text-only web search
+- `npm install -g @codemieai/code` no longer prints `ERESOLVE overriding peer dependency` warnings for `quickjs-wasi`, and the PAC (system proxy auto-config) evaluation runs on the `quickjs-wasi` version `pac-resolver` asks for
+- `codemie-codex` and `codemie-codex-acp` start on Codex CLI 0.175 instead of exiting with ``unknown configuration field `stream_max_retries` ``: the retry limits are set on the CodeMie model provider, where Codex reads them, and the `max_output_tokens` setting, which Codex does not have, is no longer passed
 
 ## [0.17.7] - 2026-12-09
 

@@ -969,7 +969,12 @@ describe('SessionEnd inside the agent hook process', () => {
     delete process.env.CODEMIE_WRAPPER_PID;
     const times = endMetricOkOthersHang();
 
-    await onFakeClock(() => runHook({ ...syntheticEnd(), endTimeFromActivity: undefined, reason: 'exit' }, session, { CODEMIE_SESSION_END_SYNC_BUDGET_MS: '700' }));
+    // The fake clock stands still until the sync's first request is in flight (bounded real wait): slow real I/O
+    // before it must not spend the 700 ms budget, or the sync is skipped and nothing is left to abort.
+    await onFakeClock(
+      () => runHook({ ...syntheticEnd(), endTimeFromActivity: undefined, reason: 'exit' }, session, { CODEMIE_SESSION_END_SYNC_BUDGET_MS: '700' }),
+      { while: () => times.othersStarted === 0, maxRealMs: 10_000 }
+    );
 
     expect(times.endMetricAt).toHaveLength(1);
     expect(times.abortedAt.length).toBeGreaterThan(0);
@@ -2742,7 +2747,15 @@ describe('SessionStart source=clear closes the previous generation', () => {
     writeRecord(session);
     const before = Date.now();
 
-    await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    // The close delivers within GENERATION_CLOSE_BUDGET_MS of wall-clock time; on a loaded CI runner the real send can
+    // outlast it, and an undelivered generation is queued under a fresh id instead of moved aside. Hold the clock still
+    // so this test sees the delivered case it is about; timers stay real, so the send itself still runs.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    } finally {
+      vi.useRealTimers();
+    }
 
     const movedPath = join(sessionsDir, `completed_${session.sessionId}-gen-resumed-over.json`);
     expect(existsSync(movedPath)).toBe(true);
