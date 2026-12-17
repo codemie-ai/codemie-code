@@ -149,6 +149,26 @@ function withoutOptions(options, flags) {
   return clean;
 }
 
+// A launcher that was killed hard (a force-quit, a crash, a power loss) leaves its socket file behind, and
+// listening on a path that exists fails. A file nobody answers on is stale and goes; one that answers belongs to
+// a launcher that is still running this session, which must not be taken over.
+async function claimSocket(path) {
+  const state = await new Promise((resolve, reject) => {
+    const probe = createConnection(path);
+    probe.once('connect', () => {
+      probe.destroy();
+      resolve('live');
+    });
+    probe.once('error', (error) => {
+      if (error.code === 'ENOENT') resolve('free');
+      else if (error.code === 'ECONNREFUSED' || error.code === 'ENOTSOCK') resolve('stale');
+      else reject(error);
+    });
+  });
+  if (state === 'live') throw new Error('This Claude session is already running in another launcher.');
+  if (state === 'stale') await rm(path, { force: true });
+}
+
 async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
@@ -338,6 +358,7 @@ async function runSwitchable(entry, args, id) {
     })();
   });
 
+  await claimSocket(paths.socket);
   server.listen(paths.socket);
   await once(server, 'listening');
   child = start(profile, activeId !== id);

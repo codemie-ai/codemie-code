@@ -9,6 +9,9 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { PassThrough } from 'node:stream';
+import { spawn } from 'node:child_process';
+import { createConnection, createServer } from 'node:net';
+import { once } from 'node:events';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
@@ -53,7 +56,7 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
   });
 
   /** One launcher lifetime: optional pre-written selection, then each text sent as a user message. */
-  async function lifetime(id: string, selection: string | undefined, texts: string[]) {
+  async function lifetime(id: string, selection: string | undefined, texts: string[], prepare?: (stateDir: string) => Promise<void>) {
     const dir = mkdtempSync(join('/tmp', 'cmsr-'));
     dirs.push(dir);
     const record = join(dir, 'record.jsonl');
@@ -67,6 +70,8 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
       mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
       writeFileSync(join(dir, 'claude-profile-switch', id + '.profile'), selection);
     }
+    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
+    await prepare?.(join(dir, 'claude-profile-switch'));
     for (const key of ['CODEMIE_HOME', 'CODEMIE_CLAUDE_PROFILE_FORK', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD', 'TEST_RECORD']) {
       if (!(key in saved)) saved[key] = process.env[key];
     }
@@ -176,4 +181,57 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
     expect(run.outbound.filter(f => f.type === 'result' && !f.local_command)).toHaveLength(3);
     expect(JSON.parse(readFileSync(run.profileFile, 'utf8'))).toEqual({ profile: 'a', sessionId: fork2 });
   });
+  /** A socket file with nobody behind it: what a launcher killed hard leaves in the state folder. */
+  async function leaveStaleSocket(path: string) {
+    const holder = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(path)}, () => console.log('up'))`],
+      { stdio: ['ignore', 'pipe', 'inherit'] });
+    await once(holder.stdout, 'data');
+    holder.kill('SIGKILL');
+    await once(holder, 'exit');
+    expect(existsSync(path)).toBe(true);
+  }
+
+  it('starts again over the socket file a launcher killed hard left behind', async () => {
+    const id = randomUUID();
+    const run = await lifetime(id, undefined, ['hello'], stateDir => leaveStaleSocket(join(stateDir, id)));
+    expect(run.starts).toHaveLength(1);
+    expect(run.outbound.filter(f => f.type === 'result')).toHaveLength(1);
+  });
+
+  it('resumes the saved profile after a launcher killed hard', async () => {
+    const id = randomUUID();
+    const fork = randomUUID();
+    const run = await lifetime(id, JSON.stringify({ profile: 'b', sessionId: fork }), ['hello'], stateDir => leaveStaleSocket(join(stateDir, id)));
+    expect(run.starts[0].argv.join(' ')).toContain(`--profile b`);
+    expect(run.starts[0].argv.join(' ')).toContain(`--resume ${fork}`);
+  });
+
+  it('refuses to take over a session another launcher is still running, and leaves its socket alone', async () => {
+    const id = randomUUID();
+    const dir = mkdtempSync(join('/tmp', 'cmsr-'));
+    dirs.push(dir);
+    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
+    const socketPath = join(dir, 'claude-profile-switch', id);
+    const other = createServer(socket => socket.on('error', () => undefined));
+    other.listen(socketPath);
+    await once(other, 'listening');
+    for (const key of ['CODEMIE_HOME', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD']) {
+      if (!(key in saved)) saved[key] = process.env[key];
+    }
+    delete process.env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD;
+    process.env.CODEMIE_HOME = dir;
+    vi.resetModules();
+    const { handleClaudeProfileSwitch } = await import(LAUNCHER);
+    try {
+      await expect(handleClaudeProfileSwitch('unused', ['--input-format', 'stream-json', '--output-format', 'stream-json', '--session-id', id]))
+        .rejects.toThrow(/already running/);
+      // The other launcher still answers: its socket was not removed.
+      const probe = createConnection(socketPath);
+      await once(probe, 'connect');
+      probe.destroy();
+    } finally {
+      other.close();
+    }
+  });
+
 });
