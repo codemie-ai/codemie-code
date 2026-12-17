@@ -38,15 +38,21 @@ let dir: string;
 let prevHome: string | undefined;
 let prevEnv: Record<string, string | undefined>;
 
+type Gate = { transitionGate(i: object): Promise<string>; holdsUntilDelivered(i: object): boolean };
+let outcome: { gate: string; holds: boolean };
+
 async function run(over: { input?: Record<string, unknown>; state?: Record<string, unknown> } = {}) {
   const { ClaudeCodeOtlpPlugin } = await import('../claude-code-otlp.plugin.js');
   const ps = await import('../transcript/parse-state.js');
   if (over.state) await ps.saveParseState(id, { ...ps.createParseState(), ...over.state });
   const plugin = new ClaudeCodeOtlpPlugin();
-  await (plugin as unknown as { transitionGate(i: object): Promise<string> }).transitionGate({
+  const gated = plugin as unknown as Gate;
+  const input = {
     hook_event_name: 'SessionStart', session_id: id, cwd: join(tmpdir(), 'work'),
     transcript_path: join(dir, id + '.jsonl'), source: 'fork', ...over.input,
-  });
+  };
+  const gate = await gated.transitionGate(input);
+  outcome = { gate, holds: gated.holdsUntilDelivered(input) };
   return ps.loadParseState(id);
 }
 
@@ -88,6 +94,7 @@ afterEach(async () => {
 });
 
 const notInherited = (s: Record<string, unknown>) => {
+  expect(outcome).toEqual({ gate: 'stop', holds: false });
   expect(s.inheritedUuids).toBeUndefined();
   expect(s.inheritedAgentIds).toBeUndefined();
   expect(s.inheritedResolved).toBeUndefined();
@@ -101,11 +108,23 @@ describe('Claude profile fork state inheritance', () => {
     expect(s.inheritedUuids).toEqual(['u1', 'u2']);
     expect(s.inheritedAgentIds).toEqual(['a1']);
     expect(s.inheritedResolved).toBe(true);
+    expect(outcome).toEqual({ gate: 'continue', holds: true });
     expect(s.gitHeadStart).toBe('');
     expect(s.mainOffset).toBe(0);
   });
 
-  it('rejects a source other than fork', async () => {
+  it('rejects a source other than fork or resume (compact)', async () => {
+    notInherited(await run({ input: { source: 'compact' } }));
+  });
+
+  it('accepts source resume when the id matches the fork env', async () => {
+    const s = await run({ input: { source: 'resume' } });
+    expect(s.inheritedUuids).toEqual(['u1', 'u2']);
+    expect(outcome).toEqual({ gate: 'continue', holds: true });
+  });
+
+  it('rejects source resume when the id differs from the fork env', async () => {
+    process.env.CODEMIE_CLAUDE_PROFILE_FORK = '33333333-3333-4333-8333-333333333333';
     notInherited(await run({ input: { source: 'resume' } }));
   });
 

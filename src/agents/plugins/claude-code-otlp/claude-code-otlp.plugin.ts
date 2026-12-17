@@ -244,7 +244,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     const id = input.session_id;
     const parent = process.env[RESUME_SESSION_ENV_KEY];
     const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
-    if (input.source !== 'fork' || id !== process.env.CODEMIE_CLAUDE_PROFILE_FORK ||
+    // Claude 2.1.351 headless (`-p --resume A --fork-session --session-id B`) sends source "fork" with the new id.
+    // 'resume' is also accepted: the interactive TUI was not observed, and the env id match scopes it to launcher forks.
+    const forkSource = input.source === 'fork' || (input.source === 'resume' && id === process.env.CODEMIE_CLAUDE_PROFILE_FORK);
+    if (!forkSource || id !== process.env.CODEMIE_CLAUDE_PROFILE_FORK ||
         !process.env.CODEMIE_SESSION_ID || process.env.CODEMIE_AGENT !== 'claude' || isExternalOrigin(null) ||
         !parent || !uuid.test(parent) || !uuid.test(id) || id === parent ||
         !input.transcript_path || basename(input.transcript_path) !== id + '.jsonl') return false;

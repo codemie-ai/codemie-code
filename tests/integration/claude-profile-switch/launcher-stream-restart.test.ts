@@ -1,0 +1,179 @@
+/**
+ * Stream-json launcher: saved selection restart and chained switches.
+ * Drives the real bin/claude-profile-switch.js with a fake Claude entry (no real Claude, no tmux).
+ * Run: npx vitest run --project cli tests/integration/claude-profile-switch/launcher-stream-restart.test.ts
+ */
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { randomUUID } from 'node:crypto';
+import { PassThrough } from 'node:stream';
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
+const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
+const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
+if (!built) console.warn('launcher-stream-restart.test.ts skipped: run npm run build first');
+
+type Frame = Record<string, any>;
+
+// Announces and answers with its own current id: --session-id when forked, else --resume.
+const FAKE_ENTRY = `
+const { appendFileSync } = require('node:fs');
+const { createInterface } = require('node:readline');
+const record = process.env.TEST_RECORD;
+const argv = process.argv.slice(2);
+const value = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
+const session = value('--session-id') || value('--resume');
+appendFileSync(record, JSON.stringify({ start: true, session, argv }) + '\\n');
+const out = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
+createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
+  const message = JSON.parse(line);
+  appendFileSync(record, JSON.stringify({ session, line: message }) + '\\n');
+  if (message.type === 'control_request') {
+    out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [] } } });
+  } else if (message.type === 'user') {
+    out({ type: 'result', subtype: 'success', session_id: session, result: 'ok' });
+  }
+}).on('close', () => process.exit(0));
+`;
+
+describe.skipIf(!built)('stream-json launcher restart and chained switches', () => {
+  const dirs: string[] = [];
+  const saved: Record<string, string | undefined> = {};
+  const stdinDescriptor = Object.getOwnPropertyDescriptor(process, 'stdin');
+
+  afterEach(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key]; else process.env[key] = value;
+    }
+    if (stdinDescriptor) Object.defineProperty(process, 'stdin', stdinDescriptor);
+    process.exitCode = undefined;
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  /** One launcher lifetime: optional pre-written selection, then each text sent as a user message. */
+  async function lifetime(id: string, selection: string | undefined, texts: string[]) {
+    const dir = mkdtempSync(join('/tmp', 'cmsr-'));
+    dirs.push(dir);
+    const record = join(dir, 'record.jsonl');
+    const entry = join(dir, 'entry.cjs');
+    writeFileSync(entry, FAKE_ENTRY);
+    writeFileSync(join(dir, 'codemie-cli.config.json'), JSON.stringify({
+      version: 2, activeProfile: 'a',
+      profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' } },
+    }));
+    if (selection !== undefined) {
+      mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
+      writeFileSync(join(dir, 'claude-profile-switch', id + '.profile'), selection);
+    }
+    for (const key of ['CODEMIE_HOME', 'CODEMIE_CLAUDE_PROFILE_FORK', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD', 'TEST_RECORD']) {
+      if (!(key in saved)) saved[key] = process.env[key];
+    }
+    delete process.env.CODEMIE_CLAUDE_PROFILE_FORK;
+    delete process.env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD;
+    process.env.CODEMIE_HOME = dir;
+    process.env.TEST_RECORD = record;
+
+    const stdin = new PassThrough();
+    Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
+    const outbound: Frame[] = [];
+    let partial = '';
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
+      partial += chunk.toString();
+      const lines = partial.split('\n');
+      partial = lines.pop() ?? '';
+      for (const line of lines) {
+        try { outbound.push(JSON.parse(line)); } catch { /* not a protocol frame */ }
+      }
+      return true;
+    }) as typeof process.stdout.write);
+    const results = () => outbound.filter(f => f.type === 'result');
+    const until = async (predicate: () => boolean, what: string) => {
+      for (let i = 0; i < 400; i += 1) {
+        if (predicate()) return;
+        await new Promise(r => setTimeout(r, 25));
+      }
+      throw new Error('timed out waiting for ' + what);
+    };
+    const send = (frame: Frame) => stdin.write(JSON.stringify(frame) + '\n');
+
+    vi.resetModules();
+    const { handleClaudeProfileSwitch } = await import(LAUNCHER);
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--session-id', id];
+    const launcher = handleClaudeProfileSwitch(entry, args) as Promise<boolean>;
+    try {
+      send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize' } });
+      await until(() => outbound.some(f => f.type === 'control_response'), 'initialize response');
+      for (const [index, text] of texts.entries()) {
+        send({
+          type: 'user', session_id: id, parent_tool_use_id: null,
+          message: { role: 'user', content: [{ type: 'text', text }] },
+        });
+        await until(() => results().length === index + 1, 'result ' + (index + 1));
+      }
+      stdin.end();
+      expect(await launcher).toBe(true);
+    } finally {
+      write.mockRestore();
+    }
+    const entries: Array<Record<string, any>> = readFileSync(record, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    return {
+      outbound,
+      starts: entries.filter(e => e.start),
+      seen: entries.filter(e => !e.start),
+      profileFile: join(dir, 'claude-profile-switch', id + '.profile'),
+    };
+  }
+
+  it('restarts a JSON selection by resuming the fork id without forking again', async () => {
+    const id = randomUUID();
+    const fork = randomUUID();
+    const run = await lifetime(id, JSON.stringify({ profile: 'b', sessionId: fork }), ['hello']);
+    expect(run.starts).toHaveLength(1);
+    const argv: string[] = run.starts[0].argv;
+    expect(argv.slice(0, 2)).toEqual(['--profile', 'b']);
+    expect(argv.join(' ')).toContain(`--resume ${fork}`);
+    expect(argv).not.toContain('--fork-session');
+    expect(argv).not.toContain('--session-id');
+    // The client keeps using the original id; the child receives the fork id and answers as it.
+    expect(run.seen.find(e => e.line.type === 'user')!.line.session_id).toBe(fork);
+    expect(run.outbound.filter(f => f.type === 'result').every(f => f.session_id === id)).toBe(true);
+  });
+
+  it('keeps a legacy plain profile name selecting that profile with the original id', async () => {
+    const id = randomUUID();
+    const run = await lifetime(id, 'b', ['hello']);
+    expect(run.starts).toHaveLength(1);
+    const argv: string[] = run.starts[0].argv;
+    expect(argv.slice(0, 2)).toEqual(['--profile', 'b']);
+    expect(argv).toContain('--session-id');
+    expect(argv.join(' ')).toContain(`--session-id ${id}`);
+    expect(argv).not.toContain('--resume');
+    expect(argv).not.toContain('--fork-session');
+    expect(run.seen.find(e => e.line.type === 'user')!.line.session_id).toBe(id);
+  });
+
+  it('translates ids across two chained switches', async () => {
+    const id = randomUUID();
+    const run = await lifetime(id, undefined, [
+      'hello', '/codemie-switch-profile b', 'second', '/codemie-switch-profile a', 'third',
+    ]);
+    expect(run.starts).toHaveLength(3);
+    const fork1: string = run.starts[1].session;
+    const fork2: string = run.starts[2].session;
+    expect(new Set([id, fork1, fork2]).size).toBe(3);
+    expect(run.starts[1].argv.join(' ')).toContain(`--resume ${id} --fork-session --session-id ${fork1}`);
+    expect(run.starts[2].argv.join(' ')).toContain(`--resume ${fork1} --fork-session --session-id ${fork2}`);
+
+    const userIds = (session: string) => run.seen.filter(e => e.session === session && e.line.type === 'user')
+      .map(e => e.line.session_id);
+    expect(userIds(id)).toEqual([id]);
+    expect(userIds(fork1)).toEqual([fork1]);
+    expect(userIds(fork2)).toEqual([fork2]);
+
+    expect(run.outbound.filter(f => f.session_id && f.session_id !== id)).toEqual([]);
+    expect(run.outbound.filter(f => f.type === 'result' && !f.local_command)).toHaveLength(3);
+    expect(JSON.parse(readFileSync(run.profileFile, 'utf8'))).toEqual({ profile: 'a', sessionId: fork2 });
+  });
+});

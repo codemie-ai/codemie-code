@@ -665,9 +665,12 @@ to provide the slash command for this session, and removes it on exit. Plain
 
 The `codemie-cli` plugin is separate from the installed `codemie` plugin;
 merging the skill into `codemie` was considered and rejected. Tested with
-Claude 2.1.351 (as reported by the requester). Unverified until the
-end-to-end run: that two `--plugin-dir` flags work together, that no trust
-dialog appears, and that the hook fires.
+Claude 2.1.351 (as reported by the requester). The `SessionStart` hook of a
+forked session was observed with `source` `fork` and the new session id on
+Claude 2.1.351 in headless mode (`claude -p`); analytics also accept `resume`
+when the id matches the launcher's fork. Unverified until the end-to-end run:
+that two `--plugin-dir` flags work together, that no trust dialog appears,
+that the hook fires, and the `SessionStart` source in an interactive terminal.
 
 After a completed reply, enter the following in the session:
 
