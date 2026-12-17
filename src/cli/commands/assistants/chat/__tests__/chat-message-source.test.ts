@@ -207,6 +207,20 @@ describe('assistants chat message source', () => {
       assertNoConfigOrNetwork();
     });
 
+    it.each([
+      ['--message-file', ['asst-1', '--message-file', 'p.md'], 'readMessageFile'],
+      ['stdin', ['asst-1', '-'], 'readMessageStdin'],
+    ] as const)('an invalid-encoding %s exits 1 and sends nothing', async (_label, args, reader) => {
+      h[reader].mockRejectedValue(new Error('The message is not valid UTF-8 text, so nothing was sent.'));
+
+      await expect(run([...args])).rejects.toThrow('process.exit(1)');
+
+      expect(normalizedErrorOutput(errorSpy)).toContain('not valid UTF-8 text, so nothing was sent');
+      expect(exitSpy).toHaveBeenCalledWith(1);
+      assertNoConfigOrNetwork();
+      expect(h.appendConversationTurn).not.toHaveBeenCalled();
+    });
+
     it('a TTY stdin exits 1 with the reader message', async () => {
       h.readMessageStdin.mockRejectedValue(new Error('stdin is a terminal'));
 

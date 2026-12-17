@@ -58,6 +58,8 @@ export function createClaudeSubagentContent(assistant: Assistant): string {
 
     **Long messages:** a silent exit 137 or an empty reply to a message over about 800 characters means the message was too long for argv; use \`--message-file\`.
 
+    **Encoding:** the message from \`--message-file\` or stdin must be valid UTF-8 (a BOM is fine); any other encoding, such as the UTF-16 that Windows PowerShell \`>\` redirection writes, is rejected before anything is sent, so save it as UTF-8.
+
     **File attachments are automatically detected** - any images or documents uploaded in recent messages are automatically included with the request.
 
     **ARGUMENTS**: "message"

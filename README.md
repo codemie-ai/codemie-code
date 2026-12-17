@@ -456,6 +456,8 @@ codemie assistants chat "assistant-id" --message-file message.md
 cat message.md | codemie assistants chat "assistant-id" -
 ```
 
+The message must be valid UTF-8 (a BOM is fine). Any other encoding, such as the UTF-16 that Windows PowerShell `>` redirection writes, is rejected before anything is sent; save the file as UTF-8.
+
 ### CodeMie Platform Skills in Claude
 
 In addition to assistants, CodeMie platform skills can be installed directly as Claude Code slash commands.
