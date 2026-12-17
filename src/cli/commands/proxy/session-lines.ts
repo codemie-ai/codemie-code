@@ -77,13 +77,17 @@ interface DaemonFacts {
 
 const reportedWindow = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
-/** With `checkVersion` false the daemon version is not looked up and `olderDaemon` stays false. */
-async function daemonFacts(checkVersion: boolean): Promise<DaemonFacts> {
+/**
+ * With `askDaemon` false the running daemon is not looked up at all (a single session's line reads local files only):
+ * `olderDaemon` stays false and the window is this shell's own setting.
+ */
+async function daemonFacts(askDaemon: boolean): Promise<DaemonFacts> {
+  if (!askDaemon) return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
   try {
     const { running, state } = await readDaemonStatus();
     if (!running || !state) return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
     return {
-      olderDaemon: checkVersion ? await isOlderVersionDaemon(state) : false,
+      olderDaemon: await isOlderVersionDaemon(state),
       heldRetentionMs: reportedWindow(state.heldRetentionMs) ? state.heldRetentionMs : heldRetentionMs(),
     };
   } catch {
