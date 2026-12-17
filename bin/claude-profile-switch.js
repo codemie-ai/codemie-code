@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
@@ -10,6 +11,39 @@ const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
 const childMode = 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+
+const command = {
+  name: 'codemie-switch-profile',
+  argumentHint: '<profile>',
+  description: 'Resume this session with another CodeMie profile and share its context with that provider.',
+};
+
+function commandArgument(message) {
+  if (message?.type !== 'user' || message.parent_tool_use_id || message.isSynthetic) return;
+  const content = message.message?.content;
+  const text = Array.isArray(content) && content.length === 1 && content[0]?.type === 'text'
+    ? content[0].text : content;
+  if (typeof text !== 'string') return;
+  const prefix = '/' + command.name;
+  if (text === prefix || text.startsWith(prefix + ' ')) return text.slice(prefix.length).trim();
+}
+
+function reportCommand(id, text, failed, duration) {
+  const usage = { input_tokens: 0, output_tokens: 0, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 };
+  const emit = (event) => process.stdout.write(JSON.stringify({ ...event, uuid: randomUUID(), session_id: id }) + '\n');
+  emit({
+    type: 'assistant', parent_tool_use_id: null,
+    message: {
+      id: randomUUID(), type: 'message', role: 'assistant', model: '<synthetic>',
+      content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null, usage,
+    },
+  });
+  emit({
+    type: 'result', local_command: command.name, is_error: failed, duration_ms: duration,
+    duration_api_ms: 0, num_turns: 0, total_cost_usd: 0, usage, modelUsage: {}, permission_denials: [],
+    ...(failed ? { subtype: 'error_during_execution', errors: [text] } : { subtype: 'success', result: text }),
+  });
+}
 
 function sessionPaths(id) {
   if (!uuid.test(id)) throw new Error('Expected the native Claude session UUID.');
@@ -107,6 +141,7 @@ async function runSwitchable(entry, args, id) {
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   let profile = await readOptional(paths.profile);
   let busy = true;
+  let inputClosed = false;
   let switching = false;
   let child;
   const queued = [];
@@ -146,7 +181,16 @@ async function runSwitchable(entry, args, id) {
         controls.delete(requestId);
         if (response.subtype === 'success' && replayable.has(request.request.subtype)) {
           settings.set(request.request.subtype, request);
+          const commands = response.response?.commands;
+          if (request.request.subtype === 'initialize' && Array.isArray(commands)) {
+            commands.push(command);
+            line = JSON.stringify(message);
+          }
         }
+      }
+      if (message?.type === 'system' && message.subtype === 'init' && Array.isArray(message.slash_commands)) {
+        message.slash_commands.push(command.name);
+        line = JSON.stringify(message);
       }
       if (message?.type === 'result') busy = false;
       process.stdout.write(line + '\n');
@@ -160,6 +204,11 @@ async function runSwitchable(entry, args, id) {
 
   function send(line) {
     const message = frame(line);
+    const argument = commandArgument(message);
+    if (argument !== undefined) {
+      void runCommand(argument);
+      return;
+    }
     if (message?.type === 'user') busy = true;
     if (message?.type === 'control_request') controls.set(message.request_id, message);
     child.process.stdin.write(line + '\n');
@@ -186,11 +235,16 @@ async function runSwitchable(entry, args, id) {
   }
 
   async function changeProfile(nextProfile) {
-    await validateProfile(nextProfile);
     if (busy || switching || controls.size || !settings.has('initialize')) {
       throw new Error('Wait until Claude finishes its current reply, then retry.');
     }
     switching = true;
+    try {
+      await validateProfile(nextProfile);
+    } catch (error) {
+      switching = false;
+      throw error;
+    }
     try {
       child.process.stdin.end();
       await child.exited;
@@ -216,6 +270,24 @@ async function runSwitchable(entry, args, id) {
     }
   }
 
+  function flush() {
+    while (!switching && queued.length && !child.process.stdin.destroyed) send(queued.shift());
+    if (inputClosed && !switching) child.process.stdin.end();
+  }
+
+  async function runCommand(argument) {
+    const started = Date.now();
+    try {
+      if (!argument) throw new Error('Usage: /' + command.name + ' ' + command.argumentHint);
+      await changeProfile(argument);
+      reportCommand(id, 'Switched to CodeMie profile ' + argument + '.', false, Date.now() - started);
+    } catch (error) {
+      reportCommand(id, error.message, true, Date.now() - started);
+    } finally {
+      flush();
+    }
+  }
+
   const server = createServer((socket) => {
     socket.on('error', () => socket.destroy());
     socket.setTimeout(30000, () => socket.destroy());
@@ -229,9 +301,7 @@ async function runSwitchable(entry, args, id) {
         } catch (error) {
           socket.end(JSON.stringify({ error: error.message }) + '\n');
         }
-        if (!switching && child && !child.process.stdin.destroyed) {
-          for (const pending of queued.splice(0)) send(pending);
-        }
+        flush();
         break;
       }
     })();
@@ -245,7 +315,7 @@ async function runSwitchable(entry, args, id) {
     if (switching) queued.push(line);
     else send(line);
   });
-  input.on('close', () => child.process.stdin.end());
+  input.on('close', () => { inputClosed = true; flush(); });
   const terminate = () => child.process.kill('SIGTERM');
   process.once('SIGINT', terminate);
   process.once('SIGTERM', terminate);
@@ -265,7 +335,7 @@ async function runSwitchable(entry, args, id) {
 
 
 /**
- * Keep the IDE's stream-json connection open while restarting the Claude CLI.
+ * Keep the session's stream-JSON connection open while restarting the Claude CLI.
  * Other invocations go directly to the standard CodeMie launcher.
  */
 export async function handleClaudeProfileSwitch(entry, args) {

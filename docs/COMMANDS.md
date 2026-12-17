@@ -649,20 +649,27 @@ codemie-opencode --model claude-sonnet-4-6 --reasoning-effort high --task "Refac
 
 If you pass an agent's native flag yourself (e.g. Claude's `--effort`), CodeMie leaves it untouched and does not inject `--reasoning-effort`.
 
-### Switching Profiles in a Claude Chat
+### Switching Profiles in an Active Claude Session
 
-On macOS and Linux, a chat IDE can launch `codemie-claude` in stream-JSON mode with a
-native Claude session UUID. Once the current turn finishes, run:
+After Claude finishes a reply, enter the following command in the same session:
+
+```text
+/codemie-switch-profile <profile>
+```
+
+To switch a specific active session from a terminal, use its Claude session UUID:
 
 ```bash
 codemie-claude switch-profile <claude-session-uuid> <profile>
 ```
 
-Use the Claude transcript UUID, which may differ from the IDE's tab ID. The
-launcher restarts Claude with the chosen profile and resumes the same transcript
-over the existing chat connection. The next message uses the selected profile
-and its model defaults. CodeMie's default profile stays the same. A resumed
-conversation carries the earlier context to the selected provider.
+Both commands resume the same conversation with the selected profile and its
+model defaults. The selected provider receives earlier conversation context.
+Other sessions and the default CodeMie profile stay unchanged.
+
+Both commands require macOS or Linux and an active `codemie-claude` session
+started with an explicit UUID (`--session-id` or `--resume`), stream-JSON input
+and output, and a completed initialization handshake.
 
 ### Resuming a Session (`--resume`)
 
