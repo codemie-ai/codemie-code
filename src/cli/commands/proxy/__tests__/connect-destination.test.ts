@@ -1092,11 +1092,10 @@ describe('chooseConnectProfile — a recorded profile other than the SSO-backed 
     ]);
   });
 
-  // Expected to fail: Ctrl+C at the profile list exits silently. Installed inquirer never rejects on
-  // Ctrl+C; it closes the prompt and re-raises SIGINT on the process (process.kill(process.pid, 'SIGINT'))
-  // and its promise never settles. connect installs no SIGINT listener around the list, so nothing says
-  // "No profile was chosen. Nothing was changed." Remove `.fails` once connect owns SIGINT at the list.
-  it.fails('the list closed with Ctrl+C (SIGINT re-raised, prompt never settles): no profile was chosen, nothing changed', async () => {
+  // Installed inquirer never rejects on Ctrl+C; it closes the prompt and re-raises SIGINT on the process
+  // (process.kill(process.pid, 'SIGINT')) and its promise never settles. promptForProfile owns SIGINT while
+  // the list is shown, so connect still says "No profile was chosen. Nothing was changed." (EPMCDME-19181).
+  it('the list closed with Ctrl+C (SIGINT re-raised, prompt never settles): no profile was chosen, nothing changed', async () => {
     const s = await arrangeStale();
     // Deliver the re-raised SIGINT only to listeners added during this test, never to the runner's own.
     const runnerListeners = new Set(process.listeners('SIGINT'));

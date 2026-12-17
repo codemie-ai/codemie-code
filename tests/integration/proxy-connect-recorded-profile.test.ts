@@ -284,26 +284,27 @@ describe.skipIf(process.platform === 'win32')('proxy connect: the profile over a
     }, PTY_TEST_MS);
 
     // @case TC-015
-    // Expected to fail: Ctrl+C at the profile list exits silently. Installed inquirer re-raises SIGINT
-    // instead of rejecting, and connect installs no SIGINT listener around the list, so the message
-    // below is never printed. Remove `.fails` once connect owns SIGINT at the list.
-    it.fails('Ctrl+C at the list stops connect and changes nothing', async () => {
+    // Installed inquirer re-raises SIGINT instead of rejecting; promptForProfile owns SIGINT while the
+    // list is shown, so connect prints the message below and stops (EPMCDME-19181).
+    it('Ctrl+C at the list stops connect and changes nothing', async () => {
       seed({ profiles: ['work', 'prod'], active: 'work', recorded: 'prod' });
       const recordBefore = readFileSync(recordPath(), 'utf-8');
-      const userHomeBefore = snapshotDir(homes.userHome);
+      // Every CLI start creates $HOME/.codemie/logs (src/mcp/proxy-logger.ts, at module load), so it says nothing here.
+      const skipLogs = (rel: string): boolean => rel === '.codemie' || rel.startsWith('.codemie/');
+      const userHomeBefore = snapshotDir(homes.userHome, skipLogs);
 
       const { session, exited } = await startPty(['proxy', 'connect', '--claude-otlp']);
       await session.waitFor(/Which profile should connect use\?/, WAIT_MS);
       await session.waitFor(/work — active profile/, WAIT_MS);
       session.write('\x03');
 
-      // A short wait: the message follows Ctrl+C at once or not at all, so the expected failure is quick.
+      // A short wait: the message follows Ctrl+C at once or not at all.
       expect(await session.waitFor(/No profile was chosen/, CTRL_C_WAIT_MS)).toContain('No profile was chosen. Nothing was changed.');
       await exited;
       expect(readFileSync(recordPath(), 'utf-8')).toBe(recordBefore);
       expect(existsSync(destinationPath())).toBe(false);
       expect(existsSync(join(homes.codemieHome, 'proxy-daemon.json'))).toBe(false);
-      expect(snapshotDir(homes.userHome)).toEqual(userHomeBefore);
+      expect(snapshotDir(homes.userHome, skipLogs)).toEqual(userHomeBefore);
     }, PTY_TEST_MS);
   });
 });

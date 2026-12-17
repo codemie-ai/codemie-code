@@ -73,7 +73,8 @@ export interface ProfilePromptOptions {
 
 /**
  * The SSO-backed profile picked from a list (the active one preselected, unless `options.preselect` names another);
- * throws when no prompt can be shown.
+ * throws when no prompt can be shown. Ctrl+C chooses nothing: installed inquirer re-raises SIGINT instead of
+ * rejecting, so a prompt-scoped SIGINT listener owns it, with a ref'd keep-alive so the event loop cannot drain first.
  */
 export async function promptForProfile(names: string[], commandExample: string, options: ProfilePromptOptions = {}): Promise<string> {
   if (isNonInteractiveEnvironment()) {
@@ -83,8 +84,14 @@ export async function promptForProfile(names: string[], commandExample: string, 
     );
   }
   const active = options.preselect ?? (await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null));
+  let onSigint: () => void = () => undefined;
+  const interrupted = new Promise<null>((resolve) => {
+    onSigint = (): void => resolve(null);
+  });
+  process.on('SIGINT', onSigint);
+  const keepAlive = setInterval(() => undefined, 1 << 30);
   try {
-    const { profile } = await inquirer.prompt<{ profile: string }>([
+    const asked = inquirer.prompt<{ profile: string }>([
       {
         type: 'list',
         name: 'profile',
@@ -93,13 +100,18 @@ export async function promptForProfile(names: string[], commandExample: string, 
         choices: names.map((name) => ({ name: options.labels?.[name] ?? name, value: name })),
       },
     ]);
-    return profile;
+    const answer = await Promise.race([asked, interrupted]);
+    if (answer === null) throw new ConfigurationError('No profile was chosen. Nothing was changed.');
+    return answer.profile;
   } catch (error) {
     // A closed prompt (Ctrl+C) chooses nothing: connect stops before any side effect, as a declined confirmation does.
     if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) {
       throw new ConfigurationError('No profile was chosen. Nothing was changed.');
     }
     throw error;
+  } finally {
+    clearInterval(keepAlive);
+    process.removeListener('SIGINT', onSigint);
   }
 }
 
