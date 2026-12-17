@@ -5,7 +5,7 @@
 import { readFile } from 'fs/promises';
 import { join } from 'path';
 import { BUNDLED_PLUGIN_DIR, PACKAGE_ROOT } from './bundled.js';
-import { assess, type Assessment, type Decision, type InstalledPlugin } from './decision.js';
+import { assess, type Assessment, type Decision } from './decision.js';
 import type { OrcaRunner } from './runner.js';
 import { PLUGIN_KEY, writePackageRootMarker } from './state.js';
 
@@ -158,7 +158,7 @@ async function execute(
     return failed(error);
   }
   pass(result);
-  if (result.code !== 3) return { exitCode: result.code === 0 ? 0 : result.code, status: 'ok', decision };
+  if (result.code !== 3) return { exitCode: result.code, status: 'ok', decision };
 
   const approve = approveFrom(`${result.stdout}\n${result.stderr}`);
   if (!approve) {
@@ -183,5 +183,3 @@ async function execute(
   pass(result);
   return { exitCode: result.code, status: 'ok', decision };
 }
-
-export type { InstalledPlugin };
