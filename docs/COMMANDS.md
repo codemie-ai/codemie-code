@@ -651,25 +651,46 @@ If you pass an agent's native flag yourself (e.g. Claude's `--effort`), CodeMie 
 
 ### Switching Profiles in an Active Claude Session
 
-After Claude finishes a reply, enter the following command in the same session:
+On macOS and Linux, start an interactive terminal session with profile switching enabled:
 
-```text
-/codemie-switch-profile <profile>
+```bash
+codemie-claude --switchable --profile personal
 ```
 
-To switch a specific active session from a terminal, use its Claude session UUID:
+Replace `personal` with an existing profile name or omit `--profile personal`
+to start with the default. Accept the temporary command directory shown by
+the launcher when Claude asks to add it. The launcher removes it on exit.
+Ordinary terminal launches without `--switchable` are unchanged.
+
+After a completed reply, enter the following in the session:
+
+```text
+/codemie-switch-profile codemie
+```
+
+The launcher validates the profile and restarts Claude in the same terminal
+with `--resume`. Claude may ask to add the command directory again. If Claude
+detects a different account, review the history-sharing prompt. Choosing to
+copy creates a new session UUID and leaves the original with its account.
+The next switch uses the current copy, including messages sent since the last
+switch. If you exit instead, you can resume the original with its previous
+profile and UUID.
+
+**Privacy:** The selected provider receives earlier conversation context,
+which can include file contents. Switching does not change the default
+CodeMie profile or other active sessions.
+
+#### Stream-JSON sessions
+
+The same slash command works without `--switchable` for initialized sessions
+with stream-JSON input and output and an explicit UUID (`--session-id` or
+`--resume`). To switch one of these sessions from another terminal, run:
 
 ```bash
 codemie-claude switch-profile <claude-session-uuid> <profile>
 ```
 
-Both commands resume the same conversation with the selected profile and its
-model defaults. The selected provider receives earlier conversation context.
-Other sessions and the default CodeMie profile stay unchanged.
-
-Both commands require macOS or Linux and an active `codemie-claude` session
-started with an explicit UUID (`--session-id` or `--resume`), stream-JSON input
-and output, and a completed initialization handshake.
+The UUID-based command applies only to stream-JSON sessions.
 
 ### Resuming a Session (`--resume`)
 

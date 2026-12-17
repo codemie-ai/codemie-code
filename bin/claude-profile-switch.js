@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
+import { mkdir, mkdtemp, stat, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { homedir, tmpdir } from 'node:os';
+import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -334,13 +335,106 @@ async function runSwitchable(entry, args, id) {
 }
 
 
-/**
- * Keep the session's stream-JSON connection open while restarting the Claude CLI.
- * Other invocations go directly to the standard CodeMie launcher.
- */
+function supportsTerminalSwitching(args) {
+  if (!process.stdin.isTTY || !process.stdout.isTTY || process.platform === 'win32') return false;
+  // Never replay a positional prompt, an authentication override or a one-shot command.
+  const values = ['--profile', '--model', '-m', '--session-id', '--resume', '-r', '--reasoning-effort'];
+  if (args.some((arg, index) => values.includes(arg) && !args[index + 1])) return false;
+  const rest = withoutOptions(args, values);
+  return rest.every(arg => ['--continue', '-c', '--status', '--no-analytics-report'].includes(arg));
+}
+
+async function runTerminal(entry, args) {
+  const dir = await mkdtemp(join(tmpdir(), 'cm-'));
+  const socketPath = join(dir, 'switch');
+  const skills = join(dir, 'commands');
+  const skill = join(skills, '.claude', 'skills', command.name);
+  let child;
+  let next;
+  let stopped = false;
+  const stop = signal => {
+    stopped = true;
+    child?.kill(signal);
+  };
+  const server = createServer(socket => {
+    socket.on('error', () => socket.destroy());
+    socket.setTimeout(10000, () => socket.destroy());
+    const lines = createInterface({ input: socket, crlfDelay: Infinity });
+    const current = child;
+    lines.once('line', async line => {
+      try {
+        const { id, profile, transcript } = JSON.parse(line);
+        if (!profile) throw new Error('Usage: /' + command.name + ' ' + command.argumentHint);
+        await validateProfile(profile);
+        if (!uuid.test(id) || !transcript || !(await stat(transcript).catch(() => null))?.size) {
+          throw new Error('Finish a conversation turn before switching profiles.');
+        }
+        if (stopped || next || socket.destroyed || !current?.connected || current !== child) {
+          throw new Error('The session is already restarting.');
+        }
+        next = { id, profile };
+        socket.end(JSON.stringify({ reason: 'Switching CodeMie profile…' }));
+        current.send('switch-profile');
+      } catch (error) {
+        socket.end(JSON.stringify({ reason: error.message }));
+      }
+    });
+  });
+  try {
+    await mkdir(skill, { recursive: true });
+    await writeFile(join(skill, 'SKILL.md'), [
+      '---', 'description: ' + command.description, 'argument-hint: "' + command.argumentHint + '"',
+      'disable-model-invocation: true', '---',
+      'If the local switch hook is disabled, report that profile switching is unavailable.',
+    ].join('\n'));
+    const settings = join(dir, 'settings.json');
+    const hook = fileURLToPath(new URL('./claude-profile-hook.js', import.meta.url));
+    const invoke = [process.execPath, hook].map(value => "'" + value.replaceAll("'", "'\\''") + "'").join(' ');
+    await writeFile(settings, JSON.stringify({
+      hooks: { UserPromptSubmit: [{ hooks: [{ type: 'command', command: invoke, timeout: 10 }] }] },
+    }));
+    server.listen(socketPath);
+    await once(server, 'listening');
+    console.log('To enable /codemie-switch-profile, accept the temporary command directory: ' + skills);
+    process.on('SIGTERM', stop);
+    process.on('SIGHUP', stop);
+    process.on('SIGINT', stop);
+    let options = args;
+    while (true) {
+      next = undefined;
+      child = spawn(process.execPath, [entry, ...options, '--settings', settings, '--add-dir', skills], {
+        stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
+        env: { ...process.env, [childMode]: '1', CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
+      });
+      const code = await waitForExit(child);
+      if (stopped || !next) return code;
+      options = withoutOptions(args, ['--profile', '--model', '-m', '--session-id', '--resume', '-r'])
+        .filter(arg => arg !== '-c' && arg !== '--continue');
+      options.push('--profile', next.profile, '--resume', next.id);
+      console.log('Resuming Claude with CodeMie profile ' + next.profile + '…');
+    }
+  } finally {
+    process.off('SIGTERM', stop);
+    process.off('SIGHUP', stop);
+    process.off('SIGINT', stop);
+    server.close();
+    await rm(dir, { recursive: true, force: true });
+  }
+}
+
 export async function handleClaudeProfileSwitch(entry, args) {
   if (process.env[childMode]) {
     delete process.env[childMode];
+    if (process.send && process.env.CODEMIE_CLAUDE_SWITCH_SOCKET) {
+      // Only the parent launcher can request an intentional shutdown over IPC.
+      process.once('message', message => {
+        if (message === 'switch-profile') {
+          process.env.CODEMIE_CLAUDE_SWITCHING = '1';
+          process.kill(process.pid, 'SIGTERM');
+        }
+      });
+      process.channel.unref();
+    }
     return false;
   }
   if (args[0] === 'switch-profile') {
@@ -355,6 +449,14 @@ export async function handleClaudeProfileSwitch(entry, args) {
       throw new Error('Claude profile switching is supported on macOS and Linux.');
     }
     await switchProfile(args[1], args[2]);
+    return true;
+  }
+  if (args.includes('--switchable') && !args.includes('--')) {
+    const options = args.filter(arg => arg !== '--switchable');
+    if (!supportsTerminalSwitching(options)) {
+      throw new Error('Use codemie-claude --switchable [--profile <name>] in an interactive macOS or Linux terminal.');
+    }
+    process.exitCode = await runTerminal(entry, options);
     return true;
   }
   const id = optionValue(args, ['--session-id']) || optionValue(args, ['--resume', '-r']);
