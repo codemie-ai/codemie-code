@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+import { STREAM_COMMAND_NAME } from './claude-profile-commands.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
@@ -14,7 +15,7 @@ const childMode = 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD';
 const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 
 const command = {
-  name: 'codemie-switch-profile',
+  name: STREAM_COMMAND_NAME,
   argumentHint: '<profile>',
   description: 'Resume this session with another CodeMie profile and share its context with that provider.',
 };

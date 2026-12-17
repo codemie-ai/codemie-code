@@ -1,9 +1,11 @@
 // UserPromptSubmit receives the original input, before Claude expands the skill.
 import { createConnection } from 'node:net';
 import { readFileSync } from 'node:fs';
+import { switchPromptPattern } from './claude-profile-commands.js';
 
 const event = JSON.parse(readFileSync(0, 'utf8'));
-const match = /^\/codemie-switch-profile(?:\s+([\s\S]*))?$/.exec(event.prompt);
+// The legacy /codemie-switch-profile name is a defensive match, not a supported terminal path.
+const match = switchPromptPattern().exec(event.prompt);
 if (match) {
   let reason = 'Profile switching is unavailable in this session.';
   const socket = createConnection(process.env.CODEMIE_CLAUDE_SWITCH_SOCKET);
