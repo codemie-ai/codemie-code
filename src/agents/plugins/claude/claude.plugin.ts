@@ -692,8 +692,10 @@ export const ClaudePluginMetadata: AgentMetadata = {
       const analyticsOff = env.CODEMIE_SESSION_ANALYTICS_OFF?.trim() === 'jwt';
       let ownCollector = false;
       if (sessionTelemetry || analyticsOff) {
-        const userSettings = await readSettingsEnv([settingsLayerPaths(process.cwd(), env)[0]]);
-        const managedSettings = await readManagedSettingsEnv();
+        const [userSettings, managedSettings] = await Promise.all([
+          readSettingsEnv([settingsLayerPaths(process.cwd(), env)[0]]),
+          readManagedSettingsEnv(),
+        ]);
         const seen = { ...env, ...userSettings, ...managedSettings };
         ownCollector = hasOwnCollector(seen) && !isOwnedLocalDaemonOtlpEnv(userSettings);
       }
