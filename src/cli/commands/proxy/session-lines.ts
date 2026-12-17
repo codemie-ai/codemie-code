@@ -42,10 +42,10 @@ interface SpoolSession {
 
 type Identity = { api_identity: string; owner_hash: string };
 
-/** The delivery facts of each session the current segment still holds, one with nothing unsent included. */
-async function spoolSessionsHere(segment: string | undefined, into: Map<string, SpoolSession>): Promise<void> {
+/** The delivery facts of each session the current segment still holds (only `only`, when given), one with nothing unsent included. */
+async function spoolSessionsHere(segment: string | undefined, into: Map<string, SpoolSession>, only?: string): Promise<void> {
   for (const id of (await listSessionIds()).sort()) {
-    if (into.has(id)) continue;
+    if (into.has(id) || (only !== undefined && id !== only)) continue;
     try {
       into.set(id, { facts: await sessionDeliveryFacts(id), ...(segment !== undefined && { segment }) });
     } catch (error) {
@@ -55,11 +55,11 @@ async function spoolSessionsHere(segment: string | undefined, into: Map<string, 
 }
 
 /** The root's sessions first, then every segment's, in name order; a session id seen once is kept. */
-async function spoolSessions(): Promise<Map<string, SpoolSession>> {
+async function spoolSessions(only?: string): Promise<Map<string, SpoolSession>> {
   const sessions = new Map<string, SpoolSession>();
-  await spoolSessionsHere(undefined, sessions);
+  await spoolSessionsHere(undefined, sessions, only);
   for (const segment of (await listSpoolSegments()).sort()) {
-    await withSpoolSegment(segment, () => spoolSessionsHere(segment, sessions));
+    await withSpoolSegment(segment, () => spoolSessionsHere(segment, sessions, only));
   }
   return sessions;
 }
@@ -77,12 +77,13 @@ interface DaemonFacts {
 
 const reportedWindow = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
-async function daemonFacts(): Promise<DaemonFacts> {
+/** With `checkVersion` false the daemon version is not looked up and `olderDaemon` stays false. */
+async function daemonFacts(checkVersion: boolean): Promise<DaemonFacts> {
   try {
     const { running, state } = await readDaemonStatus();
     if (!running || !state) return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
     return {
-      olderDaemon: await isOlderVersionDaemon(state),
+      olderDaemon: checkVersion ? await isOlderVersionDaemon(state) : false,
       heldRetentionMs: reportedWindow(state.heldRetentionMs) ? state.heldRetentionMs : heldRetentionMs(),
     };
   } catch {
@@ -240,19 +241,27 @@ function byWaitingThenId(a: SessionLine, b: SessionLine): number {
   return groupOf(a) - groupOf(b) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
 }
 
-async function collect(): Promise<SessionReport> {
+/**
+ * The lines of every queued session or, with `only`, of that one session alone. With `only` the owner identity (the
+ * evidence project and a publication stop's code) and the daemon version are not looked up: neither changes whether a
+ * line waits, and the identity lookup may verify the owner over the network.
+ */
+async function collect(only?: string): Promise<SessionReport> {
   const storedRead = await readStoredDestination();
   const stored = storedRead.kind === 'stored' ? storedRead.value : undefined;
   const storedSegment = stored ? spoolSegment(stored) : undefined;
+  const all = only === undefined;
   const [identity, daemon, spool, entries] = await Promise.all([
-    currentEvidenceIdentity(null, { recordedProfile: true }).catch(() => null),
-    daemonFacts(),
-    spoolSessions(),
+    all ? currentEvidenceIdentity(null, { recordedProfile: true }).catch(() => null) : null,
+    daemonFacts(all),
+    spoolSessions(only),
     listPendingOwnerEntries(),
   ]);
   // Every held entry of a session: one held under several bindings reports the one the user can release first.
   const pending = new Map<string, HeldEntry[]>();
-  for (const entry of entries) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
+  for (const entry of entries) {
+    if (all || entry.session_id === only) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
+  }
 
   const lines: SessionLine[] = [];
   const doctorDetails: Record<string, string> = {};
@@ -278,6 +287,15 @@ export async function projectSessionLines(): Promise<SessionReport> {
     logger.debug('[session-lines] unavailable', ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) }));
     return { lines: [], olderDaemon: false, failed: true };
   }
+}
+
+/**
+ * The line of one queued session (by the agent's session id, as the daemon keys it), built as
+ * {@link projectSessionLines} builds it but without the owner lookup, so its `project` may be unknown; undefined when the
+ * queue does not hold the session. Reporting only, local files only. Rejects when the queue cannot be read.
+ */
+export async function projectSessionLine(id: string): Promise<SessionLine | undefined> {
+  return (await collect(id)).lines[0];
 }
 
 function lastDeliveryText(line: SessionLine, olderDaemon: boolean): string {

@@ -178,6 +178,9 @@ describe('resolveCodexModel (fetch mocked, HOME isolated)', () => {
       .toEqual(['low', 'medium', 'high', 'xhigh']);
     // multimodal → image modality included.
     expect(entry.input_modalities).toEqual(['text', 'image']);
+    // `text_and_image` adds `search_content_types` to the web_search tool, which
+    // Bedrock-routed deployments reject with HTTP 400 (EPMCDME-18864).
+    expect(entry.web_search_tool_type).toBe('text');
   });
 
   it('emits text-only modalities for a non-multimodal model', async () => {

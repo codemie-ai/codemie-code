@@ -2747,7 +2747,15 @@ describe('SessionStart source=clear closes the previous generation', () => {
     writeRecord(session);
     const before = Date.now();
 
-    await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    // The close delivers within GENERATION_CLOSE_BUDGET_MS of wall-clock time; on a loaded CI runner the real send can
+    // outlast it, and an undelivered generation is queued under a fresh id instead of moved aside. Hold the clock still
+    // so this test sees the delivered case it is about; timers stay real, so the send itself still runs.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    } finally {
+      vi.useRealTimers();
+    }
 
     const movedPath = join(sessionsDir, `completed_${session.sessionId}-gen-resumed-over.json`);
     expect(existsSync(movedPath)).toBe(true);

@@ -545,5 +545,16 @@ describe('defaultAgentHooks', () => {
       const args = ['-p', 'hi'];
       expect(claudeHooks.enrichArgs!(args, {} as AgentConfig)).toBe(args);
     });
+
+    // A launch started inside another launch empties the per-launch settings path it inherited — an empty value
+    // must never become `--settings ''`, and a user --settings stays as passed.
+    it('ignores an empty per-launch settings path', () => {
+      delete process.env.CODEMIE_CLAUDE_EXTENSION_DIR;
+      process.env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = '';
+      const plain = ['-p', 'hi'];
+      const own = ['--settings', '/u/own.json', '-p', 'hi'];
+      expect(claudeHooks.enrichArgs!(plain, {} as AgentConfig)).toBe(plain);
+      expect(claudeHooks.enrichArgs!(own, {} as AgentConfig)).toBe(own);
+    });
   });
 });

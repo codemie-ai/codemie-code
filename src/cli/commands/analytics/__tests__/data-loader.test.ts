@@ -57,6 +57,53 @@ describe('MetricsDataLoader.sessionMatchesFilter', () => {
   });
 });
 
+describe('MetricsDataLoader.sessionMatchesFilter — projectPattern', () => {
+  const loader = new MetricsDataLoader('/nonexistent');
+  const inDir = (workingDirectory: string): RawSessionData => {
+    const session = rawSession('s');
+    session.startEvent.data.workingDirectory = workingDirectory;
+    return session;
+  };
+  const matches = (workingDirectory: string, projectPattern: string): boolean =>
+    loader.sessionMatchesFilter(inDir(workingDirectory), { projectPattern });
+
+  const windowsPatterns = [
+    'C:/projects/qa-analytics-fixture',
+    'projects/qa-analytics-fixture',
+    'c:\\projects\\qa-analytics-fixture',
+    'C:\\projects\\qa-analytics-fixture',
+    'qa-analytics-fixture',
+  ];
+  it.each(
+    ['C:\\projects\\qa-analytics-fixture', 'C:\\projects\\qa-analytics-fixture\\src\\sub'].flatMap((dir) =>
+      windowsPatterns.map((pattern) => [dir, pattern])
+    )
+  )('a session in %s matches %s', (dir, pattern) => {
+    expect(matches(dir, pattern)).toBe(true);
+  });
+
+  it.each(['team/app', 'app', 'team\\app'])('a session in /work/team/app matches %s', (pattern) => {
+    expect(matches('/work/team/app', pattern)).toBe(true);
+  });
+
+  it.each([
+    ['/work/team/service', 'team/app'],
+    ['C:\\projects\\other', 'projects/qa-analytics-fixture'],
+  ])('a session in %s does not match %s', (dir, pattern) => {
+    expect(matches(dir, pattern)).toBe(false);
+  });
+
+  it.each([
+    'C:\\projects\\qa-analytics-fixture',
+    'C:\\projects\\qa-analytics-fixture\\src\\sub',
+    '/work/team/app',
+    '/work/team/service',
+    'C:\\projects\\other',
+  ])('an empty pattern matches a session in %s', (dir) => {
+    expect(matches(dir, '')).toBe(true);
+  });
+});
+
 describe('MetricsDataLoader.sessionMatchesFilter — inclusive date-only --to', () => {
   const startedAt = (iso: string): RawSessionData => {
     const session = rawSession('s');

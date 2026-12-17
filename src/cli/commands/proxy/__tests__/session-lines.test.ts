@@ -389,6 +389,26 @@ describe('projectSessionLines', () => {
     expect(call?.[0]).toBe('[session-lines] unavailable');
     expect(call).toHaveLength(2);
   });
+
+  it('projectSessionLine answers one session\'s line with the same state, without the owner lookup or the daemon check', async () => {
+    const { projectSessionLine, spoolSegment, NO_DESTINATION_HOLD } = await mod();
+    await spoolSession('consent', { segment: spoolSegment(OTHER), status: { holds: { session: { reason: 'work_consent_required', since: 1 } } } });
+    await spoolSession('other', { status: { holds: { session: { reason: 'work_consent_required', since: 1 } } } });
+    await pending('pend-1', NO_DESTINATION_HOLD);
+    const dm = await import('../daemon-manager.js');
+    vi.mocked(dm.readDaemonStatus).mockClear();
+    expect(await projectSessionLine('consent')).toMatchObject({ id: 'consent', state: 'waiting_consent', reason: 'work_consent_required' });
+    expect(await projectSessionLine('pend-1')).toMatchObject({ id: 'pend-1', state: 'waiting_login' });
+    expect(await projectSessionLine('absent')).toBeUndefined();
+    expect(m.identityCalls).toEqual([]);
+    expect(dm.readDaemonStatus).not.toHaveBeenCalled();
+  });
+
+  it('projectSessionLine rejects when the queue cannot be read', async () => {
+    const { projectSessionLine } = await mod();
+    m.storedThrows = true;
+    await expect(projectSessionLine('x')).rejects.toThrow();
+  });
 });
 
 describe('renderSessionLines', () => {

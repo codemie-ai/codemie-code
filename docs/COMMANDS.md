@@ -555,7 +555,7 @@ codemie-claude models remove <model...> [--profile <name>]   # remove by the ID 
 
 `add` and `remove` are the scriptable counterparts of `select`: `add` accepts only non-Claude models the project catalog serves, and `remove` works from the profile alone, so it also clears a model the catalog no longer offers.
 
-The choice is saved as `claudeExtraModels` in the profile, and the list offered is the profile's project catalog (its Models tab). Claude Code picks it up on its next start; restart Claude Desktop to refresh its model list. Non-Claude models may not support every Claude-specific feature (thinking, prompt caching, some tools).
+The choice is saved as `claudeExtraModels` in the profile, and the list offered is the profile's project catalog (its Models tab). Claude Code picks it up on its next start (a launch that leaves Claude Code's telemetry to [your own collector](PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code) and is given your own `--settings` gets no CodeMie `/model` list); restart Claude Desktop to refresh its model list. Non-Claude models may not support every Claude-specific feature (thinking, prompt caching, some tools).
 
 **Claude Code** lists an extra model under its real ID, marked *Not a Claude model* in `/model`. Anthropic does not support Claude Code with non-Claude models; CodeMie's proxy forwards the request to the model as-is.
 
@@ -1768,7 +1768,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike)
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
@@ -1794,6 +1794,20 @@ Dates are UTC calendar days and must be real calendar dates (`2026-02-30` is rej
 
 For detailed usage examples and filtering options, see the [Analytics Commands](#analytics-commands) section above.
 
+### `codemie analytics health`
+
+Print the health of this session's analytics collection as one versioned, secret-free JSON result: the OTEL proxy and its delivery, or the local sync per target. Read-only.
+
+**Usage:**
+```bash
+codemie analytics health --json
+```
+
+**Options:**
+- `--json` - Print the result as JSON (the only output format)
+
+Exits 0 whenever a result prints, `warn` and `error` included. The whole run is bound to 7 s. The fields, levels, reasons and fixes are the output contract in [Analytics Health](ANALYTICS-HEALTH.md).
+
 ### `codemie log`
 
 View, filter, and manage debug logs and agent sessions.
@@ -1811,7 +1825,7 @@ codemie log <subcommand> [options] # Execute subcommand
 - `--level <level>` - Filter by log level (debug, info, warn, error)
 - `--from <date>` - Filter from date (YYYY-MM-DD or YYYY-MM-DDTHH:MM timestamp)
 - `--to <date>` - Filter to date (YYYY-MM-DD or YYYY-MM-DDTHH:MM timestamp)
-- `--last <duration>` - Filter last duration (e.g., 7d, 24h, 30m)
+- `--last <duration>` - Filter last duration (e.g., 7d, 24h, 30m). An invalid or impossible `--from`, `--to` or `--last` value (`2026-02-30`, `3x`) is an error (exit 1)
 - `--grep <pattern>` - Search pattern (supports regex)
 - `-n, --lines <number>` - Number of lines to show (default: 50)
 - `-v, --verbose` - Show full details including session IDs and profiles
@@ -1861,7 +1875,7 @@ Options:
 - `--agent <name>` - Filter by agent
 - `--from <date>` - Filter from date
 - `--to <date>` - Filter to date
-- `--last <duration>` - Filter last duration
+- `--last <duration>` - Filter last duration. An invalid or impossible `--from`, `--to` or `--last` value (`2026-02-30`, `3x`) is an error (exit 1)
 - `--sort <field>` - Sort by field (time, duration, agent)
 - `--reverse` - Reverse sort order
 - `--format <format>` - Output format (text, json)

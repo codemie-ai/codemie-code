@@ -385,7 +385,7 @@ Filter flags:
   --last <duration>         Last N days/hours/minutes: 7d, 24h, 30m
   --from <YYYY-MM-DD>       Start date (inclusive, UTC calendar day)
   --to   <YYYY-MM-DD>       End date (inclusive: the whole UTC day, through 23:59:59.999Z)
-  --project <pattern>       Filter by project name (basename, partial, or full path)
+  --project <pattern>       Filter by project name (basename, partial, or full path; / and \ alike)
   --agent <name>            Filter by agent: claude, codex, agy, gemini, etc.
   --branch <name>           Filter by git branch
   --session <id>            Filter to a single session
@@ -429,11 +429,13 @@ All filter, report, and export flags from the base command also apply to `analyt
 codemie analytics view --input <file> [options]
 
   --input <file>            A file written by `codemie analytics --export json` (required)
-  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp
-  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp
+  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp; the
+                            date (or the date part of a timestamp) must be a real calendar day
+  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp;
+                            the date must be a real calendar day, as for --from
   --last <duration>         Sessions from the last duration (7d, 24h, 30m); overrides --from/--to
   --agent <name>            Only this agent (claude, codex, ...)
-  --project <path>          Only this project: its exact project path or its folder name
+  --project <path>          Only this project: its exact project path or its folder name; / and \ alike
   --branch <name>           Only sessions whose main branch is this one
   --compare                 Add the totals of the same-length range just before, and the change
   --session <id>            Print one session with its step trace instead of a summary
