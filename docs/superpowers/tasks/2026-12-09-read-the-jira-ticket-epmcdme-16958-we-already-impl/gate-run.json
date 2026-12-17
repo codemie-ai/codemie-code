@@ -1,0 +1,155 @@
+{
+  "schema": 1,
+  "branch": "feat/EPMCDME-16958-non-browser-auth",
+  "head": "20a87fdd903a00fbc6001071f8eb982060d9f096",
+  "runner": "npm",
+  "started_at": "2026-12-09T15:19:43Z",
+  "completed_at": "2026-12-09T15:37:32.669Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4068,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 21922,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8492,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 15495,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 330358,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 143262,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1847,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output was \"No staged changes to scan\" (scripts/validate-secrets.js scans only the staged diff and exits 0). No secrets scan of the branch ran locally. Docker is not running; Podman is reachable but the script only uses it after a staged diff exists. Stage the changes and rerun with a container engine up; CI secrets-detection re-runs it."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1577,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "check-pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 33352,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 392072,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "Stopped at unit step (license-check, lint and build passed). One failing test in unit project: src/providers/plugins/sso/__tests__/sso.detached-login.test.ts (\"replacing a stale lock under contention\"). Not an fs.symlink EPERM failure. The standalone unit gate in this run passed (798 files). cli step not reached in full-ci; the integration gate ran separately and passed."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 1871,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Self-skip: lint-staged reported \"could not find any staged files\"; its eslint and vitest-related steps did not run. Covered by the lint and unit gates; runs only on a staged commit."
+    },
+    {
+      "id": "commit-msg-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1790,
+      "command": "npx --no -- commitlint --from 37972aa780af9b8c83df98ba4e37df85f857b7ef --to HEAD",
+      "exit_code": 0,
+      "notes": "Applied to all 34 commits in merge_base..HEAD, not only HEAD."
+    },
+    {
+      "id": "secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "command": "uses: codemie-ai/ci-workflows/.github/workflows/reusable-secrets-detection.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable GitHub workflow; cannot run locally. Local equivalent is the secrets gate, which was SKIPPED."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "uses: codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml@main",
+      "exit_code": null,
+      "notes": "Needs the PR title from a pull_request event; cannot run locally."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/codeql.yml",
+      "exit_code": null,
+      "notes": "Remote CodeQL analysis; cannot run locally."
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npx vitest run --project unit; npx vitest run --project cli (windows-latest)",
+      "exit_code": null,
+      "notes": "Hosted Windows runner not reproduced. Same commands ran locally on this Windows host as the unit and integration gates; unit passed here but full-ci failed in the unit step, so the hosted run is not settled."
+    },
+    {
+      "id": "test-ubuntu",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npx vitest run --project unit; npx vitest run --project cli (ubuntu-latest)",
+      "exit_code": null,
+      "notes": "Linux runner only; cannot run on this Windows host."
+    }
+  ],
+  "failures": {
+    "full-ci": "\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mCodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2mProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\u001b[22m\n\u001b[2m--include-personal-subscriptions now records consent for the whole project, in every folder, whatever --scope says.\u001b[22m\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |unit| src/providers/plugins/sso/__tests__/sso.detached-login.test.ts > replacing a stale lock under contention > lets exactly one of many parallel calls over one stale lock start a sign-in\nAssertionError: expected [ 'in-progress', 'in-progress', …(4) ] to have a length of 7 but got 6\n\n- Expected\n+ Received\n\n- 7\n+ 6\n\n ❯ src/providers/plugins/sso/__tests__/sso.detached-login.test.ts:226:68\n    224|\n    225|     expect(results.filter((outcome) => outcome === 'started')).toHaveL…\n    226|     expect(results.filter((outcome) => outcome === 'in-progress')).toH…\n       |                                                                    ^\n    227|     expect(spawnDetached).toHaveBeenCalledTimes(1);\n    228|   });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\n\n\n Test Files  1 failed | 797 passed (798)\n      Tests  1 failed | 15009 passed | 123 skipped (15133)\n   Start at  19:31:07\n   Duration  339.39s (transform 140.33s, setup 13.81s, import 604.73s, tests 1546.02s, environment 265ms)\n\n"
+  }
+}

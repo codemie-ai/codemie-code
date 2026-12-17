@@ -1,0 +1,79 @@
+{
+  "schema": 1,
+  "ticket": "read-the-jira-ticket-we",
+  "generated": "2026-12-09T20:10:00Z",
+  "budget": { "cap": 15, "planned": 4, "candidates": 4 },
+  "cases": [
+    {
+      "id": "read-the-jira-ticket-we_TC_001",
+      "title": "Headless paste login with a valid token stores credentials",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [],
+      "preconditions": ["no browser available (headless flow)", "CodeMie base URL answers at the configured local URL"],
+      "steps": [
+        { "action": "run `codemie profile login --no-browser --url <base_url>` in a pseudo-terminal", "expected": "a sign-in URL is printed and a hidden paste prompt appears" },
+        { "action": "paste a token that carries session cookies at the hidden prompt", "expected": "exit code 0 and 'SSO authentication successful' with 'Credentials stored securely'" }
+      ],
+      "verification": {
+        "approach": "exit code and success message of the CLI run; the run uses an isolated HOME so the host profile is untouched",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "critical path of the headless login" }
+    },
+    {
+      "id": "read-the-jira-ticket-we_TC_002",
+      "title": "Headless paste login rejects a token that does not decode",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [],
+      "preconditions": ["no browser available (headless flow)"],
+      "steps": [
+        { "action": "run `codemie profile login --no-browser` and paste a value that is not a token three times", "expected": "each attempt prints 'Invalid login token. Copy the full address from the browser and try again.'" },
+        { "action": "after the third attempt", "expected": "exit code 1 and 'SSO authentication failed' with the same message; no credentials stored" }
+      ],
+      "verification": {
+        "approach": "exit code and the fixed invalid-token message; the pasted value is never echoed",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "rejection path named by the feature" }
+    },
+    {
+      "id": "read-the-jira-ticket-we_TC_003",
+      "title": "Headless paste login rejects a token without cookies or authorization",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [],
+      "preconditions": ["no browser available (headless flow)"],
+      "steps": [
+        { "action": "run `codemie profile login --no-browser` and paste a base64 token whose JSON has neither cookies nor authorization three times", "expected": "each attempt prints 'Token missing cookies and authorization fields'" },
+        { "action": "after the third attempt", "expected": "exit code 1 and 'SSO authentication failed'; no credentials stored" }
+      ],
+      "verification": {
+        "approach": "exit code and the fixed missing-credentials message, per the parser's contract",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "cookie-less token rejection named by the feature" }
+    },
+    {
+      "id": "read-the-jira-ticket-we_TC_004",
+      "title": "Browser login (no --no-browser) still starts the browser flow",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [],
+      "preconditions": ["a desktop browser is available on the machine"],
+      "steps": [
+        { "action": "run `codemie profile login --url <base_url>` without --no-browser", "expected": "the spinner 'Launching SSO authentication...' appears and the browser login flow starts; no paste prompt" }
+      ],
+      "verification": {
+        "approach": "the browser launch is the observable effect; it opens a real browser window on the host machine",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "browser path must stay unchanged; run only where a browser may open" }
+    }
+  ]
+}

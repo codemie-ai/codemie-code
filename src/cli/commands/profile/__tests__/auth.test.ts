@@ -37,9 +37,8 @@ vi.mock('../../../../providers/core/registry.js', () => ({
 vi.mock('../../../../utils/logger.js', () => ({
   logger: { debug: vi.fn(), error: vi.fn(), info: vi.fn(), warn: vi.fn(), success: vi.fn() },
 }));
-vi.mock('ora', () => ({
-  default: () => ({ start: () => ({ succeed: vi.fn(), fail: vi.fn() }) }),
-}));
+const mockOra = vi.hoisted(() => vi.fn());
+vi.mock('ora', () => ({ default: mockOra }));
 
 import { createLoginCommand, createLogoutCommand, createRefreshCommand } from '../auth.js';
 
@@ -59,6 +58,8 @@ describe('profile auth commands', () => {
     mockRetrieveJWTCredentials.mockReset();
     mockRetrieveJWTCredentials.mockResolvedValue(null);
     mockAuthenticate.mockResolvedValue({ success: true });
+    mockOra.mockReset();
+    mockOra.mockReturnValue({ start: () => ({ succeed: vi.fn(), fail: vi.fn() }) });
     vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
@@ -66,13 +67,73 @@ describe('profile auth commands', () => {
     it('authenticates against the profile baseUrl when no --url and no codeMieUrl', async () => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
       await run(createLoginCommand());
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('prefers an explicit --url', async () => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P, codeMieUrl: W });
       await run(createLoginCommand(), ['--url', 'https://explicit.example.com']);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: 'https://explicit.example.com', timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: 'https://explicit.example.com',
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
+    });
+  });
+
+  describe('non-headless failure', () => {
+    it('keeps the exit code unchanged when a browser login fails', async () => {
+      process.exitCode = undefined;
+      mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+      mockAuthenticate.mockResolvedValue({ success: false, error: 'denied' });
+      try {
+        await run(createLoginCommand());
+        expect(process.exitCode).toBeUndefined();
+      } finally {
+        process.exitCode = undefined;
+      }
+    });
+  });
+
+  describe('headless login', () => {
+    it.each([['--no-browser'], ['--headless']])('%s authenticates headless without a spinner', async (flag) => {
+      mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+      await run(createLoginCommand(), [flag]);
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({ codeMieUrl: P, headless: true }));
+      expect(mockOra).not.toHaveBeenCalled();
+    });
+
+    it('exits non-zero when a headless login fails', async () => {
+      process.exitCode = undefined;
+      mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+      mockAuthenticate.mockResolvedValue({ success: false, error: 'bad paste' });
+      try {
+        await run(createLoginCommand(), ['--no-browser']);
+        expect(process.exitCode).toBe(1);
+      } finally {
+        process.exitCode = undefined;
+      }
+    });
+
+    it('refresh --no-browser keeps existing credentials when authenticate fails', async () => {
+      mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+      mockGetStoredCredentials.mockResolvedValue({ cookies: {}, apiUrl: P });
+      mockAuthenticate.mockResolvedValue({ success: false, error: 'bad paste' });
+      await run(createRefreshCommand(), ['--no-browser']);
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({ codeMieUrl: P, headless: true }));
+      expect(mockClearStoredCredentials).not.toHaveBeenCalled();
+    });
+
+    it('refresh --no-browser never clears credentials before a successful store', async () => {
+      mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P });
+      mockGetStoredCredentials.mockResolvedValue({ cookies: {}, apiUrl: P });
+      mockAuthenticate.mockRejectedValue(new Error('boom'));
+      await run(createRefreshCommand(), ['--headless']);
+      expect(mockClearStoredCredentials).not.toHaveBeenCalled();
     });
   });
 
@@ -82,7 +143,11 @@ describe('profile auth commands', () => {
       mockGetStoredCredentials.mockResolvedValue({ cookies: { session: 'abc' }, apiUrl: P });
       await run(createRefreshCommand());
       expect(mockClearStoredCredentials).toHaveBeenCalledWith(P);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('refreshes the URL that actually holds the credentials (split host)', async () => {
@@ -90,14 +155,22 @@ describe('profile auth commands', () => {
       mockGetStoredCredentials.mockResolvedValueOnce(null).mockResolvedValueOnce({ cookies: { session: 'abc' }, apiUrl: `${P}/code-assistant-api` });
       await run(createRefreshCommand());
       expect(mockClearStoredCredentials).toHaveBeenCalledWith(W);
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: W, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: W,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('falls back to the first candidate URL when nothing is stored', async () => {
       mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P, codeMieUrl: W });
       mockGetStoredCredentials.mockResolvedValue(null);
       await run(createRefreshCommand());
-      expect(mockAuthenticate).toHaveBeenCalledWith({ codeMieUrl: P, timeout: 120000 });
+      expect(mockAuthenticate).toHaveBeenCalledWith(expect.objectContaining({
+        codeMieUrl: P,
+        timeout: 120000,
+        beforeConfirmation: expect.any(Function),
+      }));
     });
 
     it('refuses non-SSO providers', async () => {

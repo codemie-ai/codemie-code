@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "generated": "2026-12-09T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 25,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 30,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Changes span the SSO provider (sso.auth, sso.detached-login, sso.paste-prompt, sso.token-parser, sso.callback-pages, sso.setup-steps), the shared provider core (codemie-auth-helpers, login-timeouts, types), the agent core (AgentCLI, BaseAgentAdapter), the profile and skills CLI commands (profile/auth, setup, skills/lib/require-auth), the Anthropic subscription provider setup steps, and the shared interactive utility. Seven or more components across the CLI, agent, provider and utility layers, with shared auth utilities involved: XL." },
+    { "dimension": "requirements_clarity", "reason": "The change set is tied to a concrete ticket (EPMCDME-16958) with a QA gate run and waiver recorded, and the headless login flow is specified by the test suite (headless e2e, paste-prompt, token-parser, detached-login). Some design choices (detached login lock lifecycle, cooldown, headless attempt limits) were settled during implementation rather than fixed up front: M." },
+    { "dimension": "technical_risk", "reason": "Security-sensitive credential handling: pasted redirect URLs carry tokens and cookies, so host validation (requireLocalRedirect), fixed non-echoing error messages and token parsing are on the critical path. Also a detached child-process login with lock-file coordination, a local callback server, and signal handling. Red flag applied: security-sensitive auth work, bumping Technical Risk. Parser hardening tests (malformed input, non-local hosts, percent-decoding edge cases) are an edge-case test suite with no existing template in the parser's test set, a second bump. Scored XL, consistent with the bundled and project L examples that score Technical Risk at L for migration-only risk; auth plus the detached-login concurrency model is higher." },
+    { "dimension": "file_change_estimate", "reason": "30 changed files (28 code and test files plus docs and .gitignore), with new modules for detached login, paste prompt, token parser, callback pages, login timeouts, and a version-notice test. Well into the 16+ modified band: XXL." },
+    { "dimension": "dependencies", "reason": "No dependency manifest (package.json, lock files) is in the changed set, and no new packages are introduced. Only a .gitignore entry and minor config-level additions: S." },
+    { "dimension": "affected_layers", "reason": "Four layers: UI/CLI (profile login, setup, skills gate, headless prompt), Service (CodeMieSSO, detached login, token parser, auth resolver), Infrastructure (local callback HTTP server, detached child process spawn, lock files on disk, browser launch), and External (CodeMie SSO backend and config.js fetch). Credential storage is touched through the auth resolver, adding a persistence touchpoint: L." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped for security-sensitive auth work (credentials, token handling, host validation on pasted redirects)",
+    "Technical Risk bumped for an edge-case parser hardening suite with no existing template covering the defensive pattern"
+  ],
+  "split_recommendation": null
+}
