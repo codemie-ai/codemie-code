@@ -8,6 +8,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { randomUUID } from 'node:crypto';
+import { seedSession } from './helpers.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
@@ -68,6 +69,7 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher tempo
     dir = mkdtempSync(join('/tmp', 'cmt-'));
     record = join(dir, 'record.jsonl');
     sessionId = randomUUID();
+    seedSession(dir, sessionId);
     const transcript = join(dir, 'transcript.jsonl');
     writeFileSync(transcript, '{"type":"user"}\n');
     const entry = join(dir, 'entry.cjs');

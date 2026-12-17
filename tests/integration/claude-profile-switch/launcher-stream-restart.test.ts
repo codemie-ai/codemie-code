@@ -28,6 +28,10 @@ const record = process.env.TEST_RECORD;
 const argv = process.argv.slice(2);
 const value = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
 const session = value('--session-id') || value('--resume');
+const { mkdirSync, writeFileSync } = require('node:fs');
+mkdirSync(process.env.CODEMIE_HOME + '/sessions', { recursive: true });
+writeFileSync(process.env.CODEMIE_HOME + '/sessions/fake-' + session + '.json',
+  JSON.stringify({ sessionId: 'fake-' + session, agentName: 'claude', correlation: { agentSessionId: session } }));
 // What a settings file passed to this child holds while it runs.
 const path = value('--settings');
 const settingsFile = path && existsSync(path)

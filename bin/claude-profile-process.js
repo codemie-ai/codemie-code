@@ -36,6 +36,20 @@ export async function validateProfile(name) {
 }
 
 /**
+ * @param {string} id native Claude session UUID
+ * @returns {Promise<void>}
+ * @throws {Error} unless a session record shows the chat is CodeMie's, so a switch may copy it to another provider
+ */
+export async function assertResumable(id) {
+  let owned = false;
+  try {
+    const { resolveClaudeResumeSession } = await import('../dist/agents/core/session/session-ownership.js');
+    owned = resolveClaudeResumeSession(id).owned;
+  } catch { /* unconfirmed counts as not owned */ }
+  if (!owned) throw new Error('CodeMie has no record of this chat, so its profile cannot be switched.');
+}
+
+/**
  * @param {string} [forkId] session id of a native fork
  * @returns {NodeJS.ProcessEnv} the environment of a launched Claude child
  */

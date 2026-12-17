@@ -28,6 +28,10 @@ const record = process.env.TEST_RECORD;
 const run = existsSync(record) ? readFileSync(record, 'utf8').split('\\n').filter(Boolean).filter(l => JSON.parse(l).start).length : 0;
 const argv = process.argv.slice(2);
 const session = argv[argv.indexOf('--session-id') + 1];
+const { mkdirSync, writeFileSync } = require('node:fs');
+mkdirSync(process.env.CODEMIE_HOME + '/sessions', { recursive: true });
+writeFileSync(process.env.CODEMIE_HOME + '/sessions/fake-' + session + '.json',
+  JSON.stringify({ sessionId: 'fake-' + session, agentName: 'claude', correlation: { agentSessionId: session } }));
 appendFileSync(record, JSON.stringify({ start: true, run, session, argv }) + '\\n');
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
 out({ type: 'system', subtype: 'init', session_id: session, slash_commands: ['compact'] });

@@ -8,7 +8,7 @@ import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
-import { command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
+import { assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
@@ -183,10 +183,18 @@ function startChild(state, launchArgs, resume, forkId) {
     if (forwarded !== undefined) process.stdout.write(forwarded + '\n');
   });
   const exited = waitForExit(provider);
-  exited.then((code) => {
+  const child = { process: provider, exited, code: undefined };
+  const ended = (code) => {
+    child.code = code;
     if (!state.switching) state.finish(code);
-  }, () => state.finish(1));
-  return { process: provider, exited };
+  };
+  exited.then(ended, () => ended(1));
+  return child;
+}
+
+// A child that exited while a switch held the session still ends it.
+function settle(state) {
+  if (state.child.code !== undefined) state.finish(state.child.code);
 }
 
 function send(state, line) {
@@ -233,11 +241,13 @@ async function prepareSwitch(state, nextProfile) {
   }
   state.switching = true;
   try {
+    await assertResumable(state.activeId);
     await validateProfile(nextProfile);
     const rest = await withoutLaunchBindings(splitOverrides(state.args).rest, state.settingsDir);
     return ['--profile', nextProfile, ...rest];
   } catch (error) {
     state.switching = false;
+    settle(state);
     throw error;
   }
 }
@@ -278,6 +288,7 @@ async function changeProfile(state, nextProfile) {
     throw error;
   } finally {
     state.switching = false;
+    settle(state);
   }
 }
 

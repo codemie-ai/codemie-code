@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { TERMINAL_COMMAND_NAME, TERMINAL_PLUGIN_NAME, TERMINAL_SKILL_NAME } from './claude-profile-commands.js';
 import { splitOverrides, withoutOptions } from './claude-profile-overrides.js';
-import { command, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
+import { assertResumable, command, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 
 /**
  * @param {string[]} args launch arguments
@@ -60,6 +60,7 @@ function switchServer(state) {
         if (!uuid.test(id) || !transcript || !(await stat(transcript).catch(() => null))?.size) {
           throw new Error('Finish a conversation turn before switching profiles.');
         }
+        await assertResumable(id);
         if (state.stopped || state.next || socket.destroyed || !current?.connected || current !== state.child) {
           throw new Error('The session is already restarting.');
         }
