@@ -1,0 +1,209 @@
+import { mkdir, rmdir, stat } from 'node:fs/promises'
+import { dirname } from 'node:path'
+
+import { connectorFlag, connectorFlags, projectRule, readConnectors } from './connectors.mjs'
+
+// Collection in CodeMie is path based: a worktree Orca creates later is a new path that nothing tracks. A
+// project that is switched on here is "followed": its workspaces are kept on CodeMie's list as the project
+// grows and shrinks.
+//
+// Orca's events are hints. The state is brought in line by `reconcile`, which is idempotent and runs on every
+// event and now and then, so an event that was missed (the worker was down, a workspace was made outside Orca)
+// is repaired the next time, and one that arrives twice does nothing.
+//
+// Kept in the plugin's own storage:
+//   follow   { <projectId>: { claude?: true, copilot?: true } }  which projects to follow, per connector
+//   registry { <workspaceId>: { path, projectId } }  the workspaces of followed projects, with their real path,
+//            because a removal event names a pseudo path for a project workspace and the folder is gone by then
+//   journal  [{ at, kind, connector, label, detail? }]  the last automatic changes, newest last
+
+const journalLimit = 20
+const lookups = 4
+
+const plain = value => value && typeof value === 'object' && !Array.isArray(value) ? value : {}
+
+export async function readFollow(storage) {
+  const stored = plain(await storage.get('follow'))
+  const follow = {}
+  for (const [projectId, flags] of Object.entries(stored)) {
+    const names = Object.keys(connectorFlags).filter(name => plain(flags)[name] === true)
+    if (names.length) follow[projectId] = Object.fromEntries(names.map(name => [name, true]))
+  }
+  return follow
+}
+
+export async function followedBy(storage, projectId) {
+  const flags = (await readFollow(storage))[projectId] ?? {}
+  return Object.fromEntries(Object.keys(connectorFlags).map(name => [name, flags[name] === true]))
+}
+
+export async function setFollow(storage, projectId, name, on) {
+  connectorFlag(name)
+  const follow = await readFollow(storage)
+  const flags = { ...(follow[projectId] ?? {}) }
+  if (on) flags[name] = true
+  else delete flags[name]
+  if (Object.keys(flags).length) follow[projectId] = flags
+  else delete follow[projectId]
+  await storage.set('follow', follow)
+}
+
+export async function readJournal(storage) {
+  const stored = await storage.get('journal')
+  return (Array.isArray(stored) ? stored : []).filter(entry => entry && typeof entry.kind === 'string').slice(-journalLimit)
+}
+
+async function record(ctx, entry) {
+  const journal = await readJournal(ctx.storage)
+  const last = journal.at(-1)
+  // The same thing twice in a row is one entry: a repeated pass must not fill the journal.
+  if (last && ['kind', 'connector', 'label', 'detail'].every(key => last[key] === entry[key])) return
+  journal.push({ at: new Date(ctx.now()).toISOString(), ...entry })
+  await ctx.storage.set('journal', journal.slice(-journalLimit))
+}
+
+async function readRegistry(storage) {
+  const stored = plain(await storage.get('registry'))
+  return Object.fromEntries(Object.entries(stored)
+    .filter(([, entry]) => entry && typeof entry.path === 'string' && typeof entry.projectId === 'string'))
+}
+
+const canonical = (ctx, path) => Promise.resolve(ctx.api.canonicalizePath(path)).catch(() => path)
+
+// Remembers the workspaces of followed projects. It only adds: an entry leaves the registry when its removal
+// has been dealt with, or when its project is no longer followed.
+export async function rememberWorkspaces(storage, rows, canonicalize) {
+  const follow = await readFollow(storage)
+  const registry = Object.fromEntries(Object.entries(await readRegistry(storage)).filter(([, entry]) => follow[entry.projectId]))
+  for (const row of rows) {
+    if (!row.projectId || !follow[row.projectId]) continue
+    registry[row.id] = { path: await Promise.resolve(canonicalize(row.path)).catch(() => row.path), projectId: row.projectId }
+  }
+  await storage.set('registry', registry)
+}
+
+const covers = async (ctx, connector, path) =>
+  (await projectRule(ctx.api, { paths: [path] }, connector, ctx.label))?.mode === 'included'
+
+async function addPath(ctx, name, connector, path, report) {
+  const entry = { connector: name, label: ctx.label(path) }
+  if (!connector?.connected) {
+    if (report) await record(ctx, { ...entry, kind: 'skipped', detail: 'not connected' })
+    return
+  }
+  // A connection for all projects already covers it.
+  if (connector.scope === 'user' || connector.scope === 'global') return
+  if (connector.scope !== 'project' || connector.corrupt) {
+    if (report) await record(ctx, { ...entry, kind: 'skipped', detail: 'settings unavailable' })
+    return
+  }
+  if (await covers(ctx, connector, path)) return
+  try {
+    await ctx.api.run(['analytics', 'include', connectorFlag(name), path], path)
+    await record(ctx, { ...entry, kind: 'added' })
+  } catch {
+    await record(ctx, { ...entry, kind: 'failed', detail: 'could not add' })
+  }
+}
+
+// CodeMie takes a project off its list only for the folder the command runs in, and it removes the nearest
+// folder with a `.git`. A removed workspace has no folder any more, so the folder is made again for the length
+// of the command. That is only safe when nothing above the path is a repository (the command would drop that
+// one instead), when the list does not become empty (CodeMie then removes every setting), and when the list
+// is read again straight before and after, because the command's own result does not say what it removed.
+async function dropPath(ctx, name, path) {
+  const entry = { connector: name, label: ctx.label(path) }
+  const tracked = async () => {
+    const connector = (await readConnectors(ctx.api))[name]
+    if (!connector?.connected || connector.scope !== 'project' || connector.corrupt) return null
+    return Promise.all(connector.trackedProjects.map(item => canonical(ctx, item)))
+  }
+  const before = await tracked()
+  if (!before?.includes(path)) return
+  if (before.length < 2) return record(ctx, { ...entry, kind: 'kept', detail: 'last tracked path' })
+  if (await canonical(ctx, ctx.api.resolveProjectRoot(path)) !== path) {
+    return record(ctx, { ...entry, kind: 'kept', detail: 'inside another repository' })
+  }
+  if (!await stat(dirname(path)).then(() => true, () => false)) {
+    return record(ctx, { ...entry, kind: 'kept', detail: 'parent folder is gone' })
+  }
+  const exists = await stat(path).then(() => true, () => false)
+  try {
+    if (!exists) await mkdir(path)
+    await ctx.api.run(['disconnect', connectorFlag(name), '--scope', 'project', '--yes'], path)
+  } catch {
+    return record(ctx, { ...entry, kind: 'failed', detail: 'could not remove' })
+  } finally {
+    if (!exists) await rmdir(path).catch(() => {})
+  }
+  const after = await tracked()
+  await record(ctx, after?.includes(path) ? { ...entry, kind: 'failed', detail: 'still tracked' } : { ...entry, kind: 'removed' })
+}
+
+async function findRow(ctx, event) {
+  const ids = [event.workspaceListId, event.workspaceId].filter(Boolean)
+  for (let attempt = 0; attempt < lookups; attempt += 1) {
+    const { rows } = await ctx.listWorkspaces()
+    const row = rows.find(item => ids.includes(item.id)) ?? rows.find(item => item.path === event.path)
+    if (row) return row
+    await ctx.sleep(400)
+  }
+  return null
+}
+
+// Brings CodeMie's list in line with the workspaces Orca has, for the followed projects (or one of them):
+// a workspace that is not tracked is added, and a remembered one that Orca no longer lists is taken off.
+// The connections it had to skip are journalled only for the workspace `reportId`: that is the one that
+// just appeared, and the others were skipped before.
+export async function reconcile(ctx, { projectId, reportId = null } = {}) {
+  const follow = await readFollow(ctx.storage)
+  const projectIds = Object.keys(follow).filter(id => !projectId || id === projectId)
+  if (!projectIds.length) return
+  const { rows, truncated } = await ctx.listWorkspaces()
+  const registry = await readRegistry(ctx.storage)
+  for (const id of projectIds) {
+    const current = rows.filter(row => row.projectId === id)
+    for (const row of current) {
+      const path = await canonical(ctx, row.path)
+      registry[row.id] = { path, projectId: id }
+      for (const name of Object.keys(follow[id])) {
+        await addPath(ctx, name, (await readConnectors(ctx.api))[name], path, row.id === reportId)
+      }
+    }
+    // Only a complete list can say that a workspace is gone.
+    if (truncated) continue
+    const present = new Set(current.map(row => row.id))
+    for (const [workspaceId, entry] of Object.entries(registry)) {
+      if (entry.projectId !== id || present.has(workspaceId)) continue
+      for (const name of Object.keys(follow[id])) await dropPath(ctx, name, entry.path)
+      delete registry[workspaceId]
+    }
+  }
+  await ctx.storage.set('registry', registry)
+}
+
+export async function onCreated(ctx, event) {
+  const row = await findRow(ctx, event)
+  if (!row?.projectId) {
+    ctx.log?.(row ? 'workspace.created: the new workspace is not part of an Orca project.'
+      : 'workspace.created: the new workspace is not in the list Orca returned.')
+    return
+  }
+  await reconcile(ctx, { projectId: row.projectId, reportId: row.id })
+}
+
+// The removed workspace's own entry is handled at once. Anything else that went missing is found by `reconcile`.
+export async function onRemoved(ctx, event) {
+  const registry = await readRegistry(ctx.storage)
+  const ids = [event.workspaceId, event.workspaceListId].filter(Boolean)
+  const id = ids.find(item => registry[item])
+  if (!id) {
+    ctx.log?.('workspace.removed: the removed workspace was not remembered.')
+    return
+  }
+  const entry = registry[id]
+  const followed = (await readFollow(ctx.storage))[entry.projectId]
+  for (const name of Object.keys(followed ?? {})) await dropPath(ctx, name, entry.path)
+  for (const item of ids) delete registry[item]
+  await ctx.storage.set('registry', registry)
+}
