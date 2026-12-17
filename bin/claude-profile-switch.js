@@ -451,13 +451,13 @@ export async function handleClaudeProfileSwitch(entry, args) {
     await switchProfile(args[1], args[2]);
     return true;
   }
-  if (args.includes('--switchable') && !args.includes('--')) {
-    const options = args.filter(arg => arg !== '--switchable');
-    if (!supportsTerminalSwitching(options)) {
-      throw new Error('Use codemie-claude --switchable [--profile <name>] in an interactive macOS or Linux terminal.');
-    }
+  const options = args.includes('--') ? args : args.filter(arg => arg !== '--switchable');
+  if (supportsTerminalSwitching(options)) {
     process.exitCode = await runTerminal(entry, options);
     return true;
+  }
+  if (options.length !== args.length) {
+    throw new Error('Use codemie-claude [--profile <name>] in an interactive macOS or Linux terminal.');
   }
   const id = optionValue(args, ['--session-id']) || optionValue(args, ['--resume', '-r']);
   if (process.platform === 'win32' || args.includes('--fork-session') || !id || !uuid.test(id) ||

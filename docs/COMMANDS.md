@@ -651,16 +651,17 @@ If you pass an agent's native flag yourself (e.g. Claude's `--effort`), CodeMie 
 
 ### Switching Profiles in an Active Claude Session
 
-On macOS and Linux, start an interactive terminal session with profile switching enabled:
+On macOS and Linux, profile switching is enabled by default in interactive
+terminal sessions. Start with your default profile or select one by name:
 
 ```bash
-codemie-claude --switchable --profile personal
+codemie-claude
+codemie-claude --profile personal
 ```
 
-Replace `personal` with an existing profile name or omit `--profile personal`
-to start with the default. Accept the temporary command directory shown by
-the launcher when Claude asks to add it. The launcher removes it on exit.
-Ordinary terminal launches without `--switchable` are unchanged.
+When Claude asks to add the temporary command directory, accept it to
+enable the slash command for this session. The launcher removes the directory
+on exit. Plain `claude` sessions and one-shot tasks stay unchanged.
 
 After a completed reply, enter the following in the session:
 
@@ -682,7 +683,7 @@ CodeMie profile or other active sessions.
 
 #### Stream-JSON sessions
 
-The same slash command works without `--switchable` for initialized sessions
+The same slash command works for initialized sessions
 with stream-JSON input and output and an explicit UUID (`--session-id` or
 `--resume`). To switch one of these sessions from another terminal, run:
 
