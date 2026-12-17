@@ -1766,7 +1766,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike)
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)

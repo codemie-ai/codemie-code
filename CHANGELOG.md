@@ -7,6 +7,7 @@ All notable changes to this project are documented in this file, following [Keep
 ### Fixed
 
 - `codemie analytics` and its sync report list every model of a native Codex session that switched models, in first-use order, so the report's model of such a session is now the first one it used, each model an equal share
+- `codemie analytics --project` and `codemie analytics view --project` match Windows working directories written with `\` when the pattern uses `/`, and the other way round
 
 ## [0.17.9] - 2026-12-16
 
