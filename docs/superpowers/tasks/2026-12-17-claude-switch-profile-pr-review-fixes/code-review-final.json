@@ -1,0 +1,457 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "CR-001..007 resolved in source; tests not run by verifier"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "7 blocking: profile bindings can survive a switch; AC9 and terminal-restart tests missing; three code-structure rules unmet"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "CR-001..007 resolved in source; tests not run by verifier"
+    }
+  ],
+  "reviewed_head": "882a6be80f08d5f489790338b005311a829c5422",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 7 blocking findings (CR-001 to CR-007) are resolved in current source; tests were read, not run, and AC8 (Windows CI) remains pending stage 7.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 7,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/claude-profile-switch.js",
+      "line": 1,
+      "title": "Launcher file exceeds 500-line limit",
+      "problem": "code-quality.md requires files under 500 lines; the file was 507 lines at the diff base and this change grows it to 586.",
+      "impact": "A documented structure rule is not met and the change widens the breach.",
+      "recommendation": "Move a cohesive part, such as override classification and profile-settings filtering or the terminal launcher, into its own module under bin/.",
+      "status": "resolved",
+      "check_notes": "Launcher split into modules; switch 86, overrides 142, process 58, stream 369, terminal 128 lines, all under 500",
+      "fix": {
+        "change": "Split the launcher into bin/claude-profile-{switch,stream,terminal,overrides,process}.js, each under 500 lines",
+        "test": "tests/integration/claude-profile-switch"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/claude-profile-switch.js",
+      "line": 164,
+      "title": "Exported splitOverrides lacks JSDoc",
+      "problem": "code-quality.md requires JSDoc on all exported functions; the newly exported splitOverrides has none.",
+      "impact": "A documented documentation rule is not met for a new export.",
+      "recommendation": "Add a JSDoc block to splitOverrides describing its arguments and return value.",
+      "status": "resolved",
+      "check_notes": "JSDoc on splitOverrides, bin/claude-profile-overrides.js:41-46",
+      "fix": {
+        "change": "Added JSDoc to splitOverrides (now in bin/claude-profile-overrides.js) and the other new exported functions",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/claude-profile-switch.js",
+      "line": 189,
+      "title": "Replayed flag settings keep credential and model bindings",
+      "problem": "withoutProfileSettings removes only settings.model and some env keys. apiKeyHelper, awsAuthRefresh, awsCredentialExport, modelOverrides, availableModels, fallbackModel and env AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_PROFILE and GOOGLE_APPLICATION_CREDENTIALS are replayed to the new profile.",
+      "impact": "A stream client that applied any of these carries the previous profile's credential source or model mapping into the new provider, contrary to docs/COMMANDS.md.",
+      "recommendation": "Also delete apiKeyHelper, awsAuthRefresh, awsCredentialExport, modelOverrides, availableModels and fallbackModel from replayed settings, add AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, AWS_SESSION_TOKEN, AWS_PROFILE and GOOGLE_APPLICATION_CREDENTIALS to profileBoundEnv, and cover them in the replay test.",
+      "status": "resolved",
+      "check_notes": "profileBoundSettings and profileBoundEnv cover the listed keys (overrides.js:72-75); replay test includes them",
+      "fix": {
+        "change": "Replayed flag settings also drop credential and model settings keys and the AWS/Google credential env keys",
+        "test": "launcher-stream-restart.test.ts: replays flag settings to a new profile without the previous profile bindings"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/claude-profile-switch.js",
+      "line": 222,
+      "title": "runSwitchable far exceeds 50-line limit",
+      "problem": "code-quality.md requires functions under 50 lines; runSwitchable spans about 220 lines and this change adds logic inside it.",
+      "impact": "A documented structure rule is not met in a function this change extends.",
+      "recommendation": "Extract selection loading, settings replay and profile change into separate functions that take the shared launcher state.",
+      "status": "resolved",
+      "check_notes": "runSwitchable is bin/claude-profile-stream.js:353-369; logic extracted into separate functions",
+      "fix": {
+        "change": "Replaced runSwitchable's closures with small functions over a shared state object in bin/claude-profile-stream.js",
+        "test": "launcher-stream.test.ts and launcher-stream-restart.test.ts"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/claude-profile-switch.js",
+      "line": 356,
+      "title": "Launch --settings and --fallback-model survive switch",
+      "problem": "The switched child is built from splitOverrides(args).rest, which keeps the launch's --fallback-model and any --settings carrying model or ANTHROPIC_* env values.",
+      "impact": "A stream client that launched with either keeps the previous profile's fallback model, endpoint or credential after switching.",
+      "recommendation": "On a switch, strip --fallback-model and pass launch --settings through the same profile-binding filter (inline JSON and file forms); if native options are meant to be kept, state that in docs/COMMANDS.md and get the owner's agreement.",
+      "status": "resolved",
+      "check_notes": "withoutLaunchBindings strips --fallback-model and filters inline and file --settings; documented and tested",
+      "fix": {
+        "change": "A switch strips --fallback-model and filters launch --settings (inline, or a 0600 copy of a file removed at exit); unreadable JSON refuses the switch; docs updated",
+        "test": "launcher-stream-restart.test.ts: inline, file, bindings-only and unreadable launch settings cases"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "tests/integration/claude-profile-switch/launcher-stream-restart.test.ts",
+      "line": 258,
+      "title": "AC9 untested after --profile reopen",
+      "problem": "AC9 requires the failed-switch restart to be tested after a reopen that names --profile; the table covers only --model and --provider, and the other --profile failed-switch test has no saved selection.",
+      "impact": "A required criterion is only partly met: a regression in restart arguments after an explicit-profile reopen would pass the tests.",
+      "recommendation": "Add a ['--profile', 'a'] case over selectionOfB(...) to the failed-switch reopen table, with no prepended profile and a switch target that fails.",
+      "status": "resolved",
+      "check_notes": "['--profile','a'] failed-switch reopen case with target c, launcher-stream-restart.test.ts:265",
+      "fix": {
+        "change": "Added a failed-switch case after a --profile reopen",
+        "test": "launcher-stream-restart.test.ts: restarts the previous child after a failed switch on a reopen with an explicit --profile"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "tests/integration/claude-profile-switch/launcher-terminal.test.ts",
+      "line": 97,
+      "title": "Terminal restart override removal untested",
+      "problem": "No test runs a terminal switch from a launch carrying --model, -m or --profile: the only terminal run uses empty args, so the splitOverrides use at bin/claude-profile-switch.js:526 is unverified.",
+      "impact": "If that line stopped removing overrides, the interactive switched session would run the new profile with the previous model and the tests would still pass.",
+      "recommendation": "Launch the fake-entry terminal test with ['--profile','a','--model','v'] and assert the restarted argv has no --model/-m/v and exactly one --profile, followed by b.",
+      "status": "resolved",
+      "check_notes": "Terminal run launches with --profile a --model v and asserts the restarted argv, launcher-terminal.test.ts:156-162",
+      "fix": {
+        "change": "Terminal test launches with --profile a --model v and checks the restarted arguments",
+        "test": "launcher-terminal.test.ts: restarts without the launch model and profile overrides"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 174,
+      "title": "Option values starting -m are stripped",
+      "problem": "splitOverrides scans every token without knowing which options take values, so another option's value such as --append-system-prompt '-make it brief' is treated as a model override.",
+      "impact": "Narrow trigger: on a switch the value is dropped and the preceding option can swallow the next argument.",
+      "recommendation": "Skip the values of known value-taking options before matching override flags.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 205,
+      "title": "Stale-socket claim can race",
+      "problem": "claimSocket probes, removes and then listens without a lock, so two launchers can both see a stale socket and the second removes the first's new one.",
+      "impact": "Narrow trigger: two near-simultaneous starts of one session after a hard kill; both would then run it.",
+      "recommendation": "Take an exclusive lock file (flag 'wx') around probe, remove and listen.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 255,
+      "title": "Appended --resume lands after --",
+      "problem": "start() appends --resume, --fork-session and --session-id to the end of the arguments, after any '--' that splitOverrides preserves.",
+      "impact": "Narrow trigger: a stream launch containing '--' would pass these as positional text; reachability with a real client was not confirmed.",
+      "recommendation": "Insert the session flags before the first '--'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 276,
+      "title": "Only last flag-settings request is replayed",
+      "problem": "The settings map stores one request per subtype, so earlier apply_flag_settings calls are not replayed after a restart.",
+      "impact": "Narrow trigger: a client that applies flag settings more than once and then switches may lose earlier keys; Claude's merge behaviour was not confirmed.",
+      "recommendation": "Merge successive flag-settings payloads before storing them.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/codemie-claude.js",
+      "line": 28,
+      "title": "Secrets inside error text not masked",
+      "problem": "sanitizeLogArgs matches whole-string secret patterns, and formatErrorForUser(context) prints the message unsanitized.",
+      "impact": "A key embedded in a longer error message would reach stderr or the log; reachability unconfirmed, no launcher error carrying a secret was identified.",
+      "recommendation": "Redact secret substrings in the error message and stack before logging and printing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: reopen table holds and resumes the saved fork; selection file unchanged; tested with explicit --profile",
+      "status": "pass",
+      "notes": "bin/claude-profile-switch.js:231-236,422; reopen test present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: regression tests for each model override spelling and each provider/endpoint/key/token override",
+      "status": "pass",
+      "notes": "it.each cases in launcher-stream-restart.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: no removed option reaches the switched child; kept options do; drift check; -mX and -sm v gate; tested",
+      "status": "pass",
+      "notes": "splitOverrides; options.test.ts and launcher-stream-restart.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Section 2: AgentCLI exports the config-only list as a constant",
+      "status": "pass",
+      "notes": "CONFIG_ONLY_OPTIONS, src/agents/core/AgentCLI.ts:44"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: no launcher --settings; plugin carries the hook; real-Claude verification recorded",
+      "status": "pass",
+      "notes": "launcher-terminal.test.ts; verification-plugin-hook.local.md"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: invalid selections fail with the file named; tested; plain-text branch removed",
+      "status": "pass",
+      "notes": "bin/claude-profile-switch.js:225-230"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: launcher failure prints formatted error, logs sanitized context, exits 1; tested",
+      "status": "pass",
+      "notes": "bin/codemie-claude.js; launcher-errors.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: docs describe rollback steps, reopen table and plain-reopen behaviour",
+      "status": "pass",
+      "notes": "docs/COMMANDS.md:716-756"
+    },
+    {
+      "kind": "spec",
+      "item": "Section 6: resume-ownership check on the fork id verified and documented",
+      "status": "pass",
+      "notes": "task-8-report.md; docs/COMMANDS.md:733-742"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: Test (Windows) passes and Ubuntu tests stay green",
+      "status": "pending-stage-7",
+      "notes": "win32 skips present; only CI can prove it"
+    },
+    {
+      "kind": "spec",
+      "item": "Section 7: launcher and hook suites skip on win32; profile-commands block keeps running",
+      "status": "pass",
+      "notes": "skipIf added to the suites"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: failed switch restarts the same arguments; tested after row-1 and row-3 reopens and an earlier switch",
+      "status": "partial",
+      "notes": "Behaviour present; no failed-switch test after a row-1 (--profile) reopen"
+    },
+    {
+      "kind": "spec",
+      "item": "No test or verification reads or writes the real ~/.codemie or ~/.claude",
+      "status": "pass",
+      "notes": "Temporary CODEMIE_HOME, HOME and CLAUDE_CONFIG_DIR"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no resolver/export, no Windows switching, no precedence change, no new persistence",
+      "status": "pass",
+      "notes": "No such code in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Thread 4960234843: reopen honours the explicitly requested profile",
+      "status": "pass",
+      "notes": "bin/claude-profile-switch.js:233-235"
+    },
+    {
+      "kind": "spec",
+      "item": "Thread 4960234854: a switch carries no previous gateway, provider, credential or model overrides",
+      "status": "pass",
+      "notes": "bin/claude-profile-switch.js:192-200,356,526; residual gaps in CR-003 and CR-005"
+    },
+    {
+      "kind": "spec",
+      "item": "Thread 4960523784: terminal launcher does not displace the CodeMie model catalog",
+      "status": "pass",
+      "notes": "No --settings passed by the launcher"
+    },
+    {
+      "kind": "spec",
+      "item": "Thread 4962959645: accept only the structured selection with profile and fork UUID",
+      "status": "pass",
+      "notes": "bin/claude-profile-switch.js:226-230"
+    },
+    {
+      "kind": "spec",
+      "item": "Thread 4962959652: Claude entry point reports launcher exceptions with error context",
+      "status": "pass",
+      "notes": "bin/codemie-claude.js"
+    },
+    {
+      "kind": "spec",
+      "item": "Thread 4962959662: rollback keeps switched stream chats recoverable",
+      "status": "pass",
+      "notes": "Manual recovery documented in docs/COMMANDS.md"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "All subjects in the range use allowed types and scopes and are within 100 chars; no body line exceeds 300 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Naming and imports conform in what was checked; bin/claude-profile-switch.js grew from 507 to 586 lines (limit 500), runSwitchable stays far over 50 lines, and the newly exported splitOverrides has no JSDoc"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No concrete issue found: saved selection validated and written 0600, launch overrides dropped on switch, launcher error context sanitized before logging, no attribution header touched"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "7 blocking findings (AC9 test gap, profile bindings that survive a switch via replayed flag settings and launch --settings/--fallback-model, an untested terminal restart, three code-structure rules) and 5 advisory (12 total). All four lenses ran; AC8 (Windows CI) is pending stage 7; 0 deferred, 14 dismissed (code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": [
+      "security"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "profile switch launcher",
+        "level": "critical",
+        "why": "A switch must not carry the previous launch's provider, endpoint, credential or model overrides, and the switch hook moves into the temporary plugin.",
+        "files": 1
+      },
+      {
+        "name": "Claude entry point",
+        "level": "medium",
+        "why": "Launcher errors are formatted and logged with context.",
+        "files": 1
+      },
+      {
+        "name": "provider lifecycle hooks",
+        "level": "medium",
+        "why": "Changed only under the fallback: the launcher's settings file is merged into the provider's settings file.",
+        "files": 0
+      },
+      {
+        "name": "profile switch tests",
+        "level": "minor",
+        "why": "Regression tests are added and the suites are skipped on win32.",
+        "files": 6
+      },
+      {
+        "name": "command documentation",
+        "level": "minor",
+        "why": "Rollback steps are documented.",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "profile switch launcher"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/agents/core/AgentCLI.ts"
+    ],
+    "outside_plan": [],
+    "confirmed": false,
+    "effect": "raise: critical area profile switch launcher touched"
+  }
+}

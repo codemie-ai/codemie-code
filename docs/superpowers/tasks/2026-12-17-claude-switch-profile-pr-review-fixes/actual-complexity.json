@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 14,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "The launcher is split into five bin modules (claude-profile-switch.js entry, claude-profile-overrides.js, claude-profile-process.js, claude-profile-stream.js, claude-profile-terminal.js) plus the codemie-claude.js entry and a change to the shared src/agents/core/AgentCLI.ts (CONFIG_ONLY_OPTIONS). The split is a refactor of a large subsystem and touches core shared code, so the base L is bumped to XL by the refactor and shared-utility red flags." },
+    { "dimension": "technical_risk", "reason": "Socket and child-process lifecycle with IPC, stale-socket claiming and a Windows code path, plus handling of credential-bearing settings (apiKey, env keys, settings files copied to a private dir). The security-sensitive credential handling and the new test files covering error paths keep this at L. No exact precedent for the five-module split." },
+    { "dimension": "file_change_estimate", "reason": "14 changed files: the five launcher modules, codemie-claude.js, AgentCLI.ts, docs/COMMANDS.md and six integration tests under tests/integration/claude-profile-switch/. Within the 11-15 file XL band; the diffstat is approximate (about 14)." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: refactor of the profile-switch launcher into five modules (Refactor large subsystem).",
+    "Component Scope additionally touched by a change to core shared AgentCLI.ts (Touches core shared utilities); capped at XL, no further bump.",
+    "Technical Risk at L: security-sensitive handling of credential-bearing settings and env keys in switched child launches."
+  ],
+  "split_recommendation": null
+}
