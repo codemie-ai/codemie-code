@@ -628,7 +628,96 @@ describe('BaseAgentAdapter', () => {
       mockStoredCredentials.mockReset();
     });
 
-    it('JWT launch gets no analytics key, destination or session-analytics env', async () => {
+    // An unsigned token with the given claims: the launch only decodes it, nothing verifies the signature.
+    const jwtWithClaims = (claims: Record<string, unknown>): string =>
+      ['{"alg":"none","typ":"JWT"}', JSON.stringify(claims)]
+        .map((part) => Buffer.from(part).toString('base64url'))
+        .join('.') + '.sig';
+
+    it('a JWT launch whose token names an email reports to its own session proxy as that email', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      mockStoredCredentials.mockClear();
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const token = jwtWithClaims({ email: 'service-account@example.com', exp: Math.floor(Date.now() / 1000) + 3600 });
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'bearer-auth',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_JWT_TOKEN: token,
+        CODEMIE_BASE_URL: 'https://codemie.example.com/code-assistant-api',
+        CODEMIE_PROJECT: 'proj-a',
+        CODEMIE_SESSION_ANALYTICS_OFF: 'jwt', // inherited from an earlier JWT launch with no email claim
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      // The owner comes from the launch's own token: the credential store is not read.
+      expect(mockStoredCredentials).not.toHaveBeenCalled();
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsKey).toMatch(/^[0-9a-f]{64}$/);
+      expect(config.analyticsDestination).toEqual({
+        project: 'proj-a',
+        environmentUrl: 'https://codemie.example.com/code-assistant-api',
+        owner: 'service-account@example.com',
+      });
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeTruthy();
+      expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBe(config.analyticsKey);
+      expect(env.CODEMIE_SESSION_ANALYTICS_OWNER).toBe('service-account@example.com');
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('https://codemie.example.com/code-assistant-api');
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBeUndefined();
+      expect(err.mock.calls.some((c) => String(c[0]).includes('Analytics for this session'))).toBe(false);
+      const { destinationFromEnv } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+      expect(destinationFromEnv(env)).toMatchObject({ source: 'session-proxy', owner: 'service-account@example.com', project: 'proj-a' });
+      err.mockRestore();
+    });
+
+    it('a JWT launch takes its environment from the token\'s API base, not CODEMIE_SYNC_API_URL', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'bearer-auth',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_JWT_TOKEN: jwtWithClaims({ email: 'service-account@example.com' }),
+        CODEMIE_BASE_URL: 'https://codemie.example.com/code-assistant-api',
+        CODEMIE_SYNC_API_URL: 'https://other.example.com/api',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      // The proxy forwards with this token to its target, so the forwarder's endpoint check must see that API base.
+      expect(config.analyticsDestination?.environmentUrl).toBe('https://codemie.example.com/code-assistant-api');
+      expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBe('https://codemie.example.com/code-assistant-api');
+      // Session sync keeps the profile's own URL.
+      expect(config.syncApiUrl).toBe('https://other.example.com/api');
+    });
+
+    it('a JWT launch whose token names no email still reports nothing and prints the notice', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'bearer-auth',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_JWT_TOKEN: jwtWithClaims({ sub: 'no-email' }),
+        CODEMIE_BASE_URL: 'https://codemie.example.com/code-assistant-api',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const config = vi.mocked(CodeMieProxy).mock.calls[0][0];
+      expect(config.analyticsKey).toBeUndefined();
+      expect(config.analyticsDestination).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBe('jwt');
+      expect(err.mock.calls.filter((c) => String(c[0]).includes('Analytics for this session are not reported'))).toHaveLength(1);
+      err.mockRestore();
+    });
+
+    it('JWT launch with no token gets no analytics key, destination or session-analytics env', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
       const adapter = new TestAdapter(proxyCapableMetadata);

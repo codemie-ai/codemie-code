@@ -142,6 +142,40 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
       expect((await call()).routing).toEqual(UNPROVEN);
     });
 
+    describe('a managed --jwt-token launch whose config file names no auth method', () => {
+      const PROXY = 'http://127.0.0.1:52620';
+      const saved: Record<string, string | undefined> = {};
+      const keys = ['CODEMIE_AUTH_METHOD', 'CODEMIE_BASE_URL', 'CODEMIE_TARGET_API_URL'];
+      beforeEach(() => {
+        for (const k of keys) saved[k] = process.env[k];
+        // bearer-auth profile written by a CI runner: no authMethod, no baseUrl in the file.
+        getProviderMock.mockReturnValue({ authType: 'jwt' });
+        loadHookConfigMock.mockResolvedValue({ config: { provider: 'bearer-auth', baseUrl: GATEWAY }, configDir: '/x' });
+        process.env['CODEMIE_AUTH_METHOD'] = 'jwt';
+        process.env['CODEMIE_BASE_URL'] = PROXY;
+        process.env['CODEMIE_TARGET_API_URL'] = GATEWAY;
+        settings({ ANTHROPIC_BASE_URL: PROXY });
+      });
+      afterEach(() => {
+        for (const k of keys) {
+          if (saved[k] === undefined) delete process.env[k];
+          else process.env[k] = saved[k];
+        }
+        delete process.env['CODEMIE_SESSION_ID'];
+      });
+
+      it('is routed and proven, and api_based, through the launch proxy', async () => {
+        process.env['CODEMIE_SESSION_ID'] = 'launch-1';
+        const inputs = await call();
+        expect(inputs.routing).toEqual(PROVEN_ROUTED);
+        expect((inputs as { funding_route?: string }).funding_route).toBe('api_based');
+      });
+
+      it('a native session with a stale CODEMIE_AUTH_METHOD=jwt is not counted as CodeMie-routed by it', async () => {
+        expect((await call()).routing).toEqual(UNPROVEN);
+      });
+    });
+
     it('an unloadable profile is not CodeMie-routed', async () => {
       loadHookConfigMock.mockResolvedValue(undefined);
       settings({ ANTHROPIC_BASE_URL: GATEWAY });

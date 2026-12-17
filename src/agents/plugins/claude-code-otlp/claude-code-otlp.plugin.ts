@@ -66,6 +66,7 @@ import { ProviderRegistry } from '@/providers/index.js';
 import type { EvidenceInputs } from '@/agents/core/evidence/stamp.js';
 import {
   fundingRoute,
+  launchMode,
   localProxyCandidate,
   oauthAccountPays,
   routedViaCodemie,
@@ -130,7 +131,11 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       ]);
       const config = hookConfig?.config;
       const authType = config?.provider ? ProviderRegistry.getProvider(config.provider)?.authType : undefined;
-      const codemieProvider = authType !== 'none' && (authType === 'sso' || config?.authMethod === 'jwt');
+      // The launcher's own rule (BaseAgentAdapter.shouldUseProxy): an SSO provider, or a JWT launch. A launch's
+      // `--jwt-token` never reaches the config file, so inside a managed launch its exported auth method counts too;
+      // the managed proof still requires the launch's loopback proxy and the profile's upstream.
+      const jwtLaunch = launchMode(process.env) === 'managed' && process.env.CODEMIE_AUTH_METHOD?.trim() === 'jwt';
+      const codemieProvider = authType !== 'none' && (authType === 'sso' || config?.authMethod === 'jwt' || jwtLaunch);
       const routingInput: RoutingInput = {
         env: process.env,
         settingsEnv: settings.env,
