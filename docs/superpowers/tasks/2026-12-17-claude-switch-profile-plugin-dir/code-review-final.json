@@ -1,0 +1,394 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: targeted-verifier ran, CR-001..003 resolved, 0 findings, confidence high; fixup_critical_hits none. 7 advisory findings (CR-004..010) left wont-fix/fix-later."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "3 blocking: CR-001 saved-selection restart path untested; CR-002 fork gate outcome never asserted; CR-003 fork detection relies on source value (verified on real Claude 2.1.351 -p: SessionStart source=fork for --resume --fork-session --session-id; original session source=startup). 7 advisory. Roster full: blind, edge-case, acceptance, verification-gap, standards all ran."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: targeted-verifier ran, CR-001..003 resolved, 0 findings, confidence high; fixup_critical_hits none. 7 advisory findings (CR-004..010) left wont-fix/fix-later."
+    }
+  ],
+  "reviewed_head": "8ad407468255baacd64d2653bfd2ad1b6d7a5445",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All three fix-set findings are resolved: CR-001 by the new stream restart/chained-switch tests, CR-002 by gate and holds assertions, CR-003 by accepting resume with a matching fork env id. Test execution is left to Stage 7.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/claude-profile-switch.js",
+      "line": 155,
+      "title": "Saved selection restart path untested",
+      "problem": "The saved selection changed from a plain profile name to JSON {profile, sessionId}, and a restart with the same UUID now resumes activeId via start(profile, activeId !== id). launcher-stream.test.ts runs one launcher lifetime, never pre-writes the profile file, never seeds a legacy plain name and never performs a second (chained) switch.",
+      "impact": "A regression in the JSON parse, the legacy plain-name fallback or the resume of the fork would resume the wrong session or drop the profile after a launcher restart, unnoticed. The chained hop activeId to forkId2 and its id translation are also unexercised.",
+      "recommendation": "Add stream-launcher tests: (a) pre-written JSON {profile:'b',sessionId:<fork>} asserts argv has --resume <fork>, --profile b and no --fork-session; (b) legacy plain 'b' still selects profile b with activeId equal to id; (c) a second switch translates ids across both hops.",
+      "status": "resolved",
+      "check_notes": "launcher-stream-restart.test.ts covers JSON selection resume without fork, legacy plain name, and two chained switches with id translation and saved JSON."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude-code-otlp/__tests__/claude-code-otlp.profile-fork.test.ts",
+      "title": "Fork gate outcome never asserted",
+      "problem": "run() calls transitionGate but returns only loadParseState(id); the 'continue'/'stop' result is never asserted, and holdsUntilDelivered for a prepared fork is untested. Rejection tests only check inherited* fields are undefined.",
+      "impact": "If freshStart dropped the preparedFork clause or preparedFork were not set, a switched session's first event would be stopped with resume_unknown or not held for delivery and its analytics would silently vanish while these tests still pass.",
+      "recommendation": "Assert transitionGate resolves 'continue' for a valid fork SessionStart and 'stop' for the rejected cases, and that holdsUntilDelivered(input) is true after preparation.",
+      "status": "resolved",
+      "check_notes": "profile-fork.test.ts now asserts transitionGate continue/stop and holdsUntilDelivered for valid and rejected cases."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 247,
+      "title": "Fork detection relies on unverified source value",
+      "problem": "prepareProfileFork requires input.source === 'fork'. Claude's documented SessionStart sources are startup, resume, clear and compact; for --resume --fork-session it may report 'resume'. docs/COMMANDS.md lists this as unverified and the unit test sets source 'fork' by hand.",
+      "impact": "If Claude reports 'resume', the fork never inherits parent uuids: the session is stopped as resume_unknown or the parent history is counted in analytics, after every profile switch. Reachability unconfirmed without a real Claude run, so graded at the uncertain cap.",
+      "recommendation": "Accept input.source === 'fork' || (input.source === 'resume' && id === process.env.CODEMIE_CLAUDE_PROFILE_FORK); the env id match and the other guards already scope it to launcher forks. Record the observed source from the Stage 7 e2e run.",
+      "status": "resolved",
+      "check_notes": "plugin.ts:249 accepts source fork, or resume when id equals CODEMIE_CLAUDE_PROFILE_FORK; other guards unchanged; tests cover match and mismatch."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-hook.js",
+      "line": 7,
+      "title": "Legacy name docs and hook comment disagree",
+      "problem": "docs/COMMANDS.md calls the legacy /codemie-switch-profile a defensive match, not a supported terminal path, yet the hook matches it in terminal mode and tests assert it, while the legacy command is not registered in terminal mode.",
+      "impact": "Documentation only; Claude may treat the legacy name as unknown before the hook sees it. Narrow trigger: a user typing the old name in terminal mode.",
+      "recommendation": "Align the hook comment and COMMANDS.md wording on which names are supported.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 159,
+      "title": "Missing fork transcript blocks stream restart",
+      "problem": "A saved sessionId whose fork transcript was deleted or never created is resumed with no fallback.",
+      "impact": "Narrow trigger: transcript removed between launcher runs, or never written after a failed first fork; Claude fails to resume and the stream session cannot start.",
+      "recommendation": "Fall back to id when the transcript for selection.sessionId is missing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 181,
+      "title": "User --fork-session or --continue not stripped on resume",
+      "problem": "The resume path strips only --session-id, --resume and -r; user args containing --fork-session or -c/--continue survive into restarts without forkId.",
+      "impact": "Narrow trigger: user starts the stream with --fork-session or --continue; a restart can fork into an unrecorded UUID and desynchronise activeId.",
+      "recommendation": "Strip --fork-session and -c/--continue from options when resume is true.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/claude-profile-switch.js",
+      "line": 284,
+      "title": "Failed profile-file write orphans fork session",
+      "problem": "If writeFile/rename fails after the fork child started, rollback restarts the old session; the fork transcript is left behind and nothing records it.",
+      "impact": "Narrow trigger: disk or permission failure on the state directory; an orphan transcript remains and fork-only messages are lost on the next restart. Per-switch fork transcripts also have no documented cleanup.",
+      "recommendation": "Record the fork before spawning or remove the fork transcript on rollback.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 266,
+      "title": "freshStart reads source directly from HookInput",
+      "problem": "readOptionalString(hookInput, 'source') was replaced with direct input.source on HookInput; the type may not carry source for every event.",
+      "impact": "Reachability unconfirmed; a type error would surface in tsc, which Stage 7 runs. No runtime consequence identified.",
+      "recommendation": "Confirm tsc passes, or keep readOptionalString for the non-fork comparison.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "line": 280,
+      "title": "Fork state saved before identity and tracked checks",
+      "problem": "prepareProfileFork runs before the identity and tracked checks and saves parse state even if the gate later returns 'stop'.",
+      "impact": "Narrow trigger: analytics off or session untracked on a fork start; a parse state with inherited uuids is persisted for a session that is then stopped.",
+      "recommendation": "Run prepareProfileFork only after the identity and tracked checks pass.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/integration/claude-profile-switch/launcher-stream.test.ts",
+      "title": "Launcher suites skip silently without a build",
+      "problem": "Both launcher integration suites use describe.skipIf(!built) on dist/utils/config.js; package.json's test script has no build step. CI workflows were not inspected.",
+      "impact": "On a clean checkout npm test skips fork and plugin-dir launcher coverage; reachability unconfirmed, as CI may build first.",
+      "recommendation": "Build before the cli project (pretest or CI order), or fail instead of skipping.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Req 1: runTerminal creates plugin dir, spawns with --plugin-dir, keeps --settings hook, no accept-directory message",
+      "status": "pass",
+      "notes": "runTerminal spawn args; launcher-terminal.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 1: launcher --plugin-dir and CodeMie extension --plugin-dir coexist across restarts",
+      "status": "pass",
+      "notes": "one flag per spawn; providers-core.test.ts pins extension once"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 2: hook matches /codemie-cli:switch-profile and legacy /codemie-switch-profile",
+      "status": "pass",
+      "notes": "switchPromptPattern; hook.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 3: stream-json keeps command name codemie-switch-profile",
+      "status": "pass",
+      "notes": "launcher-stream.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 4: docs/COMMANDS.md and other mentions updated",
+      "status": "pass",
+      "notes": "terminal text uses new name; stream text keeps old"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: tests for launchEnv/fork args, restart args, hook matching, stream fork id translation",
+      "status": "pass",
+      "notes": "launcher-terminal, launcher-stream, hook tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 5: unit tests for ClaudeCodeOtlpPlugin.prepareProfileFork",
+      "status": "pass",
+      "notes": "profile-fork.test.ts covers inheritance state (gate outcome not asserted, see findings)"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: verify with tsc, eslint, vitest",
+      "status": "pending-stage-7",
+      "notes": "execution evidence only"
+    },
+    {
+      "kind": "spec",
+      "item": "Req 6: end to end on real Claude with tmux",
+      "status": "pending-stage-7",
+      "notes": "no recorded e2e result; premises listed as unverified in COMMANDS.md"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: terminal spawn with --settings and --plugin-dir, no --add-dir, no acceptance message",
+      "status": "pass",
+      "notes": "launcher-terminal.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: plugin.json codemie-cli and one skill with disable-model-invocation",
+      "status": "pass",
+      "notes": "runTerminal writes both; test reads them"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: new command triggers switch; legacy name still accepted by hook",
+      "status": "pass",
+      "notes": "hook.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: exactly one launcher and one extension --plugin-dir after restarts",
+      "status": "pass",
+      "notes": "terminal test over 3 runs"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: stream-json uses codemie-switch-profile, fork-id translation works",
+      "status": "pass",
+      "notes": "launcher-stream.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: COMMANDS.md documents new terminal command, no acceptance step",
+      "status": "pass",
+      "notes": "docs/COMMANDS.md"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: build, tsc, eslint, vitest pass except environmental test",
+      "status": "pending-stage-7",
+      "notes": "Stage 7 evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: e2e on real Claude settles two --plugin-dir flags, no trust dialog, hook firing",
+      "status": "pending-stage-7",
+      "notes": "no e2e result; premises documented as unverified"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "7 subjects in diff_base..HEAD use allowed types (feat, test, docs) and the allowed scope agents, with subjects under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed TS files use .js import specifiers, ES imports, typed signatures, and new functions under 50 lines. The bin/*.js launcher files are outside the TS-specific rules and no guide rule is broken."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No X-CodeMie-* header or credential handling is touched. The fork id and parent id are UUID-validated before they are used in transcript paths. The plugin dir sits inside the 0700 mkdtemp dir. The profile selection file is written with mode 0o600. No logging of secrets."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "3 blocking findings: fork SessionStart source 'fork' likely never matches real Claude (reachability unconfirmed, premise unverified), and two launcher/plugin regressions are untested. 7 advisory (inside the findings total), 0 deferred, 15 dismissed as noise or Stage 7 e2e evidence.",
+    "confidence": "medium",
+    "risk_flags": []
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Terminal launcher",
+        "level": "critical",
+        "why": "replaces the workspace-trust dialog with a plugin loaded without a prompt and owns the switch socket",
+        "files": 1
+      },
+      {
+        "name": "Prompt hook",
+        "level": "medium",
+        "why": "matches a second command name and keeps the legacy one",
+        "files": 1
+      },
+      {
+        "name": "Commands documentation",
+        "level": "minor",
+        "why": "terminal text uses the new command name",
+        "files": 1
+      },
+      {
+        "name": "Claude OTLP agent plugin tests",
+        "level": "minor",
+        "why": "tests only for prepareProfileFork, no behaviour change",
+        "files": 3
+      },
+      {
+        "name": "Provider hooks tests",
+        "level": "minor",
+        "why": "one regression test, production code unchanged",
+        "files": 1
+      },
+      {
+        "name": "Launcher and hook integration tests",
+        "level": "minor",
+        "why": "new tests, behaviour unchanged",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "Terminal launcher"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "bin/claude-profile-commands.js"
+    ],
+    "outside_plan": [
+      "src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts",
+      "src/agents/plugins/claude-code-otlp/transcript/continuation.ts"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Terminal launcher touched"
+  }
+}

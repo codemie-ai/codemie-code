@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "head": "8ad407468255baacd64d2653bfd2ad1b6d7a5445",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "only the cwd trust dialog appeared; /codemie: README and msgraph listed (codemie plugin); codemie-cli plugin loaded (command used in TC 2)",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "hook output 'UserPromptSubmit operation blocked by hook: Switching CodeMie profile...'; relaunch with --profile codemie --resume <old> --fork-session --session-id <new uuid>, SessionStart:fork shown; both --plugin-dir flags on the claude command line",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "after switch Claude answered PINEAPPLE",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "with an initialize control_request: 'Switched to CodeMie profile codemie-personal.', stream session_id unchanged, recall answered MANGO",
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}

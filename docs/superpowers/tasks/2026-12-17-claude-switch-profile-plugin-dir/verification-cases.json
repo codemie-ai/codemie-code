@@ -1,0 +1,124 @@
+{
+  "schema": 1,
+  "ticket": "claude-switch-profile-plugin-dir",
+  "generated": "2026-12-17T16:20:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 4,
+    "candidates": 4
+  },
+  "cases": [
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_001",
+      "title": "Terminal mode shows no plugin trust dialog and loads both plugins",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC8"
+      ],
+      "preconditions": [
+        "codemie-claude built; two existing profiles; real Claude Code in a tmux TTY"
+      ],
+      "steps": [
+        {
+          "action": "start codemie-claude in a fresh cwd and accept the cwd trust prompt",
+          "expected": "only the cwd trust dialog appears"
+        },
+        {
+          "action": "type /codemie",
+          "expected": "/codemie: commands listed"
+        }
+      ],
+      "verification": {
+        "approach": "observe terminal pane / stream output",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "AC 8 end-to-end proof"
+      }
+    },
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_002",
+      "title": "Terminal switch command is blocked by hook and Claude restarts with a new session id",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC8"
+      ],
+      "preconditions": [
+        "codemie-claude built; two existing profiles; real Claude Code in a tmux TTY"
+      ],
+      "steps": [
+        {
+          "action": "type /codemie-cli:switch-profile <profile> after one turn",
+          "expected": "prompt blocked by hook, Claude relaunched with --resume --fork-session --session-id new"
+        }
+      ],
+      "verification": {
+        "approach": "observe terminal pane / stream output",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "AC 8 end-to-end proof"
+      }
+    },
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_003",
+      "title": "Context is preserved after terminal switch",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC8"
+      ],
+      "preconditions": [
+        "codemie-claude built; two existing profiles; real Claude Code in a tmux TTY"
+      ],
+      "steps": [
+        {
+          "action": "ask for the remembered word",
+          "expected": "word is recalled"
+        }
+      ],
+      "verification": {
+        "approach": "observe terminal pane / stream output",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "AC 8 end-to-end proof"
+      }
+    },
+    {
+      "id": "claude-switch-profile-plugin-dir_TC_004",
+      "title": "Stream-json /codemie-switch-profile switches profile and keeps stream session id and context",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC8"
+      ],
+      "preconditions": [
+        "codemie-claude built; two existing profiles; real Claude Code in a tmux TTY"
+      ],
+      "steps": [
+        {
+          "action": "send initialize, a turn, the switch command, then a recall question",
+          "expected": "switch confirmed, session_id stable, word recalled"
+        }
+      ],
+      "verification": {
+        "approach": "observe terminal pane / stream output",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "AC 8 end-to-end proof"
+      }
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Six components across several subsystems in one repo: the launcher (bin/claude-profile-switch.js) now builds a temporary --plugin-dir plugin instead of an --add-dir commands directory; the UserPromptSubmit hook (bin/claude-profile-hook.js) and the shared command-pattern module (bin/claude-profile-commands.js) it imports; the OTLP plugin's prepareProfileFork (src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts); the transcript continuation reader (transcript/continuation.ts); and the agent-hook enrichArgs path exercised by providers-core.test.ts. Scored XL on the 4+ components across multiple subsystems rule." },
+    { "dimension": "technical_risk", "reason": "No existing precedent in the repo for injecting a per-session temporary plugin via --plugin-dir with a hook that fires inside an interactive Claude session. The change is security-sensitive: the plugin trust dialog is skipped on the basis that the plugin lives inside a 0700 mkdtemp directory, and a Unix socket accepts profile-switch requests whose input is validated (UUID, profile name, transcript size). docs/COMMANDS.md records that two --plugin-dir flags, the absence of a trust dialog, hook firing and the SessionStart source are unverified until an end-to-end run. Scored XL. The nearest L anchor (profile-provider-decoupling) scored this dimension L because it had a mitigating precedent (the Migration registry pattern); there is no equivalent here, so the disagreement is recorded as calibration." },
+    { "dimension": "requirements_clarity", "reason": "Task scope is concrete (replace --add-dir with --plugin-dir, update hook and docs, add launcher, hook and prepareProfileFork tests), but the acceptance criteria do not enumerate edge or error cases, and the external Claude CLI behaviour the design depends on is still open. Scored M." },
+    { "dimension": "file_change_estimate", "reason": "12 files changed per the caller's diffstat (909 insertions, 38 deletions), matching the 12 entries in changed_files: 3 bin scripts, 1 doc, 1 OTLP plugin, 1 transcript module, 1 providers-core test, 1 OTLP profile-fork test and 4 integration tests under tests/integration/claude-profile-switch. Falls in the 11-15 file band, so XL. No data migration is present, so no XXL bump (unlike the L anchor, which reached XXL through a migration red flag). The diffstat range also contains the earlier fork commit a04fc533; the caller supplied the 12-file figure and it was used as given." },
+    { "dimension": "affected_layers", "reason": "Four layers touched: Service (OTLP plugin and transcript continuation), an API-style local socket plus hook process (launcher and hook), Infrastructure (temporary directories, child process spawn, plugin manifest and settings files written at runtime) and External (the Claude Code CLI plugin and hook contract). No schema change and no cross-system integration, so L rather than XL." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
