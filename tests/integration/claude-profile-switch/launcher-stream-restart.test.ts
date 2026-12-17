@@ -80,10 +80,10 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
       profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' }, c: { name: 'c', provider: 'ollama' } },
     }));
     if (selection !== undefined) {
-      mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
+      mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
       writeFileSync(join(dir, 'claude-profile-switch', id + '.profile'), selection);
     }
-    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
+    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
     await prepare?.(join(dir, 'claude-profile-switch'));
     for (const key of ['CODEMIE_HOME', 'CODEMIE_CLAUDE_PROFILE_FORK', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD', 'TEST_RECORD']) {
       if (!(key in saved)) saved[key] = process.env[key];
@@ -402,7 +402,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     const id = randomUUID();
     const dir = mkdtempSync(join('/tmp', 'cmsr-'));
     dirs.push(dir);
-    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true });
+    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
     const socketPath = join(dir, 'claude-profile-switch', id);
     const other = createServer(socket => socket.on('error', () => undefined));
     other.listen(socketPath);

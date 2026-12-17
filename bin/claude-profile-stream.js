@@ -1,7 +1,7 @@
 // Stream-json launcher: relays the protocol and restarts Claude with another profile between replies.
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
@@ -9,6 +9,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
 import { assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
+import { ensureStateDir } from './claude-profile-state-dir.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
@@ -363,7 +364,7 @@ async function relayInput(state) {
  */
 export async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
-  await mkdir(stateDir, { recursive: true, mode: 0o700 });
+  await ensureStateDir(stateDir);
   const state = createState(entry, args, id, paths, await loadSelection(paths.profile));
   const server = controlServer(state);
   await claimSocket(paths.socket);
