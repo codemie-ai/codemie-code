@@ -53,8 +53,10 @@ export async function handleClaudeProfileSwitch(entry, args) {
     }
     return false;
   }
-  if (args[0] === 'switch-profile') {
-    if (args.length === 2 && ['--help', '-h'].includes(args[1])) {
+  const help = args.length === 2 && ['--help', '-h'].includes(args[1]);
+  // A later flag means this is a Claude prompt that happens to start with the subcommand's name.
+  if (args[0] === 'switch-profile' && (help || !args.slice(1).some(arg => arg.startsWith('-')))) {
+    if (help) {
       console.log('Usage: codemie-claude switch-profile <claude-session-uuid> <profile>');
       return true;
     }
@@ -67,13 +69,9 @@ export async function handleClaudeProfileSwitch(entry, args) {
     await switchProfile(args[1], args[2]);
     return true;
   }
-  const options = args.includes('--') ? args : args.filter(arg => arg !== '--switchable');
-  if (supportsTerminalSwitching(options)) {
-    process.exitCode = await runTerminal(entry, options);
+  if (supportsTerminalSwitching(args)) {
+    process.exitCode = await runTerminal(entry, args);
     return true;
-  }
-  if (options.length !== args.length) {
-    throw new Error('Use codemie-claude [--profile <name>] in an interactive macOS or Linux terminal.');
   }
   const id = optionValue(args, ['--session-id']) || optionValue(args, ['--resume', '-r']);
   if (process.platform === 'win32' || args.includes('--fork-session') || !id || !uuid.test(id) ||
