@@ -18,7 +18,7 @@ import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spoo
 import { NO_DESTINATION_HOLD, isSpoolSegmentBinding, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isOlderVersionDaemon, readDaemonStatus } from './daemon-manager.js';
-import { resolveLoginUrl } from '@/providers/core/login-url.js';
+import { codeMieUrlFromApiBase } from '@/providers/core/codemie-auth-helpers.js';
 import type { SessionAnalyticsDestination } from '@/providers/plugins/sso/proxy/proxy-types.js';
 import { isoTime, sessionState, type PendingBinding, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
 
@@ -134,10 +134,16 @@ function reportedHold(
   return best;
 }
 
-/** The login address of an environment, for `codemie profile login --url`; none for an address that is not a URL. */
+/**
+ * The login address of an environment's API address, for `codemie profile login --url`: the API address without its
+ * `/code-assistant-api` part, so a deployment under a path (`https://host/team`) keeps it. None for an address that is
+ * not a URL.
+ */
 function loginUrlOf(environmentUrl: string): string | undefined {
+  const loginUrl = codeMieUrlFromApiBase(environmentUrl.trim());
   try {
-    return resolveLoginUrl(environmentUrl.trim());
+    new URL(loginUrl);
+    return loginUrl;
   } catch {
     return undefined;
   }

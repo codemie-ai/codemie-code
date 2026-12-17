@@ -1,15 +1,20 @@
 /**
  * The temporary home of the unit project: every home-family variable of a unit worker points into it, so a test that
  * runs a real client writer (Copilot CLI hooks, VS Code, Claude Code or Codex settings) never reaches the developer's
- * real home. Shared by vitest.config.ts (the worker env) and real-home-guard.ts (creates and removes the folder).
+ * real home. Shared by vitest.config.ts (the worker env) and real-home-guard.ts (removes the folder after the run).
  *
- * The config and the guard are evaluated in the same main Vitest process, so `process.pid` names one folder per run
- * and concurrent runs never share it.
+ * The folder is made fresh with `mkdtempSync` (a new private directory, never one that already exists), so a run never
+ * reuses or deletes a folder it did not create. The config and the guard run in the same main Vitest process but may
+ * load this module apart: the first to load it creates the folder and keeps its path in a variable named with this
+ * process's id, the second reads it from there. A child process has another id, so it never takes the parent's folder.
  */
+import { mkdtempSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-export const UNIT_CLIENT_HOME = join(tmpdir(), `codemie-test-client-home-${process.pid}`);
+const HOME_VARIABLE = `CODEMIE_UNIT_CLIENT_HOME_${process.pid}`;
+
+export const UNIT_CLIENT_HOME: string = (process.env[HOME_VARIABLE] ??= mkdtempSync(join(tmpdir(), 'codemie-test-client-home-')));
 
 /** The worker env of the unit project: the OS homes and each client's own home override, all inside the folder. */
 export const unitClientHomeEnv: Record<string, string> = {

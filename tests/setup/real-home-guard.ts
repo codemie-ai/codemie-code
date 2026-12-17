@@ -3,16 +3,18 @@
  * environment).
  *
  * The unit project points every home-family variable at a temporary folder (`unitClientHomeEnv` in vitest.config.ts),
- * so a test that runs a real client writer lands there. This guard creates that folder before the workers start and
- * removes it after the run. It also reads the client files a connect writes under the real home before the run and
- * again after it, and fails the run when one of them gained a path inside the temporary folder or the working copy:
- * the trace a test leaves when it writes the real configuration (a Copilot hook running this clone's
- * `bin/codemie.js`, a VS Code hook location in a deleted temporary folder).
+ * so a test that runs a real client writer lands there. That folder is made fresh when the config loads
+ * (`unit-client-home.ts`); this guard removes it after the run. It also reads the client files a connect writes under
+ * the real home before the run and again after it, and fails the run when one of them holds a path inside the
+ * temporary folder or the working copy that it did not hold before: the trace a test leaves when it writes the real
+ * configuration (a Copilot hook running this clone's `bin/codemie.js`, a VS Code hook location in a deleted temporary
+ * folder), also when it replaces an older such path.
  *
  * A change without such a path (the developer's own VS Code or Claude Code saving its settings during the run) does
- * not fail it. Vitest only logs an error thrown by a global teardown, so the guard sets the exit code itself.
+ * not fail it, so the files are not compared whole. Vitest only logs an error thrown by a global teardown, so the guard
+ * sets the exit code itself.
  */
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { UNIT_CLIENT_HOME } from './unit-client-home.js';
@@ -64,12 +66,21 @@ function read(path: string): string | undefined {
   }
 }
 
-const occurrences = (text: string | undefined, marker: string): number => (text ? text.split(marker).length - 1 : 0);
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/** Every distinct path in `text` that starts with one of the markers, up to a quote, a space, a comma or a semicolon. */
+function testPaths(text: string | undefined, markers: readonly string[]): Set<string> {
+  const paths = new Set<string>();
+  if (!text) return paths;
+  for (const marker of markers) {
+    for (const match of text.matchAll(new RegExp(`${escapeRegExp(marker)}[^"'\\s,;]*`, 'g'))) paths.add(match[0]);
+  }
+  return paths;
+}
 
 let before = new Map<string, string | undefined>();
 
 export function setup(): void {
-  mkdirSync(UNIT_CLIENT_HOME, { recursive: true });
   before = new Map(guardedFiles().map((path) => [path, read(path)]));
 }
 
@@ -79,7 +90,9 @@ export function teardown(): void {
   for (const [path, was] of before) {
     const now = read(path);
     if (now === was) continue;
-    if (markers.some((marker) => occurrences(now, marker) > occurrences(was, marker))) written.push(path);
+    // A test path the file did not hold before, also one that replaced an older test path at the same place.
+    const held = testPaths(was, markers);
+    if ([...testPaths(now, markers)].some((testPath) => !held.has(testPath))) written.push(path);
   }
   if (existsSync(UNIT_CLIENT_HOME)) rmSync(UNIT_CLIENT_HOME, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   if (written.length > 0) {

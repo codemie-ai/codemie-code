@@ -230,6 +230,16 @@ describe('projectSessionLines', () => {
     expect(text).toContain('the current background destination cannot, unless that destination is restored');
   });
 
+  it('the other destination\'s sign-in keeps the deployment path of its API address', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    const underPath = { ...OTHER, environmentUrl: 'https://other.example.com/team/code-assistant-api' };
+    await storeDestination();
+    await writeFile(join(base, 'path-held.destination.json'), JSON.stringify(underPath));
+    await pending('path-held', spoolSegment(underPath));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ reason: 'other_destination', command: 'codemie profile login --url https://other.example.com/team' });
+  });
+
   it('a session held under an earlier destination and the stored one shows the stored destination\'s sign-in', async () => {
     const { projectSessionLines, spoolSegment } = await mod();
     await storeDestination();
