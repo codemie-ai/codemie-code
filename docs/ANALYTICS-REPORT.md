@@ -429,8 +429,10 @@ All filter, report, and export flags from the base command also apply to `analyt
 codemie analytics view --input <file> [options]
 
   --input <file>            A file written by `codemie analytics --export json` (required)
-  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp
-  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp
+  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp; the
+                            date (or the date part of a timestamp) must be a real calendar day
+  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp;
+                            the date must be a real calendar day, as for --from
   --last <duration>         Sessions from the last duration (7d, 24h, 30m); overrides --from/--to
   --agent <name>            Only this agent (claude, codex, ...)
   --project <path>          Only this project: its exact project path or its folder name; / and \ alike

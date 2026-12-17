@@ -431,6 +431,10 @@ describe('analytics --include-external [policy] and filter validation (proxy-ana
     [['--from', '10/25/2026'], 'YYYY-MM-DD'],
     [['--to', 'tomorrow'], 'YYYY-MM-DD'],
     [['--last', '7x'], '7d'],
+    [['--from', '2026-02-30'], 'Invalid --from date "2026-02-30"'],
+    [['--to', '2026-13-01'], 'Invalid --to date "2026-13-01"'],
+    [['--from', '2026-04-31'], 'Invalid --from date "2026-04-31"'],
+    [['--to', '2025-02-29'], 'Invalid --to date "2025-02-29"'],
   ])('invalid %j sets exitCode 1 and states the accepted format', async (args, accepted) => {
     const exit = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     await run(args as string[]);
