@@ -35,17 +35,28 @@ export async function findExecutable(name) {
 }
 
 async function install(root, executable) {
+  const built = await access(join(root, 'dist'), constants.R_OK).then(() => true, () => false)
+  if (!built) return null
   const pkg = await readFile(join(root, 'package.json'), 'utf8').then(JSON.parse).catch(() => null)
   return pkg?.name === packageName ? { root, executable, version: String(pkg.version ?? '') } : null
 }
 
-// The installed CodeMie CLIs, best first. `CODEMIE_PACKAGE_ROOT` names one explicitly (the CLI's own installer
-// sets it), then every `codemie` found on the usual paths, each checked to be this package.
+// The package root the CLI recorded for this plugin in `<CODEMIE_HOME or ~/.codemie>/orca-plugin.json`
+// (`{ "packageRoot": "..." }`). A missing, unparsable or malformed marker is no marker.
+async function markedRoot() {
+  const home = process.env.CODEMIE_HOME || join(homedir(), '.codemie')
+  const marker = await readFile(join(home, 'orca-plugin.json'), 'utf8').then(JSON.parse).catch(() => null)
+  return typeof marker?.packageRoot === 'string' && marker.packageRoot ? marker.packageRoot : null
+}
+
+// The installed CodeMie CLIs, best first. `CODEMIE_PACKAGE_ROOT` names one explicitly, then the marker the
+// CLI's own installer wrote, then every `codemie` found on the usual paths. Each is checked to be this package
+// with a built dist/, so a stale marker falls through.
 export async function* codeMieInstalls() {
   const seen = new Set()
-  const explicit = process.env.CODEMIE_PACKAGE_ROOT
-  if (explicit) {
-    const found = await install(explicit, join(explicit, 'bin', 'codemie.js'))
+  for (const root of [process.env.CODEMIE_PACKAGE_ROOT, await markedRoot()]) {
+    if (!root || seen.has(root)) continue
+    const found = await install(root, join(root, 'bin', 'codemie.js'))
     if (found) {
       seen.add(found.root)
       yield found
