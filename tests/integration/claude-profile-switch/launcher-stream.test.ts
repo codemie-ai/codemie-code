@@ -43,7 +43,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
 }).on('close', () => process.exit(0));
 `;
 
-describe.skipIf(!built)('stream-json launcher', () => {
+describe.skipIf(!built || process.platform === 'win32')('stream-json launcher', () => {
   let dir: string;
   let record: string;
   let sessionId: string;

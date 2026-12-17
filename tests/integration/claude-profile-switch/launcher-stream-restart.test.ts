@@ -46,7 +46,7 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
 }).on('close', () => process.exit(0));
 `;
 
-describe.skipIf(!built)('stream-json launcher restart and chained switches', () => {
+describe.skipIf(!built || process.platform === 'win32')('stream-json launcher restart and chained switches', () => {
   const dirs: string[] = [];
   const saved: Record<string, string | undefined> = {};
   const stdinDescriptor = Object.getOwnPropertyDescriptor(process, 'stdin');

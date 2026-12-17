@@ -20,27 +20,6 @@ let server: Server;
 let socketPath: string;
 let received: Array<Record<string, unknown>> = [];
 
-beforeAll(async () => {
-  dir = mkdtempSync(join(tmpdir(), 'cps-'));
-  socketPath = join(dir, 's.sock');
-  server = createServer((conn) => {
-    let data = '';
-    conn.on('data', (c) => {
-      data += c;
-      if (data.includes('\n')) {
-        received.push(JSON.parse(data.trim()));
-        conn.end(JSON.stringify({ reason: 'switched' }));
-      }
-    });
-  });
-  await new Promise<void>((r) => server.listen(socketPath, r));
-});
-
-afterAll(() => {
-  server.close();
-  rmSync(dir, { recursive: true, force: true });
-});
-
 function runHook(prompt: string): Promise<string> {
   return new Promise((done, fail) => {
     const child = spawn('node', [HOOK], {
@@ -54,7 +33,28 @@ function runHook(prompt: string): Promise<string> {
   });
 }
 
-describe('claude-profile-hook', () => {
+describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cps-'));
+    socketPath = join(dir, 's.sock');
+    server = createServer((conn) => {
+      let data = '';
+      conn.on('data', (c) => {
+        data += c;
+        if (data.includes('\n')) {
+          received.push(JSON.parse(data.trim()));
+          conn.end(JSON.stringify({ reason: 'switched' }));
+        }
+      });
+    });
+    await new Promise<void>((r) => server.listen(socketPath, r));
+  });
+
+  afterAll(() => {
+    server.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
   it.each([
     ['/codemie-cli:switch-profile b', 'b'],
     ['/codemie-cli:switch-profile', undefined],

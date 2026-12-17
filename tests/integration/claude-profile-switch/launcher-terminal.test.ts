@@ -55,7 +55,7 @@ socket.on('error', () => process.exit(3));
 setTimeout(() => process.exit(4), 20000);
 `;
 
-describe.skipIf(!built)('terminal launcher temporary plugin', () => {
+describe.skipIf(!built || process.platform === 'win32')('terminal launcher temporary plugin', () => {
   let dir: string;
   let record: string;
   let sessionId: string;
