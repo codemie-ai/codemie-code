@@ -65,8 +65,12 @@ async function readOptional(path) {
   }
 }
 
+function isProfileName(name) {
+  return typeof name === 'string' && name !== '' && !name.startsWith('-') && !/[\u0000-\u001f]/.test(name);
+}
+
 async function validateProfile(name) {
-  if (typeof name !== 'string' || !name || name.startsWith('-') || /[\u0000-\u001f]/.test(name)) {
+  if (!isProfileName(name)) {
     throw new Error('Expected a CodeMie profile name.');
   }
   const { ConfigLoader } = await import('../dist/utils/config.js');
@@ -205,10 +209,13 @@ async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   await mkdir(stateDir, { recursive: true, mode: 0o700 });
   const saved = await readOptional(paths.profile);
-  const selection = saved && frame(saved);
-  // Older selections contained just the profile name.
-  let profile = selection?.profile ?? saved;
-  let activeId = uuid.test(selection?.sessionId) ? selection.sessionId : id;
+  const selection = saved === undefined ? undefined : frame(saved);
+  if (saved !== undefined && !(isProfileName(selection?.profile) &&
+      typeof selection.sessionId === 'string' && uuid.test(selection.sessionId))) {
+    throw new Error('Invalid saved profile selection: ' + paths.profile);
+  }
+  let profile = selection?.profile;
+  let activeId = selection?.sessionId ?? id;
   let busy = true;
   let inputClosed = false;
   let switching = false;

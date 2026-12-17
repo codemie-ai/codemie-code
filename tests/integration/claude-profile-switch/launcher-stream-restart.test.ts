@@ -56,7 +56,7 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
   });
 
   /** One launcher lifetime: optional pre-written selection, then each text sent as a user message. */
-  async function lifetime(id: string, selection: string | undefined, texts: string[], prepare?: (stateDir: string) => Promise<void>) {
+  async function lifetime(id: string, selection: string | undefined, texts: string[], prepare?: (stateDir: string) => Promise<void>, extraArgs: string[] = []) {
     const dir = mkdtempSync(join('/tmp', 'cmsr-'));
     dirs.push(dir);
     const record = join(dir, 'record.jsonl');
@@ -105,11 +105,15 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
 
     vi.resetModules();
     const { handleClaudeProfileSwitch } = await import(LAUNCHER);
-    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--session-id', id];
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--session-id', id, ...extraArgs];
     const launcher = handleClaudeProfileSwitch(entry, args) as Promise<boolean>;
     try {
       send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize' } });
-      await until(() => outbound.some(f => f.type === 'control_response'), 'initialize response');
+      // A launcher that refuses to start fails here with its own error instead of timing out.
+      await Promise.race([
+        launcher.then(() => undefined),
+        until(() => outbound.some(f => f.type === 'control_response'), 'initialize response'),
+      ]);
       for (const [index, text] of texts.entries()) {
         send({
           type: 'user', session_id: id, parent_tool_use_id: null,
@@ -146,17 +150,27 @@ describe.skipIf(!built)('stream-json launcher restart and chained switches', () 
     expect(run.outbound.filter(f => f.type === 'result').every(f => f.session_id === id)).toBe(true);
   });
 
-  it('keeps a legacy plain profile name selecting that profile with the original id', async () => {
-    const id = randomUUID();
-    const run = await lifetime(id, 'b', ['hello']);
-    expect(run.starts).toHaveLength(1);
-    const argv: string[] = run.starts[0].argv;
-    expect(argv.slice(0, 2)).toEqual(['--profile', 'b']);
-    expect(argv).toContain('--session-id');
-    expect(argv.join(' ')).toContain(`--session-id ${id}`);
-    expect(argv).not.toContain('--resume');
-    expect(argv).not.toContain('--fork-session');
-    expect(run.seen.find(e => e.line.type === 'user')!.line.session_id).toBe(id);
+  const sessionId = randomUUID();
+  it.each([
+    ['plain text', 'b'],
+    ['bad JSON', '{"profile":'],
+    ['an empty file', ''],
+    ['a JSON null', 'null'],
+    ['a missing profile', JSON.stringify({ sessionId })],
+    ['an empty profile', JSON.stringify({ profile: '', sessionId })],
+    ['a non-string profile', JSON.stringify({ profile: 5, sessionId })],
+    ['an option-like profile', JSON.stringify({ profile: '--model', sessionId })],
+    ['a control character in the profile', JSON.stringify({ profile: 'b\n', sessionId })],
+    ['a missing sessionId', JSON.stringify({ profile: 'b' })],
+    ['a malformed sessionId', JSON.stringify({ profile: 'b', sessionId: 'nope' })],
+    ['a non-string sessionId', JSON.stringify({ profile: 'b', sessionId: [sessionId] })],
+  ])('rejects a saved selection with %s and spawns no child, with or without --profile', async (_case, selection) => {
+    for (const extraArgs of [[], ['--profile', 'a']]) {
+      const id = randomUUID();
+      await expect(lifetime(id, selection, [], undefined, extraArgs))
+        .rejects.toThrow(new RegExp(`^Invalid saved profile selection: .*${id}\\.profile$`));
+      expect(existsSync(join(dirs.at(-1)!, 'record.jsonl'))).toBe(false);
+    }
   });
 
   it('translates ids across two chained switches', async () => {
