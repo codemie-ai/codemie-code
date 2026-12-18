@@ -719,9 +719,11 @@ those providers therefore cannot be switched back.
 
 #### Stream-JSON sessions
 
-The slash command `/codemie-switch-profile <profile>` works for initialized sessions
-with stream-JSON input and output and an explicit UUID (`--session-id` or
-`--resume`). The stream keeps reporting the original UUID after a switch, so
+In stream-JSON sessions the launcher itself handles the message
+`/codemie-switch-profile <profile>` (with a hyphen; no plugin is involved). It works
+for initialized sessions with stream-JSON input and output and an explicit UUID
+(`--session-id` or `--resume`). Interactive terminal sessions use
+`/codemie:switch-profile` instead (see above). The stream keeps reporting the original UUID after a switch, so
 the client needs no change. Flag settings the client applied during the session
 are replayed to the restarted Claude, except what binds a model, endpoint or
 credential to the previous profile: the settings `model`, `fallbackModel`,
