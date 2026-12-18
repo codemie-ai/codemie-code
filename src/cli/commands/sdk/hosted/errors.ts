@@ -23,6 +23,9 @@ export interface HostedRefusalContext {
 }
 
 const CMD = 'codemie sdk hosted-apps';
+const NOT_DOWNLOADABLE_MESSAGE = 'This version cannot be downloaded: it has no stored artifact (VERSION_NOT_DOWNLOADABLE).';
+const NO_LIVE_VERSION_MESSAGE =
+  'This app has no live version yet. Pass a version id to download a specific version (NO_LIVE_VERSION).';
 
 function platformCode(error: unknown): string | undefined {
   const code = (error as { code?: unknown } | null)?.code;
@@ -47,10 +50,10 @@ export function describeHostedRefusal(error: unknown, ctx: HostedRefusalContext 
     return MANAGERS_ONLY;
   }
   if (error instanceof VersionNotDownloadableError) {
-    return 'This version cannot be downloaded: it has no stored artifact.';
+    return NOT_DOWNLOADABLE_MESSAGE;
   }
   if (error instanceof NoLiveVersionError) {
-    return 'This app has no live version yet. Pass a version id to download a specific version.';
+    return NO_LIVE_VERSION_MESSAGE;
   }
   if (error instanceof FeatureDisabledError) {
     return 'Hosted apps are turned off for this CodeMie instance.';
@@ -74,6 +77,14 @@ export function describeHostedRefusal(error: unknown, ctx: HostedRefusalContext 
       return 'Too many checks are running. Please wait for a running check to finish, then try again.';
     case 'UPLOAD_CONCURRENCY_LIMIT':
       return uploadLimitMessage(ctx);
+    case 'NO_LIVE_VERSION':
+      return NO_LIVE_VERSION_MESSAGE;
+    case 'VERSION_NOT_DOWNLOADABLE':
+      return NOT_DOWNLOADABLE_MESSAGE;
+    case 'ORIGINAL_MISSING':
+      return 'The stored original of this version is missing on the server (ORIGINAL_MISSING). Download another version, or ask your CodeMie administrator.';
+    case 'DOWNLOADS_BUSY':
+      return 'The server is busy with other downloads (DOWNLOADS_BUSY). Try again later.';
     case 'QUOTA_EXCEEDED':
       return 'This upload would go over the storage quota. Delete an old version or app, then try again.';
     case 'VERSION_LIMIT':
