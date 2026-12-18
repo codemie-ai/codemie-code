@@ -1,0 +1,354 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fix-up b68de83e closing CR-001..CR-004"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix recommended: fix CR-001..CR-004 now; CR-005/006/007/009/010 fix-later; CR-008 accept"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fix-up b68de83e closing CR-001..CR-004"
+    }
+  ],
+  "reviewed_head": "b68de83ecf5fbdd2e818dd2a01e0061f878c092b",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; 10 findings (4 blocking incl. 2 decision_needed: running-daemon precedence over keepRecordedProfile/--yes/stored destination, and plan AC6 'existing tests unchanged' failing; 6 advisory), 0 deferred, 5 dismissed (code-review-dismissed.local.md). Confidence low because decision_needed items remain; code-quality partial: connect-destination.ts grows 479->617 lines past the 500-line guideline.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/__tests__/connect-destination.test.ts",
+      "line": 225,
+      "title": "Plan AC6 broken: existing tests edited",
+      "problem": "Plan AC6 requires all existing tests to pass unchanged and plan Task 2 names the AC18 test (:221) and the not-SSO-backed error test as such. The diff edits both to force isNonInteractiveEnvironment to true (:225, :596), because in a terminal those scenarios now show the new list. The 2026-12-15 user decision recorded in the consent spec narrows AC18 behaviour, but the plan's AC6 was not amended.",
+      "impact": "The change ships with an approved acceptance criterion unmet as written; the original terminal-case coverage of AC18 ('no prompt') is gone, so the narrowing is enforced only by the edited tests.",
+      "recommendation": "Product owner decides: either accept the narrowed AC18 coverage (amend plan AC6 / Task 2 to say both tests now run without a terminal, citing the 2026-12-15 decision already recorded in the consent spec) or restore both tests byte-identical and add separate terminal-case tests for the new prompt.",
+      "status": "decided",
+      "fix": {
+        "change": "AC18 and gone-profile not-SSO tests keep their assertions, renamed as no-terminal cases; terminal counterparts added",
+        "test": "connect-destination.test.ts: 'a connection record without a destination, ... in a terminal' and 'no destination stored, in a terminal: asks; ... not-SSO-backed error'"
+      },
+      "decision": {
+        "outcome": "Keep the two edited tests as explicitly named no-terminal cases with their assertions unchanged, and add terminal-case counterparts",
+        "rationale": "User chose Fix recommended; a byte-identical restore cannot pass through file setup without changing terminal defaults for other tests in the same describe blocks, so the narrowing is made explicit by name and covered by new terminal tests"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/__tests__/connect-destination.test.ts",
+      "title": "Running-daemon precedence untested",
+      "problem": "Regression gap: the only running-daemon tests cover the plain terminal case with nothing saved; the it.each over --yes, no terminal, keepRecordedProfile and a stored destination always runs with no daemon. Swapping the running-daemon check (connect-destination.ts:424) and the keep branch (:427) fails no test. A recorded profile that is gone (stored && !found) while another SSO profile is active is also untested. Same root cause as CR-003.",
+      "impact": "Consumers connectTargets (connect-orchestrator.ts:1277) via `codemie proxy connect` and the setup reconnect (setup.ts:458) can change which profile they use in either direction with no test failing.",
+      "recommendation": "Add an it.each over { yes: true }, tty:false, { keepRecordedProfile: true } and a stored destination with arrangeStale({ daemon: <active> }) asserting the precedence CR-003 settles (profileSource, config.name, recordNote, no prompt); add a case for a gone recorded profile with a saved destination while another SSO profile is active.",
+      "status": "fixed",
+      "fix": {
+        "change": "Added it.each with a daemon on the active profile across --yes, no terminal, keepRecordedProfile (+--yes), saved destination (+--yes), and a gone recorded profile with a saved destination and a daemon on the active profile",
+        "test": "connect-destination.test.ts: 'a daemon running on the active profile, %s ...' and 'a destination stored, another SSO-backed profile active with a proxy running on it'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 424,
+      "title": "Running daemon overrides keep-the-record paths",
+      "problem": "chooseOverRecordedProfile returns the active profile when a daemon runs on it (:424) before the keep branch (:427) that honours a stored destination, --yes, keepRecordedProfile and no terminal. So the codemie setup reconnect, --yes runs, non-TTY runs and runs with a saved destination silently switch from the recorded profile to the active one with no recordNote, contradicting the keepRecordedProfile docstring (:99-100, 'the recorded profile is kept') and setup.ts:457. With a saved destination, confirmConnectDestination keeps the stored destination under the active profile's config with no note.",
+      "impact": "Live path: a daemon on the active profile plus a recorded profile that differs. The setup privacy step and scripted --yes connects change the profile and rewrite the connection record without telling the user, against the task's constraint not to affect existing profile logic; story AC3 ('running on active -> active') and AC2/AC5 ('keep the recorded profile') conflict on which wins.",
+      "recommendation": "Decide the precedence. If the recorded profile must win for keepRecordedProfile/--yes/no-TTY/stored destination, move the running === active.name check below the keep branch (or at minimum exclude opts.keepRecordedProfile). If the running daemon must win, update the keepRecordedProfile docstring, the setup.ts:457 comment and docs/PROXY-AND-ANALYTICS.md, and print a note when a saved destination is kept under the active profile.",
+      "status": "decided",
+      "fix": {
+        "change": "chooseOverRecordedProfile checks keepRecordedProfile/saved destination before the running-daemon short-circuit; docs paragraph updated",
+        "test": "connect-destination.test.ts: 'a daemon running on the active profile, the setup reconnect ... / a destination stored ...: the recorded profile is kept'"
+      },
+      "decision": {
+        "outcome": "Precedence: keepRecordedProfile or saved destination keeps the recorded profile (with note) even over a proxy on the active profile; then a proxy on the active profile wins (interactive, --yes, no TTY); then --yes/no TTY keep the record; else prompt",
+        "rationale": "User guidance: keepRecordedProfile is never overridden; approved decision 'destination stored -> only print, keep recorded profile'; approved 'proxy running on active -> active, no question' kept for the other modes"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "title": "connect-destination.ts exceeds 500-line limit",
+      "problem": "code-quality.md Code Structure Guidelines require files under 500 lines; this change takes connect-destination.ts from 479 to 617 lines by adding the recorded-vs-active profile decision (activeSsoProfile, runningDaemonProfile, reportsToSuffix, chooseOverRecordedProfile, recordedProfileHint) to an already near-limit module.",
+      "impact": "code-quality is a blocking project standard and this change is what pushes the file past the documented limit.",
+      "recommendation": "Move the recorded-profile decision helpers (RecordedProfileDecision, chooseOverRecordedProfile, runningDaemonProfile, reportsToSuffix, activeSsoProfile, recordedProfileHint) into a sibling module such as src/cli/commands/proxy/recorded-profile-choice.ts and import them from connect-destination.ts.",
+      "status": "fixed",
+      "fix": {
+        "change": "Record-branch decision, list prompt, note/hint and active-profile lookup moved to src/cli/commands/proxy/recorded-profile-choice.ts; connect-destination.ts 617 -> 474 lines, re-exports recordedProfileHint",
+        "test": "npx vitest run src/cli/commands/proxy (unchanged behaviour)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/connect-destination.test.ts",
+      "line": 986,
+      "title": "isNonInteractiveEnvironment stubs may leak between tests",
+      "problem": "arrangeStale sets a persistent mockReturnValue on isNonInteractiveEnvironment (:986) and the edited tests queue mockReturnValueOnce(true) (:225, :596); beforeEach only calls vi.clearAllMocks (:127), which in vitest 4 does not reset implementations or unconsumed once-values.",
+      "impact": "Reachability unconfirmed: a later test that relies on the factory default (false) could see a leftover value, making results order-dependent; no failing order was established.",
+      "recommendation": "Reset isNonInteractiveEnvironment to its default in beforeEach (mockReset or mockReturnValue(false)) or use vi.resetAllMocks for this suite.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 74,
+      "title": "Suggested commands do not quote profile names",
+      "problem": "recordedProfileHint interpolates sanitized but unquoted profile names into `codemie proxy connect --profile <active>` and `codemie profile switch <recorded>`.",
+      "impact": "Narrow trigger: only a profile name with spaces or shell metacharacters yields a copy-paste command that breaks; whether such names are accepted was not confirmed.",
+      "recommendation": "Shell-quote the names when they contain anything outside [A-Za-z0-9._-].",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 406,
+      "title": "List label loads other profile from working folder",
+      "problem": "reportsToSuffix loads the recorded or running profile with ConfigLoader.load(process.cwd(), { name }) instead of the folder recordedProfileDir finds. Same root cause as CR-009.",
+      "impact": "Narrow trigger: a recorded/running profile defined only in another repository's config shows no project (or a same-named local profile's project) in the list, so the user may choose on wrong information; the choice itself still works for the recorded profile.",
+      "recommendation": "Resolve the profile's folder via recordedProfileDir(name) and load from it when building the label.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 431,
+      "title": "Recorded profile not offered beside a third-profile proxy",
+      "problem": "When a proxy runs on a third profile, the list offers only [active, running] (const other = running ?? recorded); the recorded ('last connect') profile is not a choice.",
+      "impact": "A user who wants to keep the recorded profile in that case must pass --profile <recorded>; cheap workaround.",
+      "recommendation": "Is dropping the recorded profile from the list intended when a proxy runs on a third profile, or should all three roles be offered?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 443,
+      "title": "Running-proxy pick ignores the profile's folder",
+      "problem": "Picking the running-proxy profile calls resolveSsoProxyConfig(picked, label, example) with no profileDir, so it resolves only from the working folder, unlike fromRecord which uses recordedProfileDir. Same root cause as CR-007.",
+      "impact": "Narrow trigger: record != active, a daemon on a third profile defined only in another repository's config, run from a different folder, and the user picks it; connect then stops with profile-not-found after the choice. Workaround: run from that folder or pass --profile there.",
+      "recommendation": "Resolve the running profile via recordedProfileDir(picked) and pass its profileDir to resolveSsoProxyConfig.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 444,
+      "title": "Hint misattributes running-proxy pick",
+      "problem": "The running-proxy pick returns profileSource 'chosen' with recordNote note(true), so recordedProfileHint prints '(from the existing proxy connection; ...)' and 'To stop this question: codemie profile switch <running>' although the profile came from the running daemon, not the connection record.",
+      "impact": "Only after a user picks a third-profile running proxy: the Using profile line gives a wrong source; no behaviour consequence.",
+      "recommendation": "Carry a source in RecordedProfileNote and word the hint 'from the running proxy' for that case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "No --profile, record != SSO-backed active, terminal, no --yes, nothing stored: prompt with active preselected (Option A')",
+      "status": "pass",
+      "notes": "chooseOverRecordedProfile -> promptForProfile with preselect active.name"
+    },
+    {
+      "kind": "story-ac",
+      "item": "--yes / no TTY / destination stored: keep recorded profile, print source + --profile <active> hint without --verbose",
+      "status": "pass",
+      "notes": "keep branch adds recordNote; hint on Using profile line and confirmation header"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Proxy already running on the active profile: use active, no question",
+      "status": "pass",
+      "notes": "running === active.name returns profileSource active; precedence vs keep paths raised as CR-003"
+    },
+    {
+      "kind": "story-ac",
+      "item": "No record + nothing stored + several SSO profiles: keep the list (second symptom unchanged)",
+      "status": "pass",
+      "notes": "promptForProfile defaults unchanged; no-record branches untouched"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Destination stored + record != active: only print, never prompt (AC12 kept)",
+      "status": "pass",
+      "notes": "stored short-circuits before the prompt with destinationStored note"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Hard constraint: existing profile logic on every other path must not change",
+      "status": "pass",
+      "notes": "only the record branch changed; non-SSO / equal active runs fromRecord unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: terminal list, active preselected, roles + project labels; recorded pick prints profile switch; Ctrl+C stops",
+      "status": "pass",
+      "notes": "labels, keptAtPrompt hint and Ctrl+C test present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: --yes / no TTY / stored -> recorded profile, no prompt, hint names source, active and --profile <active>",
+      "status": "pass",
+      "notes": "recordedProfileHint text; orchestrator tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: daemon alive on the active profile -> active profile, no question, no restart",
+      "status": "pass",
+      "notes": "connect-destination.ts:424"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: active not SSO-backed, unresolvable, or equal to record -> identical to today",
+      "status": "pass",
+      "notes": "early return to fromRecord with no recordNote"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: codemie setup's Claude OTLP reconnect never shows the new prompt",
+      "status": "pass",
+      "notes": "setup.ts passes keepRecordedProfile: true; no prompt (profile may still switch, CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: all existing tests pass unchanged",
+      "status": "fail",
+      "notes": "AC18 test (:221) and not-SSO-backed test (:595) edited to force no-TTY; plan Task 2 says unchanged. See CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "Plan Task 4: docs describe ACs 1-3 and consent spec records the AC18 narrowing as a 2026-12-15 user decision",
+      "status": "pass",
+      "notes": "PROXY-AND-ANALYTICS.md paragraph and spec.md hunks (:19, :52, :79) present in 56ef752b..HEAD; lens saw a stale diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in 56ef752b..HEAD all match <type>(<scope>): <subject>; types fix/docs and scope proxy are in the allowed lists, imperative mood, all under 100 chars, no ticket key in subject"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "exported recordedProfileHint has explicit return type and JSDoc, new shapes use interface, imports use .js/@ alias, debug logging via logger.debug; but code-quality.md Code Structure Guidelines say Files: under 500 lines and src/cli/commands/proxy/connect-destination.ts grows from 479 to 617 lines (+150/-12) in this change; chooseConnectProfile (line 323) also runs past the 50-line function guideline after the record-branch edit"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no attribution headers, credentials, or file paths touched; new profile/project names in prompts and hints pass through sanitizeDisplayText; new catch-path debug logs use sanitizeLogArgs with error message only; no secrets introduced"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 10 findings (4 blocking incl. 2 decision_needed: running-daemon precedence over keepRecordedProfile/--yes/stored destination, and plan AC6 'existing tests unchanged' failing; 6 advisory), 0 deferred, 5 dismissed (code-review-dismissed.local.md). Confidence low because decision_needed items remain; code-quality partial: connect-destination.ts grows 479->617 lines past the 500-line guideline.",
+    "confidence": "low",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

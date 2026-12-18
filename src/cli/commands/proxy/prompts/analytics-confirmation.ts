@@ -28,6 +28,8 @@ export interface AnalyticsConfirmationOptions {
    * is confirmed. It names no repository or project: the answer covers the chosen project in every folder.
    */
   workConsentQuestion?: true;
+  /** Why this profile was used (`recordedProfileHint`), appended to the `Using profile:` header when set. */
+  profileHint?: string;
 }
 
 const INVALID_ALLOWLIST_NOTE = 'The project list in Claude Code settings cannot be read and will be replaced.';
@@ -120,7 +122,7 @@ async function askConfirm(message: string): Promise<boolean | undefined> {
  */
 export function buildAnalyticsConfirmationMessage(options: AnalyticsConfirmationOptions): string {
   const lines = [
-    chalk.cyan(`Using profile: ${options.profile}`),
+    chalk.cyan(`Using profile: ${options.profile}${options.profileHint ? ` ${options.profileHint}` : ''}`),
     ...buildAnalyticsDetailLines(options),
   ];
 
