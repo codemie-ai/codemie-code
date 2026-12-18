@@ -1,4 +1,4 @@
-import { classifyIteration, type ClassifiedCheck } from "./compare.js";
+import { classifyIteration, normalizeVerdict, type ClassifiedCheck } from "./compare.js";
 import type { ReportSummary } from "./summary.js";
 import type { IterationData } from "./workspace.js";
 
@@ -26,10 +26,8 @@ details{background:var(--card);border:1px solid var(--border);border-radius:8px;
 summary{cursor:pointer}pre{white-space:pre-wrap;word-break:break-word;font:12px/1.5 var(--mono);background:var(--elev);padding:8px;border-radius:6px}
 .bar{display:inline-block;height:8px;background:var(--ok);border-radius:4px;vertical-align:middle}`;
 
-const VERDICT_CLASSES = new Set(["pass", "fail", "error", "blocked"]);
-
 function statusCell(check: ClassifiedCheck): string {
-  const verdict = check.verdict && VERDICT_CLASSES.has(check.verdict) ? check.verdict : "not_graded";
+  const verdict = normalizeVerdict(check.verdict);
   return `<span class="${verdict}">${escapeHtml(verdict)}</span> <span class="meta">${escapeHtml(check.status.replace(/_/g, " "))}</span>`;
 }
 

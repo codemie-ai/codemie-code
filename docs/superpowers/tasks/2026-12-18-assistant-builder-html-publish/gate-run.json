@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "branch": "feat/assistant-builder-html-publish",
+  "head": "27ef7c371a5271fc24b61f952e37f3ab76f3bb6b",
+  "runner": "npm",
+  "started_at": "2026-12-18T17:35:59Z",
+  "completed_at": "2026-12-18T17:39:57Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1066,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2370,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2957,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4943,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 37524,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 47762,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "2 failures outside the branch diff: tests/integration/relaunch.test.ts (cwd /private/var vs /var macOS symlink) and tests/integration/cli-startup-update-relaunch.test.ts (AC4 exit 1); no Auto-fix defined"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 740,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "self-skip: 'No staged changes to scan' (scans staged changes only); branch diff covered by secrets-branch gate; stage changes to run locally"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 277,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5971,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 93349,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "unit 17238 passed; fails at vitest --project cli with the same 2 integration failures; license, lint, build passed inside ci"
+    },
+    {
+      "id": "commitlint-branch",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 2012,
+      "command": "for c in $(git rev-list origin/main..HEAD); do git log -1 --format=%B $c | npx --no -- commitlint; done",
+      "exit_code": 0,
+      "notes": "guide commitlint:last covers HEAD~1 only; this checks every commit in origin/main..HEAD"
+    },
+    {
+      "id": "secrets-branch",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 544,
+      "command": "git diff origin/main...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "CI-equivalent gitleaks scan of the branch diff with --redact; no leaks found"
+    }
+  ],
+  "failures": {
+    "integration": "- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n ❯ |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 31528ms\n       × update exits 0 and installs once (AC4) 3094ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/28/rkzp3f2954130…' to be '/var/folders/28/rkzp3f2954130sqv2ld0v…' // Object.is equality\n\nExpected: \"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-mrj4r4/cwd-3tte8g\"\nReceived: \"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-mrj4r4/cwd-3tte8g\"\n\n ❯ tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯\n\n\n Test Files  2 failed | 84 passed | 3 skipped (89)\n      Tests  2 failed | 780 passed | 37 skipped (819)\n   Start at  19:36:50\n   Duration  47.15s (transform 15.19s, setup 448ms, import 29.88s, tests 411.51s, environment 6ms)\n\n",
+    "ci": "- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n ❯ |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 32130ms\n       × update exits 0 and installs once (AC4) 3019ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/28/rkzp3f2954130…' to be '/var/folders/28/rkzp3f2954130sqv2ld0v…' // Object.is equality\n\nExpected: \"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-qxiyfr/cwd-owjzur\"\nReceived: \"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-qxiyfr/cwd-owjzur\"\n\n ❯ tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯\n\n\n Test Files  2 failed | 84 passed | 3 skipped (89)\n      Tests  2 failed | 780 passed | 37 skipped (819)\n   Start at  19:38:28\n   Duration  48.86s (transform 10.58s, setup 423ms, import 28.39s, tests 441.06s, environment 6ms)\n\n"
+  }
+}

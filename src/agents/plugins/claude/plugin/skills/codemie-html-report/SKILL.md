@@ -62,6 +62,7 @@ Read only the references the page needs:
 | `${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/references/glossary.md` | The page is about AI delivery, agents or AI spend, ours or a client's: AI/Run, CodeMie, the Hyperfactory, factories, the control plane, tokenomics and FinOps, pay for output, people |
 | `${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/references/visual.md` | A report or dashboard has a chart, an SVG figure or a diagram; a deck reads it only for a Chart.js chart |
 | `${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/references/analytics.md` | The codemie-analytics skill invoked this one: its data placeholders and the order of its scripts |
+| `${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/references/assistant-builder.md` | The codemie-assistant-builder skill invoked this one: its data placeholder, data folder and rendering rule |
 
 ## Step 1 — Skeleton
 
@@ -227,7 +228,8 @@ Once the build passes, end your reply with one question: "Would you like to publ
 hosted apps? You get a link you can share in CodeMie." Ask once per page; when another skill
 called this one, ask after that skill's own questions. Skip the question when the user already
 asked to publish (publish it) or said where the page goes instead (a website, an email
-attachment). Publish nothing without a yes.
+attachment). Skip the question when the calling skill says it owns publishing. Publish nothing
+without a yes.
 
 On a yes, build again with `--hosted` (in place of `--cdn`), then follow `codemie-sdk`
 `examples/hosted-apps.md`: it confirms the app's name, description and project, deploys, asks

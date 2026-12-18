@@ -1,7 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
 import { classifyIteration } from "./report/compare.js";
 import { renderHtmlReport } from "./report/html.js";
+import { buildPageData } from "./report/page-data.js";
 import { buildReportSummary, formatTerminalSummary } from "./report/summary.js";
 import { loadWorkspace } from "./report/workspace.js";
 import { loadTranscripts, loadTranscriptsByIds, type Transcript, type TranscriptError } from "./conversations.js";
@@ -9,7 +10,8 @@ import { Command, InvalidArgumentError } from "commander";
 import chalk from "chalk";
 import ora from "ora";
 import type { AssistantVersion, CodeMieClient } from "codemie-sdk";
-import { ConfigurationError } from "@/utils/errors.js";
+import { ConfigurationError, PathSecurityError } from "@/utils/errors.js";
+import { isPathWithinDirectory } from "@/utils/paths.js";
 import {
   chatWithAssistant,
   getAssistant,
@@ -34,6 +36,20 @@ export function parsePositiveInt(value: string): number {
     throw new InvalidArgumentError("Must be a positive integer.");
   }
   return n;
+}
+
+/**
+ * Resolve the `report --page-data` folder and require it to stay inside the workspace.
+ *
+ * @throws PathSecurityError when the resolved folder is outside the resolved workspace
+ */
+export function resolvePageDataDir(workspace: string, pageData: string): string {
+  const root = resolve(workspace);
+  const dir = resolve(pageData);
+  if (!isPathWithinDirectory(root, dir)) {
+    throw new PathSecurityError(pageData, "--page-data must be inside the workspace");
+  }
+  return dir;
 }
 
 export async function loadHistoryFile(path: string): Promise<HistoryEntry[]> {
@@ -233,12 +249,16 @@ export function registerBuilderCommands(cmd: Command): void {
     .command("report <workspace>")
     .description(
       "Compare test rounds in an assistant-builder workspace and write report.html\n" +
-        "into the latest iteration folder. --json prints the machine-readable summary.",
+        "into the latest iteration folder. --json prints the machine-readable summary.\n" +
+        "--page-data <dir> also writes <dir>/builder-results.json, the results-only data for the shareable page;\n" +
+        "<dir> must be inside <workspace>.",
     )
     .option("--name <name>", "Assistant name shown in the report")
     .option("--json", "Print the summary as JSON")
+    .option("--page-data <dir>", "Also write results-only page data to <dir>/builder-results.json (inside <workspace>)")
     .action(async (workspace: string, opts) => {
       try {
+        const pageDataDir = opts.pageData ? resolvePageDataDir(workspace, opts.pageData) : undefined;
         const iterations = await loadWorkspace(workspace);
         const summary = buildReportSummary(iterations);
         const latest = iterations[iterations.length - 1];
@@ -247,6 +267,11 @@ export function registerBuilderCommands(cmd: Command): void {
         const reportPath = join(latest.dir, "report.html");
         const html = renderHtmlReport({ assistantName: opts.name ?? "Assistant", summary, iterations });
         await writeFile(reportPath, html, "utf-8");
+        if (pageDataDir) {
+          const page = buildPageData(opts.name ?? "Assistant", iterations);
+          await mkdir(pageDataDir, { recursive: true });
+          await writeFile(join(pageDataDir, "builder-results.json"), JSON.stringify(page, null, 2), "utf-8");
+        }
 
         if (opts.json) {
           outputJson({ ...summary, report_path: reportPath });

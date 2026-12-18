@@ -1,0 +1,507 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round: all 7 fix-set findings resolved; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001,002,003,005,006,007,008 fix-now; CR-004 accept"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round: all 7 fix-set findings resolved; user approved"
+    }
+  ],
+  "reviewed_head": "b62ad7caeca4b0c3bc93584d3d9d14dc4e1837a7",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of fix set CR-001..CR-003, CR-005..CR-008 against the current source: both blocking findings resolved (CR-001 --page-data resolved and rejected outside the workspace via isPathWithinDirectory/PathSecurityError before any write; CR-002 buildPageData JSDoc added) and all 5 advisory ids resolved. CR-004 waived (outside fix set); business_review and standards_review carried forward unchanged from the final round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/assistant-builder/commands.ts",
+      "line": 255,
+      "title": "Unvalidated --page-data path used for writes",
+      "problem": "The new --page-data <dir> option passes the user-supplied path straight to mkdir(opts.pageData, { recursive: true }) and writeFile(join(opts.pageData, 'builder-results.json')) with no resolve or containment check. security-practices.md 'Input Validation — Path Security' (line 185) requires resolving and validating every user-provided path and rejecting ../ traversal.",
+      "impact": "A documented security rule is unmet on a new file-write path. The value is usually composed by the assistant-builder skill agent, so a malformed or traversing path creates directories and writes outside the workspace with no check.",
+      "recommendation": "Resolve opts.pageData with path.resolve and validate it (e.g. isPathWithinDirectory against the cwd or the workspace, rejecting ../ traversal, throwing PathSecurityError) before mkdir/writeFile, or document why a CLI-argument path is exempt.",
+      "status": "resolved",
+      "check_notes": "commands.ts: resolvePageDataDir resolves workspace and --page-data, throws PathSecurityError unless isPathWithinDirectory; called before loadWorkspace/any write; mkdir/writeFile use the resolved dir; test added.",
+      "fix": {
+        "change": "report --page-data is resolved and must stay inside the resolved workspace (resolvePageDataDir, isPathWithinDirectory); otherwise PathSecurityError before any write",
+        "test": "commands.test.ts: refuses a --page-data folder outside the workspace and writes nothing there"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/assistant-builder/report/page-data.ts",
+      "line": 42,
+      "title": "Exported buildPageData lacks JSDoc",
+      "problem": "code-quality.md:105 requires JSDoc on all public APIs; the new exported buildPageData(), which defines the shareable page contract, has none, while its sibling exports in the same file are documented. No lint gate enforces the rule.",
+      "impact": "The documented code-quality rule is unmet for the function that decides what reaches a published page; its preconditions (non-empty iterations) and version-selection rule are undocumented for future callers.",
+      "recommendation": "Add a JSDoc block to buildPageData describing the results-only projection, that scenario checks come from best_version (else the latest iteration), that change notes above scenarios_version are left out, and that it expects a non-empty iterations array (as loadWorkspace guarantees).",
+      "status": "resolved",
+      "check_notes": "page-data.ts: JSDoc on buildPageData covers results-only projection, best_version/latest selection, rolled-back change notes excluded, non-empty iterations precondition.",
+      "fix": {
+        "change": "JSDoc on buildPageData: results-only projection, best_version else latest, change notes above scenarios_version omitted, non-empty iterations",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-assistant-builder/SKILL.md",
+      "line": 153,
+      "title": "Stale builder-results.json survives a failed rebuild",
+      "problem": "Phase 5 step 2 deletes the old assistant-report.src.html and assistant-report.html but not <ws>/final-report/data/builder-results.json, and does not say to stop when the report --page-data call exits non-zero.",
+      "impact": "If that call fails after an earlier run left builder-results.json, html-report can build, and the author may publish, a page of a previous run's results. Narrow trigger: report --json succeeded moments earlier in step 1, so only a write-side failure hits it; the author previews the page before publishing.",
+      "recommendation": "Delete <ws>/final-report/data/builder-results.json too, and treat a non-zero report exit as 'page not built' (step 3's no-page path, no hand-off).",
+      "status": "resolved",
+      "check_notes": "SKILL.md step 2 now deletes builder-results.json and routes a non-zero report exit to step 3's no-page path.",
+      "fix": {
+        "change": "SKILL.md Phase 5 step 2 also deletes final-report/data/builder-results.json and treats a non-zero report exit as page not built (no hand-off)",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-assistant-builder/SKILL.md",
+      "line": 179,
+      "title": "Pre-rule workspace text may reach hosted page",
+      "problem": "Scenario titles, check text and change lines are published as-is: the allowlist fixes fields, not content (spec design item 1), and the new no-fixture authoring rules (Phase 1, improver.md) only govern text written after this change. Workspaces built before it, which Phase 6 feedback rounds keep reusing, may already hold fixture values or quoted answers in titles and check text.",
+      "impact": "Such text could reach the hosted page, against story AC2's 'never contains fixture values'. Mitigated: the publish question gives the local path for the author to check first, and a new app stays private until shared. Reachability unconfirmed: depends on what existing workspaces contain.",
+      "recommendation": "Question: should Phase 5 re-check existing titles, check text and change lines against the no-fixture rule before the publish question, or is the author's preview of the local page the intended guard?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-assistant-builder/SKILL.md",
+      "line": 183,
+      "title": "hosted-apps get error read as gone",
+      "problem": "With a stored hosted-app.json, step 5 runs hosted-apps get and, if the app is 'gone', offers a new app; it does not separate a not-found result from an auth, network or server error.",
+      "impact": "A transient failure reads as gone; on a yes a duplicate app is created and hosted-app.json is overwritten, losing the stable link (D8). Narrow trigger: a failing get, and the author must still confirm the new app.",
+      "recommendation": "Only a not-found result means 'gone'; on any other get error, report it and do not offer a new app.",
+      "status": "resolved",
+      "check_notes": "SKILL.md step 5: only not-found or view access offers a new app; other get failures are reported, no new app, hosted-app.json unchanged.",
+      "fix": {
+        "change": "SKILL.md Phase 5 step 5: only a not-found get result means gone; any other get failure is reported, no new app offered, hosted-app.json unchanged",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/plugin/skills/codemie-assistant-builder/SKILL.md",
+      "line": 189,
+      "title": "New-app search covers only mine scope",
+      "problem": "The new-app branch says to run hosted-apps list --scope mine --search before creating one, while codemie-sdk examples/hosted-apps.md step 2 searches both mine and project scopes.",
+      "impact": "A matching manage app in project scope is missed and a second app is created for the same page. Narrow trigger: no hosted-app.json and a same-named project app; the flow's own confirmations still apply.",
+      "recommendation": "Also run codemie sdk hosted-apps list --scope project --search \"<name>\" --json, as hosted-apps.md step 2 does.",
+      "status": "resolved",
+      "check_notes": "SKILL.md new-app branch runs hosted-apps list for both --scope mine and --scope project.",
+      "fix": {
+        "change": "SKILL.md Phase 5 step 5 new-app branch also searches hosted-apps list --scope project, as hosted-apps.md step 2 does",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/assistant-builder/__tests__/page-data.test.ts",
+      "line": 122,
+      "title": "normalizeVerdict test skips fail and error",
+      "problem": "The test named 'keeps the four verdicts and maps the rest to not_graded' asserts only blocked and pass, not fail or error, the verdicts the page styles.",
+      "impact": "A regression mapping fail or error to not_graded would mis-style the page and not be caught here. Low likelihood: normalizeVerdict is a one-line set lookup (report/compare.ts:18-20).",
+      "recommendation": "Add assertions that normalizeVerdict('fail') is 'fail' and normalizeVerdict('error') is 'error'.",
+      "status": "resolved",
+      "check_notes": "page-data.test.ts asserts normalizeVerdict('fail') and ('error').",
+      "fix": {
+        "change": "normalizeVerdict test now asserts fail and error are kept",
+        "test": "page-data.test.ts: keeps the four verdicts and maps the rest to not_graded"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/assistant-builder/report/page-data.ts",
+      "line": 27,
+      "title": "Changes parser drops markdown variants silently",
+      "problem": "parseChangeLines ends the Changes section at any line starting with '##', so a '###' sub-heading closes it; it recognises headings only at column 0 although the guard test trims lines before matching; and it keeps only '- ' bullets, dropping '* ', numbered and wrapped continuation lines without warning.",
+      "impact": "Change lines written in another markdown style vanish from the published page with no error. Narrow trigger: improver.md:40 prescribes the exact '## Changes' heading with '- ' bullets, so only an off-format note hits it.",
+      "recommendation": "Match headings with /^\\s*##(?!#)/ and accept /^\\s*[-*] / bullets, or warn when a Changes section yields lines the parser skips.",
+      "status": "resolved",
+      "check_notes": "parseChangeLines uses /^\\s*##(?!#)/ for headings and /^\\s*[-*] / for bullets; test covers ###, * bullets, indented headings.",
+      "fix": {
+        "change": "parseChangeLines matches level-2 headings with /^\\s*##(?!#)/ and bullets with /^\\s*[-*] /, returning trimmed lines",
+        "test": "page-data.test.ts: keeps the section open across ### sub-headings and accepts * bullets and indented headings"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: finish phase builds one page via codemie-html-report in the workspace, named next to report.html labelled local diagnostic page",
+      "status": "pass",
+      "notes": "builder SKILL.md Phase 5 steps 2-3"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: page shows only titles, check text and verdicts, scores, Changes lines; never turns, fixtures, reasons, observations, quoted text",
+      "status": "pass",
+      "notes": "page-data.ts field allowlist; free text governed by improver.md and Phase 1 rules (see CR-004)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: per-round report.html still written each round, no design-system page or questions in the loop",
+      "status": "pass",
+      "notes": "commands.ts writes report.html unconditionally; page build only in Phase 5"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: one publish question after finish questions; hosted-app confirmations follow; html-report asks none; nothing published without yes",
+      "status": "pass",
+      "notes": "builder steps 4-5; html-report SKILL.md Step 5 skip; assistant-builder.md Publishing"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: first publish stores app identity as soon as deploy creates the app; reports link and private-until-shared",
+      "status": "pass",
+      "notes": "builder step 5 App identity and Outcomes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: with an earlier app, ask 'Update the published report at <link>?' and update the same app",
+      "status": "pass",
+      "notes": "builder step 5 stored-app branch with --app <app_id>"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: stored app gone or unmanageable is reported, new app offered, identity replaced once new app exists",
+      "status": "pass",
+      "notes": "builder step 5; replacement overwrites only once new app exists (see CR-005)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: page cannot be built -> say so, keep report.html, no publish offer",
+      "status": "pass",
+      "notes": "builder steps 3 and 5"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: user declines -> nothing published, local page stays, report says not published",
+      "status": "pass",
+      "notes": "builder step 5 Outcomes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: publish fails -> state failure and reason, keep local page, claim no link",
+      "status": "pass",
+      "notes": "builder step 5 Outcomes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: do not change or remove the CLI per-round report.html or its theme",
+      "status": "pass",
+      "notes": "html.ts refactor equivalent; commands.test.ts compares report.html bytes"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG2: never publish full transcripts or tool payloads",
+      "status": "pass",
+      "notes": "page-data.test.ts asserts turns, answers, tool I/O absent"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG3: no design-system pages after each loop round",
+      "status": "pass",
+      "notes": "page build only in Phase 5 step 2"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG4: no sharing, access control or deletion of hosted apps beyond the existing flow",
+      "status": "pass",
+      "notes": "builder Constraints; existing hosted-apps.md flow only"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG5: no html-report changes beyond what the hand-off needs",
+      "status": "pass",
+      "notes": "table row, Step 5 sentence, new reference, analytics.md line 3"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: finish phase builds one page with codemie-html-report, saved in workspace, named next to labelled report.html",
+      "status": "pass",
+      "notes": "built once with --hosted per design item 3"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: page shows only allowed text, never turns, fixtures, reasons, observations or quoted text",
+      "status": "pass",
+      "notes": "page-data.ts allowlist; assistant-builder.md render only file contents"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2a: improver.md requires ## Changes lines in own words naming check ids, no quotes or fixture values",
+      "status": "pass",
+      "notes": "improver.md:33-37; heading guarded by assistant-builder-skill.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2b: Phase 1 says titles and check text describe behaviour; fixtures only in turns",
+      "status": "pass",
+      "notes": "builder SKILL.md Phase 1 added bullet"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2c: publish question names the published fields and gives the local path",
+      "status": "pass",
+      "notes": "builder step 5 opening sentence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: --page-data writes only BuilderResultsPage fields; unit test proves excluded content absent",
+      "status": "pass",
+      "notes": "page-data.test.ts allowlist test with SECRET-* strings"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: report without --page-data writes same report.html and --json output as today",
+      "status": "pass",
+      "notes": "guarded if (opts.pageData) block; commands.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: CLI still writes report.html every round, no design-system page or questions in loop",
+      "status": "pass",
+      "notes": "same evidence as story AC3"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: one publish question after finish questions, hosted-app confirmations follow, html-report asks none",
+      "status": "pass",
+      "notes": "builder steps 4-5 (new-app search scope, see CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: first publish stores identity as soon as deploy creates the app; link and private-until-shared",
+      "status": "pass",
+      "notes": "hosted-app.json { app_id, link, name, project }"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: with stored app ask to update at that link; deploy and activate on the same app",
+      "status": "pass",
+      "notes": "--app <app_id> from hosted-apps.md step 4"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: gone or unmanageable stored app reported, new app offered, identity replaced once new app exists",
+      "status": "pass",
+      "notes": "hosted-apps get access manage/view"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: page cannot be built -> say so, keep report.html, no publish offer",
+      "status": "pass",
+      "notes": "builder steps 3 and 5"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: user declines -> nothing published, page stays, report says not published",
+      "status": "pass",
+      "notes": "builder step 5 Outcomes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11a: later confirmation declined -> results not live, name any app or version created",
+      "status": "pass",
+      "notes": "builder step 5 Outcomes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: publish failure -> state failure and reason, keep page, claim no link",
+      "status": "pass",
+      "notes": "builder step 5 Outcomes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: after rollback page shows checks of scenarios_version; rolled-back change notes absent; unit test",
+      "status": "pass",
+      "notes": "page-data.ts changes filter; rollback test in page-data.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: page renders every string from builder-results.json as text",
+      "status": "pass",
+      "notes": "assistant-builder.md Rendering rule: textContent only"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 1: verdicts match summary incl. confirmation rule; unknown -> not_graded; no graded round -> not_graded",
+      "status": "pass",
+      "notes": "workspace.ts applyConfirmation; normalizeVerdict; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "Design 2: analytics.md:3 widened; reference table row; Step 5 skip sentence",
+      "status": "pass",
+      "notes": "html-report SKILL.md and analytics.md line 3"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to analytics.md beyond line 3 or to the codemie-analytics hand-off",
+      "status": "pass",
+      "notes": "only line 3 touched"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 6 subjects in the range use <type>(<scope>): <subject> with allowed type feat and allowed scopes agents/assistants, imperative mood, all under the 100-char subject-max-length"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "imports carry .js extensions and use import type, exported functions have explicit return types, files kebab-case; but code-quality.md 'JSDoc on all public APIs' is unmet for the new exported buildPageData() in src/cli/commands/sdk/assistant-builder/report/page-data.ts:42 (parseChangeLines, CHANGES_HEADING, BuilderResultsPage and normalizeVerdict are documented)"
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "no secrets, logging or attribution-header changes; page-data projection copies fields explicitly and excludes transcripts/reasons; but the new --page-data <dir> option in src/cli/commands/sdk/assistant-builder/commands.ts:253-257 passes a user-supplied path straight to mkdir/writeFile with no resolve or isPathWithinDirectory check, which security-practices.md Input Validation - Path Security says to do for every user-provided path"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; every candidate was verified against source, and all story and spec criteria pass. Two standards violations block: the new --page-data path is written without the path validation security-practices.md requires (CR-001), and exported buildPageData lacks the JSDoc code-quality.md requires (CR-002). 8 findings (6 advisory: CR-004 is an intent question on pre-rule workspace text reaching the hosted page), 0 deferred, 9 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": [
+      "security"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "assistant-builder report CLI (page-data extraction)",
+        "level": "critical",
+        "why": "the new --page-data option is the allowlist that keeps untrusted test content off a published page",
+        "files": 6
+      },
+      {
+        "name": "codemie-assistant-builder skill (finish phase, publishing, improver and scenario rules)",
+        "level": "critical",
+        "why": "the finish phase decides what is published as a CodeMie hosted app, with which confirmations, and stores the app identity",
+        "files": 2
+      },
+      {
+        "name": "codemie-html-report skill (builder reference, publish-step skip)",
+        "level": "critical",
+        "why": "the new reference fixes how untrusted strings are injected and rendered on a page served to others, and Step 5 skips its publish question for this caller",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "assistant-builder report CLI (page-data extraction)",
+      "codemie-assistant-builder skill (finish phase, publishing, improver and scenario rules)",
+      "codemie-html-report skill (builder reference, publish-step skip)"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/agents/plugins/claude/__tests__/assistant-builder-skill.test.ts"
+    ],
+    "outside_plan": [],
+    "confirmed": false,
+    "effect": "raise: critical area assistant-builder report CLI (page-data extraction), codemie-assistant-builder skill (finish phase, publishing, improver and scenario rules), codemie-html-report skill (builder reference, publish-step skip) touched"
+  }
+}
