@@ -659,43 +659,32 @@ codemie-claude
 codemie-claude --profile personal
 ```
 
-The launcher loads a plugin named `codemie-cli` with `--plugin-dir`. The plugin
-lives in a permanent folder, `<CODEMIE_HOME or ~/.codemie>/claude-switch-plugin/<hash>/`,
-that the launcher writes at start. The folder is created again when it is missing
-or when its content changes (a different Node binary or hook path gives a new
-hash), and it is never rewritten under a running session. The plugin provides the
-slash command and carries the `UserPromptSubmit` hook that performs the switch (in
-`hooks/hooks.json`; the launcher passes no `--settings` for it). Without a launcher
-socket the hook does nothing, so the folder stays harmless in a plain `claude`
-session. If the folder cannot be prepared (for example an untrusted or incomplete
-folder), the launcher prints one `Cannot prepare the profile switch plugin (...)`
-notice and starts Claude without profile switching. The control socket stays in a
-per-launch private directory that is removed on exit. Old hash folders are not
-pruned; remove the `claude-switch-plugin` folder by hand only when no
-`codemie-claude` session is running. Plain `claude` sessions and one-shot tasks
-stay unchanged.
+The launcher loads the installed `codemie` plugin with `--plugin-dir`. The
+installer copies the plugin into `<CODEMIE_HOME or ~/.codemie>/claude-plugin` on
+first install or when the version changes; the launcher does not rewrite it per
+launch. The plugin provides the `/codemie:switch-profile` slash command and carries
+the `UserPromptSubmit` hook that performs the switch. Without a launcher socket the
+hook does nothing, so the plugin stays harmless in a plain `claude` session. The
+control socket stays in a per-launch private directory that is removed on exit.
+Plain `claude` sessions and one-shot tasks stay unchanged.
 
-Where this departs from the original request: the plugin sits in hash-named
-subfolders instead of one fixed folder, so a running session is never rewritten;
-there is no install, update or postinstall step (the reference plugin
-`~/.codemie/claude-plugin` is also written per launch, not at install); and the
-control socket stays in a per-launch private directory instead of the plugin
-folder.
+Switching is available only for profiles whose provider is SSO, JWT or Anthropic
+subscription. For other providers the launcher opens no socket and shows no hint,
+and a switch to such a profile is refused.
 
-The `codemie-cli` plugin is separate from the installed `codemie` plugin;
-merging the skill into `codemie` was considered and rejected. Tested with
-Claude 2.1.351 (as reported by the requester). The `SessionStart` hook of a
-forked session was observed with `source` `fork` and the new session id on
-Claude 2.1.351 in headless mode (`claude -p`); analytics also accept `resume`
-when the id matches the launcher's fork. On 2026-12-17, the hook in the `--plugin-dir`
-plugin was verified on real Claude 2.1.351 to fire and switch in
-an interactive terminal with the `codemie` plugin also loaded, and to fire and
-block in headless `-p` mode. Both runs used a stub endpoint.
+The first launch after upgrading CodeMie may not have the plugin installed yet, so
+switching appears from the next launch.
+
+Verified with Claude Code version: <to be filled in after the real-Claude run>
+
+The `SessionStart` hook of a forked session was observed with `source` `fork` and
+the new session id in headless mode (`claude -p`); analytics also accept `resume`
+when the id matches the launcher's fork.
 
 After a completed reply, enter the following in the session:
 
 ```text
-/codemie-cli:switch-profile codemie
+/codemie:switch-profile codemie
 ```
 
 The launcher validates the profile and restarts Claude in the same terminal
