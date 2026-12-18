@@ -351,9 +351,9 @@ export class MetricsDataLoader {
     }
 
     // Filter by project pattern
-    if (filter.projectPattern) {
+    if (filter.projectPattern?.length) {
       const workingDir = startEvent.data.workingDirectory || '';
-      if (!this.matchesProjectPattern(workingDir, filter.projectPattern)) {
+      if (!filter.projectPattern.some((pattern) => this.matchesProjectPattern(workingDir, pattern))) {
         return false;
       }
     }
