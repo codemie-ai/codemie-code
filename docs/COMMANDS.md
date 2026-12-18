@@ -1891,7 +1891,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike) (repeatable). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
