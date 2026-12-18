@@ -6,12 +6,14 @@ import { chmod, lstat, mkdir } from 'node:fs/promises';
  *
  * @param {string} dir
  * @returns {Promise<void>}
- * @throws {Error} when the path is not a real directory of this user, or group or others can write to it
+ * @throws {Error} when the path is not a real directory of this user, or group or others can write to it; an error
+ * with `unavailable: true` when the directory could not be created at all, so nothing untrusted was found there
  */
 export async function ensureStateDir(dir) {
   const refuse = (why) => new Error('Cannot use the profile switch directory ' + dir + ': ' + why + '.');
   await mkdir(dir, { recursive: true, mode: 0o700 }).catch((error) => {
-    if (error.code !== 'EEXIST') throw refuse(error.message);
+    if (error.code === 'EEXIST') return;
+    throw Object.assign(refuse(error.message), { unavailable: true });
   });
   const info = await lstat(dir);
   if (!info.isDirectory()) throw refuse('it is not a real directory');

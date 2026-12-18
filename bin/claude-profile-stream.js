@@ -388,13 +388,21 @@ async function serve(state) {
  * @param {string} entry Claude entry script
  * @param {string[]} args launch arguments
  * @param {string} id native Claude session UUID
- * @returns {Promise<number>} the exit code of the session
+ * @returns {Promise<number | undefined>} the exit code of the session, or nothing when switching is unavailable
  * @throws {Error} on an invalid saved selection or a session another launcher is running
  */
 export async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
-  await ensureStateDir(stateDir);
-  await ensureStateDir(socketDir);
+  try {
+    await ensureStateDir(stateDir);
+    await ensureStateDir(socketDir);
+  } catch (error) {
+    // A directory that cannot be created holds no saved selection and nothing untrusted: launch without switching.
+    // An existing directory that is not private still stops the chat.
+    if (!error.unavailable) throw error;
+    console.error(error.message + ' Starting without profile switching.');
+    return;
+  }
   const selection = await loadSelection(paths.profile);
   const state = createState(entry, args, id, paths, selection);
   const signals = relaySignals(state);

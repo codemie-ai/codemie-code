@@ -80,6 +80,8 @@ export async function handleClaudeProfileSwitch(entry, args) {
       optionValue(args, ['--output-format']) !== 'stream-json') {
     return false;
   }
-  process.exitCode = await runSwitchable(entry, args, id);
+  const code = await runSwitchable(entry, args, id);
+  if (code === undefined) return false;
+  process.exitCode = code;
   return true;
 }

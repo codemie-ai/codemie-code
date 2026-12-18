@@ -50,6 +50,21 @@ describe.skipIf(!built || process.platform === 'win32')('switch state directory'
     expect(relay.starts()[0].argv.join(' ')).toContain(`--resume ${fork}`);
   });
 
+  it('lets the chat start without switching when the directory cannot be created', async () => {
+    const run = prepare();
+    const record = join(run.home, 'record.jsonl');
+    writeFileSync(record, '');
+    chmodSync(run.home, 0o500);
+    try {
+      const relay = launch(run);
+      expect(await relay.exited).toBe(0);
+      expect(relay.stderr()).toContain('Starting without profile switching');
+      expect(relay.starts()).toEqual([]); // the driver stops where AgentCLI would launch the agent itself
+    } finally {
+      chmodSync(run.home, 0o700);
+    }
+  });
+
   it('refuses a directory others can write to', async () => {
     const run = prepare();
     mkdirSync(run.stateDir);
