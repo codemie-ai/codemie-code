@@ -6,8 +6,9 @@
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { chmodSync, existsSync, mkdirSync, readdirSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { built, makeHome, startRelay, streamArgs, type Relay } from './helpers.js';
 
 const relays: Relay[] = [];
@@ -83,5 +84,45 @@ describe.skipIf(!built || process.platform === 'win32')('switch socket directory
     expect(relay.stderr()).toContain(run.socketDir);
     expect(relay.records()).toEqual([]);
     expect(readdirSync(run.socketDir)).toEqual([]);
+  });
+});
+
+describe.skipIf(process.platform === 'win32')('socket directory choice by byte length', () => {
+  const roots: string[] = [];
+  afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+
+  /** A private runtime directory under /tmp whose own path is `bytes` bytes long, named with `unit`. */
+  function runtime(unit: string, count: number): string {
+    const root = mkdtempSync(join('/tmp', 'x'));
+    roots.push(root);
+    const dir = join(root, unit.repeat(count));
+    mkdirSync(dir, { mode: 0o700 });
+    chmodSync(dir, 0o700);
+    return dir;
+  }
+
+  async function resolve(base: string): Promise<string> {
+    const module = await import(pathToFileURL(join(process.cwd(), 'bin', 'claude-profile-socket-dir.js')).href);
+    return module.resolveSocketDir({ XDG_RUNTIME_DIR: base });
+  }
+
+  const fallback = '/tmp/cmsw-' + (process.getuid?.() ?? 0);
+
+  it('uses the runtime directory when the whole socket path fits', async () => {
+    const base = runtime('a', 20);
+    expect(await resolve(base)).toBe(join(base, 'cmsw'));
+  });
+
+  it('falls back when only the cmsw folder and the session file push the path over the limit', async () => {
+    const base = runtime('a', 100 - 42 - 10 - 1);
+    expect(Buffer.byteLength(base) + 42).toBeGreaterThan(100);
+    expect(await resolve(base)).toBe(fallback);
+  });
+
+  it('counts bytes, not characters, of a multibyte runtime path', async () => {
+    const base = runtime('\u00e9', 25);
+    expect(base.length + 42).toBeLessThanOrEqual(100);
+    expect(Buffer.byteLength(base) + 42).toBeGreaterThan(100);
+    expect(await resolve(base)).toBe(fallback);
   });
 });
