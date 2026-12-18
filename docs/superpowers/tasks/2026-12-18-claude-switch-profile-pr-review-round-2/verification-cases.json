@@ -1,0 +1,264 @@
+{
+ "schema": 1,
+ "ticket": "claude-switch-profile-pr-review",
+ "generated": "2026-12-18T02:00:00Z",
+ "budget": {
+  "cap": 8,
+  "planned": 8,
+  "candidates": 10
+ },
+ "cases": [
+  {
+   "id": "claude-switch-profile-pr-review_TC_001",
+   "title": "Interactive switch of a chat CodeMie recorded still works",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC1",
+    "AC3"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "in tmux start codemie-claude on a provider with session hooks, send a message, type the switch command",
+     "expected": "the chat resumes under the new profile and the next request goes there"
+    }
+   ],
+   "verification": {
+    "approach": "tmux capture, stub request log, session records",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_002",
+   "title": "Stream chat CodeMie recorded switches twice",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC1",
+    "AC3"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "switch a recorded stream chat to another profile, send a message, switch back",
+     "expected": "both switches succeed and requests follow the selected profile"
+    }
+   ],
+   "verification": {
+    "approach": "stream output, stub request log, session records",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_003",
+   "title": "Unrecorded stream chat is refused and keeps running",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "regression",
+   "ac_refs": [
+    "AC2"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "on a provider without session hooks send a message, then switch by slash command and by switch-profile",
+     "expected": "both are refused with the no-record reason, the same Claude process answers the next message on the old profile"
+    }
+   ],
+   "verification": {
+    "approach": "stream output, process ids, stub request log",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_004",
+   "title": "Unrecorded interactive chat is refused and keeps running",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "regression",
+   "ac_refs": [
+    "AC2"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "in tmux on a provider without session hooks send a message and type the switch command",
+     "expected": "the prompt is blocked with the no-record reason and the same Claude process answers the next message"
+    }
+   ],
+   "verification": {
+    "approach": "tmux capture, process ids, stub request log",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_005",
+   "title": "Ctrl-C in a stream chat interrupts once and a second one shuts down",
+   "priority": "P1",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC7",
+    "AC8",
+    "AC9"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "send one SIGINT to the launcher process group while a reply is streaming",
+     "expected": "the reply is interrupted and the session answers the next message"
+    },
+    {
+     "action": "after a switch send one SIGINT while idle",
+     "expected": "the session still answers"
+    },
+    {
+     "action": "send two SIGINT within 2 s",
+     "expected": "the launcher exits and no child process or socket remains"
+    }
+   ],
+   "verification": {
+    "approach": "process list, stream output",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_006",
+   "title": "SIGTERM and SIGQUIT leave no stream child behind",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC9"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "send SIGTERM, then in a second chat SIGQUIT, to the launcher",
+     "expected": "the launcher exits, no Claude or wrapper process remains, the socket is removed"
+    }
+   ],
+   "verification": {
+    "approach": "process list, state directory",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_007",
+   "title": "Stream state directory is tightened or refused",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC4",
+    "AC5",
+    "AC6"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "start a stream chat with an existing 0755 state directory",
+     "expected": "it becomes 0700 and the chat starts"
+    },
+    {
+     "action": "start one with a 0770 directory and one with a symlink",
+     "expected": "the launch fails naming the directory and no Claude starts"
+    }
+   ],
+   "verification": {
+    "approach": "directory modes, exit code, output, process list",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_008",
+   "title": "switch-profile with flags and --switchable pass through to Claude",
+   "priority": "P2",
+   "layer": "e2e_cli",
+   "source": "ac",
+   "ac_refs": [
+    "AC10",
+    "AC11",
+    "AC12"
+   ],
+   "preconditions": [
+    "temporary HOME, CODEMIE_HOME and CLAUDE_CONFIG_DIR",
+    "profiles point at a local stub endpoint with a fake credential",
+    "real Claude binary"
+   ],
+   "steps": [
+    {
+     "action": "run switch-profile --print, --switchable --help-style launches and switch-profile with no arguments",
+     "expected": "flagged forms reach Claude, the bare form shows the switch usage, no launcher error for --switchable"
+    }
+   ],
+   "verification": {
+    "approach": "exit code, output, stub request log",
+    "observable": true
+   },
+   "disposition": {
+    "value": "automate",
+    "reason": "run by verification"
+   }
+  }
+ ]
+}

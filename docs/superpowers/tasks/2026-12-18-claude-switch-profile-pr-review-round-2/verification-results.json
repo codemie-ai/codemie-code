@@ -1,0 +1,97 @@
+{
+ "schema": 1,
+ "head": "f3c3df43e71d00089330435c44407e66193b89d7",
+ "app": {
+  "started_by_step": false,
+  "stopped": true
+ },
+ "services": [],
+ "guide_gates": [],
+ "over_cap_reason": null,
+ "uncovered_criteria": [],
+ "results": [
+  {
+   "id": "claude-switch-profile-pr-review_TC_001",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "tmux, jwt profile: session record written by hooks; switch a->b resumed, next request served by b",
+   "evidence": [
+    "evidence.local/TC001.log"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_002",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "jwt: a->b->a both succeeded, requests followed the selected profile, forks were recorded",
+   "evidence": [
+    "evidence.local/TC002.log"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_003",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "litellm: slash command and switch-profile refused with the no-record reason; same Claude pid answered the next message on a",
+   "evidence": [
+    "evidence.local/TC003.log"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_004",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "tmux, litellm: hook blocked with the no-record reason; same Claude pid answered the next message on a",
+   "evidence": [
+    "evidence.local/TC004.log"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_005",
+   "layer": "e2e_cli",
+   "result": "failed",
+   "observed": "one SIGINT to the launcher group ends the stream session (exit 0), mid-reply and idle, so the next message cannot be sent; the same happens with a non-switchable codemie-claude launch and with claude 2.1.351 run directly. No processes or socket left, for one or two SIGINT",
+   "evidence": [
+    "evidence.local/TC005.log",
+    "evidence.local/TC005-probe.log",
+    "evidence.local/TC005-clean.log"
+   ],
+   "screenshot": null,
+   "kind": "product"
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_006",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "SIGTERM and SIGQUIT: relay exit 1, no descendants alive, socket removed",
+   "evidence": [
+    "evidence.local/TC006.log"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_007",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "0755 tightened to 0700 and chat started; 0770 and symlink refused with exit 1 naming the directory, nothing written there",
+   "evidence": [
+    "evidence.local/TC007.log"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "claude-switch-profile-pr-review_TC_008",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "flagged switch-profile and --switchable reached Claude (Claude's own unknown-option error); bare form shows usage; --help shows subcommand help",
+   "evidence": [
+    "evidence.local/TC008.log"
+   ],
+   "screenshot": null
+  }
+ ]
+}
