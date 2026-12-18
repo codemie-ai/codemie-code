@@ -122,7 +122,7 @@ function createState(entry, args, id, paths, selection) {
     // The launch arguments of the running selection: what a failed switch restarts.
     running: args,
     activeId: selection?.sessionId ?? id,
-    busy: true, inputClosed: false, switching: false, child: undefined,
+    bound: false, busy: true, inputClosed: false, switching: false, child: undefined,
     queued: [], controls: new Map(), settings: new Map(), replay: new Map(),
   };
   state.done = new Promise((resolve) => { state.finish = resolve; });
@@ -206,14 +206,21 @@ function settle(state) {
 }
 
 function send(state, line) {
-  const message = frame(line);
+  let message = frame(line);
   const argument = commandArgument(message);
   if (argument !== undefined) {
     void runCommand(state, argument);
     return;
   }
   if (message?.type === 'user') state.busy = true;
-  if (message?.type === 'control_request') state.controls.set(message.request_id, message);
+  if (message?.type === 'control_request') {
+    // Under a saved profile a reconnecting client's old endpoint, credentials and model must not reach the child.
+    if (state.bound) {
+      message = withoutProfileSettings(message);
+      line = JSON.stringify(message);
+    }
+    state.controls.set(message.request_id, message);
+  }
   if (state.activeId !== state.id && message?.session_id === state.id) {
     message.session_id = state.activeId;
     line = JSON.stringify(message);
@@ -418,6 +425,7 @@ export async function runSwitchable(entry, args, id) {
     if (selection && !overridesSelection(args)) {
       // The saved profile decides the endpoint and credentials: the launch's own bindings must not override it.
       state.running = ['--profile', selection.profile, ...await withoutLaunchBindings(args, state.settingsDir)];
+      state.bound = true;
     }
     return await serve(state);
   } finally {
