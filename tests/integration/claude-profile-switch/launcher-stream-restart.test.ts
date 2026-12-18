@@ -373,6 +373,13 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     expect(failed[0].errors[0]).not.toContain('leaked');
   });
 
+  /** The control socket of a session: the launcher keeps it in a short private directory, not under the home. */
+  function controlSocket(id: string) {
+    const socketDir = join('/tmp', 'cmsw-' + process.getuid!());
+    mkdirSync(socketDir, { recursive: true, mode: 0o700 });
+    return join(socketDir, id);
+  }
+
   /** A socket file with nobody behind it: what a launcher killed hard leaves in the state folder. */
   async function leaveStaleSocket(path: string) {
     const holder = spawn(process.execPath, ['-e', `require('net').createServer().listen(${JSON.stringify(path)}, () => console.log('up'))`],
@@ -385,7 +392,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
 
   it('starts again over the socket file a launcher killed hard left behind', async () => {
     const id = randomUUID();
-    const run = await lifetime(id, undefined, ['hello'], stateDir => leaveStaleSocket(join(stateDir, id)));
+    const run = await lifetime(id, undefined, ['hello'], () => leaveStaleSocket(controlSocket(id)));
     expect(run.starts).toHaveLength(1);
     expect(run.outbound.filter(f => f.type === 'result')).toHaveLength(1);
   });
@@ -393,7 +400,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   it('resumes the saved profile after a launcher killed hard', async () => {
     const id = randomUUID();
     const fork = randomUUID();
-    const run = await lifetime(id, JSON.stringify({ profile: 'b', sessionId: fork }), ['hello'], stateDir => leaveStaleSocket(join(stateDir, id)));
+    const run = await lifetime(id, JSON.stringify({ profile: 'b', sessionId: fork }), ['hello'], () => leaveStaleSocket(controlSocket(id)));
     expect(run.starts[0].argv.join(' ')).toContain(`--profile b`);
     expect(run.starts[0].argv.join(' ')).toContain(`--resume ${fork}`);
   });
@@ -403,7 +410,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     const dir = mkdtempSync(join('/tmp', 'cmsr-'));
     dirs.push(dir);
     mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
-    const socketPath = join(dir, 'claude-profile-switch', id);
+    const socketPath = controlSocket(id);
     const other = createServer(socket => socket.on('error', () => undefined));
     other.listen(socketPath);
     await once(other, 'listening');
