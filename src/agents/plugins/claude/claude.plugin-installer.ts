@@ -44,6 +44,7 @@ export class ClaudePluginInstaller extends BaseExtensionInstaller {
   /**
    * Localizes the shared hook commands, then pins the switch hook to the node that runs this
    * CLI so it does not depend on `node` being on the PATH of Claude's hook shell (nvm, GUI terminals).
+   * On Windows profile switching does not exist and PowerShell cannot run a quoted command, so the group is not installed there.
    */
   protected override async localizeInstalledHooks(targetPath: string): Promise<void> {
     await super.localizeInstalledHooks(targetPath);
@@ -51,6 +52,12 @@ export class ClaudePluginInstaller extends BaseExtensionInstaller {
       const hooksFile = join(targetPath, this.getHooksFileRelativePath());
       const parsed = JSON.parse(await readFile(hooksFile, 'utf-8')) as { hooks?: Record<string, Array<{ hooks?: Array<{ command?: unknown }> }>> };
       let changed = false;
+      const prompt = parsed.hooks?.UserPromptSubmit;
+      if (process.platform === 'win32' && parsed.hooks && prompt) {
+        const kept = prompt.filter((group) => !(group.hooks ?? []).some((hook) => typeof hook.command === 'string' && hook.command.includes('switch-hook.mjs')));
+        changed = kept.length !== prompt.length;
+        parsed.hooks.UserPromptSubmit = kept;
+      }
       for (const group of parsed.hooks?.UserPromptSubmit ?? []) {
         for (const hook of group.hooks ?? []) {
           const match = typeof hook.command === 'string' && /^(?:node|"[^"]*"|\S+) ("\$\{CLAUDE_PLUGIN_ROOT\}\/hooks\/switch-hook\.mjs")$/.exec(hook.command);

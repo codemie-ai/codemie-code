@@ -114,6 +114,27 @@ describe('hook rewriters leave the switch command alone', () => {
     expect(await switchIn(hooksFile)).toEqual([pinned]);
   });
 
+  it.each([['win32', false], ['darwin', true], ['linux', true]])('installs the switch hook on %s: %s', async (platform, present) => {
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: platform });
+    try {
+      const { ClaudePluginInstaller } = await import('../claude.plugin-installer.js');
+      const installer = new ClaudePluginInstaller({
+        name: 'claude', displayName: 'Claude Code', description: 't', npmPackage: 'x', cliCommand: 'claude',
+        envMapping: {}, supportedProviders: [], dataPaths: { home: '.claude' },
+      } as never);
+      await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
+        .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
+    const commands = await switchIn(hooksFile);
+    expect(commands.length).toBe(present ? 1 : 0);
+    const file = JSON.parse(await readFile(hooksFile, 'utf-8')) as HooksFile;
+    // Every other prompt hook stays.
+    expect(promptGroups(file).slice(0, 2).length).toBe(2);
+  });
+
   it('migrations 006 and 008', async () => {
     const { RewriteHookCommandPathsMigration } = await import('../../../../migrations/006-resolve-hook-command-paths.migration.js');
     await import('../../../../migrations/008-repair-hook-shell-and-stale-paths.migration.js');
