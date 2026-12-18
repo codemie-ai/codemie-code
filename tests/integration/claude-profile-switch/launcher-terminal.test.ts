@@ -1,15 +1,15 @@
 /**
- * Terminal launcher: exposes the switch command through the persistent, hash-named --plugin-dir plugin.
+ * Terminal launcher: opens the switch socket and restarts Claude; the command itself comes from the codemie plugin.
  * Drives the real bin/claude-profile-switch.js with a fake Claude entry (no real Claude, no tmux).
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/launcher-terminal.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
 import {
-  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { basename, dirname, join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { seedSession } from './helpers.js';
@@ -19,27 +19,16 @@ const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
 const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
 if (!built) console.warn('launcher-terminal.test.ts skipped: run npm run build first');
 
-const FILES = ['.claude-plugin/plugin.json', 'skills/switch-profile/SKILL.md', 'hooks/hooks.json'];
-const NOTICE = /Cannot prepare the profile switch plugin \(.+\)\. Starting without profile switching\./;
-
 type Run = {
   argv: string[];
   socket: string | null;
   env: { CODEMIE_CLAUDE_PROFILE_FORK: string | null; CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD: string | null };
-  pluginExists?: boolean;
-  plugin?: {
-    manifest: { name: string };
-    skill: string;
-    hooks: { hooks: { UserPromptSubmit: Array<{ hooks: Array<{ type: string; command: string; timeout: number }> }> } };
-  };
 };
 
-// Every spawn records itself; spawn 1 and 2 ask for a switch, spawn 3 exits. TEST_REMOVE_PLUGIN deletes the
-// plugin folder during spawn 1, before the switch is requested.
+// Every spawn records itself; spawn 1 and 2 ask for a switch, spawn 3 exits.
 const FAKE_ENTRY = `
-const { appendFileSync, readFileSync, existsSync, rmSync } = require('node:fs');
+const { appendFileSync, readFileSync, existsSync } = require('node:fs');
 const { createConnection } = require('node:net');
-const { join } = require('node:path');
 const record = process.env.TEST_RECORD;
 const runs = existsSync(record) ? readFileSync(record, 'utf8').split('\\n').filter(Boolean).length : 0;
 const argv = process.argv.slice(2);
@@ -47,18 +36,6 @@ const entry = { argv, socket: process.env.CODEMIE_CLAUDE_SWITCH_SOCKET ?? null, 
   CODEMIE_CLAUDE_PROFILE_FORK: process.env.CODEMIE_CLAUDE_PROFILE_FORK ?? null,
   CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD: process.env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD ?? null,
 } };
-if (argv.includes('--plugin-dir')) {
-  const dir = argv[argv.indexOf('--plugin-dir') + 1];
-  entry.pluginExists = existsSync(join(dir, 'hooks', 'hooks.json'));
-  if (runs === 0 && entry.pluginExists) {
-    entry.plugin = {
-      manifest: JSON.parse(readFileSync(join(dir, '.claude-plugin', 'plugin.json'), 'utf8')),
-      skill: readFileSync(join(dir, 'skills', 'switch-profile', 'SKILL.md'), 'utf8'),
-      hooks: JSON.parse(readFileSync(join(dir, 'hooks', 'hooks.json'), 'utf8')),
-    };
-    if (process.env.TEST_REMOVE_PLUGIN) rmSync(dir, { recursive: true, force: true });
-  }
-}
 appendFileSync(record, JSON.stringify(entry) + '\\n');
 if (runs >= 2) process.exit(0);
 process.on('message', m => { if (m === 'switch-profile') process.exit(0); });
@@ -78,7 +55,7 @@ const { handleClaudeProfileSwitch } = await import(process.env.DRIVER_LAUNCHER);
 await handleClaudeProfileSwitch(process.env.DRIVER_ENTRY, ['--profile', 'a', '--model', 'v']);
 `;
 
-describe.skipIf(!built || process.platform === 'win32')('terminal launcher persistent plugin', () => {
+describe.skipIf(!built || process.platform === 'win32')('terminal launcher', () => {
   let base: string;
   let counter = 0;
 
@@ -129,20 +106,6 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher persi
     return { runs, stdout, stderr, code };
   }
 
-  // Node itself may print unrelated warnings to stderr: only the launcher's notice counts.
-  const notices = (stderr: string) => stderr.split('\n').filter(line => line.includes('Cannot prepare'));
-  const pluginArg = (run: Run) => run.argv[run.argv.indexOf('--plugin-dir') + 1];
-  const pluginDirs = (run: Run) => run.argv.filter(arg => arg === '--plugin-dir');
-  const snapshot = (dir: string) => [dir, ...FILES.map(file => join(dir, file))]
-    .map(path => [path, statSync(path).ino, statSync(path).mtimeMs]);
-  const assertWithoutSwitching = (result: Awaited<ReturnType<typeof launch>>) => {
-    expect(result.runs).toHaveLength(3);
-    for (const run of result.runs) expect(run.argv).not.toContain('--plugin-dir');
-    expect(result.stdout).not.toContain('To switch profiles');
-    expect(notices(result.stderr)).toHaveLength(1);
-    expect(result.stderr).toMatch(NOTICE);
-  };
-
   describe('first launch', () => {
     let home: string;
     let result: Awaited<ReturnType<typeof launch>>;
@@ -154,40 +117,25 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher persi
       runs = result.runs;
     }, 60000);
 
-    it('spawns with one plugin dir under <CODEMIE_HOME>/claude-switch-plugin/<hash>, no --settings or --add-dir', () => {
+    it('passes no --plugin-dir, --settings or --add-dir: the codemie plugin delivers the command', () => {
       expect(runs).toHaveLength(3);
-      const first = runs[0];
-      expect(first.argv).not.toContain('--settings');
-      expect(first.argv).not.toContain('--add-dir');
-      expect(pluginDirs(first)).toHaveLength(1);
-      expect(pluginArg(first)).toMatch(new RegExp('^' + join(home, 'claude-switch-plugin') + '/[0-9a-f]{16}$'));
-      expect(first.plugin?.manifest.name).toBe('codemie-cli');
-      const skill = first.plugin!.skill;
-      expect(skill).toMatch(/^description: .+$/m);
-      expect(skill).toContain('argument-hint: "<profile>"');
-      expect(skill).toContain('disable-model-invocation: true');
-      expect(skill).toContain('If the local switch hook is disabled, report that profile switching is unavailable.');
+      for (const run of runs) {
+        for (const flag of ['--plugin-dir', '--settings', '--add-dir']) expect(run.argv).not.toContain(flag);
+      }
     });
 
-    it('carries the switch hook in the plugin', () => {
-      const [{ hooks }] = runs[0].plugin!.hooks.hooks.UserPromptSubmit;
-      expect(hooks).toEqual([{ type: 'command', command: expect.stringContaining('claude-profile-hook.js'), timeout: 10 }]);
-    });
-
-    it('announces the command without asking to accept a directory', () => {
-      expect(result.stdout).toContain('To switch profiles, type /codemie-cli:switch-profile');
+    it('announces the command once without asking to accept a directory', () => {
+      expect(result.stdout).toContain('/codemie:switch-profile');
+      expect(result.stdout).not.toContain('codemie-cli:switch-profile');
+      expect(result.stdout.match(/type \/codemie:switch-profile/g)).toHaveLength(1);
       expect(result.stdout.toLowerCase()).not.toContain('accept');
-      expect(notices(result.stderr)).toEqual([]);
     });
 
-    it('writes no plugin under the temp dir and removes the socket dir on exit, keeping the plugin folder', () => {
+    it('removes the socket dir on exit', () => {
       const socketDir = dirname(runs[0].socket!);
       expect(socketDir.startsWith(tmpdir())).toBe(true);
-      expect(pluginArg(runs[0]).startsWith(socketDir)).toBe(false);
-      expect(readdirSync(socketDir.slice(0, socketDir.lastIndexOf('/'))).filter(name => name === basename(socketDir))).toEqual([]);
       expect(existsSync(socketDir)).toBe(false);
-      expect(existsSync(pluginArg(runs[0]))).toBe(true);
-      expect(readdirSync(join(home, 'claude-switch-plugin'))).toEqual([basename(pluginArg(runs[0]))]);
+      expect(existsSync(join(home, 'claude-switch-plugin'))).toBe(false);
     });
 
     it('sets the fork var only on forked spawns (recording is meaningful)', () => {
@@ -196,12 +144,10 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher persi
       expect(typeof runs[1].env.CODEMIE_CLAUDE_PROFILE_FORK).toBe('string');
     });
 
-    it('restarts after the first switch with one plugin dir and fork env', () => {
+    it('restarts after the first switch with fork env', () => {
       const second = runs[1];
       const forkId = second.argv[second.argv.indexOf('--session-id') + 1];
       expect(second.argv.join(' ')).toMatch(new RegExp(`--profile b --resume [0-9a-f-]{36} --fork-session --session-id ${forkId}`));
-      expect(pluginDirs(second)).toHaveLength(1);
-      expect(pluginArg(second)).toBe(pluginArg(runs[0]));
       expect(second.env.CODEMIE_CLAUDE_PROFILE_FORK).toBe(forkId);
     });
 
@@ -211,95 +157,7 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher persi
       expect(args.filter(arg => ['--model', '-m', 'v', 'a'].includes(arg) || arg.startsWith('--model='))).toEqual([]);
       expect(args[args.indexOf('--profile') + 1]).toBe('b');
     });
-
-    it('keeps one plugin dir after the second switch and resolves when run 3 exits', () => {
-      expect(pluginDirs(runs[2])).toHaveLength(1);
-      expect(pluginArg(runs[2])).toBe(pluginArg(runs[0]));
-    });
   });
-
-  it('writes nothing on a second launch', async () => {
-    const home = makeHome();
-    const first = await launch(home);
-    const dir = pluginArg(first.runs[0]);
-    const before = snapshot(dir);
-    const second = await launch(home);
-    expect(pluginArg(second.runs[0])).toBe(dir);
-    expect(snapshot(dir)).toEqual(before);
-  }, 60000);
-
-  it('gives a launch through another node binary its own folder and leaves the first untouched', async () => {
-    const home = makeHome();
-    const first = await launch(home);
-    const dir = pluginArg(first.runs[0]);
-    const before = snapshot(dir);
-    const link = join(base, 'node-link' + counter);
-    symlinkSync(process.execPath, link);
-    const second = await launch(home, { execPath: link });
-    expect(pluginArg(second.runs[0])).not.toBe(dir);
-    expect(notices(second.stderr)).toEqual([]);
-    expect(snapshot(dir)).toEqual(before);
-    expect(readdirSync(join(home, 'claude-switch-plugin'))).toHaveLength(2);
-  }, 60000);
-
-  it('starts without switching, with one notice, when a file takes the place of the plugin root', async () => {
-    const home = makeHome();
-    writeFileSync(join(home, 'claude-switch-plugin'), 'x');
-    assertWithoutSwitching(await launch(home));
-  }, 60000);
-
-  it.skipIf(process.getuid?.() === 0)('starts without switching, with one notice, when the plugin root cannot be written', async () => {
-    const home = makeHome();
-    mkdirSync(join(home, 'sessions'));
-    chmodSync(home, 0o500);
-    try {
-      assertWithoutSwitching(await launch(home));
-      expect(existsSync(join(home, 'claude-switch-plugin'))).toBe(false);
-    } finally {
-      chmodSync(home, 0o700);
-    }
-  }, 60000);
-
-  it('starts without switching when the plugin root is a symlink', async () => {
-    const home = makeHome();
-    const elsewhere = join(home, 'elsewhere');
-    mkdirSync(elsewhere, { mode: 0o700 });
-    symlinkSync(elsewhere, join(home, 'claude-switch-plugin'));
-    assertWithoutSwitching(await launch(home));
-    expect(readdirSync(elsewhere)).toEqual([]);
-  }, 60000);
-
-  it('starts without switching when the content folder exists but is empty', async () => {
-    const learn = await launch(makeHome());
-    const home = makeHome();
-    const root = join(home, 'claude-switch-plugin');
-    mkdirSync(join(root, basename(pluginArg(learn.runs[0]))), { recursive: true, mode: 0o700 });
-    assertWithoutSwitching(await launch(home));
-    expect(readdirSync(join(root, basename(pluginArg(learn.runs[0]))))).toEqual([]);
-  }, 60000);
-
-  it('recreates a content folder that disappeared between spawns before the respawn', async () => {
-    const home = makeHome();
-    const { runs, stderr } = await launch(home, { env: { TEST_REMOVE_PLUGIN: '1' } });
-    expect(notices(stderr)).toEqual([]);
-    expect(runs).toHaveLength(3);
-    expect(runs[1].pluginExists).toBe(true);
-    expect(pluginArg(runs[1])).toBe(pluginArg(runs[0]));
-  }, 60000);
-
-  it('lets two simultaneous launches both succeed with one intact folder', async () => {
-    const home = makeHome();
-    const [one, two] = await Promise.all([launch(home), launch(home)]);
-    for (const result of [one, two]) {
-      expect(result.runs).toHaveLength(3);
-      expect(notices(result.stderr)).toEqual([]);
-      expect(pluginArg(result.runs[0])).toBe(pluginArg(one.runs[0]));
-      expect(result.runs[0].plugin?.manifest.name).toBe('codemie-cli');
-    }
-    const root = join(home, 'claude-switch-plugin');
-    expect(readdirSync(root)).toEqual([basename(pluginArg(one.runs[0]))]);
-    for (const file of FILES) expect(existsSync(join(pluginArg(one.runs[0]), file))).toBe(true);
-  }, 60000);
 });
 
 // In-process: failures of the socket setup are injected through the deps seam of runTerminal.

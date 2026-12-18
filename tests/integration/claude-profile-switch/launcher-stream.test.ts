@@ -148,10 +148,10 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher', 
     expect(init.slash_commands).toContain('codemie-switch-profile');
   });
 
-  it('does not advertise the terminal plugin command', () => {
-    expect(initializeCommands.map(c => c.name)).not.toContain('codemie-cli:switch-profile');
+  it('does not advertise the plugin command', () => {
+    expect(initializeCommands.map(c => c.name)).not.toContain('codemie:switch-profile');
     for (const frame of outbound.filter(f => f.type === 'system' && f.subtype === 'init')) {
-      expect(frame.slash_commands).not.toContain('codemie-cli:switch-profile');
+      expect(frame.slash_commands).not.toContain('codemie:switch-profile');
     }
   });
 

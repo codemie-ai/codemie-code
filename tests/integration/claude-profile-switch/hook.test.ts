@@ -1,6 +1,6 @@
 /**
- * UserPromptSubmit hook: matches the terminal and legacy switch-profile commands.
- * Spawns the real bin/claude-profile-hook.js against a unix socket listener.
+ * UserPromptSubmit hook: matches the plugin and legacy switch-profile commands.
+ * Spawns the real plugin script src/agents/plugins/claude/plugin/hooks/switch-hook.mjs against a unix socket listener.
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/hook.test.ts
  */
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
@@ -12,8 +12,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const HOOK = join(REPO_ROOT, 'bin', 'claude-profile-hook.js');
-const COMMANDS = join(REPO_ROOT, 'bin', 'claude-profile-commands.js');
+const HOOK = join(REPO_ROOT, 'src', 'agents', 'plugins', 'claude', 'plugin', 'hooks', 'switch-hook.mjs');
 
 let dir: string;
 let server: Server;
@@ -40,7 +39,7 @@ async function runHook(prompt: string): Promise<string> {
   return (await runHookRaw(payload, socketPath)).out;
 }
 
-describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
+describe.skipIf(process.platform === 'win32')('plugin switch-hook', () => {
   beforeAll(async () => {
     dir = mkdtempSync(join(tmpdir(), 'cps-'));
     socketPath = join(dir, 's.sock');
@@ -63,8 +62,8 @@ describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
   });
 
   it.each([
-    ['/codemie-cli:switch-profile b', 'b'],
-    ['/codemie-cli:switch-profile', undefined],
+    ['/codemie:switch-profile b', 'b'],
+    ['/codemie:switch-profile', undefined],
     ['/codemie-switch-profile b', 'b'],
     ['/codemie-switch-profile', undefined],
   ])('matches %s', async (prompt, profile) => {
@@ -75,8 +74,8 @@ describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
   });
 
   it.each([
-    ['unset', undefined, JSON.stringify({ prompt: '/codemie-cli:switch-profile b' })],
-    ['empty', '', JSON.stringify({ prompt: '/codemie-cli:switch-profile b' })],
+    ['unset', undefined, JSON.stringify({ prompt: '/codemie:switch-profile b' })],
+    ['empty', '', JSON.stringify({ prompt: '/codemie:switch-profile b' })],
     ['non-JSON stdin', undefined, 'not json'],
   ])('is harmless without a socket variable (%s)', async (_name, socket, stdin) => {
     const result = await runHookRaw(stdin, socket);
@@ -91,7 +90,7 @@ describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
   });
 
   it('still blocks with the reason when the socket cannot be reached', async () => {
-    const payload = JSON.stringify({ prompt: '/codemie-cli:switch-profile b', session_id: 's', transcript_path: '/t' });
+    const payload = JSON.stringify({ prompt: '/codemie:switch-profile b', session_id: 's', transcript_path: '/t' });
     const result = await runHookRaw(payload, join(dir, 'missing.sock'));
     expect(result.code).toBe(0);
     expect(JSON.parse(result.out)).toEqual({
@@ -99,19 +98,10 @@ describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
     });
   });
 
-  it.each(['hello', '/codemie-cli:other b'])('ignores %s', async (prompt) => {
+  it.each(['hello', '/codemie:other b', '/codemie-cli:switch-profile b'])('ignores %s', async (prompt) => {
     received = [];
     const out = await runHook(prompt);
     expect(received).toEqual([]);
     expect(out).not.toContain('block');
-  });
-});
-
-describe('claude-profile-commands', () => {
-  it('switchPromptPattern matches the terminal and stream command names', async () => {
-    const m = await import(COMMANDS);
-    const re = m.switchPromptPattern();
-    expect(re.test('/' + m.TERMINAL_COMMAND_NAME)).toBe(true);
-    expect(re.test('/' + m.STREAM_COMMAND_NAME)).toBe(true);
   });
 });

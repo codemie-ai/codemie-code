@@ -1,4 +1,4 @@
-// Interactive launcher: a persistent plugin asks for a switch and Claude restarts in the same terminal.
+// Interactive launcher: the codemie plugin's hook asks for a switch and Claude restarts in the same terminal.
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, stat, rm } from 'node:fs/promises';
@@ -8,7 +8,6 @@ import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { TERMINAL_COMMAND_NAME } from './claude-profile-commands.js';
-import { ensurePluginDir } from './claude-profile-plugin-dir.js';
 import { splitOverrides, withoutOptions } from './claude-profile-overrides.js';
 import { assertResumable, command, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 
@@ -54,25 +53,6 @@ function switchServer(state) {
   });
 }
 
-// Prepares the plugin folder before a spawn; any failure means starting without switching, never a crash.
-async function pluginArguments(state) {
-  try {
-    const pluginDir = await ensurePluginDir();
-    if (!state.announced) {
-      state.announced = true;
-      console.log('To switch profiles, type /' + TERMINAL_COMMAND_NAME + ' <profile>');
-    }
-    return ['--plugin-dir', pluginDir];
-  } catch (error) {
-    if (!state.warned) {
-      state.warned = true;
-      const reason = String(error?.message ?? error).replace(/\.$/, '');
-      console.error('Cannot prepare the profile switch plugin (' + reason + '). Starting without profile switching.');
-    }
-    return [];
-  }
-}
-
 // Runs one child after another until one exits without having asked for a switch.
 // socketPath is undefined when switching could not be set up: the children then start without the variable.
 async function runChildren(state, entry, args, socketPath) {
@@ -80,8 +60,7 @@ async function runChildren(state, entry, args, socketPath) {
   let forkId;
   while (true) {
     state.next = undefined;
-    const pluginArgs = await pluginArguments(state);
-    state.child = spawn(process.execPath, [entry, ...options, ...pluginArgs], {
+    state.child = spawn(process.execPath, [entry, ...options], {
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
       env: socketPath ? { ...launchEnv(forkId), CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath } : launchEnv(forkId),
     });
@@ -109,7 +88,7 @@ const listenOn = async (server, path) => {
 export async function runTerminal(entry, args, deps = {}) {
   const makeDir = deps.mkdtemp ?? mkdtemp;
   const listen = deps.listen ?? listenOn;
-  const state = { child: undefined, next: undefined, stopped: false, announced: false, warned: false };
+  const state = { child: undefined, next: undefined, stopped: false };
   const stop = signal => {
     state.stopped = true;
     state.child?.kill(signal);
@@ -119,12 +98,13 @@ export async function runTerminal(entry, args, deps = {}) {
   let socketPath;
   let cleanup = async () => {};
   try {
-    // The 0700 mkdtemp dir protects the control socket only; the plugin lives in the CodeMie home.
+    // The 0700 mkdtemp dir protects the control socket only; the command comes from the codemie plugin.
     dir = await makeDir(join(tmpdir(), 'cm-'));
     const path = join(dir, 'switch');
     server = switchServer(state);
     await listen(server, path);
     socketPath = path;
+    console.log('To switch profiles, type /' + TERMINAL_COMMAND_NAME + ' <profile>');
     cleanup = async () => {
       for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.off(name, stop);
       server.close();
