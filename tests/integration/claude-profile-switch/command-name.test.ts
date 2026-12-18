@@ -8,8 +8,7 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } fr
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { STREAM_COMMAND_NAME, TERMINAL_COMMAND_NAME } from '../../../bin/claude-profile-commands.js';
-import { command } from '../../../bin/claude-profile-process.js';
+import { COMMAND_NAME, command } from '../../../bin/claude-profile-process.js';
 import { SWITCH_PATTERN } from '../../../src/agents/plugins/claude/plugin/hooks/switch-hook.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -27,20 +26,21 @@ describe('switch command name', () => {
     const { name } = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
     const commands = readdirSync(join(PLUGIN, 'commands')).filter(file => file.endsWith('.md') && file !== 'README.md');
     expect(commands).toContain('switch-profile.md');
-    expect(name + ':' + 'switch-profile').toBe(TERMINAL_COMMAND_NAME);
-    expect(existsSync(join(PLUGIN, 'commands', TERMINAL_COMMAND_NAME.split(':')[1] + '.md'))).toBe(true);
+    expect(name + ':' + 'switch-profile').toBe(COMMAND_NAME);
+    expect(existsSync(join(PLUGIN, 'commands', COMMAND_NAME.split(':')[1] + '.md'))).toBe(true);
   });
 
-  it('is one name for the stream launcher, the terminal launcher and the launcher command', () => {
-    expect(STREAM_COMMAND_NAME).toBe(TERMINAL_COMMAND_NAME);
-    expect(STREAM_COMMAND_NAME).toBe('codemie:switch-profile');
-    expect(command.name).toBe(TERMINAL_COMMAND_NAME);
+  it('owns the command name in process.js', () => {
+    expect(existsSync(join(REPO_ROOT, 'bin', 'claude-profile-commands.js'))).toBe(false);
+    expect(existsSync(join(REPO_ROOT, 'bin', 'claude-profile-codemie-home.js'))).toBe(false);
+    expect(COMMAND_NAME).toBe('codemie:switch-profile');
+    expect(command.name).toBe(COMMAND_NAME);
   });
 
   it('is accepted by the hook pattern, which ignores the unreleased hyphenated spelling', () => {
-    expect(SWITCH_PATTERN.test('/' + STREAM_COMMAND_NAME)).toBe(true);
+    expect(SWITCH_PATTERN.test('/' + COMMAND_NAME)).toBe(true);
     expect(SWITCH_PATTERN.test('/codemie-switch-profile')).toBe(false);
-    expect(SWITCH_PATTERN.exec('/' + TERMINAL_COMMAND_NAME + ' work')?.[1]).toBe('work');
+    expect(SWITCH_PATTERN.exec('/' + COMMAND_NAME + ' work')?.[1]).toBe('work');
     expect(SWITCH_PATTERN.test('/codemie:other')).toBe(false);
   });
 });
@@ -70,7 +70,7 @@ describe('plugin skills sync', () => {
     const synced = readdirSync(join(dir, 'home', '.claude', 'skills'));
     expect(synced.length).toBeGreaterThan(0);
     expect(synced).not.toContain('switch-profile');
-    expect(synced).not.toContain(TERMINAL_COMMAND_NAME);
+    expect(synced).not.toContain(COMMAND_NAME);
     expect(existsSync(join(installTarget.path, 'skills', 'switch-profile'))).toBe(false);
   });
 });

@@ -7,7 +7,6 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { TERMINAL_COMMAND_NAME } from './claude-profile-commands.js';
 import { lastOptionValue, splitOverrides, withoutOptions } from './claude-profile-overrides.js';
 import { installedSwitchHookExists, providerLoadsPlugin, refusalReason } from './claude-profile-plugin-providers.js';
 import {
@@ -37,7 +36,7 @@ function switchServer(state) {
     lines.once('line', async line => {
       try {
         const { id, profile, transcript } = JSON.parse(line);
-        if (!profile) throw new Error('Usage: /' + TERMINAL_COMMAND_NAME + ' ' + command.argumentHint);
+        if (!profile) throw new Error('Usage: /' + command.name + ' ' + command.argumentHint);
         const target = await validateProfile(profile);
         if (!providerLoadsPlugin(target.provider)) {
           throw new Error(refusalReason(profile, target.provider));
@@ -139,7 +138,7 @@ export async function runTerminal(entry, args, deps = {}) {
     server = switchServer(state);
     await listen(server, path);
     socketPath = path;
-    console.log('To switch profiles, type /' + TERMINAL_COMMAND_NAME + ' <profile>');
+    console.log('To switch profiles, type /' + command.name + ' <profile>');
     cleanup = async () => {
       server.close();
       await rm(dir, { recursive: true, force: true });

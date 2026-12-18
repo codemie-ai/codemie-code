@@ -1,9 +1,10 @@
 // What the stream and terminal launchers share: the command, the child environment and profile validation.
 import { once } from 'node:events';
-import { COMMAND_NAME } from './claude-profile-commands.js';
 
 export const childMode = 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD';
 export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
+// The one switch command name: the codemie plugin delivers it in terminal sessions and the stream launcher handles it itself.
+export const COMMAND_NAME = 'codemie:switch-profile';
 export const command = {
   name: COMMAND_NAME,
   argumentHint: '<profile>',
