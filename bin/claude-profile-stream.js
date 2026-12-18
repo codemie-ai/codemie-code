@@ -14,6 +14,9 @@ import { ensureStateDir } from './claude-profile-state-dir.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
+// A Unix socket address holds about 100 bytes, so the control sockets live in a short private directory of their own
+// instead of under the configured home. The saved selections stay under the home.
+const socketDir = join('/tmp', 'cmsw-' + (process.getuid?.() ?? 0));
 const replayable = new Set([
   'initialize', 'set_permission_mode',
   'set_prompt_suggestions_paused', 'set_flag_settings', 'apply_flag_settings',
@@ -54,7 +57,7 @@ function reportCommand(id, text, failed, duration) {
 export function sessionPaths(id) {
   if (!uuid.test(id)) throw new Error('Expected the native Claude session UUID.');
   return {
-    socket: join(stateDir, id),
+    socket: join(socketDir, id),
     profile: join(stateDir, id + '.profile'),
   };
 }
@@ -391,6 +394,7 @@ async function serve(state) {
 export async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   await ensureStateDir(stateDir);
+  await ensureStateDir(socketDir);
   const selection = await loadSelection(paths.profile);
   const state = createState(entry, args, id, paths, selection);
   const signals = relaySignals(state);
