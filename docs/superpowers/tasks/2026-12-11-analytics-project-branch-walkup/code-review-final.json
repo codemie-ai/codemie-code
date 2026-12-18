@@ -1,0 +1,343 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "check round: CR-001 and CR-002 resolved (CR-002 by user decision), confidence high"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "CR-001 critical (hook re-entry drops fallback, AC6 partial); CR-002 decision_needed re tests vs spec non-goal"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "check round: CR-001 and CR-002 resolved (CR-002 by user decision), confidence high"
+    }
+  ],
+  "reviewed_head": "598415cc41da8da614abfea4a1665be5935cb606",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both fix-set findings are resolved: CR-001 (hook.ts:1008-1011 now applies fallback gitBranch/repository when no git context resolves) and CR-002 (decision recorded to delete the added tests; the diff shows those new test files deleted). No new findings are discovered on this round.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/hook.ts",
+      "line": 1003,
+      "title": "Re-entry drops fallback branch/repository refresh",
+      "problem": "In createSessionRecord's existing-live-record path, the old unconditional refresh of gitBranch and repository was replaced by a block that runs only when resolveSessionGitContext returned a context (hook.ts:1003-1008). When it returns undefined (non-repo, git failure, or a repo rooted at the home directory), the fallback branch and remote computed at hook.ts:962-966 are never applied to the existing record, so AC6 (behavior equals today's launch-folder behavior) is only partly met. No test re-enters with an unresolved context and a fallback remote value.",
+      "impact": "On compact/resume of a session in a home-rooted or otherwise unresolvable repo, a branch switch or newly detected remote is not recorded and analytics keep the stale values. Path is live for any resumed session whose context does not resolve; the trigger is narrower than the common case.",
+      "recommendation": "Add an else branch for the no-context case: set existing.gitBranch from normalizeBranch(gitBranch) when non-empty and existing.repository from remoteRepository when set, matching the previous behavior; add a re-entry test with an unresolved context.",
+      "status": "resolved",
+      "check_notes": "hook.ts:1008-1011 else branch sets existing.gitBranch and existing.repository from the fallback values",
+      "fix": {
+        "change": "hook.ts re-entry else-branch applies fallback gitBranch/repository when no context resolves",
+        "test": "n/a (tests removed per user decision)"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/agents/core/session/__tests__/apply-session-git-context.test.ts",
+      "title": "Tests added despite spec non-goal",
+      "problem": "spec.md lists 'No tests unless requested separately (AGENTS.md)' as a non-goal, yet the diff adds or extends about 10 test files (apply-session-git-context, ensure-session, hook.session-git-context, processes-session-git-context, metrics-processor-git-context, orchestrator, BaseAgentAdapter). plan.md prescribes TDD per task, but no artifact shows the user requested tests.",
+      "impact": "Either the spec non-goal was overridden without a recorded decision, or out-of-scope files are in the change. Needs human intent.",
+      "recommendation": "Confirm whether tests were requested. If yes, record the decision (and amend the spec); if no, remove the added test files.",
+      "status": "decided",
+      "check_notes": "decision mapped: delete added tests; check diff shows the added test files deleted; HEAD matches reviewed_head",
+      "fix": {
+        "change": "removed 4 new test files; reverted 7 pre-existing test files to base content",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "DELETE the tests this branch added; additions to pre-existing test files reverted",
+        "rationale": "AGENTS.md: tests only on explicit request; spec non-goal"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "title": "Repository without remote may differ across writers",
+      "problem": "BaseAgentAdapter no longer falls back to filesystemRepository when a repo is found without a remote; gitContext.repository comes from resolveRepositoryName(root). ensure-session lets env CODEMIE_REPOSITORY win while branch comes from the resolved context, so the two may describe different repos.",
+      "impact": "Reachability unconfirmed. A remote-less repo might land in a different repository bucket than the proxy or ensure-session compute; the trigger is a repo with no remote.",
+      "recommendation": "Confirm resolveRepositoryName(root) yields the same value as ensure-session and the proxy for remote-less repos; otherwise align them.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/session/apply-session-git-context.ts",
+      "line": 33,
+      "title": "Uncapped git spawns and read-modify-write race",
+      "problem": "Each metrics pass runs recordResolvesToRepo (git, 5s timeout) and, for a non-git session, resolveSessionGitContext for every unique message cwd; the one-slot cache thrashes when dirs alternate. applyFirstResolvingCwd loads, resolves via git and saves without re-loading, so a concurrent hook writer can be overwritten.",
+      "impact": "Extra git processes per pass on non-git sessions with many cwds; a lost update is possible only with a concurrent writer inside that window. Reachability unconfirmed.",
+      "recommendation": "Cap candidate cwds, use a small Map cache, and re-load the record immediately before saveSession.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/transcript/orchestrator.ts",
+      "line": 1527,
+      "title": "Subagent branch fallback untested",
+      "problem": "deriveSubagentEvents passes recordBranch to buildUsageRequestEvent, but the new orchestrator tests drive the main transcript path only. No test covers a subagent file with HEAD or empty gitBranch and a record branch.",
+      "impact": "If the argument were dropped, subagent usage events would carry an empty git_branch and no test fails. No behavior defect today.",
+      "recommendation": "Add a subagent-transcript test asserting agent.usage.request git_branch equals the record branch.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/transcript/orchestrator.ts",
+      "title": "Persisted request branch vs record fallback",
+      "problem": "buildUsageRequestEvent applies fallbackBranch at build time while req.gitBranch is persisted in openRequests, so a request re-emitted after the record changes could report different git_branch values; acc.lastGitBranch ||= recordBranch is added only in the summary path of deriveMainEvents, and other accumulator builders are not shown to apply it.",
+      "impact": "Reachability unconfirmed; no trigger built. A mismatch would only affect git_branch on re-emitted or rebuilt events.",
+      "recommendation": "Check that every accumulator build path and re-emit uses the same fallback, or document that it is intentional.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/hook.ts",
+      "line": 1003,
+      "title": "Is a frozen branch on resume intended?",
+      "problem": "Once a record resolves, recordResolvesToRepo is true forever (workingDirectory is the repo root), so SessionStart re-entry and later transcript cwds never update repository or branch, including after a branch switch; the old code refreshed gitBranch on each SessionStart.",
+      "impact": "A branch switch between compact/resume events is not reflected; this matches the spec's 'only the first counts' rule if that covers the branch too.",
+      "recommendation": "Confirm the first-resolution freeze is meant to include the branch, not only the project.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/hook.ts",
+      "line": 1270,
+      "title": "SessionStart metric repository payload untested",
+      "problem": "sendSessionStartMetrics repository now comes from session?.repository ?? resolveSessionGitContext ?? detectGitRemoteRepo, and tests only assert sendSessionStart call counts, not the payload.",
+      "impact": "An inverted precedence or dropped repository would put the start metric in a different bucket with no failing test; no defect today.",
+      "recommendation": "Assert the repository passed to MetricsSender.sendSessionStart in hook.analytics-wiring or hook.session-git-context tests.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/processes.ts",
+      "line": 899,
+      "title": "Single-slot memo never expires",
+      "problem": "resolveSessionGitContext memoizes one dir -> result pair with no TTL, including undefined results.",
+      "impact": "In a long-lived daemon, a later checkout or git init at the same dir is not seen until another dir evicts it. Reachability unconfirmed and the trigger is uncommon.",
+      "recommendation": "Add a short TTL or do not cache undefined results.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/processes.ts",
+      "line": 903,
+      "title": "Home-dir exclusion lacks path normalization",
+      "problem": "The stray ~/.git check compares path.resolve(root) with path.resolve(os.homedir()) without realpath or case normalization, and Windows git may print forward-slash roots such as C:/repo that are then stored as workingDirectory.",
+      "impact": "A symlinked home, case-insensitive filesystem or Windows path form could slip a home-rooted repo through or mismatch stored paths. Reachability unconfirmed.",
+      "recommendation": "Normalize with path.normalize and compare realpaths (case-insensitively on Windows).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16985: export from non-git parent shows inner repo as project and real branch, not parent path and HEAD",
+      "status": "pending-stage-7",
+      "notes": "writers resolve root/repository/branch and normalize HEAD; end-to-end export needs execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: session cwd inside an inner clone stores that clone's repo root as workingDirectory",
+      "status": "pass",
+      "notes": "hook createSessionRecord and applyGitContext set workingDirectory to the root"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: the same record stores the clone's real branch, never HEAD",
+      "status": "pass",
+      "notes": "branch from gitContext; normalizeBranch applied in writers"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: the same record's repository is the clone's owner/repo",
+      "status": "pass",
+      "notes": "gitContext.repository from resolveRepositoryName(root)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: session started in a repo subfolder stores the repo root as project",
+      "status": "pass",
+      "notes": "detectGitRoot uses rev-parse --show-toplevel"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a detached HEAD stores no branch; export shows its existing fallback",
+      "status": "pass",
+      "notes": "branch omitted when empty; stale gitBranch deleted"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: with no cwd resolving to a repo, behavior equals today's launch-folder behavior plus HEAD handling",
+      "status": "partial",
+      "notes": "hook.ts existing-record re-entry no longer writes fallback gitBranch/repository when gitContext is undefined"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: analytics --export json for a new session shows the inner repo and real branch",
+      "status": "pending-stage-7",
+      "notes": "record written at write time; reader untouched; needs an export run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: session total and usage total carry the same repository when launch folder is in a repo",
+      "status": "pass",
+      "notes": "ensure-session prefers CODEMIE_REPOSITORY set from the same resolver"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 1: one resolveSessionGitContext plus one normalizeBranch used by every writer",
+      "status": "pass",
+      "notes": "added in processes.ts and used by hook, ensure-session, BaseAgentAdapter, transcript writers"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 2: project, repository, branch from first resolving cwd, written as one unit",
+      "status": "pass",
+      "notes": "applyGitContext writes all three; skipped once the record resolves"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 6: transcript branch fields use normalizeBranch and fall back to the record branch",
+      "status": "pass",
+      "notes": "metrics-processor, run-prompts, orchestrator, usage-request"
+    },
+    {
+      "kind": "spec",
+      "item": "Behavior 5 / Non-goals: write time only; reader, proxy, usage-total unchanged; detect* signatures unchanged",
+      "status": "pass",
+      "notes": "no change to aggregator, native-loader or proxy"
+    },
+    {
+      "kind": "spec",
+      "item": "Risk mitigation: a stray ~/.git root is ignored",
+      "status": "pass",
+      "notes": "undefined returned when root equals homedir; old detection used"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no tests unless requested separately (AGENTS.md)",
+      "status": "fail",
+      "notes": "diff adds ~10 test files; plan.md mandates TDD but no request artifact for tests found"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects in range match <type>(<scope>): <subject>; types feat and scopes agents/analytics/utils are allowed; all under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "sampled added imports use .js extensions and import type; new git resolution uses logger.debug, no console or any added; per-file tests added for new modules"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "git is invoked via exec with an argument array (no shell interpolation); failures logged at debug and treated as no attribution; no header injection, credential, or logging-of-secrets changes found"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "AC6 is partial: hook.ts SessionStart re-entry no longer applies the fallback branch/repository when no repo resolves, and the added tests conflict with the spec non-goal (1 decision_needed, confidence low). 10 findings including 8 advisory; 0 deferred; 6 dismissed as noise; advisory candidates were not all reachability-verified. Brief and fix pack written; no deferred backlog.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

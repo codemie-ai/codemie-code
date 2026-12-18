@@ -21,6 +21,7 @@
 import { type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
 import type { OpenUsageRequest } from './parse-state.js';
+import { normalizeBranch } from '../../../../utils/processes.js';
 
 /**
  * Loose shape of one transcript JSONL line, mirroring `usage-readers.ts`'s `ClaudeRawMessage`
@@ -143,7 +144,7 @@ export function parseUsageLine(
     // Sibling of usage on message, not nested inside it.
     stopReason: parsed.message?.stop_reason ?? '',
     isApiError: Boolean(parsed.isApiErrorMessage),
-    gitBranch: parsed.gitBranch ?? '',
+    gitBranch: normalizeBranch(parsed.gitBranch) ?? '',
     requestedModel: typeof parsed.requestedModel === 'string' ? parsed.requestedModel : '',
     attributionSkill: typeof parsed.attributionSkill === 'string' ? parsed.attributionSkill : '',
   };
@@ -230,7 +231,11 @@ export function isOutputTokensPartial(req: Pick<OpenUsageRequest, 'stopReason' |
  * the adapter base class stamps `event_id`/`schema_version` onto it at hook time —
  * this function deliberately does not set either.
  */
-export function buildUsageRequestEvent(sessionId: string, req: OpenUsageRequest): Record<string, unknown> {
+export function buildUsageRequestEvent(
+  sessionId: string,
+  req: OpenUsageRequest,
+  fallbackBranch = ''
+): Record<string, unknown> {
   return {
     type: 'agent.usage.request',
     session_id: sessionId,
@@ -256,7 +261,7 @@ export function buildUsageRequestEvent(sessionId: string, req: OpenUsageRequest)
     agent_type: req.agentType,
     stop_reason: req.stopReason,
     is_api_error: req.isApiError,
-    git_branch: req.gitBranch,
+    git_branch: req.gitBranch || fallbackBranch,
     timestamp: req.timestamp,
   };
 }

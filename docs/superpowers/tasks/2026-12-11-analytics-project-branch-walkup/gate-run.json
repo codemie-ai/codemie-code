@@ -1,0 +1,13 @@
+{"schema":1,"branch":"EPMCDME-16985_analytics-project-branch-walkup","head":"598415cc41da8da614abfea4a1665be5935cb606","runner":"npm","started_at":"2026-12-11T14:10:00Z","completed_at":"2026-12-11T14:15:00Z","status":"BLOCKED","drift_detected":false,
+"gates":[
+{"id":"license-check","source":"guide","status":"FAIL","duration_ms":1268,"command":"npm run license-check","exit_code":1,"notes":"npx could not fetch license-checker (registry 403 via gateway); environment issue, CI runs it"},
+{"id":"lint","source":"guide","status":"PASS","duration_ms":57292,"command":"npm run lint","exit_code":0},
+{"id":"typecheck","source":"guide","status":"PASS","duration_ms":21346,"command":"npm run typecheck","exit_code":0},
+{"id":"build","source":"guide","status":"PASS","duration_ms":29034,"command":"npm run build","exit_code":0},
+{"id":"unit","source":"guide","status":"SKIPPED","command":"npx vitest run --project unit","notes":"tests not run per user instruction; CI runs them"},
+{"id":"integration","source":"guide","status":"SKIPPED","command":"npx vitest run --project cli","notes":"tests not run per user instruction; CI runs them"},
+{"id":"secrets","source":"guide","status":"SKIPPED","duration_ms":360,"command":"npm run validate:secrets","exit_code":1,"notes":"No container engine found; install Docker/Podman to run locally; CI runs gitleaks unconditionally"},
+{"id":"commitlint","source":"guide","status":"PASS","duration_ms":843,"command":"npm run commitlint:last","exit_code":0},
+{"id":"pre-commit","source":"guide","status":"PASS","duration_ms":78904,"command":"npm run check:pre-commit","exit_code":0},
+{"id":"ci-full","source":"guide","status":"N/A","notes":"aggregate includes test gates, not run per user instruction"}],
+"failures":{"license-check":"\n> @codemieai/code@0.17.7 license-check\n> node scripts/license-check.js\n\nnpm error code E403\nnpm error 403 403 Forbidden - GET http://agentgateway-proxy.agentgateway-system.svc.cluster.local:8080/i/registry.npmjs.org/license-checker\nnpm error 403 In most cases, you or one of your dependencies are requesting\nnpm error 403 a package version that is forbidden by your security policy, or\nnpm error 403 on a server you do not have access to.\nnpm error A complete log of this run can be found in: /home/agent/.npm/_logs/2026-12-11T14_10_53_431Z-debug-0.log\n"}}

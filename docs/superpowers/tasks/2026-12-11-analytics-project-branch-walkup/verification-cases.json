@@ -1,0 +1,290 @@
+{
+  "schema": 1,
+  "ticket": "analytics-project-branch-walkup",
+  "generated": "2026-12-11T12:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 9,
+    "candidates": 9
+  },
+  "cases": [
+    {
+      "id": "analytics-project-branch-walkup_TC_001",
+      "title": "Session reported from an inner clone of a non-git parent stores the clone",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1",
+        "AC2",
+        "AC3",
+        "EPMCDME-16985: export from non-git parent shows inner repo as project and real branch, not parent path and HEAD"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only",
+        "non-git parent folder holds a clone on branch feature/x with origin acme/inner-repo"
+      ],
+      "steps": [
+        {
+          "action": "pipe a SessionStart event with cwd = the inner clone into the built codemie hook",
+          "expected": "exit 0, session record written"
+        },
+        {
+          "action": "read the session record",
+          "expected": "workingDirectory is the clone root, repository acme/inner-repo, gitBranch feature/x, not HEAD, not the parent path"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_002",
+      "title": "Session started in a repo subfolder stores the repo root",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only"
+      ],
+      "steps": [
+        {
+          "action": "send SessionStart with cwd = inner/src/deep",
+          "expected": "exit 0"
+        },
+        {
+          "action": "read the record",
+          "expected": "workingDirectory is the repo root, branch feature/x"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_003",
+      "title": "Detached HEAD stores no branch",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only",
+        "clone checked out detached"
+      ],
+      "steps": [
+        {
+          "action": "send SessionStart with cwd = detached clone",
+          "expected": "exit 0"
+        },
+        {
+          "action": "read the record",
+          "expected": "no gitBranch field; repository acme/det"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_004",
+      "title": "No cwd resolving to a repo keeps the launch folder",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only"
+      ],
+      "steps": [
+        {
+          "action": "send SessionStart with cwd = a non-git folder",
+          "expected": "exit 0"
+        },
+        {
+          "action": "read the record",
+          "expected": "workingDirectory equals the folder, no branch"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_005",
+      "title": "ensure-session from a repo subfolder normalizes HEAD and stores the root",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC2",
+        "AC4"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only"
+      ],
+      "steps": [
+        {
+          "action": "call ensureSessionFile from inner/src/deep with CODEMIE_GIT_BRANCH=HEAD",
+          "expected": "record written"
+        },
+        {
+          "action": "read the record",
+          "expected": "workingDirectory is the repo root, gitBranch feature/x"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_006",
+      "title": "ensure-session outside any repo with HEAD env stores no branch",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only"
+      ],
+      "steps": [
+        {
+          "action": "call ensureSessionFile from a non-git folder with CODEMIE_GIT_BRANCH=HEAD",
+          "expected": "record written"
+        },
+        {
+          "action": "read the record",
+          "expected": "workingDirectory is the folder, no gitBranch"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_007",
+      "title": "A stray repository at the home directory is not used as the project",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only",
+        "a git repo initialised at HOME"
+      ],
+      "steps": [
+        {
+          "action": "send SessionStart with cwd = HOME/work",
+          "expected": "exit 0"
+        },
+        {
+          "action": "read the record",
+          "expected": "workingDirectory is HOME/work, not HOME"
+        }
+      ],
+      "verification": {
+        "approach": "read record JSON",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_008",
+      "title": "analytics export shows the inner repo as project and its real branch",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC7",
+        "EPMCDME-16985: export from non-git parent shows inner repo as project and real branch, not parent path and HEAD"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME; local git repos only",
+        "records of scenario 1 and 3 with one metrics delta each"
+      ],
+      "steps": [
+        {
+          "action": "run codemie analytics --export json",
+          "expected": "exit 0, file written"
+        },
+        {
+          "action": "read the sessions",
+          "expected": "inner-clone session: project is the clone root, branch feature/x; detached session: branch Unknown"
+        }
+      ],
+      "verification": {
+        "approach": "read export JSON; the delta branch is fixture supplied, the reader is unchanged",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "analytics-project-branch-walkup_TC_009",
+      "title": "normalizeBranch maps HEAD and empty to no branch",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [],
+      "steps": [
+        {
+          "action": "call normalizeBranch from dist with HEAD, empty, padded HEAD, undefined, feature/x",
+          "expected": "only feature/x is returned"
+        }
+      ],
+      "verification": {
+        "approach": "node one-liner on dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

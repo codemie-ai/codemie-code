@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Make analytics session project/branch resolve to the real inner git repo and branch by walking up from the session's actual working dir instead of the non-git launch dir and literal \"HEAD\".",
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Project/branch are produced in several independent places (BaseAgentAdapter launch env, ensure-session, hook SessionStart, per-agent transcript processors) and read by analytics aggregator/native-loader from stored records. Git helpers in utils/processes.ts are the shared base." },
+    { "dimension": "requirements_clarity", "reason": "Origin of the literal \"HEAD\" is unverified (no src code emits it; Claude transcript gitBranch is passed through unvalidated). The session's real working directory is not known at launch, only from hook/transcript cwd. Treatment of historic stored sessions is open (native-loader.ts:601 records a decision against re-detection). Which sources to fix is an unmade design decision." },
+    { "dimension": "technical_risk", "reason": "No exact precedent: closest pattern is hook.ts re-detecting from event cwd, but it does not cover the launch-env contract (CODEMIE_REPOSITORY/CODEMIE_GIT_BRANCH) or the same-ES-bucket constraint between CLI_SESSION_TOTAL and CLI_LLM_USAGE_TOTAL. Detached HEAD behavior (EPMCDME-16530) must be preserved. About 10 test files mock detectGitBranch/detectGitRemoteRepo, so a signature change reaches them. Defensive edge cases (non-git parent, detached HEAD) lack real-git test templates for detectGitRemoteRepo and ensure-session." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk at L: closest existing pattern (hook.ts per-event cwd re-detection) does not cover the env-contract consumers or the bucket-consistency constraint",
+    "Technical Risk at L: enumerated edge cases (non-git parent with several clones, detached HEAD) have no existing real-git test template for remote detection or ensure-session precedence"
+  ],
+  "split_recommendation": null
+}

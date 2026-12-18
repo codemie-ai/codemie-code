@@ -50,6 +50,8 @@ import {
   type SessionEnvFields,
 } from '../event-fields/session-env-fields.js';
 import { readNewLines } from './transcript-reader.js';
+import { normalizeBranch } from '../../../../utils/processes.js';
+import { SessionStore } from '../../../core/session/SessionStore.js';
 import { parseUsageLine, mergeUsageRequest, buildUsageRequestEvent, usageRequestKey } from './usage-request.js';
 import { attachPriceMetaToUsage, refreshSummaryPriceMeta } from './price-meta-attach.js';
 import { isSyntheticModel } from './synthetic-model.js';
@@ -111,6 +113,18 @@ export interface TranscriptPass {
 }
 
 const EMPTY_PASS: TranscriptPass = { events: [], finalize: async () => {} };
+
+/**
+ * The branch the session record holds (empty when there is no record, or it has none): the
+ * fallback for transcript lines that report no real branch. Best-effort, never throws.
+ */
+async function loadRecordBranch(sessionId: string): Promise<string> {
+  try {
+    return (await new SessionStore().loadSession(sessionId))?.gitBranch ?? '';
+  } catch {
+    return '';
+  }
+}
 
 /**
  * What a pass that failed (the lock wait timed out, the derivation threw) falls back to. The caller then forwards the
@@ -497,9 +511,11 @@ async function buildFullAccumulator(
   acc.compactions = collectCompactions(parsedLines);
   acc.clientVersions = collectClientVersions(parsedLines);
   acc.title = latestTitle(parsedLines);
+  // A "HEAD" line (detached HEAD) is no branch: an earlier real branch must not be masked by it.
   acc.lastGitBranch =
-    [...parsedLines].reverse().find((line) => typeof line.gitBranch === 'string' && line.gitBranch)
-      ?.gitBranch ?? '';
+    [...parsedLines].reverse()
+      .map((line) => normalizeBranch(typeof line.gitBranch === 'string' ? line.gitBranch : undefined))
+      .find((branch) => branch !== undefined) ?? '';
 
   // Real transcripts interleave non-message lines (file-history-snapshot, cost-state, ...)
   // without a `timestamp`, including at index 0/length-1 — so the first/last *timestamped*
@@ -648,6 +664,7 @@ async function deriveMainEvents(
   pass: PassSnapshot = {}
 ): Promise<Record<string, unknown>[]> {
   const { lines, nextOffset } = await readNewLines(transcriptPath, state.mainOffset);
+  const recordBranch = await loadRecordBranch(sessionId);
 
   const events: Record<string, unknown>[] = [];
   const touchedKeys = new Set<string>();
@@ -664,7 +681,7 @@ async function deriveMainEvents(
     let head: TranscriptLine | null = null;
     try {
       head = JSON.parse(line) as TranscriptLine;
-      rawGitBranch = head?.gitBranch ?? '';
+      rawGitBranch = normalizeBranch(head?.gitBranch) ?? '';
       isUserLine = head?.type === 'user';
     } catch {
       // Malformed line: still attempt usage parsing below (which has its own try/catch), but
@@ -729,7 +746,7 @@ async function deriveMainEvents(
       // usageRequestKey isolates API-error rows even when request id and resolved model match a
       // normal request, so suppressing one cannot hide that normal request from downstream.
       if (!request.isApiError) {
-        events.push(buildUsageRequestEvent(sessionId, request));
+        events.push(buildUsageRequestEvent(sessionId, request, recordBranch));
       }
     }
     attachPriceMetaToUsage(events, state);
@@ -743,6 +760,8 @@ async function deriveMainEvents(
       pass,
       inherited
     );
+    // No transcript line named a real branch: the session record's branch stands in.
+    acc.lastGitBranch ||= recordBranch;
     // A continued session with no work of its own has nothing to summarise: the figures would
     // otherwise be the parent's, stamped with the parent's timestamps.
     if (inherited.size > 0 && !hasOwnLines) return events;
@@ -1508,12 +1527,13 @@ async function deriveSubagentEvents(
   state.subagentOffsets[subagentFile.agentId] = nextOffset;
 
   const events: Record<string, unknown>[] = [];
+  const recordBranch = await loadRecordBranch(sessionId);
   for (const key of touchedKeys) {
     const request = state.openRequests[key];
     // usageRequestKey isolates API-error rows even when request id and resolved model match a
     // normal request, so suppressing one cannot hide that normal request from downstream.
     if (!request.isApiError) {
-      events.push(buildUsageRequestEvent(sessionId, request));
+      events.push(buildUsageRequestEvent(sessionId, request, recordBranch));
     }
   }
   attachPriceMetaToUsage(events, state);
