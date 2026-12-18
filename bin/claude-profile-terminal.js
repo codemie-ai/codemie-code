@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, stat, rm } from 'node:fs/promises';
-import { homedir, tmpdir } from 'node:os';
+import { constants, homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -65,6 +65,8 @@ async function runChildren(state, entry, args, socketPath) {
   let options = args;
   let forkId;
   while (true) {
+    // A signal received before this child exists cancels the launch: the first child must not open after it.
+    if (state.stopped) return 128 + (constants.signals[state.stopped] ?? 0);
     state.next = undefined;
     state.child = spawn(process.execPath, [entry, ...options], {
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
@@ -105,9 +107,13 @@ const listenOn = async (server, path) => {
 export async function runTerminal(entry, args, deps = {}) {
   const makeDir = deps.mkdtemp ?? mkdtemp;
   const listen = deps.listen ?? listenOn;
-  const state = { child: undefined, next: undefined, stopped: false };
+  const state = { child: undefined, next: undefined, stopped: undefined };
+  const running = () => state.child && state.child.exitCode === null && state.child.signalCode === null;
   const stop = signal => {
-    state.stopped = true;
+    // The child shares this foreground group, so the terminal delivers a Ctrl+C to it itself: forwarding it too would
+    // count as the wrapper's double interrupt. Without a running child it cancels the pending launch.
+    if (signal === 'SIGINT' && running()) return;
+    state.stopped = signal;
     state.child?.kill(signal);
   };
   const signals = ['SIGTERM', 'SIGHUP', 'SIGINT'];
