@@ -691,6 +691,8 @@ inherited history. The next switch forks from the current copy, including
 messages sent since the last switch. If you exit instead, you can resume the
 original with its previous profile and UUID.
 
+The launcher forwards SIGTERM to a running Claude but not SIGINT, because the terminal's foreground process group already receives Ctrl+C. A SIGINT sent only to the launcher process (for example `kill -INT <pid>`) is ignored while Claude runs; use SIGTERM or the terminal's Ctrl+C.
+
 A switch removes the launch's `--profile`, `--provider`, `--base-url`,
 `--api-key`, `--jwt-token` and `--model` (`-m`) options from the restarted
 session, so the new profile supplies them. A stream-JSON switch also removes the
