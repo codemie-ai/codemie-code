@@ -19,6 +19,12 @@ const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
 const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
 if (!built) console.warn('launcher-terminal.test.ts skipped: run npm run build first');
 
+// The installer writes the plugin under <HOME>/.codemie/claude-plugin whatever CODEMIE_HOME says.
+function installSwitchHook(home: string): void {
+  mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
+  writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+}
+
 type Run = {
   argv: string[];
   socket: string | null;
@@ -73,8 +79,9 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher', () 
     mkdirSync(home);
     writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
       version: 2, activeProfile: 'a',
-      profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' } },
+      profiles: { a: { name: 'a', provider: 'ai-run-sso' }, b: { name: 'b', provider: 'ai-run-sso' } },
     }));
+    installSwitchHook(home);
     return home;
   }
 
@@ -95,7 +102,7 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher', () 
     for (const key of ['CODEMIE_CLAUDE_PROFILE_FORK', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD', 'CODEMIE_CLAUDE_SWITCH_SOCKET']) {
       delete env[key];
     }
-    const child = spawn(process.execPath, [join(base, 'driver.mjs')], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(process.execPath, [join(base, 'driver.mjs')], { cwd: home, env, stdio: ['ignore', 'pipe', 'pipe'] });
     let stdout = '';
     let stderr = '';
     child.stdout!.on('data', chunk => { stdout += chunk; });
@@ -187,6 +194,11 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher witho
     process.env.TMPDIR = tmp;
     process.env.HOME = tmp;
     process.env.CODEMIE_HOME = join(tmp, 'home');
+    mkdirSync(process.env.CODEMIE_HOME);
+    writeFileSync(join(process.env.CODEMIE_HOME, 'codemie-cli.config.json'), JSON.stringify({
+      version: 2, activeProfile: 'a', profiles: { a: { name: 'a', provider: 'ai-run-sso' } },
+    }));
+    installSwitchHook(tmp);
     process.env.CLAUDE_CONFIG_DIR = join(tmp, 'claude');
     process.env.TEST_RECORD = record;
     process.env.CODEMIE_CLAUDE_SWITCH_SOCKET = '/stale/socket';
@@ -196,7 +208,7 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher witho
     console.error = (...parts: unknown[]) => { errors.push(parts.join(' ')); };
     try {
       const { runTerminal } = await import(pathToFileURL(join(REPO_ROOT, 'bin', 'claude-profile-terminal.js')).href);
-      const code = await runTerminal(join(base, 'entry.cjs'), [], deps);
+      const code = await runTerminal(join(base, 'entry.cjs'), ['--profile', 'a'], deps);
       return {
         code, errors, before,
         listeners: SIGNALS.map(name => process.listenerCount(name)),

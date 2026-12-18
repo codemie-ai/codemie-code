@@ -2,14 +2,17 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { mkdtemp, stat, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { TERMINAL_COMMAND_NAME } from './claude-profile-commands.js';
-import { splitOverrides, withoutOptions } from './claude-profile-overrides.js';
-import { assertResumable, command, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
+import { lastOptionValue, splitOverrides, withoutOptions } from './claude-profile-overrides.js';
+import { installedSwitchHookExists, providerLoadsPlugin } from './claude-profile-plugin-providers.js';
+import {
+  activeProfileName, assertResumable, command, launchEnv, uuid, validateProfile, waitForExit,
+} from './claude-profile-process.js';
 
 /**
  * @param {string[]} args launch arguments
@@ -35,7 +38,10 @@ function switchServer(state) {
       try {
         const { id, profile, transcript } = JSON.parse(line);
         if (!profile) throw new Error('Usage: /' + TERMINAL_COMMAND_NAME + ' ' + command.argumentHint);
-        await validateProfile(profile);
+        const target = await validateProfile(profile);
+        if (!providerLoadsPlugin(target.provider)) {
+          throw new Error('Cannot switch to profile ' + profile + ': its provider does not load the codemie plugin.');
+        }
         if (!uuid.test(id) || !transcript || !(await stat(transcript).catch(() => null))?.size) {
           throw new Error('Finish a conversation turn before switching profiles.');
         }
@@ -74,6 +80,17 @@ async function runChildren(state, entry, args, socketPath) {
   }
 }
 
+// Whether this launch's own profile loads the installed codemie plugin, so that its command can ask for a switch.
+async function launchCanSwitch(args) {
+  if (!installedSwitchHookExists(homedir())) return false;
+  try {
+    const name = lastOptionValue(args, ['--profile']) ?? await activeProfileName();
+    return providerLoadsPlugin((await validateProfile(name)).provider);
+  } catch {
+    return false;
+  }
+}
+
 const listenOn = async (server, path) => {
   server.listen(path);
   await once(server, 'listening');
@@ -89,6 +106,8 @@ export async function runTerminal(entry, args, deps = {}) {
   const makeDir = deps.mkdtemp ?? mkdtemp;
   const listen = deps.listen ?? listenOn;
   const state = { child: undefined, next: undefined, stopped: false };
+  // Without the plugin in Claude there is no command to ask for a switch: start without a socket, silently.
+  if (!await launchCanSwitch(args)) return runChildren(state, entry, args, undefined);
   const stop = signal => {
     state.stopped = true;
     state.child?.kill(signal);

@@ -73,7 +73,7 @@ export function makeHome(): { home: string; entry: string; record: string } {
   writeFileSync(join(home, 'driver.mjs'), DRIVER);
   writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
     version: 2, activeProfile: 'a',
-    profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' } },
+    profiles: { a: { name: 'a', provider: 'ai-run-sso' }, b: { name: 'b', provider: 'ai-run-sso' } },
   }));
   return { home, entry, record: join(home, 'record.jsonl') };
 }

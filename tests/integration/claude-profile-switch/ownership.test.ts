@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { built, makeHome, seedSession, startRelay, streamArgs, type Relay } from './helpers.js';
 
@@ -114,14 +114,17 @@ describe.skipIf(skip)('terminal ownership gate', () => {
     writeFileSync(entry, TERMINAL_ENTRY);
     const transcript = join(home, 'transcript.jsonl');
     writeFileSync(transcript, '{"type":"user"}\n');
-    const env = { CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record,
+    // The plugin the profile's provider loads is installed under HOME, whatever CODEMIE_HOME says.
+    mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
+    writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+    const env = { HOME: home, CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record,
       TEST_SESSION_ID: randomUUID(), TEST_TRANSCRIPT: transcript, CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD: '' };
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
     for (const [stream] of descriptors) Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
     try {
       const { handleClaudeProfileSwitch } = await import('../../../bin/claude-profile-switch.js');
-      expect(await handleClaudeProfileSwitch(entry, [])).toBe(true);
+      expect(await handleClaudeProfileSwitch(entry, ['--profile', 'a'])).toBe(true);
       const entries = readFileSync(record, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
       expect(entries.filter((e) => e.start)).toHaveLength(1);
       expect(entries.find((e) => e.reply)!.reply.reason).toMatch(/no record of this chat/);

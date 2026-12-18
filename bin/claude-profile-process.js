@@ -20,7 +20,7 @@ export function isProfileName(name) {
 
 /**
  * @param {string} name
- * @returns {Promise<void>}
+ * @returns {Promise<{ provider?: string }>} the profile, so callers can read its provider
  * @throws {Error} when the name is invalid or names no profile in this workspace or the global config
  */
 export async function validateProfile(name) {
@@ -30,8 +30,21 @@ export async function validateProfile(name) {
   const { ConfigLoader } = await import('../dist/utils/config.js');
   const { findNearestConfigDir } = await import('../dist/agents/core/event-fields/identity-fields.js');
   const workspace = await findNearestConfigDir(process.cwd());
-  if (!await ConfigLoader.getProfile(name, workspace)) {
-    throw new Error('CodeMie profile does not exist in this workspace or global config.');
+  const profile = await ConfigLoader.getProfile(name, workspace);
+  if (!profile) throw new Error('CodeMie profile does not exist in this workspace or global config.');
+  return profile;
+}
+
+/**
+ * @returns {Promise<string | undefined>} the name of the profile a launch without --profile uses, if it resolves
+ */
+export async function activeProfileName() {
+  try {
+    const { ConfigLoader } = await import('../dist/utils/config.js');
+    const { findNearestConfigDir } = await import('../dist/agents/core/event-fields/identity-fields.js');
+    return (await ConfigLoader.getActiveProfileName(await findNearestConfigDir(process.cwd()))) ?? undefined;
+  } catch {
+    return undefined;
   }
 }
 
