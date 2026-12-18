@@ -23,6 +23,7 @@ import { getCodemiePath } from '../../utils/paths.js';
 import { resolveProjectRoot } from '../../utils/project-root.js';
 import {
   addOptedInProject,
+  addProjectConfigVersion,
   readOptedInProjects,
   readReductionFlag,
   removeOptedInProject,
@@ -135,7 +136,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
         isUpdate = true;
         console.log(chalk.white(`\nUpdating profile: ${chalk.cyan(profileName)}\n`));
 
-        storageLocation = updateStorageLocation(profiles, selectedProfile);
+        storageLocation = await updateStorageLocation(process.cwd());
       } else {
         // Adding new profile - ask where to store it
         console.log(chalk.white('\nConfiguring new profile...\n'));
@@ -501,11 +502,14 @@ interface ReductionContext {
 }
 
 /**
- * Where "Update an existing profile" saves: where the selected profile lives. Never decided by whether a project file
- * exists: one that holds only the analytics setting (EPMCDME-17748) must not receive a global profile.
+ * Where "Update an existing profile" saves: the project config when it holds at least one profile, else the global
+ * config. A project file without profiles (only the analytics setting, or only registered assistants) never receives
+ * a global profile (EPMCDME-17748).
  */
-export function updateStorageLocation(profiles: Array<{ name: string; source: 'local' | 'global' }>, profileName: string): 'local' | 'global' {
-  return profiles.find((p) => p.name === profileName)?.source === 'local' ? 'local' : 'global';
+export async function updateStorageLocation(workingDir: string): Promise<'local' | 'global'> {
+  if (!(await ConfigLoader.hasLocalProfileStore(workingDir))) return 'global';
+  const profiles = await ConfigLoader.listProfiles(workingDir);
+  return profiles.some((p) => p.source === 'local') ? 'local' : 'global';
 }
 
 interface ReductionProgress {
@@ -539,8 +543,11 @@ async function readReductionContext(): Promise<ReductionContext> {
 
 function printCurrentReduction(ctx: ReductionContext): void {
   if (ctx.globalOn) {
-    // The project's own flag outlives a later global switch-off, so it is shown here too.
-    const projectPart = ctx.projectIsGlobal ? '' : ` · this project (${ctx.projectName}) ${ctx.projectState === 'off' ? 'off' : 'on'}`;
+    // The project's own flag outlives a later global switch-off, so it is still noted when set.
+    const ownSetting = ctx.projectState === 'on'
+      ? ' · this project also has its own setting'
+      : ctx.projectState === 'unreadable' ? " · this project's setting could not be read" : '';
+    const projectPart = ctx.projectIsGlobal ? '' : `, including this one (${ctx.projectName})${ownSetting}`;
     console.log(chalk.white(`\nCurrent: on for all projects${projectPart}`));
   } else if (ctx.projectIsGlobal) {
     console.log(chalk.white('\nCurrent: global off'));
@@ -590,6 +597,7 @@ async function promptReductionChoice(ctx: ReductionContext): Promise<ReductionCh
 /** Writes the chosen setting. Resolves false for Off (nothing further to offer), true when reduction is on. */
 async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionContext, progress: ReductionProgress): Promise<boolean> {
   if (reduction === 'keep') {
+    await versionProjectConfig(ctx);
     return true;
   }
   if (reduction === 'off') {
@@ -599,6 +607,7 @@ async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionCo
   if (reduction === 'global') {
     await writeGlobalReductionFlag(true);
     console.log(chalk.green('✓ Prompts hidden in analytics for all projects'));
+    await versionProjectConfig(ctx);
     return true;
   }
   // The project is written first: if that fails nothing has changed, instead of global being off with no project on.
@@ -612,11 +621,19 @@ async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionCo
     console.log(chalk.green('✓ Turned off for all projects'));
   }
   console.log(chalk.green(`✓ Prompts hidden in analytics for ${ctx.projectName}`));
-  console.log(chalk.dim('  Saved in .codemie/codemie-cli.config.json (commit it to apply for your team)'));
+  console.log(chalk.dim('  Saved in .codemie/codemie-cli.config.json (commit it to apply for your team; teammates need CodeMie CLI 0.17.6 or later)'));
   if (reduction === 'projectOnly') {
     await printProjectsStillOn();
   }
   return true;
+}
+
+/** A project file that keeps reduction on gets `version: 2` when it lacks one, so released CLI 0.17.6+ can read it. */
+async function versionProjectConfig(ctx: ReductionContext): Promise<void> {
+  if (ctx.projectState !== 'on' || ctx.projectIsGlobal) return;
+  if (await addProjectConfigVersion(ctx.projectDir)) {
+    console.log(chalk.dim('  Added "version": 2 to .codemie/codemie-cli.config.json (commit it; teammates need CodeMie CLI 0.17.6 or later)'));
+  }
 }
 
 async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgress): Promise<void> {
@@ -626,12 +643,14 @@ async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgre
   }
   if (ctx.projectState === 'on' && !ctx.projectIsGlobal) {
     // The project config is often committed: the setting is removed, never set to false for the whole team.
-    await removeProjectReductionFlag(ctx.projectDir);
+    const deleted = await removeProjectReductionFlag(ctx.projectDir);
     progress.flagWritten = true;
     progress.flagTurnedOff = true;
     await removeOptedInProject(ctx.projectDir);
     console.log(chalk.green(`✓ Turned off for ${ctx.projectName}`));
-    console.log(chalk.dim('  Removed the setting from .codemie/codemie-cli.config.json'));
+    console.log(chalk.dim(deleted
+      ? '  Deleted .codemie/codemie-cli.config.json (commit the deletion)'
+      : '  Removed the setting from .codemie/codemie-cli.config.json'));
   } else if (ctx.projectState === 'unreadable' && !ctx.projectIsGlobal) {
     // An unreadable file is treated as on by every reader, so it is not "already off".
     console.log(chalk.yellow(`! The project config (${ctx.projectConfig}) is not valid JSON, so prompts stay hidden.`));

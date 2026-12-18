@@ -96,6 +96,11 @@ export interface SessionStatus {
   /** The reduction decision was settled without a hook after the unbound hold expired (see `reductionFieldLocked` in spool-io.ts). Sticky. */
   reductionSettled?: true;
   /**
+   * The session's hooks were scanned for the reduction stamp without binding a project (local mode, EPMCDME-19108): a
+   * hooks append that names no project decides reduction only. Sticky; absent `reduction` beside it means off.
+   */
+  reductionScanned?: true;
+  /**
    * Named holds. `session` blocks every stream (provenance: stamp_pending, stamp_invalid, ...); a
    * stream hold tracks a head-of-line proof hold of that stream only. `since` survives restarts.
    */
@@ -402,6 +407,9 @@ function normalizeStatus(raw: unknown): SessionStatus {
   }
   if (source['reductionSettled'] === true) {
     status.reductionSettled = true;
+  }
+  if (source['reductionScanned'] === true) {
+    status.reductionScanned = true;
   }
   const holds = parseHolds(source['holds']);
   if (holds) status.holds = holds;

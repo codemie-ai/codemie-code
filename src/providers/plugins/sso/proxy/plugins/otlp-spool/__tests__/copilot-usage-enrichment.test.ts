@@ -9,7 +9,7 @@ vi.mock('@/utils/logger.js', () => ({
 }));
 
 import { logger } from '@/utils/logger.js';
-import { createStatus, writeStatus } from '../session-status.js';
+import { createStatus, readStatus, writeStatus } from '../session-status.js';
 import { readSessionState, updateSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
 import { appendSpool } from '../spool-io.js';
 
@@ -161,6 +161,15 @@ describe('enrichSessionUsage', () => {
       expect(e).not.toHaveProperty('developer_name', 'dev@example.com');
     }
     expect(events[0]).toMatchObject({ input_tokens: 6, output_tokens: 67 });
+  });
+
+  it('binds reduction in a status whose hooks were already scanned unstamped when the template is reduced', async () => {
+    await writeFile(eventsFile, `${startLine}\n${shutdownLine(END_MS + 1200)}\n`);
+    await writeStatus(SID, { ...createStatus(), reductionScanned: true });
+    const clock = fakeClock();
+    expect(await enrichSessionUsage(sessionEnd({ analytics_reduction: true }), clock.sleep, clock.now)).toBe('enriched');
+
+    expect((await readStatus(SID))?.reduction).toBe(true);
   });
 
   it('reduces when the template has no flag but the session binding says reduced', async () => {

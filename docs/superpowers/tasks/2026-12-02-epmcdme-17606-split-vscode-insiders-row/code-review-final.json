@@ -1,0 +1,90 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after CR-001 fix"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose to fix CR-001 now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after CR-001 fix"
+    }
+  ],
+  "reviewed_head": "acb8e654ed11b8d6bfa999e64a78fb3b72a288b4",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens ran; no spec so acceptance skipped (confidence low); blind/verification-gap not in compact profile. 1 advisory finding, 0 deferred, 0 dismissed. Reachability pass confirmed the single candidate as real but display-only.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-clients.ts",
+      "line": 380,
+      "title": "Absent VS Code edition row shows found and analytics on",
+      "problem": "Both extension rows set connected to the shared Claude hooks flag, so row() reports found: lookedUp || connected as true for an edition that is not installed (only stable or only Insiders present).",
+      "impact": "Display-only: triggers when hooks are installed and one edition is absent; same pre-existing convention as the Claude Code row (vendor flag connects whether or not found). No behavior consequence beyond a misleading row.",
+      "recommendation": "Consider connected: hooks && edition dir for the extension rows, or document that found follows hooks.",
+      "status": "fixed",
+      "fix": {
+        "change": "Extension rows take found from their edition directory alone (foundOnly) and connected = hooks && edition dir exists",
+        "test": "analytics-clients.test.ts: hooks on + only stable / only Insiders / neither installed"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards not audited by profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards not audited by profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards not audited by profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens ran; no spec so acceptance skipped (confidence low); blind/verification-gap not in compact profile. 1 advisory finding, 0 deferred, 0 dismissed. Reachability pass confirmed the single candidate as real but display-only.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}
