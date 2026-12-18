@@ -217,3 +217,42 @@ describe.skipIf(!built || process.platform === 'win32')('long CODEMIE_HOME', () 
     expect(readFileSync(join(nested, 'claude-profile-switch', id + '.profile'), 'utf8')).toContain('"profile":"b"');
   });
 });
+
+describe.skipIf(process.platform === 'win32')('assertTrustedSocket', () => {
+  const load = async () => import(pathToFileURL(join(process.cwd(), 'bin', 'claude-profile-dirs.js')).href);
+
+  function privateRoot(): string {
+    const root = mkdtempSync(join('/tmp', 'ats'));
+    roots.push(root);
+    chmodSync(root, 0o700);
+    return root;
+  }
+
+  it('maps a missing socket to NO_ACTIVE_SESSION', async () => {
+    const { assertTrustedSocket, NO_ACTIVE_SESSION } = await load();
+    expect(() => assertTrustedSocket(join(privateRoot(), 'none'))).toThrow(NO_ACTIVE_SESSION);
+  });
+
+  it('refuses a regular file', async () => {
+    const { assertTrustedSocket } = await load();
+    const path = join(privateRoot(), 'file');
+    writeFileSync(path, '');
+    expect(() => assertTrustedSocket(path)).toThrow('Not a control socket of this user');
+  });
+
+  it('refuses a group-writable directory without masking the error', async () => {
+    const { assertTrustedSocket, NO_ACTIVE_SESSION } = await load();
+    const root = privateRoot();
+    chmodSync(root, 0o770);
+    expect(() => assertTrustedSocket(join(root, 'sock'))).toThrow('group or others can write to it');
+    expect(() => assertTrustedSocket(join(root, 'sock'))).not.toThrow(NO_ACTIVE_SESSION);
+  });
+
+  it('refuses a symlinked directory', async () => {
+    const { assertTrustedSocket } = await load();
+    const root = privateRoot();
+    const link = join(root, 'link');
+    symlinkSync(root, link);
+    expect(() => assertTrustedSocket(join(link, 'sock'))).toThrow('not a real directory');
+  });
+});

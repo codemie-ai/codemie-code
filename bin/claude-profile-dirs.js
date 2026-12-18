@@ -17,14 +17,15 @@ const refusal = (dir, why) => new Error('Cannot use the profile switch directory
  * Checks an existing directory without changing anything.
  *
  * @param {string} dir
+ * @param {number} [uid] the expected owner, this process's user by default
  * @returns {import('node:fs').Stats}
  * @throws {Error} when the path is not a real directory of this user, or group or others can write to it; the
  * lstat error (code ENOENT when it does not exist) otherwise
  */
-export function inspectStateDir(dir) {
+export function inspectStateDir(dir, uid = process.getuid()) {
   const info = lstatSync(dir);
   if (!info.isDirectory()) throw refusal(dir, 'it is not a real directory');
-  if (info.uid !== process.getuid()) throw refusal(dir, 'another user owns it');
+  if (info.uid !== uid) throw refusal(dir, 'another user owns it');
   if (info.mode & 0o022) throw refusal(dir, 'group or others can write to it');
   return info;
 }
@@ -38,8 +39,8 @@ export function inspectStateDir(dir) {
  */
 export function ownPrivateDirectory(path, uid) {
   try {
-    const info = lstatSync(path);
-    return info.isDirectory() && info.uid === uid && !(info.mode & 0o022);
+    inspectStateDir(path, uid);
+    return true;
   } catch {
     return false;
   }

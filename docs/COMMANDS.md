@@ -677,10 +677,6 @@ switching appears from the next launch.
 
 Verified with Claude Code 2.1.351.
 
-The `SessionStart` hook of a forked session was observed with `source` `fork` and
-the new session id in headless mode (`claude -p`); analytics also accept `resume`
-when the id matches the launcher's fork.
-
 After a completed reply, enter the following in the session:
 
 ```text
