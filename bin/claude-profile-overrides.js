@@ -24,6 +24,16 @@ export function lastOptionValue(args, flags) {
 }
 
 /**
+ * @param {string[]} args
+ * @param {string} flag a switch that takes no value
+ * @returns {boolean} whether the switch is present before `--`, where Claude still reads options
+ */
+export function hasFlagBeforeSeparator(args, flag) {
+  const end = args.includes('--') ? args.indexOf('--') : args.length;
+  return args.slice(0, end).includes(flag);
+}
+
+/**
  * @param {string[]} options
  * @param {string[]} flags options that take a value
  * @returns {string[]} the arguments without those options and their values

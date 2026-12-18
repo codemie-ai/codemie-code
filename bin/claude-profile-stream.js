@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
+import { hasFlagBeforeSeparator, splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
 import { assertForkRecorded, assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 import { relaySignals } from './claude-profile-signals.js';
 import { ensureStateDir, resolveSocketDir } from './claude-profile-dirs.js';
@@ -117,6 +117,8 @@ function overridesSelection(args) {
 function createState(entry, args, id, paths, selection) {
   const state = {
     entry, args, id, paths,
+    // Claude launched without slash commands: the command is neither offered nor intercepted.
+    slashDisabled: hasFlagBeforeSeparator(args, '--disable-slash-commands'),
     settingsDir: paths.profile + '.settings',
     // The launch arguments of the running selection: what a failed switch restarts.
     running: args,
@@ -145,7 +147,7 @@ function handleResponse(state, message) {
   if (response.subtype === 'success' && replayable.has(request.request.subtype)) {
     state.settings.set(request.request.subtype, request);
     const commands = response.response?.commands;
-    if (request.request.subtype === 'initialize' && Array.isArray(commands)) {
+    if (!state.slashDisabled && request.request.subtype === 'initialize' && Array.isArray(commands)) {
       // Claude with the codemie plugin loaded already lists the command.
       if (commands.some((entry) => entry?.name === command.name)) return;
       commands.push(command);
@@ -160,7 +162,8 @@ function clientLine(state, line, nativeId) {
   const outcome = message?.type === 'control_response' ? handleResponse(state, message) : undefined;
   if (outcome === 'consumed') return;
   let changed = outcome === 'changed';
-  if (message?.type === 'system' && message.subtype === 'init' && Array.isArray(message.slash_commands)) {
+  if (!state.slashDisabled && message?.type === 'system' && message.subtype === 'init' &&
+      Array.isArray(message.slash_commands)) {
     if (!message.slash_commands.includes(command.name)) {
       message.slash_commands.push(command.name);
       changed = true;
@@ -210,7 +213,7 @@ function settle(state) {
 
 function send(state, line) {
   let message = frame(line);
-  const argument = commandArgument(message);
+  const argument = state.slashDisabled ? undefined : commandArgument(message);
   if (argument !== undefined) {
     void runCommand(state, argument);
     return;

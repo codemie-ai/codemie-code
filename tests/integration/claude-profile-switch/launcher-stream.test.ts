@@ -72,3 +72,42 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher', 
     expect(relay.frames.some(f => f.session_id === forkId)).toBe(false);
   });
 });
+
+describe.skipIf(!built || process.platform === 'win32')('stream-json launcher with slash commands disabled', () => {
+  const cleanups: Array<() => void> = [];
+  afterAll(() => cleanups.forEach(clean => clean()));
+
+  async function run(extra: string[], tail: string[] = []) {
+    const id = randomUUID();
+    const { home, entry } = makeHome();
+    seedSession(home, id);
+    const relay = startRelay({ home, entry, args: [...streamArgs(id), ...extra, ...tail], env: { FAKE_RECORD_SESSION: '1' } });
+    cleanups.push(() => relay.cleanup());
+    await relay.init();
+    await relay.say('hello', id);
+    const result = await relay.say('/codemie:switch-profile b', id);
+    relay.child.stdin!.end();
+    expect(await relay.exited).toBe(0);
+    return { relay, result };
+  }
+
+  const commandNames = (relay: Relay): string[] =>
+    relay.frames.find(f => f.type === 'control_response')!.response.response.commands.map((c: Frame) => c.name);
+
+  it('does not add or intercept the command, and passes the message to Claude untouched', async () => {
+    const { relay, result } = await run(['--disable-slash-commands']);
+    expect(commandNames(relay)).toEqual([]);
+    expect(relay.frames.filter(f => f.type === 'system').every(f => !f.slash_commands.includes('codemie:switch-profile'))).toBe(true);
+    expect(result.local_command).toBeUndefined();
+    expect(relay.records().some(e => e.line?.type === 'user' &&
+      e.line.message.content[0].text === '/codemie:switch-profile b')).toBe(true);
+    expect(relay.starts()).toHaveLength(1);
+  }, 30000);
+
+  it('does not count the flag after `--`', async () => {
+    const { relay, result } = await run([], ['--', '--disable-slash-commands']);
+    expect(result.local_command).toBe('codemie:switch-profile');
+    expect(relay.starts()).toHaveLength(2);
+    expect(commandNames(relay)).toEqual(['codemie:switch-profile']);
+  }, 30000);
+});
