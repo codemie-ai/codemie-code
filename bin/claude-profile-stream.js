@@ -398,6 +398,15 @@ async function serve(state) {
 }
 
 /**
+ * Reports that switching is unavailable; the chat then starts without it.
+ * @param {string} message why switching is unavailable
+ * @returns {undefined} always nothing, so callers can `return degrade(...)`
+ */
+function degrade(message) {
+  console.error(message + ' Starting without profile switching.');
+}
+
+/**
  * @param {string} entry Claude entry script
  * @param {string[]} args launch arguments
  * @param {string} id native Claude session UUID
@@ -412,8 +421,7 @@ export async function runSwitchable(entry, args, id) {
     // A directory that cannot be created holds no saved selection and nothing untrusted: launch without switching.
     // An existing directory that is not private still stops the chat.
     if (!error.unavailable) throw error;
-    console.error(error.message + ' Starting without profile switching.');
-    return;
+    return degrade(error.message);
   }
   const selection = await loadSelection(paths.profile);
   const socketProblem = await ensureStateDir(socketDir).then(() => undefined, (error) => error);
@@ -421,8 +429,7 @@ export async function runSwitchable(entry, args, id) {
     // The socket folder sits in shared tmp, where another account can pre-create it: it is never trusted, but it must
     // not stop a chat that has nothing saved to restore. A saved selection still needs the relay, so it stops.
     if (selection) throw socketProblem;
-    console.error(socketProblem.message + ' Starting without profile switching.');
-    return;
+    return degrade(socketProblem.message);
   }
   const state = createState(entry, args, id, paths, selection);
   const signals = relaySignals(state);
