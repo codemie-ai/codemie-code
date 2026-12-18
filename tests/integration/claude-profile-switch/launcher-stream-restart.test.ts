@@ -3,7 +3,7 @@
  * Drives the real bin/claude-profile-switch.js with a fake Claude entry (no real Claude, no tmux).
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/launcher-stream-restart.test.ts
  */
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -58,6 +58,12 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   const dirs: string[] = [];
   const saved: Record<string, string | undefined> = {};
   const stdinDescriptor = Object.getOwnPropertyDescriptor(process, 'stdin');
+
+  // The control socket lives under $XDG_RUNTIME_DIR when it is set (it is on CI runners); these tests look for it in /tmp.
+  beforeEach(() => {
+    if (!('XDG_RUNTIME_DIR' in saved)) saved.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
+    delete process.env.XDG_RUNTIME_DIR;
+  });
 
   afterEach(() => {
     for (const [key, value] of Object.entries(saved)) {
