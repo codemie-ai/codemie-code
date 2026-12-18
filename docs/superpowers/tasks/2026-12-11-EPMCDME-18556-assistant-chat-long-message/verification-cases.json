@@ -1,0 +1,220 @@
+{
+  "schema": 1,
+  "ticket": "assistant-chat-long-message",
+  "generated": "2026-12-11T15:20:00Z",
+  "budget": { "cap": 15, "planned": 15, "candidates": 15 },
+  "cases": [
+    {
+      "id": "assistant-chat-long-message_TC_001",
+      "title": "A message over 960 characters from --message-file reaches the assistant intact",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC1"],
+      "preconditions": ["one assistant registered in an isolated project config", "backend replaced by a local stub that records requests"],
+      "steps": [
+        { "action": "write a 2000-character multi-line message to a file and run `assistants chat <id> --message-file <file>`", "expected": "exit 0, the stub receives the chat request with text equal to the file content" },
+        { "action": "check the reply is printed", "expected": "stdout contains the stub reply" }
+      ],
+      "verification": { "approach": "exit code, recorded request body text equals file content, no argv message", "observable": true },
+      "disposition": { "value": "automate", "reason": "reported symptom: long message must reach the request without the command line" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_002",
+      "title": "A message piped to `assistants chat <id> -` reaches the assistant",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC2"],
+      "preconditions": ["one assistant registered in an isolated project config", "stub backend"],
+      "steps": [
+        { "action": "pipe a multi-line message into `assistants chat <id> -`", "expected": "exit 0, the stub receives text equal to the piped input" }
+      ],
+      "verification": { "approach": "exit code and recorded request text equal to stdin bytes", "observable": true },
+      "disposition": { "value": "automate", "reason": "stdin channel is a documented success path" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_003",
+      "title": "The existing `<id> \"<message>\"` usage still sends the literal message and prints one reply",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC5"],
+      "preconditions": ["one assistant registered", "stub backend"],
+      "steps": [
+        { "action": "run `assistants chat <id> \"hello literal\"`", "expected": "exit 0, the stub receives text \"hello literal\", stdout has the reply once" }
+      ],
+      "verification": { "approach": "exit code, request text, reply count in stdout", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC5 regression guard for existing usage" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_004",
+      "title": "`-f` still uploads an attachment alongside the message argument",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC5"],
+      "preconditions": ["one assistant registered", "a small attachment file in the temp project", "stub backend that accepts uploads"],
+      "steps": [
+        { "action": "run `assistants chat <id> \"see attached\" -f <file>`", "expected": "the stub receives an upload request, and the chat request carries text \"see attached\" with one file name" }
+      ],
+      "verification": { "approach": "recorded upload and chat requests", "observable": true },
+      "disposition": { "value": "automate", "reason": "-f semantics must not change" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_005",
+      "title": "`-` with a terminal on stdin fails at once with a hint and sends nothing",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3"],
+      "preconditions": ["stdin attached to a pseudo-terminal"],
+      "steps": [
+        { "action": "run `assistants chat <id> -` under a pseudo-terminal", "expected": "exit 1 within seconds, stderr names the terminal and --message-file, no request" }
+      ],
+      "verification": { "approach": "exit code, elapsed time, stderr text, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC3 TTY rule" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_006",
+      "title": "An open stdin pipe with no data ends after the 30-second idle timeout with a --message-file hint",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3"],
+      "preconditions": ["stdin is an open pipe that never writes or closes"],
+      "steps": [
+        { "action": "run `assistants chat <id> -` with an idle pipe", "expected": "exit 1 after about 30 seconds, stderr names --message-file, no request" }
+      ],
+      "verification": { "approach": "exit code, elapsed time between 28 and 40 seconds, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC3 idle timeout" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_007",
+      "title": "A missing --message-file path fails before any request",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["the path does not exist"],
+      "steps": [
+        { "action": "run `assistants chat <id> --message-file <missing>`", "expected": "exit 1, stderr says the message file was not found, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 error before network" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_008",
+      "title": "A directory given to --message-file fails before any request",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["the path is a directory"],
+      "steps": [
+        { "action": "run `assistants chat <id> --message-file <dir>`", "expected": "exit 1, stderr says it is not a regular file, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 error before network" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_009",
+      "title": "An empty --message-file fails before any request",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["a zero-byte file"],
+      "steps": [
+        { "action": "run `assistants chat <id> --message-file <empty>`", "expected": "exit 1, stderr says the message is empty, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 empty source" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_010",
+      "title": "A whitespace-only --message-file fails before any request",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["a file holding only spaces, tabs and newlines"],
+      "steps": [
+        { "action": "run `assistants chat <id> --message-file <blank>`", "expected": "exit 1, stderr says the message is empty, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 whitespace-only source" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_011",
+      "title": "A --message-file one byte over 1 MiB fails before any request and names the limit",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["a file of 1048577 bytes"],
+      "steps": [
+        { "action": "run `assistants chat <id> --message-file <big>`", "expected": "exit 1, stderr names the 1048576-byte limit, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr contains 1048576, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 cap" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_012",
+      "title": "Stdin over 1 MiB fails before any request and names the limit",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["1048577 bytes piped to stdin"],
+      "steps": [
+        { "action": "pipe 1048577 bytes into `assistants chat <id> -`", "expected": "exit 1, stderr names the 1048576-byte limit, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr contains 1048576, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 cap on stdin" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_013",
+      "title": "--message-file combined with a literal message or `-` fails before any request",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["a valid message file"],
+      "steps": [
+        { "action": "run `assistants chat <id> \"literal\" --message-file <file>`", "expected": "exit 1, stderr says --message-file sets the message, no request" },
+        { "action": "run `assistants chat <id> - --message-file <file>` with piped stdin", "expected": "exit 1, same error, no request" }
+      ],
+      "verification": { "approach": "two invocations: exit codes, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 conflicting sources" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_014",
+      "title": "--message-file without an assistant id fails with the full-form hint and does not open the picker",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["a valid message file", "no terminal on stdin"],
+      "steps": [
+        { "action": "run `assistants chat --message-file <file>`", "expected": "exit 1, stderr shows `codemie assistants chat <assistant-id> --message-file <path>`, no request, no prompt" }
+      ],
+      "verification": { "approach": "exit code, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 source without id" }
+    },
+    {
+      "id": "assistant-chat-long-message_TC_015",
+      "title": "`assistants chat -` without an assistant id fails with a hint and sends nothing",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["piped stdin with text"],
+      "steps": [
+        { "action": "pipe text into `assistants chat -`", "expected": "exit 1, stderr asks for an assistant id, no request" }
+      ],
+      "verification": { "approach": "exit code, stderr, request count 0", "observable": true },
+      "disposition": { "value": "automate", "reason": "AC4 stdin marker bound to the id slot" }
+    }
+  ]
+}
