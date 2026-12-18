@@ -37,10 +37,10 @@
  */
 
 import { IncomingHttpHeaders, IncomingMessage } from 'http';
-import { brotliDecompress, gunzip, inflate } from 'zlib';
 import { ProxyPlugin, PluginContext, ProxyInterceptor, UpstreamResponseTools } from './types.js';
 import { ProxyContext } from '../proxy-types.js';
 import { logger } from '../../../../../utils/logger.js';
+import { decodeBody } from './decode-body.js';
 
 const LITELLM_PREFIX = 'x-litellm-';
 // x-codemie-routed-model is a real Switchyard response header (confirmed against live traffic —
@@ -305,7 +305,7 @@ class RoutingHeaderInjectorInterceptor implements ProxyInterceptor {
         return tools.fromBuffer(response, body);
       }
       try {
-        plain = await decompressBody(encoding, body);
+        plain = await decodeBody(encoding, body, MAX_DECODED_BODY_BYTES);
       } catch (error) {
         logger.debug(
           `[${this.name}] Not injecting into "${encoding}" JSON response: decompression failed (${String(error)})`
@@ -337,17 +337,6 @@ class RoutingHeaderInjectorInterceptor implements ProxyInterceptor {
 function compressionOf(headers: IncomingHttpHeaders): string {
   const encoding = String(headers['content-encoding'] ?? '').trim().toLowerCase();
   return encoding === 'identity' ? '' : encoding;
-}
-
-/** Decompresses a body of a decodable `content-encoding`, failing past `MAX_DECODED_BODY_BYTES`. */
-function decompressBody(encoding: string, body: Buffer): Promise<Buffer> {
-  return new Promise((resolve, reject) => {
-    const done = (error: Error | null, result: Buffer): void => (error ? reject(error) : resolve(result));
-    const options = { maxOutputLength: MAX_DECODED_BODY_BYTES };
-    if (encoding === 'br') brotliDecompress(body, options, done);
-    else if (encoding === 'deflate') inflate(body, options, done);
-    else gunzip(body, options, done);
-  });
 }
 
 /**
