@@ -310,8 +310,8 @@ class OtlpInterceptor implements ProxyInterceptor {
     chunks: Buffer[],
     copied: number
   ): Promise<void> {
-    const skip = (reason: string): void =>
-      logger.debug('[otlp-ingest] safety-check call not recorded', ...sanitizeLogArgs({ reason, requestId: context.requestId }));
+    const skip = (reason: string, detail?: string): void =>
+      logger.debug('[otlp-ingest] safety-check call not recorded', ...sanitizeLogArgs({ reason, ...(detail ? { detail } : {}), requestId: context.requestId }));
     try {
       if (metadata.statusCode < 200 || metadata.statusCode > 299) return skip('not_2xx');
       if (copied > MAX_CLASSIFIER_BODY_BYTES) return skip('too_large');
@@ -326,7 +326,7 @@ class OtlpInterceptor implements ProxyInterceptor {
       const backendModel = header('x-litellm-model-name');
       store.hold(sessionId, { ...parsed, ...(backendModel ? { backendModel } : {}) }, new Date().toISOString());
     } catch (err) {
-      skip(err instanceof Error ? err.name : 'error');
+      skip(err instanceof Error ? err.name : 'error', err instanceof Error ? err.message : undefined);
     }
   }
 

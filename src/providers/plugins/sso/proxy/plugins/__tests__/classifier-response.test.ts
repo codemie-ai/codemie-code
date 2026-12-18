@@ -79,6 +79,16 @@ describe('parseSafetyCheckResponse', () => {
 });
 
 describe('SSE usage merge', () => {
+  it('parses a streamed call that ends with a data: [DONE] line', () => {
+    const body = Buffer.concat([sse(streamed()), Buffer.from('data: [DONE]\n\n')]);
+    expect(parseSafetyCheckResponse(body, 'text/event-stream')).toMatchObject({ messageId: 'msg_abc' });
+  });
+
+  it('still rejects a streamed call with another line that is not JSON', () => {
+    const body = Buffer.concat([sse(streamed()), Buffer.from('data: {broken\n\n')]);
+    expect(parseSafetyCheckResponse(body, 'text/event-stream')).toEqual({ rejected: 'failed' });
+  });
+
   it('keeps message_start counts when message_delta sends null or 0', () => {
     const sse = [
       { type: 'message_start', message: { id: 'msg_1', model: 'm', usage: { input_tokens: 107, output_tokens: 1, cache_read_input_tokens: 5 } } },

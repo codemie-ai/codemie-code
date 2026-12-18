@@ -197,6 +197,14 @@ describe('classifier usage store', () => {
     expect(String(rows.find((r) => r['message_id'] === 'msg_2')?.['user_email'])).toContain('REDACTED');
   });
 
+  it('keeps the branch of the hook line, which the synthetic line does not carry', async () => {
+    const store = await makeStore();
+    await seedHook('s1', stamped({ git_branch: 'feat/EPMCDME-1-x' }));
+    store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+    await store.flush(['s1']);
+    expect((await rowsOf('s1'))[0]).toMatchObject({ git_branch: 'feat/EPMCDME-1-x' });
+  });
+
   it('writes the same message once across a repeated hold and overlapping flushes', async () => {
     const store = await makeStore();
     await seedHook('s1', stamped());
@@ -248,6 +256,26 @@ describe('classifier usage store', () => {
       await store.discard();
       expect(reasonOf()).toContain('no_hook_events');
     });
+
+    it('logs session_destination_differs when the session keeps a first destination of another segment', async () => {
+      const { claimSessionDestination } = await import('../otlp-spool/session-destination.js');
+      await claimSessionDestination('s1', { project: 'Other', environmentUrl: 'https://other.example.com', owner: 'b@example.com' });
+      const store = await makeStore();
+      store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+      await store.discard();
+      expect(reasonOf()).toContain('session_destination_differs');
+    });
+
+    it('scans every held session within one budget and logs the rest as stop_scan_timeout', async () => {
+      const replay = await import('../otlp-spool/owner-pending-replay.js');
+      vi.spyOn(replay, 'hasHeldOwnerBatch').mockImplementation(() => new Promise(() => undefined));
+      const store = await makeStore();
+      for (const id of ['a1', 'a2', 'a3']) store.hold(id, usage(`msg_${id}`), '2026-12-17T10:00:05.000Z');
+      const started = Date.now();
+      await store.discard();
+      expect(Date.now() - started).toBeLessThan(3500);
+      expect(JSON.stringify(warn.mock.calls)).toContain('stop_scan_timeout');
+    }, 10_000);
 
     it('logs no_forwarding_login when the line is spooled but nothing was written', async () => {
       const store = await makeStore();

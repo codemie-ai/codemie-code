@@ -66,9 +66,11 @@ function parseSse(text: string): SafetyCheckParse {
   for (const raw of text.split('\n')) {
     const line = raw.endsWith('\r') ? raw.slice(0, -1) : raw;
     if (!line.startsWith('data:')) continue;
+    const data = line.slice(5).trim();
+    if (data === '[DONE]') continue; // a closing sentinel some gateways add; it carries no usage
     let event: unknown;
     try {
-      event = JSON.parse(line.slice(5).trim());
+      event = JSON.parse(data);
     } catch {
       return { rejected: 'failed' };
     }

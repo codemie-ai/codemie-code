@@ -11,6 +11,7 @@ import { listHookRecords } from './copilot-usage-spool.js';
 import { readStatus } from './session-status.js';
 import { withSpoolSegment } from './spool-paths.js';
 import { hasHeldOwnerBatch } from './owner-pending-replay.js';
+import { readSessionDestination } from './session-destination.js';
 import type { SafetyCheckUsage } from './classifier-response.js';
 
 /** Held rows per session and overall; past either, a new row is dropped and logged. */
@@ -71,26 +72,48 @@ function buildRow(
   for (const key of TEMPLATE_FIELDS) {
     if (template[key] !== undefined) common[key] = template[key];
   }
+  const event = buildUsageRequestEvent(sessionId, request);
+  // The synthetic line carries no branch: an empty value must not replace the session's own, as on the hook path.
+  if (event['git_branch'] === '') delete event['git_branch'];
   const row = {
     ...common,
-    ...buildUsageRequestEvent(sessionId, request),
+    ...event,
     is_classifier_call: true,
     event_id: buildClassifierEventId(sessionId, usage.messageId),
   };
   return reduced ? reduceHookEvent({ ...row, analytics_reduction: true }) : row;
 }
 
-/** The stop-time scans must not hold up shutdown: a scan that outlasts this counts as "nothing held". */
+/** The stop-time scans must not hold up shutdown: together they take at most this long. */
 const STOP_SCAN_MS = 2000;
-const withinStopBound = (scan: Promise<boolean>): Promise<boolean> =>
-  Promise.race([scan.catch(() => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STOP_SCAN_MS).unref())]);
+
+/**
+ * Why a session has no stamped hook line in this proxy's segment: its first destination (kept when the session is
+ * resumed under another environment or owner) names another segment, so its hook lines went there; else none arrived.
+ */
+async function withoutStampedLine(
+  sessionId: string,
+  segment: string | undefined,
+  within: <T>(scan: Promise<T>, fallback: T) => Promise<T>
+): Promise<string> {
+  try {
+    const destination = await within(readSessionDestination(sessionId), null);
+    if (destination && segment) {
+      // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+      const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+      if (spoolSegment(destination) !== segment) return 'session_destination_differs';
+    }
+  } catch {
+    /* the plain reason below */
+  }
+  return 'no_hook_events';
+}
 
 /**
  * The decision a hook makes for the same session: the setting now (for the folder the template names), or an earlier
  * reduction of the session (its lasting mark, the template's stamp, the spool status). A template kept in memory can
  * predate a reduction turned on later, and the status goes with the swept session files, so none of them is enough.
- * Reduced now, the session is marked, as a hook does. Never throws: an unreadable source counts as not reduced only
- * where the setting itself reads fail-closed already.
+ * Reduced now, the session is marked, as a hook does. An unreadable setting counts as on (fail closed).
  */
 async function decideReduction(sessionId: string, template: Record<string, unknown>): Promise<boolean> {
   if (template['analytics_reduction'] === true) return true;
@@ -214,15 +237,23 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
 
     async discard() {
       const segment = options.ownSegment();
+      // One budget for the whole stop, not per session: the proxy's stop waits for this. A session reached after it is
+      // logged without a scan.
+      const deadline = Date.now() + STOP_SCAN_MS;
+      const within = <T>(scan: Promise<T>, fallback: T): Promise<T> =>
+        Promise.race([scan.catch(() => fallback), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), Math.max(0, deadline - Date.now())).unref())]);
       for (const [sessionId, rows] of [...held]) {
-        let reason = 'no_forwarding_login';
-        if (await withinStopBound(hasHeldOwnerBatch(sessionId))) {
-          reason = 'hook_events_held';
-        } else {
-          const records = segment ? await withSpoolSegment(segment, () => listHookRecords(sessionId)).catch(() => []) : [];
-          if (!records.some(isStamped)) reason = 'no_hook_events';
-          else if (writeFailed.has(sessionId)) reason = 'write_failed';
-          else if (loginSeen) reason = 'stop_cut_short';
+        let reason = 'stop_scan_timeout';
+        if (Date.now() < deadline) {
+          reason = 'no_forwarding_login';
+          if (await within(hasHeldOwnerBatch(sessionId), false)) {
+            reason = 'hook_events_held';
+          } else {
+            const records = segment ? await within(withSpoolSegment(segment, () => listHookRecords(sessionId)), [] as Record<string, unknown>[]) : [];
+            if (!records.some(isStamped)) reason = await withoutStampedLine(sessionId, segment, within);
+            else if (writeFailed.has(sessionId)) reason = 'write_failed';
+            else if (loginSeen) reason = 'stop_cut_short';
+          }
         }
         logger.warn('[otlp-ingest] safety-check usage not recorded', ...sanitizeLogArgs({ reason, sessionId, rows: rows.size }));
       }
