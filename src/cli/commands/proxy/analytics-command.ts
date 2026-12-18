@@ -363,7 +363,7 @@ export function createProxyAnalyticsCommand(): Command {
   withConnectorOptions(
     analytics.command('status').description('Show the effective analytics configuration for the connector')
   )
-    .option('--json', 'Emit status as JSON instead of formatted output')
+    .option('--json', 'Emit status as JSON instead of formatted output (for scripts, the stable contract is `codemie analytics health --json`, see docs/ANALYTICS-HEALTH.md)')
     .action((opts: ConnectorOptions & { json?: boolean }) => showStatus(opts));
 
   return analytics;

@@ -1,0 +1,96 @@
+{
+  "schema": 1,
+  "head": "28ef4a92ee783315b380cc0240f008fb00c06878",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC5",
+      "reason": "documentation criterion (CHANGELOG and docs wording): not observable from the running CLI"
+    }
+  ],
+  "results": [
+    {
+      "id": "slash-path-command-name_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "claude -p: hooks SessionStart>UserPromptSubmit; command_name='', prompt_body='Chatted with the agent', dispatch events 0",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "claude -p: hooks SessionStart>UserPromptSubmit; command_name='', prompt_body='Chatted with the agent', leaks_folder=false",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "claude -p: hooks SessionStart>UserPromptExpansion>UserPromptSubmit; same prompt_id=true; expansion 741 ms before submit; command_name='simplify', prompt_body='/simplify · Let simplify run the show'; dispatch events 1",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "plain: command_name=''; plain: command_name=''; plain: command_name=''; reduced: command_name='' body='Chatted with the agent'; reduced: command_name='' body='Chatted with the agent'; reduced: command_name='' body='Chatted with the agent'",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "command_name='simplify', body='/simplify · Put simplify on the job', markers before submit=1, after=0",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "other prompt_id -> ''; own prompt_id -> 'simplify'; replay -> ''",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "no prompt_id -> '', unsafe prompt_id -> '', markers left=0, escaped=false, hook exits 0,0,0,0",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "slash-path-command-name_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "marker files=1 size=0, name free of prompt text=true; expired marker -> ''; unusable store -> '' with hook exits 0,0",
+      "evidence": [
+        "evidence.local/slash-path-command-name_TC_008/output.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}

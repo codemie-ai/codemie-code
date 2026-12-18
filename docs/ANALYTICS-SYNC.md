@@ -24,6 +24,7 @@ to [the local folder](#the-local-folder), the run also delivers the sessions the
 proxy gathered there, as OTLP files beside the report.
 
 Command groups and worked use cases: [Proxy and Analytics Commands](PROXY-AND-ANALYTICS.md).
+The sync state as one machine-readable result: [Analytics Health](ANALYTICS-HEALTH.md).
 
 ## Quickstart
 
@@ -201,7 +202,10 @@ fails and leaves the local folder, the job and the settings as they were.
 
 A CodeMie profile on the machine is no obstacle. A session started through a CodeMie launcher
 (`codemie-claude`, `codemie-copilot`) on a CodeMie profile goes to that profile's project
-through the launcher's own proxy, as on any machine, and is not gathered into the folder.
+through the launcher's own proxy, as on any machine, and is not gathered into the folder;
+Claude Code's own telemetry of a `codemie-claude` launch goes to your own collector instead
+when the install skipped Claude Code for it
+([your own collector](PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code)).
 
 ### What is gathered
 
@@ -453,6 +457,12 @@ there the daily run leaves the session out. A marker that stays is cleared by
 `codemie analytics sync uninstall` ([Limitations](#limitations)).
 Every hint there names the lead's `sync install` line.
 
+It also shows the prompt reduction setting: on globally, or off globally with the number of
+projects on this machine that turned it on in `codemie setup`. This line is for information
+only. Each run decides per session from that session's project config, so a project whose
+committed `.codemie/codemie-cli.config.json` turns reduction on is reduced even if it isn't
+counted. `sync install` prints the same line in its summary.
+
 ### Send now
 
 ```bash
@@ -492,7 +502,12 @@ running with them until it is removed, exit 1.
 On a machine with the local folder it also stops the local proxy, removes the local-folder
 record, removes CodeMie's hooks and telemetry settings from every client that holds them
 (nothing a user or another tool wrote is touched), and drops what the proxy had not stored
-yet. The proxy commands then work as on any other machine. It acts on the machine wherever it
+yet. The proxy commands then work as on any other machine. On Windows, when the local proxy
+cannot be proven to be CodeMie's daemon (see "Stopping the daemon on Windows" in
+[COMMANDS.md](./COMMANDS.md)), the uninstall stops half-done with that error and exit 1: the
+clients' CodeMie entries are already removed, while the daily job, the sync settings, the
+exclusion marks, the local-folder record, the proxy's state, its failed-start record and start
+log, and what it had not stored yet stay; run it again once that process is ended. It acts on the machine wherever it
 is typed, a CodeMie launcher's session included. The settings of every client that holds
 CodeMie's entries are read first — Claude Code's settings, VS Code's `settings.json` for
 Copilot Chat, the Copilot connector config for Copilot Chat and Copilot CLI — and one that
@@ -623,6 +638,8 @@ as its only attachment — the report as below, an OTLP file with `"contentType"
   ]
 }
 ```
+
+**Prompt reduction applies.** Sync always sends the reduced report for a session whose project has prompt reduction on (or when it is on globally), and there is no `--unreduced` for sync. A session whose project directory no longer exists is reduced when any project opted in. See [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
 
 **That shape is the contract with the flow.** The flow reads `attachments[0].name` and
 `attachments[0].contentBytes`. It is the same shape the standalone collector sent, so
@@ -761,6 +778,7 @@ only configuration. Every path below is under the CodeMie home, `~/.codemie` by 
 | `logs/analytics-sync.log` | each run | one line per target per run |
 | `analytics-sync-email` | the first delivery of each run | the sync email the last delivery went out under (mode 600) |
 | `proxy-daemon-start-failure.json` | a local proxy start that did not come up | when, why, and the start log's path when that start could open it; removed once a proxy is found or started, and by `sync uninstall`, which leaves one it cannot remove with a warning in the log (mode 600) |
+| `proxy-daemon-unproven.json` | Windows: a proxy stop that could not prove the daemon | the process id, port and start time it could not prove, when, and why; a hook's stop of the same daemon within 30 s fails from it without asking again; removed by the next stop that ends (mode 600) |
 | `logs/proxy-daemon-start.log` | each local proxy start | the local proxy's own error output of its last start; removed by `sync uninstall`, which leaves one it cannot remove with a warning in the log (mode 600) |
 | `logs/analytics-sync.launchd.log` | macOS only | launchd's own stdout/stderr |
 | `analytics-sync-bootstrap.json` | `sync bootstrap` (team leads only) | saved wizard answers: chosen targets, the webhook URL and the git repository, branch and path (mode 600) |

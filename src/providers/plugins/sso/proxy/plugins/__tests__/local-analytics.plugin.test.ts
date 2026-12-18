@@ -195,6 +195,37 @@ describe('LocalAnalyticsPlugin', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('a session its hook stamped reduced lands in the folder with its native logs reduced, and binds no project (EPMCDME-19108)', async () => {
+    const first = await started();
+    await first.post('/v1/analytics/hooks', {
+      agentName: 'claude-code-otlp',
+      hookEvents: [{ type: 'agent.session.start', session_id: SID, analytics_reduction: true }],
+    });
+    await first.post('/v1/analytics/otlp/v1/logs', { resourceLogs: [{
+      resource: { attributes: [{ key: 'session.id', value: { stringValue: SID } }] },
+      scopeLogs: [{ logRecords: [{ attributes: [
+        { key: 'event.name', value: { stringValue: 'tool_result' } },
+        { key: 'tool_name', value: { stringValue: 'Bash' } },
+        { key: 'tool_parameters', value: { stringValue: '{"full_command":"cat /nope/SECRET-CMD","description":"SECRET-DESC"}' } },
+      ] }] }],
+    }] }, { 'content-type': 'application/json' });
+    await stopped(first.interceptor);
+    expect(status()).toMatchObject({ reduction: true });
+    expect(status()).not.toHaveProperty('project');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 120 * MINUTE);
+    // The sweep this start begins: the move.
+    await stopped((await started()).interceptor);
+
+    const folder = join(home, 'analytics', 'sessions');
+    const logs = readFileSync(join(folder, `${SID}.otel_logs.jsonl`), 'utf-8');
+    expect(logs).toContain('"Bash"');
+    expect(logs).not.toContain('SECRET-CMD');
+    expect(logs).not.toContain('SECRET-DESC');
+    expect(spooledFiles(SID)).toEqual([]);
+  });
+
   it('a batch with agent.session.end marks the session ended; one without does not', async () => {
     const other = '11111111-2222-4333-8444-666666666666';
     const { interceptor, post } = await started();

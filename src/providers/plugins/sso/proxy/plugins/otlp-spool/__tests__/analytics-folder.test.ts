@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
@@ -13,6 +13,8 @@ type FsCall = { fn: 'appendFile' | 'truncate' | 'unlink'; path: string; data?: s
 const fsCalls: FsCall[] = [];
 /** Runs before each recorded call reaches the file system; a throw fails that call. */
 let beforeFsCall: ((call: FsCall) => Promise<void> | void) | undefined;
+/** A readFile of this path rejects with EACCES, as a file that exists but cannot be read. */
+let unreadablePath: string | undefined;
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const real = await importOriginal<typeof import('node:fs/promises')>();
@@ -23,7 +25,11 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       await beforeFsCall?.(call);
       return (real[fn] as (...a: unknown[]) => Promise<unknown>)(...args);
     };
-  return { ...real, appendFile: wrap('appendFile'), truncate: wrap('truncate'), unlink: wrap('unlink') };
+  const readFile = ((...args: Parameters<typeof real.readFile>) =>
+    unreadablePath !== undefined && String(args[0]) === unreadablePath
+      ? Promise.reject(Object.assign(new Error('EACCES: injected'), { code: 'EACCES' }))
+      : real.readFile(...args)) as typeof real.readFile;
+  return { ...real, appendFile: wrap('appendFile'), readFile, truncate: wrap('truncate'), unlink: wrap('unlink') };
 });
 
 const MINUTE = 60_000;
@@ -128,6 +134,7 @@ beforeEach(() => {
   vi.setSystemTime(start);
   fsCalls.length = 0;
   beforeFsCall = undefined;
+  unreadablePath = undefined;
 });
 
 afterEach(async () => {
@@ -169,6 +176,230 @@ describe('sweepToFolder', () => {
     expect(hooks.map((record) => record.resourceLogs[0].scopeLogs[0].logRecords[0].eventName)).toEqual(['agent.session.start', 'agent.prompt.submit']);
     for (const name of ['s1.otel_logs.jsonl', 's1.otel_metrics.jsonl', 's1.otel_traces.jsonl']) expect(linesWithIds(name)).toHaveLength(1);
     expect(spoolFilesOf('s1')).toEqual([]);
+  });
+
+  it('reduces the native telemetry of a session its local hooks bound reduction on, and keeps it whole otherwise (EPMCDME-17748, EPMCDME-19108)', async () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'event.name', value: { stringValue: 'tool_result' } },
+      { key: 'tool_name', value: { stringValue: 'Bash' } },
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+      { key: 'file_path', value: { stringValue: '/Users/dev/acme-bank-ledger/src/x.ts' } },
+    ] }] }] }] });
+    const m = await modules();
+    for (const [sessionId, reduced] of [['on', true], ['off', false]] as const) {
+      await m.appendSpool(sessionId, 'hooks', hookLine({ ...EVENTS(sessionId)[0], ...(reduced ? { analytics_reduction: true } : {}) }) + '\n', undefined, { reduced });
+      await m.appendSpool(sessionId, 'logsJson', native + '\n');
+      age(sessionId);
+    }
+    past();
+
+    await m.sweepToFolder();
+
+    const reducedLogs = folderText('on.otel_logs.jsonl');
+    expect(reducedLogs).not.toContain('acme');
+    expect(reducedLogs).toContain('REDACTED:FILE-PATH');
+    expect(reducedLogs).toContain('"Bash"');
+    expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(1);
+    expect(folderText('off.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+  });
+
+  describe('native telemetry that arrives after its stamped session was moved (EPMCDME-19108)', () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'event.name', value: { stringValue: 'tool_result' } },
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+
+    async function moveStamped(): Promise<Awaited<ReturnType<typeof modules>>> {
+      const m = await modules();
+      await m.appendSpool('on', 'hooks', hookLine({ ...EVENTS('on')[0], analytics_reduction: true }) + '\n', undefined, { reduced: true });
+      await m.appendSpool('on', 'logsJson', native + '\n');
+      age('on');
+      past();
+      await m.sweepToFolder();
+      expect(spoolFilesOf('on')).toEqual([]);
+      vi.setSystemTime(start);
+      return m;
+    }
+
+    /** A later native line of the session: its own bytes, so its own line id. */
+    const later = native.replace('tool_result', 'tool_decision');
+    const secondLine = (): string => folderText('on.otel_logs.jsonl').split('\n')[1];
+
+    it('is reduced by the stamp on the hook records already in the folder', async () => {
+      const m = await moveStamped();
+      await m.appendSpool('on', 'logsJson', later + '\n');
+      age('on');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
+      expect(secondLine()).not.toContain('acme');
+    });
+
+    it('is reduced even when an unstamped hook batch arrived with it', async () => {
+      const m = await moveStamped();
+      await m.appendSpool('on', 'hooks', hookLine({ ...EVENTS('on')[1], event_id: 'e3' }) + '\n', undefined, { reduced: false });
+      await m.appendSpool('on', 'logsJson', later + '\n');
+      age('on');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
+      expect(secondLine()).not.toContain('acme');
+    });
+
+    it('is held, not copied whole, while the folder hooks file cannot be read; reduced once it can', async () => {
+      const m = await moveStamped();
+      await m.appendSpool('on', 'hooks', hookLine({ ...EVENTS('on')[1], event_id: 'e3' }) + '\n', undefined, { reduced: false });
+      await m.appendSpool('on', 'logsJson', later + '\n');
+      age('on');
+      past();
+      unreadablePath = join(folderDir(), 'on.hooks.jsonl');
+      try {
+        await m.sweepToFolder();
+      } finally {
+        unreadablePath = undefined;
+      }
+
+      expect(folderText('on.otel_logs.jsonl').split('\n').slice(0, -1)).toHaveLength(1);
+      expect(spoolFilesOf('on')).toContain('on.otel_logs.ndjson');
+      expect(existsSync(join(folderDir(), 'on' + '.moving'))).toBe(false);
+
+      await m.sweepToFolder();
+
+      expect(linesWithIds('on.otel_logs.jsonl')).toHaveLength(2);
+      expect(secondLine()).not.toContain('acme');
+    });
+
+    it('is held, not copied whole, when a folder hook line does not decode beside an unstamped one', async () => {
+      vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '1');
+      const m = await modules();
+      await m.appendSpool('torn', 'hooks', hookLine(EVENTS('torn')[0]) + '\n', undefined, { reduced: false });
+      age('torn');
+      past();
+      await m.sweepToFolder();
+      expect(spoolFilesOf('torn')).toEqual([]);
+      vi.setSystemTime(start);
+      appendFileSync(join(folderDir(), 'torn.hooks.jsonl'), '{"resourceLogs":[{"torn\n');
+      await m.appendSpool('torn', 'logsJson', native + '\n');
+      age('torn');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(existsSync(join(folderDir(), 'torn.otel_logs.jsonl'))).toBe(false);
+      expect(spoolFilesOf('torn')).toContain('torn.otel_logs.ndjson');
+    });
+
+    it('is held, not copied whole, when a folder hook line does not decode and a later unstamped hooks append marked the session scanned', async () => {
+      vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '1');
+      const m = await modules();
+      await m.appendSpool('torn', 'hooks', hookLine(EVENTS('torn')[0]) + '\n', undefined, { reduced: false });
+      age('torn');
+      past();
+      await m.sweepToFolder();
+      expect(spoolFilesOf('torn')).toEqual([]);
+      vi.setSystemTime(start);
+      appendFileSync(join(folderDir(), 'torn.hooks.jsonl'), '{"resourceLogs":[{"torn\n');
+      // The spool status went with the move: this append binds a fresh one, scanned, with no decision.
+      await m.appendSpool('torn', 'hooks', hookLine({ ...EVENTS('torn')[1], event_id: 'e3' }) + '\n', undefined, { reduced: false });
+      await m.appendSpool('torn', 'logsJson', native + '\n');
+      age('torn');
+      past();
+
+      await m.sweepToFolder();
+
+      expect(existsSync(join(folderDir(), 'torn.otel_logs.jsonl'))).toBe(false);
+      expect(spoolFilesOf('torn')).toContain('torn.otel_logs.ndjson');
+    });
+  });
+
+  describe('a spool hooks file written before the decision was bound in the status (EPMCDME-19108)', () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+
+    /** Spool files written as a daemon before the upgrade left them: no appendSpool, no status. */
+    function writeRaw(sessionId: string, stamped: boolean): void {
+      mkdirSync(spoolDir(), { recursive: true });
+      const event = { ...EVENTS(sessionId)[0], ...(stamped ? { analytics_reduction: true } : {}) };
+      writeFileSync(join(spoolDir(), `${sessionId}.hooks.ndjson`), hookLine(event) + '\n');
+      writeFileSync(join(spoolDir(), `${sessionId}.otel_logs.ndjson`), native + '\n');
+      age(sessionId);
+    }
+
+    it('a stamped one is scanned at the move and its native telemetry moved reduced', async () => {
+      const m = await modules();
+      writeRaw('pre', true);
+      past();
+
+      await m.sweepToFolder();
+
+      expect(folderText('pre.otel_logs.jsonl')).not.toContain('acme');
+      expect(linesWithIds('pre.otel_logs.jsonl')).toHaveLength(1);
+      expect(spoolFilesOf('pre')).toEqual([]);
+    });
+
+    it('an unstamped one is scanned at the move and its native telemetry moved whole', async () => {
+      const m = await modules();
+      writeRaw('pre', false);
+      past();
+
+      await m.sweepToFolder();
+
+      expect(folderText('pre.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+      expect(spoolFilesOf('pre')).toEqual([]);
+    });
+  });
+
+  describe('native telemetry of a session with no reduction decision is held, then settled fail-closed (EPMCDME-19108)', () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+
+    /** A folder hooks file whose only line does not decode, and native logs in the spool: nothing has decided reduction. */
+    async function undecided(): Promise<Awaited<ReturnType<typeof modules>>> {
+      vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '1');
+      const m = await modules();
+      mkdirSync(folderDir(), { recursive: true });
+      writeFileSync(join(folderDir(), 'u.hooks.jsonl'), 'not a hook record\n');
+      await m.appendSpool('u', 'logsJson', native + '\n');
+      age('u');
+      past();
+      await m.sweepToFolder();
+      return m;
+    }
+
+    it('is not moved while the hold lasts: no folder logs, the session kept in the spool, the hold recorded', async () => {
+      const m = await undecided();
+
+      expect(existsSync(join(folderDir(), 'u.otel_logs.jsonl'))).toBe(false);
+      expect(spoolFilesOf('u')).toContain('u.otel_logs.ndjson');
+      expect((await m.readStatus('u'))?.unboundSince).toEqual(expect.any(Number));
+    });
+
+    it('past the hold window with a project opted in, it is moved reduced', async () => {
+      const m = await undecided();
+      const { addOptedInProject } = await import('@/utils/analytics-reduction-setting.js');
+      await addOptedInProject(join(home, 'some-project'));
+      past(64);
+
+      await m.sweepToFolder();
+
+      expect(folderText('u.otel_logs.jsonl')).not.toContain('acme');
+      expect(spoolFilesOf('u')).toEqual([]);
+    });
+
+    it('past the hold window with reduction off everywhere, it is moved whole', async () => {
+      const m = await undecided();
+      past(64);
+
+      await m.sweepToFolder();
+
+      expect(folderText('u.otel_logs.jsonl')).toContain('psql acme_bank_prod');
+    });
   });
 
   it('a session with .bin streams: no file of them in the folder, their cursors at their sizes once moved', async () => {

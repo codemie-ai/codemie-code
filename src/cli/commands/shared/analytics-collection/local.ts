@@ -23,12 +23,9 @@ import { withLocalSpool } from './local-spool.js';
 import { readBackgroundChoice, storedDestinationPath } from './stored-destination.js';
 import type { AnalyticsCollection } from './types.js';
 
-/** The collections `localCollection` made: what `isLocalCollection` answers for. */
-const made = new WeakSet<AnalyticsCollection>();
-
 /** Whether `collection` is the local one, as `backgroundCollection()` answers it. */
 export function isLocalCollection(collection: AnalyticsCollection): boolean {
-  return made.has(collection);
+  return collection.kind === 'local';
 }
 
 /** Whether the machine's background collection is still the local one: asked again under the daemon lock. */
@@ -53,6 +50,7 @@ function printRunning(state: DaemonState): void {
  * failed-start record and the start log removed (a record or log that cannot be removed is logged as a warning and the
  * teardown goes on). The analytics folder stays. Answers whether a local daemon state or
  * the local spool was there.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function removeLocalLeftovers(): Promise<boolean> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
@@ -136,7 +134,8 @@ export function localCollection(): AnalyticsCollection {
   let folder: Promise<Map<string, number> | null> | undefined;
   const listing = (): Promise<Map<string, number> | null> =>
     (folder ??= import('./local-lines.js').then(({ folderSessions }) => folderSessions()));
-  const collection: AnalyticsCollection = {
+  return {
+    kind: 'local',
     hookPolicy: () => new LocalPolicy(),
     destination: async () => null,
     noProjectDestination: 'The background destination is the local folder: the background proxy sends nothing to a CodeMie project.',
@@ -168,6 +167,4 @@ export function localCollection(): AnalyticsCollection {
       },
     },
   };
-  made.add(collection);
-  return collection;
 }
