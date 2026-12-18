@@ -102,7 +102,7 @@ describe.skipIf(process.platform === 'win32')('socket directory choice by byte l
   }
 
   async function resolve(base: string): Promise<string> {
-    const module = await import(pathToFileURL(join(process.cwd(), 'bin', 'claude-profile-socket-dir.js')).href);
+    const module = await import(pathToFileURL(join(process.cwd(), 'bin', 'claude-profile-dirs.js')).href);
     return module.resolveSocketDir({ XDG_RUNTIME_DIR: base });
   }
 
@@ -116,6 +116,12 @@ describe.skipIf(process.platform === 'win32')('socket directory choice by byte l
   it('falls back when only the cmsw folder and the session file push the path over the limit', async () => {
     const base = runtime('a', 100 - 42 - 10 - 1);
     expect(Buffer.byteLength(base) + 42).toBeGreaterThan(100);
+    expect(await resolve(base)).toBe(fallback);
+  });
+
+  it('falls back to /tmp/cmsw-<uid> for a group-writable XDG_RUNTIME_DIR', async () => {
+    const base = runtime('a', 20);
+    chmodSync(base, 0o770);
     expect(await resolve(base)).toBe(fallback);
   });
 

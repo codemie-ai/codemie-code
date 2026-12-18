@@ -10,8 +10,7 @@ import { once } from 'node:events';
 import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
 import { assertForkRecorded, assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 import { relaySignals } from './claude-profile-signals.js';
-import { resolveSocketDir } from './claude-profile-socket-dir.js';
-import { ensureStateDir } from './claude-profile-state-dir.js';
+import { ensureStateDir, resolveSocketDir } from './claude-profile-dirs.js';
 
 const stateDir = join(process.env.CODEMIE_HOME || join(homedir(), '.codemie'), 'claude-profile-switch');
 // A Unix socket address holds about 100 bytes, so the control sockets live in a short private directory of their own
