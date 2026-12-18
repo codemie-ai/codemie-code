@@ -74,6 +74,7 @@ async function pluginArguments(state) {
 }
 
 // Runs one child after another until one exits without having asked for a switch.
+// socketPath is undefined when switching could not be set up: the children then start without the variable.
 async function runChildren(state, entry, args, socketPath) {
   let options = args;
   let forkId;
@@ -82,7 +83,7 @@ async function runChildren(state, entry, args, socketPath) {
     const pluginArgs = await pluginArguments(state);
     state.child = spawn(process.execPath, [entry, ...options, ...pluginArgs], {
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
-      env: { ...launchEnv(forkId), CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
+      env: socketPath ? { ...launchEnv(forkId), CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath } : launchEnv(forkId),
     });
     const code = await waitForExit(state.child);
     if (state.stopped || !state.next) return code;
@@ -94,33 +95,54 @@ async function runChildren(state, entry, args, socketPath) {
   }
 }
 
+const listenOn = async (server, path) => {
+  server.listen(path);
+  await once(server, 'listening');
+};
+
 /**
  * @param {string} entry Claude entry script
  * @param {string[]} args launch arguments
+ * @param {{ mkdtemp?: typeof mkdtemp, listen?: (server: import('node:net').Server, path: string) => Promise<void> }} [deps] injectable socket setup
  * @returns {Promise<number>} the exit code of the last child
  */
-export async function runTerminal(entry, args) {
-  const dir = await mkdtemp(join(tmpdir(), 'cm-'));
-  const socketPath = join(dir, 'switch');
-  // The 0700 mkdtemp dir protects the control socket only; the plugin lives in the CodeMie home.
+export async function runTerminal(entry, args, deps = {}) {
+  const makeDir = deps.mkdtemp ?? mkdtemp;
+  const listen = deps.listen ?? listenOn;
   const state = { child: undefined, next: undefined, stopped: false, announced: false, warned: false };
   const stop = signal => {
     state.stopped = true;
     state.child?.kill(signal);
   };
-  const server = switchServer(state);
+  let dir;
+  let server;
+  let socketPath;
+  let cleanup = async () => {};
   try {
-    server.listen(socketPath);
-    await once(server, 'listening');
+    // The 0700 mkdtemp dir protects the control socket only; the plugin lives in the CodeMie home.
+    dir = await makeDir(join(tmpdir(), 'cm-'));
+    const path = join(dir, 'switch');
+    server = switchServer(state);
+    await listen(server, path);
+    socketPath = path;
+    cleanup = async () => {
+      for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.off(name, stop);
+      server.close();
+      await rm(dir, { recursive: true, force: true });
+    };
     process.on('SIGTERM', stop);
     process.on('SIGHUP', stop);
     process.on('SIGINT', stop);
+  } catch (error) {
+    const reason = String(error?.message ?? error).replace(/\.$/, '');
+    console.error('Cannot set up profile switching (' + reason + '). Starting without it.');
+    server?.close();
+    if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
+    for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.off(name, stop);
+  }
+  try {
     return await runChildren(state, entry, args, socketPath);
   } finally {
-    process.off('SIGTERM', stop);
-    process.off('SIGHUP', stop);
-    process.off('SIGINT', stop);
-    server.close();
-    await rm(dir, { recursive: true, force: true });
+    await cleanup();
   }
 }

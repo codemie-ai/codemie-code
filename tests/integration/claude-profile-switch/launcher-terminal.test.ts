@@ -301,3 +301,76 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher persi
     for (const file of FILES) expect(existsSync(join(pluginArg(one.runs[0]), file))).toBe(true);
   }, 60000);
 });
+
+// In-process: failures of the socket setup are injected through the deps seam of runTerminal.
+const DEGRADED_ENTRY = `
+const { appendFileSync } = require('node:fs');
+appendFileSync(process.env.TEST_RECORD, JSON.stringify({ socket: process.env.CODEMIE_CLAUDE_SWITCH_SOCKET ?? null }) + '\\n');
+process.exit(7);
+`;
+
+describe.skipIf(!built || process.platform === 'win32')('terminal launcher without a switch socket', () => {
+  const SIGNALS = ['SIGTERM', 'SIGHUP', 'SIGINT'] as const;
+  const KEYS = ['TMPDIR', 'HOME', 'CODEMIE_HOME', 'CLAUDE_CONFIG_DIR', 'TEST_RECORD', 'CODEMIE_CLAUDE_SWITCH_SOCKET'];
+  let base: string;
+
+  beforeAll(() => {
+    base = mkdtempSync(join('/tmp', 'cmd-'));
+    writeFileSync(join(base, 'entry.cjs'), DEGRADED_ENTRY);
+  });
+
+  afterAll(() => rmSync(base, { recursive: true, force: true }));
+
+  async function degraded(deps: Record<string, unknown>) {
+    const tmp = join(base, 'tmp-' + randomUUID());
+    mkdirSync(tmp);
+    const record = join(base, 'record-' + randomUUID() + '.jsonl');
+    const saved = KEYS.map(key => [key, process.env[key]] as const);
+    process.env.TMPDIR = tmp;
+    process.env.HOME = tmp;
+    process.env.CODEMIE_HOME = join(tmp, 'home');
+    process.env.CLAUDE_CONFIG_DIR = join(tmp, 'claude');
+    process.env.TEST_RECORD = record;
+    process.env.CODEMIE_CLAUDE_SWITCH_SOCKET = '/stale/socket';
+    const before = SIGNALS.map(name => process.listenerCount(name));
+    const errors: string[] = [];
+    const original = console.error;
+    console.error = (...parts: unknown[]) => { errors.push(parts.join(' ')); };
+    try {
+      const { runTerminal } = await import(pathToFileURL(join(REPO_ROOT, 'bin', 'claude-profile-terminal.js')).href);
+      const code = await runTerminal(join(base, 'entry.cjs'), [], deps);
+      return {
+        code, errors, before,
+        listeners: SIGNALS.map(name => process.listenerCount(name)),
+        dirs: readdirSync(tmp).filter(name => name.startsWith('cm-')),
+        runs: existsSync(record) ? readFileSync(record, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [],
+      };
+    } finally {
+      console.error = original;
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+    }
+  }
+
+  const assertDegraded = (result: Awaited<ReturnType<typeof degraded>>) => {
+    expect(result.errors.filter(line => /Cannot set up profile switching/.test(line))).toHaveLength(1);
+    expect(result.dirs).toEqual([]);
+    expect(result.listeners).toEqual(result.before);
+    expect(result.runs).toEqual([{ socket: null }]);
+    expect(result.code).toBe(7);
+  };
+
+  it('drops an inherited switch socket variable', async () => {
+    const result = await degraded({ mkdtemp: async () => { throw new Error('no space'); } });
+    expect(result.runs).toEqual([{ socket: null }]);
+  });
+
+  it('starts without switching when the temp dir cannot be made', async () => {
+    assertDegraded(await degraded({ mkdtemp: async () => { throw new Error('EACCES'); } }));
+  });
+
+  it('starts without switching when listening fails', async () => {
+    assertDegraded(await degraded({ listen: async () => { throw new Error('EADDRINUSE'); } }));
+  });
+});

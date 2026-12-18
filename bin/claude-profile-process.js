@@ -82,6 +82,8 @@ export function launchEnv(forkId) {
   // a new UUID. Ordinary --resume and user-initiated forks get no special handling.
   const env = { ...process.env, [childMode]: '1' };
   delete env.CODEMIE_CLAUDE_PROFILE_FORK;
+  // A socket inherited from an outer launcher would point this Claude at the wrong server.
+  delete env.CODEMIE_CLAUDE_SWITCH_SOCKET;
   if (forkId) env.CODEMIE_CLAUDE_PROFILE_FORK = forkId;
   return env;
 }
