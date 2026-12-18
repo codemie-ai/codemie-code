@@ -225,6 +225,15 @@ describe('classifier usage store', () => {
       expect(reasonOf()).toContain('no_forwarding_login');
     });
 
+    it('logs stop_cut_short when a forwarding login existed but the stop ended before the row was written', async () => {
+      const store = await makeStore();
+      await seedHook('s1', stamped());
+      store.noteForwardingLogin();
+      store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+      await store.discard();
+      expect(reasonOf()).toContain('stop_cut_short');
+    });
+
     it('logs write_failed after a failed append', async () => {
       const spoolIo = await import('../otlp-spool/spool-io.js');
       const store = await makeStore();

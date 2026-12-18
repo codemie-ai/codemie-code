@@ -28,6 +28,8 @@ export interface ClassifierUsageStore {
   flush(sessionIds: readonly string[]): Promise<void>;
   /** Writes every held session that already has a stamped hook line, without waiting for a tick's walk (disk only, no network). */
   flushHeld(): Promise<void>;
+  /** The proxy has a forwarding login: a row left at stop was then cut short, not refused for want of a login. */
+  noteForwardingLogin(): void;
   /** Resolves once tracked work and running flushes have settled. */
   settle(): Promise<void>;
   /** At stop: logs why each row left in memory was not written, and drops them. */
@@ -87,6 +89,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
   /** The last stamped hook line seen per session, so a late row still has identity fields after the line is swept. */
   const templates = new Map<string, Record<string, unknown>>();
   const capWarned = new Set<string>();
+  let loginSeen = false;
   const work = new Set<Promise<void>>();
   let total = 0;
 
@@ -176,6 +179,10 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       }
     },
 
+    noteForwardingLogin() {
+      loginSeen = true;
+    },
+
     async flushHeld() {
       await store.flush([...held.keys()]);
     },
@@ -194,6 +201,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
           const records = segment ? await withSpoolSegment(segment, () => listHookRecords(sessionId)).catch(() => []) : [];
           if (!records.some(isStamped)) reason = 'no_hook_events';
           else if (writeFailed.has(sessionId)) reason = 'write_failed';
+          else if (loginSeen) reason = 'stop_cut_short';
         }
         logger.warn('[otlp-ingest] safety-check usage not recorded', ...sanitizeLogArgs({ reason, sessionId, rows: rows.size }));
       }
@@ -201,6 +209,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       writeFailed.clear();
       templates.clear();
       capWarned.clear();
+      loginSeen = false;
       total = 0;
     },
   };

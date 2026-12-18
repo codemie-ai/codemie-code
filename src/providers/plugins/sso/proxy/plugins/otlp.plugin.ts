@@ -414,6 +414,7 @@ class OtlpInterceptor implements ProxyInterceptor {
     // whose root visit may be kept busy by one slow send until the stop budget cuts it and the rest is dropped from memory.
     // Written first it stays spooled for the next matching proxy like the session's hook lines. With no login nothing is
     // written (the early return above), and stop discards and logs it.
+    this.classifierUsage?.noteForwardingLogin();
     if (options.final && this.classifierUsage) {
       await this.ownSegment(creds).catch(() => undefined);
       await this.classifierUsage.flushHeld().catch(() => undefined);
