@@ -2,7 +2,7 @@
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
-import { lastOptionValue, optionValue } from './claude-profile-overrides.js';
+import { lastOptionValue } from './claude-profile-overrides.js';
 import { childMode, uuid } from './claude-profile-process.js';
 import { assertTrustedSocket, NO_ACTIVE_SESSION } from './claude-profile-dirs.js';
 import { runSwitchable, sessionPaths } from './claude-profile-stream.js';
@@ -79,8 +79,8 @@ export async function handleClaudeProfileSwitch(entry, args) {
   // AgentCLI's Commander takes the last --resume, so the relay must follow the same one.
   const id = lastOptionValue(args, ['--session-id']) || lastOptionValue(args, ['--resume', '-r']);
   if (process.platform === 'win32' || args.includes('--fork-session') || !id || !uuid.test(id) ||
-      optionValue(args, ['--input-format']) !== 'stream-json' ||
-      optionValue(args, ['--output-format']) !== 'stream-json') {
+      lastOptionValue(args, ['--input-format']) !== 'stream-json' ||
+      lastOptionValue(args, ['--output-format']) !== 'stream-json') {
     return false;
   }
   const code = await runSwitchable(entry, args, id);

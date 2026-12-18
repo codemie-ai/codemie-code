@@ -3,20 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 
 /**
- * @param {string[]} args
- * @param {string[]} flags option names to look for, in any of their spellings
- * @returns {string | undefined} the value of the first one present
- */
-export function optionValue(args, flags) {
-  for (const [index, arg] of args.entries()) {
-    if (flags.includes(arg)) return args[index + 1];
-    const flag = flags.find((name) => arg.startsWith(name + '='));
-    if (flag) return arg.slice(flag.length + 1);
-  }
-}
-
-/**
- * Like optionValue, but the last one wins, as in Commander, and nothing after `--` counts.
+ * The value of an option as Commander and Claude read it: the last one wins, and nothing after `--` counts.
  *
  * @param {string[]} args
  * @param {string[]} flags option names to look for, in any of their spellings
