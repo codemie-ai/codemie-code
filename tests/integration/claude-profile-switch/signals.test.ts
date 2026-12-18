@@ -60,14 +60,15 @@ describe.skipIf(skip)('SIGINT pass-through', () => {
     expect(signals(relay).map((r) => [r.pid, r.signal])).toEqual([[relay.starts()[1].pid, 'SIGINT']]);
   });
 
-  it('is not forwarded before the first output of the child', async () => {
+  it('reaches a child that has not produced output yet, so one interrupt cancels startup', async () => {
     const { relay, id } = launch({ FAKE_INIT_DELAY: '1500' });
     const initialized = relay.init();
     await seen(relay, (r) => r.start);
     relay.child.kill('SIGINT');
+    await seen(relay, (r) => r.signal);
     await initialized;
     await relay.say('hello', id);
-    expect(signals(relay)).toEqual([]);
+    expect(signals(relay).map((r) => r.signal)).toEqual(['SIGINT']);
   });
 
   it('is not forwarded during a switch, which still completes', async () => {
@@ -151,6 +152,18 @@ describe.skipIf(skip)('shutdown backstop', () => {
       expect(kill).not.toHaveBeenCalled();
       vi.advanceTimersByTime(1000);
       expect(kill).toHaveBeenCalledWith(-4242, 'SIGKILL');
+    } finally {
+      relay.dispose();
+    }
+  });
+
+  it('cancels a launch that has no child yet on a single SIGINT', async () => {
+    const { relaySignals } = await import('../../../bin/claude-profile-signals.js');
+    const state: { child?: object; switching: boolean; shutdown?: boolean } = { switching: false };
+    const relay = relaySignals(state);
+    try {
+      relay.receive('SIGINT');
+      expect(state.shutdown).toBe(true);
     } finally {
       relay.dispose();
     }

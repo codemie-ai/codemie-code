@@ -186,10 +186,9 @@ function startChild(state, launchArgs, resume, forkId) {
   provider.stdin.on('error', (error) => {
     if (error.code !== 'EPIPE') console.error(error.message);
   });
-  const child = { process: provider, exited: waitForExit(provider), code: undefined, ready: false };
+  const child = { process: provider, exited: waitForExit(provider), code: undefined };
   const output = createInterface({ input: provider.stdout, crlfDelay: Infinity });
   output.on('line', (line) => {
-    child.ready ||= frame(line) !== null;
     const forwarded = clientLine(state, line, nativeId);
     if (forwarded !== undefined) process.stdout.write(forwarded + '\n');
   });

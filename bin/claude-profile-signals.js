@@ -14,7 +14,8 @@ function killGroup(child, signal) {
 }
 
 /**
- * Forwards signals to the current child of one session. A single SIGINT interrupts it; anything else, or a
+ * Forwards signals to the current child of one session. A single SIGINT interrupts it, from the moment it exists,
+ * or cancels the launch while there is no child yet; anything else, or a
  * second SIGINT, marks the session as shutting down. SIGQUIT goes to the child's whole group: the wrapper does
  * not handle it, so it would die alone and leave Claude running.
  *
@@ -32,7 +33,11 @@ export function relaySignals(state) {
     if (shutdown) {
       state.shutdown = true;
       timer ??= setTimeout(() => killGroup(state.child, 'SIGKILL'), BACKSTOP_MS).unref();
-    } else if (state.switching || state.shutdown || !child?.ready || child.process.stdin.writableEnded) {
+    } else if (!child) {
+      // Nothing runs yet: one interrupt cancels the pending launch, as it ends a plain claude start.
+      state.shutdown = true;
+      return;
+    } else if (state.switching || state.shutdown || child.process.stdin.writableEnded) {
       return;
     }
     if (signal === 'SIGQUIT') killGroup(child, signal);
