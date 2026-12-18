@@ -794,7 +794,7 @@
   {
     "id": "cmd-assistants",
     "category": "Platform",
-    "message": "Prefer a guided conversation? `codemie assistants chat` connects you to your CodeMie assistants, interactively.",
+    "message": "Prefer a guided conversation? `codemie assistants chat` connects you to your CodeMie assistants, interactively. For a message over about 800 characters, write it to a file and pass `--message-file <path>`, or pipe it on stdin with `-`.",
     "command": "assistants",
     "commands": [
       "codemie assistants chat"
@@ -803,7 +803,7 @@
   {
     "id": "cmd-assistants-chat",
     "category": "Platform",
-    "message": "Script it instead: `codemie assistants chat <assistant-id> \"Summarize this sprint\"` sends one message and prints the reply.",
+    "message": "Script it instead: `codemie assistants chat <assistant-id> \"Summarize this sprint\"` sends one message and prints the reply. For a message over about 800 characters, use `--message-file <path>`, or pipe it on stdin with `-`.",
     "command": "assistants",
     "commands": [
       "codemie assistants chat <assistant-id> \"Summarize this sprint\""
@@ -812,7 +812,7 @@
   {
     "id": "cmd-assistants-chat-file",
     "category": "Platform",
-    "message": "Attach files to the chat: `codemie assistants chat <id> \"Review these\" -f ./report.pdf -f ./data.csv`.",
+    "message": "Attach files to the chat: `codemie assistants chat <id> \"Review these\" -f ./report.pdf -f ./data.csv`. For a message over about 800 characters, use `--message-file <path>`; `-f` only attaches files.",
     "command": "assistants",
     "commands": [
       "codemie assistants chat <id> \"Review these\" -f ./report.pdf -f ./data.csv"
