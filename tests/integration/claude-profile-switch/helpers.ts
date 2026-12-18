@@ -17,7 +17,8 @@ export const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
 export type Frame = Record<string, any>;
 
 // Env switches: FAKE_INIT_DELAY, FAKE_EXIT_DELAY (after stdin ends), FAKE_REPLAY_DELAY (milliseconds),
-// FAKE_RECORD_SESSION, FAKE_FAIL_REPLAY, FAKE_IGNORE_EOF (restarted child only).
+// FAKE_RECORD_SESSION, FAKE_FAIL_REPLAY, FAKE_IGNORE_EOF (restarted child only), FAKE_HELPER (a grandchild
+// that holds the stdout pipe, as Claude does under the wrapper).
 const FAKE_ENTRY = `
 const fs = require('node:fs');
 const { join } = require('node:path');
@@ -29,13 +30,17 @@ const session = value('--session-id') || value('--resume');
 const note = entry => fs.appendFileSync(env.TEST_RECORD, JSON.stringify({ pid: process.pid, session, ...entry }) + '\\n');
 const later = (name, run) => setTimeout(run, Number(env[name] || 0));
 process.on('SIGINT', () => note({ signal: 'SIGINT' }));
-for (const signal of ['SIGTERM', 'SIGHUP']) process.on(signal, () => { note({ signal }); process.exit(0); });
+for (const signal of ['SIGTERM', 'SIGHUP', 'SIGQUIT']) process.on(signal, () => { note({ signal }); process.exit(0); });
 if (env.FAKE_RECORD_SESSION) {
   fs.mkdirSync(join(env.CODEMIE_HOME, 'sessions'), { recursive: true });
   fs.writeFileSync(join(env.CODEMIE_HOME, 'sessions', 'fake-' + session + '.json'),
     JSON.stringify({ sessionId: 'fake-' + session, agentName: 'claude', correlation: { agentSessionId: session } }));
 }
 note({ start: true, argv });
+if (env.FAKE_HELPER) {
+  const idle = ['-e', 'setInterval(() => {}, 1000)'];
+  note({ helper: require('node:child_process').spawn(process.execPath, idle, { stdio: ['ignore', 'inherit', 'ignore'] }).pid });
+}
 const out = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
 later('FAKE_INIT_DELAY', () => out({ type: 'system', subtype: 'init', session_id: session, slash_commands: [] }));
 createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {

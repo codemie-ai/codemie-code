@@ -32,6 +32,7 @@ async function ready(env?: Record<string, string>) {
   return run;
 }
 
+const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
 const pause = () => new Promise((r) => setTimeout(r, 300));
 const signals = (relay: Relay) => relay.records().filter((r) => r.signal);
 const seen = (relay: Relay, what: (r: Frame) => boolean) => until(() => relay.records().some(what), 'record: ' + relay.stderr());
@@ -110,12 +111,20 @@ describe.skipIf(skip)('shutdown signals', () => {
     expect(relay.starts()).toHaveLength(1);
   });
 
+  it('passes SIGQUIT to the child and leaves nothing of its group alive', async () => {
+    const { relay } = await ready({ FAKE_HELPER: '1' });
+    const pids = [relay.starts()[0].pid, relay.records().find((r) => r.helper)!.helper];
+    relay.child.kill('SIGQUIT');
+    await relay.exited;
+    await until(() => !pids.some(alive), 'the child group to end');
+    expect(signals(relay).map((r) => r.signal)).toEqual(['SIGQUIT']);
+  });
+
   it('leaves no child alive when the restart after a failed switch fails too', async () => {
     const { relay, id } = await ready({ FAKE_FAIL_REPLAY: '1', FAKE_IGNORE_EOF: '1' });
     startSwitch(relay, id);
     expect(await relay.exited).toBe(1);
     expect(relay.starts()).toHaveLength(3);
-    const alive = (pid: number) => { try { return process.kill(pid, 0); } catch { return false; } };
     await until(() => !relay.starts().some((r) => alive(r.pid)), 'children to end');
   });
 });
