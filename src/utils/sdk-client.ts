@@ -106,9 +106,19 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
   // Must precede the constructor: axios.create() copies the default adapter.
   installNetworkErrorCapture();
 
+  // Imported here: the SDK is heavy and most modules that reach this file never build a client. A load failure
+  // (broken or partial install, module resolution) is not a setup problem, so it keeps its own error and stack.
+  let SdkClient: typeof CodeMieClient;
   try {
-    // Imported here: the SDK is heavy and most modules that reach this file never build a client.
-    const { CodeMieClient: SdkClient } = await import('codemie-sdk');
+    ({ CodeMieClient: SdkClient } = await import('codemie-sdk'));
+  } catch (error) {
+    if (spinner) {
+      spinner.fail(chalk.red('Failed to load CodeMie SDK'));
+    }
+    throw error;
+  }
+
+  try {
     const client = new SdkClient({
       codemie_api_domain: auth.apiUrl,
       ...toSdkAuthOptions(auth),
