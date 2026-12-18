@@ -1,0 +1,179 @@
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import { buildClassifierEventId } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.event-id.js';
+import { buildUsageRequestEvent, parseUsageLine } from '@/agents/plugins/claude-code-otlp/transcript/usage-request.js';
+import { TEMPLATE_FIELDS } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.usage.js';
+import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
+import { appendSpool } from './spool-io.js';
+import { listHookRecords } from './copilot-usage-spool.js';
+import { readStatus } from './session-status.js';
+import { withSpoolSegment } from './spool-paths.js';
+import { hasHeldOwnerBatch } from './owner-pending-replay.js';
+import type { SafetyCheckUsage } from './classifier-response.js';
+
+/** Held rows per session and overall; past either, a new row is dropped and logged. */
+export const MAX_HELD_PER_SESSION = 500;
+export const MAX_HELD_TOTAL = 2000;
+
+const AGENT_NAME = 'claude-code-otlp';
+
+interface HeldUsage {
+  usage: SafetyCheckUsage;
+  observedAt: string;
+}
+
+export interface ClassifierUsageStore {
+  hold(sessionId: string, usage: SafetyCheckUsage, observedAt: string): void;
+  track(work: Promise<void>): void;
+  flush(sessionIds: readonly string[]): Promise<void>;
+  /** Resolves once tracked work and running flushes have settled. */
+  settle(): Promise<void>;
+  /** At stop: logs why each row left in memory was not written, and drops them. */
+  discard(): Promise<void>;
+}
+
+export interface ClassifierUsageOptions {
+  /** This proxy's own spool segment; rows are written nowhere else. */
+  ownSegment: () => string | undefined;
+}
+
+const isStamped = (record: Record<string, unknown>): boolean =>
+  record['schema_version'] !== undefined && typeof record['platform'] === 'string' && record['platform'] !== '';
+
+/** The wire row for one held message: the transcript path's own usage parser and event builder, plus the session's identity fields. */
+function buildRow(
+  sessionId: string,
+  held: HeldUsage,
+  template: Record<string, unknown>,
+  reduced: boolean
+): Record<string, unknown> {
+  const { usage } = held;
+  const line = JSON.stringify({
+    timestamp: held.observedAt,
+    message: {
+      id: usage.messageId,
+      model: usage.model,
+      stop_reason: usage.stopReason,
+      usage: usage.usage,
+      'x-litellm-model-name': usage.backendModel,
+    },
+  });
+  const request = parseUsageLine(line, 'main', '', '', '');
+  if (!request) throw new Error('safety-check usage not parseable');
+  request.stopReason ||= 'end_turn';
+  const common: Record<string, unknown> = {};
+  for (const key of TEMPLATE_FIELDS) {
+    if (template[key] !== undefined) common[key] = template[key];
+  }
+  const row = {
+    ...common,
+    ...buildUsageRequestEvent(sessionId, request),
+    is_classifier_call: true,
+    event_id: buildClassifierEventId(sessionId, usage.messageId),
+  };
+  return reduced ? reduceHookEvent({ ...row, analytics_reduction: true }) : row;
+}
+
+export function createClassifierUsageStore(options: ClassifierUsageOptions): ClassifierUsageStore {
+  const held = new Map<string, Map<string, HeldUsage>>();
+  const writeFailed = new Set<string>();
+  const work = new Set<Promise<void>>();
+  let total = 0;
+
+  const takeOut = (sessionId: string): HeldUsage[] => {
+    const rows = held.get(sessionId);
+    if (!rows) return [];
+    held.delete(sessionId);
+    total -= rows.size;
+    return [...rows.values()];
+  };
+
+  const putBack = (sessionId: string, rows: HeldUsage[]): void => {
+    for (const row of rows) store.hold(sessionId, row.usage, row.observedAt);
+  };
+
+  const writeSession = async (sessionId: string): Promise<void> => {
+    const records = await listHookRecords(sessionId);
+    const template = [...records].reverse().find(isStamped);
+    if (!template) return;
+    const reduced = template['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
+    const present = new Set(records.map((record) => record['event_id']));
+    const rows = takeOut(sessionId);
+    const fresh = rows.filter((row) => !present.has(buildClassifierEventId(sessionId, row.usage.messageId)));
+    if (fresh.length === 0) return;
+    try {
+      const data = fresh
+        .map((row) => JSON.stringify({ agentName: AGENT_NAME, hookEvent: JSON.stringify(buildRow(sessionId, row, template, reduced)) }))
+        .join('\n') + '\n';
+      await appendSpool(sessionId, 'hooks', data, undefined, { reduced });
+      writeFailed.delete(sessionId);
+    } catch (err) {
+      writeFailed.add(sessionId);
+      putBack(sessionId, fresh);
+      logger.debug('[otlp-ingest] safety-check usage write failed', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
+    }
+  };
+
+  const store: ClassifierUsageStore = {
+    hold(sessionId, usage, observedAt) {
+      const rows = held.get(sessionId) ?? new Map<string, HeldUsage>();
+      if (rows.has(usage.messageId)) return;
+      if (rows.size >= MAX_HELD_PER_SESSION || total >= MAX_HELD_TOTAL) {
+        logger.warn('[otlp-ingest] safety-check usage dropped: too many held', ...sanitizeLogArgs({ reason: 'held_cap', sessionId }));
+        return;
+      }
+      rows.set(usage.messageId, { usage, observedAt });
+      held.set(sessionId, rows);
+      total += 1;
+    },
+
+    track(pending) {
+      const tracked: Promise<void> = pending.catch(() => undefined).finally(() => work.delete(tracked));
+      work.add(tracked);
+    },
+
+    async flush(sessionIds) {
+      const segment = options.ownSegment();
+      if (!segment) return;
+      const running = (async (): Promise<void> => {
+        for (const sessionId of sessionIds) {
+          if (!held.has(sessionId)) continue;
+          try {
+            await withSpoolSegment(segment, () => writeSession(sessionId));
+          } catch (err) {
+            logger.debug('[otlp-ingest] safety-check usage flush error', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
+          }
+        }
+      })();
+      work.add(running);
+      try {
+        await running;
+      } finally {
+        work.delete(running);
+      }
+    },
+
+    async settle() {
+      await Promise.allSettled([...work]);
+    },
+
+    async discard() {
+      const segment = options.ownSegment();
+      for (const [sessionId, rows] of [...held]) {
+        let reason = 'no_forwarding_login';
+        if (await hasHeldOwnerBatch(sessionId)) {
+          reason = 'hook_events_held';
+        } else {
+          const records = segment ? await withSpoolSegment(segment, () => listHookRecords(sessionId)).catch(() => []) : [];
+          if (!records.some(isStamped)) reason = 'no_hook_events';
+          else if (writeFailed.has(sessionId)) reason = 'write_failed';
+        }
+        logger.warn('[otlp-ingest] safety-check usage not recorded', ...sanitizeLogArgs({ reason, sessionId, rows: rows.size }));
+      }
+      held.clear();
+      writeFailed.clear();
+      total = 0;
+    },
+  };
+  return store;
+}
