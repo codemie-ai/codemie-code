@@ -20,17 +20,24 @@ let server: Server;
 let socketPath: string;
 let received: Array<Record<string, unknown>> = [];
 
-function runHook(prompt: string): Promise<string> {
+function runHookRaw(stdin: string, socket: string | undefined): Promise<{ out: string; err: string; code: number | null }> {
   return new Promise((done, fail) => {
-    const child = spawn('node', [HOOK], {
-      env: { ...process.env, CODEMIE_CLAUDE_SWITCH_SOCKET: socketPath },
-    });
+    const env: NodeJS.ProcessEnv = { ...process.env };
+    if (socket === undefined) delete env.CODEMIE_CLAUDE_SWITCH_SOCKET; else env.CODEMIE_CLAUDE_SWITCH_SOCKET = socket;
+    const child = spawn('node', [HOOK], { env });
     let out = '';
+    let err = '';
     child.stdout.on('data', (c) => (out += c));
+    child.stderr.on('data', (c) => (err += c));
     child.on('error', fail);
-    child.on('close', () => done(out));
-    child.stdin.end(JSON.stringify({ prompt, session_id: 'sid-1', transcript_path: '/t/x.jsonl' }));
+    child.on('close', (code) => done({ out, err, code }));
+    child.stdin.end(stdin);
   });
+}
+
+async function runHook(prompt: string): Promise<string> {
+  const payload = JSON.stringify({ prompt, session_id: 'sid-1', transcript_path: '/t/x.jsonl' });
+  return (await runHookRaw(payload, socketPath)).out;
 }
 
 describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
@@ -65,6 +72,24 @@ describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
     const out = await runHook(prompt);
     expect(received).toEqual([{ profile, id: 'sid-1', transcript: '/t/x.jsonl' }]);
     expect(JSON.parse(out)).toEqual({ decision: 'block', reason: 'switched' });
+  });
+
+  it.each([
+    ['unset', undefined, JSON.stringify({ prompt: '/codemie-cli:switch-profile b' })],
+    ['empty', '', JSON.stringify({ prompt: '/codemie-cli:switch-profile b' })],
+    ['non-JSON stdin', undefined, 'not json'],
+  ])('is harmless without a socket variable (%s)', async (_name, socket, stdin) => {
+    const result = await runHookRaw(stdin, socket);
+    expect(result).toEqual({ out: '', err: '', code: 0 });
+  });
+
+  it('still blocks with the reason when the socket cannot be reached', async () => {
+    const payload = JSON.stringify({ prompt: '/codemie-cli:switch-profile b', session_id: 's', transcript_path: '/t' });
+    const result = await runHookRaw(payload, join(dir, 'missing.sock'));
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out)).toEqual({
+      decision: 'block', reason: 'Profile switching is unavailable in this session.',
+    });
   });
 
   it.each(['hello', '/codemie-cli:other b'])('ignores %s', async (prompt) => {
