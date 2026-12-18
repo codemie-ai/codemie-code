@@ -4,6 +4,8 @@ import { buildClassifierEventId } from '@/agents/plugins/claude-code-otlp/claude
 import { buildUsageRequestEvent, parseUsageLine } from '@/agents/plugins/claude-code-otlp/transcript/usage-request.js';
 import { TEMPLATE_FIELDS } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.usage.js';
 import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
+import { isReducedSession, markReducedSession } from '@/agents/core/reduced-session.js';
+import { isReductionOnForDirectory } from '@/agents/core/reduction-decision.js';
 import { appendSpool } from './spool-io.js';
 import { listHookRecords } from './copilot-usage-spool.js';
 import { readStatus } from './session-status.js';
@@ -83,6 +85,25 @@ const STOP_SCAN_MS = 2000;
 const withinStopBound = (scan: Promise<boolean>): Promise<boolean> =>
   Promise.race([scan.catch(() => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STOP_SCAN_MS).unref())]);
 
+/**
+ * The decision a hook makes for the same session: the setting now (for the folder the template names), or an earlier
+ * reduction of the session (its lasting mark, the template's stamp, the spool status). A template kept in memory can
+ * predate a reduction turned on later, and the status goes with the swept session files, so none of them is enough.
+ * Reduced now, the session is marked, as a hook does. Never throws: an unreadable source counts as not reduced only
+ * where the setting itself reads fail-closed already.
+ */
+async function decideReduction(sessionId: string, template: Record<string, unknown>): Promise<boolean> {
+  if (template['analytics_reduction'] === true) return true;
+  if ((await readStatus(sessionId).catch(() => undefined))?.reduction === true) return true;
+  if (await isReducedSession(AGENT_NAME, sessionId)) return true;
+  const cwd = typeof template['cwd'] === 'string' ? template['cwd'] : '';
+  if (await isReductionOnForDirectory(cwd).catch(() => true)) {
+    await markReducedSession(AGENT_NAME, sessionId);
+    return true;
+  }
+  return false;
+}
+
 export function createClassifierUsageStore(options: ClassifierUsageOptions): ClassifierUsageStore {
   const held = new Map<string, Map<string, HeldUsage>>();
   const writeFailed = new Set<string>();
@@ -111,7 +132,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
     if (found) templates.set(sessionId, found);
     const template = found ?? templates.get(sessionId);
     if (!template) return;
-    const reduced = template['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
+    const reduced = await decideReduction(sessionId, template);
     const present = new Set(records.map((record) => record['event_id']));
     const rows = takeOut(sessionId);
     const fresh = rows.filter((row) => !present.has(buildClassifierEventId(sessionId, row.usage.messageId)));
