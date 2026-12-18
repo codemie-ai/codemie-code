@@ -1,9 +1,10 @@
 import path from 'node:path';
-import { lstat, readFile } from 'node:fs/promises';
+import { access, lstat, readFile } from 'node:fs/promises';
 import type { ProjectBindingState } from '@/utils/project-binding.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { getCodemiePath } from '@/utils/paths.js';
+import { resolveMainCheckoutRoot } from '@/utils/git-main-checkout.js';
 import { getCurrentCliVersion } from '@/utils/cli-updater.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
@@ -381,12 +382,20 @@ export async function findNearestConfigDir(startDir: string): Promise<string> {
  * the boundary is unknown) the walk continues to the filesystem root, so an opted-in non-git project is seen from
  * its subfolders. A config planted in a parent directory can only add reduction, never weaken it. Profile and
  * identity lookups use `findNearestConfigDir`, which keeps the worktree boundary.
+ *
+ * A linked git worktree also sees its main checkout's project config, because the main checkout's file may be
+ * git-ignored or uncommitted and so never reaches the worktree. Each directory walked inside the worktree is paired
+ * with its counterpart in the main checkout (`worktree/pkg` with `main/pkg`), and a counterpart is appended (nearest
+ * first, after the worktree's own dirs, once) when it holds a project config or may hold one it cannot read, so the
+ * reader fails closed there. Any git failure leaves the result as it would be without this step.
  */
 export async function findAllConfigDirs(startDir: string): Promise<string[]> {
   const root = await gitWorktreeRoot(startDir);
   const dirs: string[] = [];
+  const walked: string[] = [];
   let dir = startDir;
   for (;;) {
+    walked.push(dir);
     if (await ConfigLoader.hasLocalConfig(dir) && (dir === startDir || !isGlobalConfigFile(dir))) {
       dirs.push(dir);
     }
@@ -395,7 +404,33 @@ export async function findAllConfigDirs(startDir: string): Promise<string[]> {
     if (parent === dir) break;
     dir = parent;
   }
-  return dirs.length > 0 ? dirs : [startDir];
+  const result = dirs.length > 0 ? dirs : [startDir];
+  if (root) {
+    try {
+      const mainRoot = await resolveMainCheckoutRoot(root);
+      if (mainRoot) {
+        for (const walkedDir of walked) {
+          const counterpart = path.join(mainRoot, path.relative(root, walkedDir));
+          if (result.includes(counterpart) || isGlobalConfigFile(counterpart)) continue;
+          if (await mayHaveProjectConfig(counterpart)) result.push(counterpart);
+        }
+      }
+    } catch (error) {
+      logger.debug(`[event-fields] main checkout config lookup failed: ${errorName(error)}`);
+    }
+  }
+  return result;
+}
+
+/** A project config that exists, or whose presence cannot be told (anything but ENOENT/ENOTDIR): the reader decides. */
+async function mayHaveProjectConfig(dir: string): Promise<boolean> {
+  try {
+    await access(path.join(dir, '.codemie', 'codemie-cli.config.json'));
+    return true;
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code !== 'ENOENT' && code !== 'ENOTDIR';
+  }
 }
 
 /**

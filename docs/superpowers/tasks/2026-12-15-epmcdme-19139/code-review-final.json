@@ -1,0 +1,189 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Review approve, 0 blocking; 5 minor deferred (fix-later), CR-006 PO confirmation accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Review approve, 0 blocking; 5 minor deferred (fix-later), CR-006 PO confirmation accepted"
+    }
+  ],
+  "reviewed_head": "e35885f5b4b08a42856190a2142066c910636b4f",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Both acceptance criteria pass and the findAllConfigDirs consumers are unaffected; no blocking findings. 6 advisory findings (5 minor edge cases, 1 PO-confirmation question), 0 deferred, 0 dismissed; blind and verification-gap lenses were not part of the compact profile and standards were not expected.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/event-fields/identity-fields.ts",
+      "line": 404,
+      "title": "Failed git lookups are not cached on hot path",
+      "problem": "resolveMainCheckoutRoot caches only definite answers, so when git keeps failing or hanging in a linked worktree every findAllConfigDirs call spawns git again; decideReduction calls it for both the pinned dir and the cwd.",
+      "impact": "Only in a linked worktree with a persistently failing or slow git (missing, ownership error, 2s timeout): added hook latency of up to 2s per spawn. Normal repos and healthy worktrees pay one lstat or one cached lookup.",
+      "recommendation": "Cache failures briefly (for example a 30s TTL) and share one in-flight promise per root.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/setup.ts",
+      "line": 668,
+      "title": "Setup says already off while main hides prompts",
+      "problem": "In a worktree with own setting off, global off and main checkout on, turnOffReduction prints 'Already off, nothing to change.' although the main checkout still hides prompts here.",
+      "impact": "Narrow trigger: user keeps the default Off in this combination. printCurrentReduction already prints a note that the main checkout keeps prompts hidden, so the message is contradictory rather than silent.",
+      "recommendation": "In the !ctx.globalOn branch, print 'Prompts stay hidden through the main checkout.' when ctx.mainCheckout is on, else keep the current message.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/git-main-checkout.ts",
+      "line": 22,
+      "title": "Resolved main root cached for process lifetime",
+      "problem": "The module-level Map keeps the first definite answer per worktree root forever; in a long-lived proxy daemon a moved main checkout, repaired worktree or reused path keeps the stale answer. hasLocalConfig is still checked per call on the cached main root.",
+      "impact": "Rare trigger (main checkout moved or worktree path reused while the daemon runs): the worktree misses the real main config until restart. Reachability of that sequence unconfirmed.",
+      "recommendation": "Add a TTL to resolved entries or key the cache by root plus the .git file mtime.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/git-main-checkout.ts",
+      "line": 38,
+      "title": "Git failure leaves worktree without main setting",
+      "problem": "When git is missing, errors (safe.directory/ownership), times out or is run with an inherited GIT_DIR, the main checkout stays unknown and the worktree falls back to its own config only.",
+      "impact": "Behaviour is unchanged from before this change (no protection is removed), but the worktree-follows-main goal is not met in this case. Narrow trigger: git unusable in the hook environment.",
+      "recommendation": "Optionally fall back to parsing the .git file's gitdir: line (strip /worktrees/<name>) when git fails.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/git-main-checkout.ts",
+      "line": 49,
+      "title": "Separate git dir main repos get no main checkout",
+      "problem": "The main root is derived only when the common dir is named .git; a main repo created with --separate-git-dir or core.worktree is treated as having no main checkout.",
+      "impact": "Uncommon repository layout only; worktrees of such repos keep today's behaviour and do not follow the main setting.",
+      "recommendation": "Derive the main root from the first `git worktree list --porcelain` entry when the common dir is not named .git.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Confirm worktree-follows-main with product owner",
+      "problem": "The ticket does not confirm that a worktree should follow the main checkout's reduction setting; the implementation assumes it.",
+      "impact": "Process step: no code defect, but the behaviour is shipped on an unconfirmed assumption.",
+      "recommendation": "Who confirms with the PO, and when? Confirm the worktree-follows-main behavior before release.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: a linked worktree (nested or sibling) follows the main checkout's reduction setting",
+      "status": "pass",
+      "notes": "findAllConfigDirs appends the main checkout root when it holds a local config; covers nested and sibling worktrees."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: codemie setup in a linked worktree reports the main checkout's setting",
+      "status": "pass",
+      "notes": "printCurrentReduction shows main checkout on/off and notes when it hides prompts here."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Open: confirm worktree-follows-main behavior with the PO",
+      "status": "na",
+      "notes": "Process step outside the code; raised as advisory question CR-006."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not expected for this review profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not expected for this review profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not expected for this review profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Both acceptance criteria pass and the findAllConfigDirs consumers are unaffected; no blocking findings. 6 advisory findings (5 minor edge cases, 1 PO-confirmation question), 0 deferred, 0 dismissed; blind and verification-gap lenses were not part of the compact profile and standards were not expected.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}
