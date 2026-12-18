@@ -11,6 +11,7 @@ import { join } from 'node:path';
 import { Command } from 'commander';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resolveMsgraphEnv } from '../env.js';
+import { fmtZoned } from '../time.js';
 import type { OutputSink } from '../output.js';
 import { registerMeetingsGroup } from '../groups/meetings.js';
 import { registerPeopleGroup } from '../groups/people.js';
@@ -243,6 +244,22 @@ describe('meetings and people groups', () => {
       const doc = JSON.parse(sink.out) as { items: Array<Record<string, unknown>> };
       expect(doc.items).toHaveLength(1);
       expect(doc.items[0]).toMatchObject({ id: 'e1', subject: 'Standup', join_url: JOIN, start: '2026-12-02T09:00:00.000Z' });
+    });
+
+    it('meetings list prints the start as local time with a (UTC±h) label', async () => {
+      const sink = await run('meetings', ['list', '--from', '2026-12-01', '--to', '2026-12-08'], {
+        '/me/calendarView': {
+          json: {
+            value: [
+              { id: 'e1', subject: 'Sprint review', start: { dateTime: '2026-11-23T08:30:00.0000000', timeZone: 'UTC' }, end: { dateTime: '2026-11-23T09:30:00.0000000', timeZone: 'UTC' }, isOnlineMeeting: true, onlineMeeting: { joinUrl: JOIN } },
+            ],
+          },
+        },
+      });
+      const line = sink.out.split('\n').find((l) => l.includes('Sprint review'));
+      expect(line).toBeDefined();
+      expect(line).toContain(fmtZoned('2026-11-23T08:30:00.000Z'));
+      expect(line).toMatch(/\(UTC(?:[+-]\d+(?::\d{2})?)?\)/);
     });
   });
 

@@ -1,6 +1,6 @@
 /**
  * The delegated scope set `codemie msgraph` signs in with, and the check of a token's granted scopes (`scp` claim).
- * The set is the 24 scopes `msgraph.js` requests; it is not configurable.
+ * The set is the 24 scopes the former skill script requested; it is not configurable.
  */
 
 import { ADMIN_CONSENT_HINT, MsgraphError } from '../errors.js';

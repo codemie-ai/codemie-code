@@ -1,6 +1,6 @@
 /**
  * Chunked upload of a local file through a pre-authorised upload session: mail draft attachments today, and the
- * sibling story's drive uploads. Chunks go in order with `Content-Range`; the core send never re-sends one after a
+ * `drive upload`. Chunks go in order with `Content-Range`; the core send never re-sends one after a
  * 5xx, and the upload URL never reaches a log or an error.
  */
 
@@ -20,6 +20,8 @@ export interface ChunkedUpload {
   size: number;
   /** A multiple of 320 KiB (default {@link UPLOAD_CHUNK_BYTES}). */
   chunkBytes?: number;
+  /** Called after each chunk Graph accepted, with the bytes sent so far (the whole size after the last one). */
+  onChunkSent?: (sentBytes: number) => void;
 }
 
 /**
@@ -51,6 +53,7 @@ export async function uploadFileInChunks(upload: ChunkedUpload): Promise<GraphRe
           headers: { 'Content-Range': `bytes ${offset}-${offset + length - 1}/${upload.size}`, 'Content-Length': String(length) },
         },
       });
+      upload.onChunkSent?.(offset + length);
     }
   } finally {
     await handle.close();

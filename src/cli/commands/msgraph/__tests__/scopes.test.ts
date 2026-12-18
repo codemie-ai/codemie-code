@@ -9,7 +9,7 @@ import { MsgraphError } from '../errors.js';
 import { makeJwt } from './test-utils.js';
 
 describe('scope set', () => {
-  it('keeps the 24 delegated scopes msgraph.js requests', () => {
+  it('keeps the 24 delegated scopes the former skill script requested', () => {
     expect(DEFAULT_SCOPES).toHaveLength(24);
     expect(DEFAULT_SCOPES).toContain('offline_access');
     expect(DEFAULT_SCOPES).toContain('Group.Read.All');

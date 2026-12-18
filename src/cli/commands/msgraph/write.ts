@@ -4,11 +4,23 @@
  * the local-file writer that refuses to overwrite without `--force`.
  */
 
-import { randomUUID } from 'node:crypto';
-import { readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
+import { readFile, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
+import { Readable } from 'node:stream';
 import { PathSecurityError } from '@/utils/errors.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
+import {
+  DownloadSizeMismatchError,
+  TargetExistsError,
+  isPortableName,
+  isUnsafeName,
+  removeCreatedSync,
+  saveStream,
+  trapSignals,
+  type CreatedFile,
+  type SaveSource,
+} from '@/utils/safe-save.js';
+import type { DownloadBody } from './graph/send.js';
 import type { MsgraphEnv } from './env.js';
 import { MsgraphError, invalidInput } from './errors.js';
 import { escapeHtml, htmlToText, markdownToHtml } from './body.js';
@@ -135,28 +147,113 @@ export async function resolveOutPath(out: string, cwd: string = process.cwd()): 
   return path.join(folder, path.basename(resolved));
 }
 
-/**
- * Write a local file for `--out` at a path from {@link resolveOutPath}. Without `force` an existing file or link is
- * refused; with it the data goes to a new file that is renamed over the old entry, so a link there is replaced,
- * never written through.
- */
-export async function writeLocalFile(target: string, data: string | Uint8Array, options: { force?: boolean } = {}): Promise<void> {
-  if (!options.force) {
-    try {
-      await writeFile(target, data, { flag: 'wx' });
-      return;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw invalidInput(`"${target}" already exists; use --force to overwrite it.`);
-      throw invalidInput(`Cannot write "${target}".`);
-    }
+const AGENT_FILE_NAMES = new Set(['claude.md', 'claude.local.md', 'agents.md', 'gemini.md']);
+const RENAME_HINT = 'The name Graph gave this item cannot be used as a file name here; rename the item or copy it by hand.';
+
+/** The name Graph gives an item, checked before it becomes a local file name; anything unsafe or agent-owned is refused. */
+export function checkMetadataName(name: string | undefined): string {
+  // Windows drops trailing dots and spaces, so `CLAUDE.md.` would become the agent file.
+  if (name === undefined || /[. ]$/.test(name) || isUnsafeName(name) || !isPortableName(name) || AGENT_FILE_NAMES.has(name.replace(/[. ]+$/, '').toLowerCase())) {
+    throw invalidInput('The item has a name that cannot be used as a local file name.', RENAME_HINT);
   }
-  const temp = path.join(path.dirname(target), `.${path.basename(target)}.${randomUUID()}.tmp`);
+  return name;
+}
+
+/**
+ * The place a download goes: an existing folder (the item's own name is used) or a file path, either inside the
+ * working directory once links are resolved. No `--out` means the working directory.
+ */
+export async function resolveDownloadOut(out: string | undefined, cwd: string = process.cwd()): Promise<{ folder: string; file?: string }> {
+  const realCwd = await realpath(cwd);
+  if (out === undefined) return { folder: realCwd };
+  const resolved = path.resolve(cwd, out);
+  let isFolder = false;
   try {
-    await writeFile(temp, data, { flag: 'wx' });
-    await rename(temp, target);
+    isFolder = (await stat(resolved)).isDirectory();
   } catch {
-    await rm(temp, { force: true });
-    throw invalidInput(`Cannot write "${target}".`);
+    isFolder = false;
+  }
+  if (isFolder) {
+    const folder = await realpath(resolved);
+    if (!isPathWithinDirectory(realCwd, folder)) {
+      throw new MsgraphError('invalid_input', `"${out}" is outside the working directory.`, {
+        hint: 'Give a path inside the working directory, or run the command from the folder the file belongs in.',
+        cause: new PathSecurityError(out, 'Outside the working directory'),
+      });
+    }
+    return { folder };
+  }
+  const target = await resolveOutPath(out, cwd);
+  return { folder: path.dirname(target), file: path.basename(target) };
+}
+
+/** The local path of a download: the file name from `--out`, else the checked name Graph gave the item. */
+export function downloadTarget(out: { folder: string; file?: string }, metadataName: string | undefined): string {
+  return path.join(out.folder, out.file ?? checkMetadataName(metadataName));
+}
+
+/** A readable over the chunks whose teardown does not wait for a read still pending, so an interrupt ends the save at once. */
+function chunkStream(chunks: AsyncIterable<Uint8Array>): Readable {
+  const iterator = chunks[Symbol.asyncIterator]();
+  return new Readable({
+    read(): void {
+      iterator.next().then(
+        (step) => this.push(step.done ? null : step.value),
+        (error: unknown) => this.destroy(error instanceof Error ? error : new Error(String(error)))
+      );
+    },
+    destroy(error, callback): void {
+      Promise.resolve(iterator.return?.()).catch(() => undefined);
+      callback(error);
+    },
+  });
+}
+
+function toSource(data: string | Uint8Array | DownloadBody): SaveSource {
+  if (typeof data === 'string' || data instanceof Uint8Array) {
+    const bytes = typeof data === 'string' ? Buffer.from(data, 'utf8') : data;
+    return { stream: Readable.from([bytes]), contentLength: bytes.length };
+  }
+  return { stream: chunkStream(data.chunks), contentLength: data.contentLength };
+}
+
+function mapSaveError(error: unknown, target: string, interrupted: boolean, forceFlag: boolean): MsgraphError {
+  if (error instanceof MsgraphError) return error;
+  if (error instanceof TargetExistsError) {
+    return invalidInput(forceFlag ? `"${target}" already exists; use --force to overwrite it.` : `"${target}" already exists.`);
+  }
+  if (error instanceof DownloadSizeMismatchError) return new MsgraphError('graph_error', 'The download is incomplete; nothing was saved.', { cause: error });
+  if (interrupted) {
+    return new MsgraphError('graph_error', 'The transfer was interrupted; nothing was saved.', { cause: error });
+  }
+  if (error instanceof PathSecurityError) return invalidInput(`Cannot write "${target}".`);
+  if (typeof (error as { code?: unknown } | null)?.code === 'string' && String((error as { code: string }).code).startsWith('E')) {
+    return invalidInput(`Cannot write "${target}".`);
+  }
+  return new MsgraphError('graph_error', 'The download failed; nothing was saved.', { cause: error });
+}
+
+/**
+ * Write a local file at a path from {@link resolveOutPath} or {@link downloadTarget} and return its size. The data
+ * goes to a temporary file that is committed only when complete; without `force` an existing file or link is
+ * refused, with it the entry is replaced, never written through. An interrupt or a failure leaves nothing behind.
+ * `forceFlag` says whether the refusal may name the `--force` flag.
+ */
+export async function writeLocalFile(
+  target: string,
+  data: string | Uint8Array | DownloadBody,
+  options: { force?: boolean; forceFlag?: boolean } = {}
+): Promise<number> {
+  const created = new Set<CreatedFile>();
+  const trap = trapSignals(() => created.forEach(removeCreatedSync));
+  try {
+    return await saveStream(toSource(data), target, { force: options.force === true, signal: trap.signal, created });
+  } catch (error) {
+    // A timer abort from the client is not a user interrupt: it propagates so the client maps it to its timeout error.
+    if (!trap.interrupted && (error as { name?: string } | null)?.name === 'AbortError') throw error;
+    throw mapSaveError(error, target, trap.interrupted, options.forceFlag === true);
+  } finally {
+    trap.release();
   }
 }
 
@@ -175,7 +272,46 @@ export interface WriteGateOptions<R extends Record<string, unknown>> {
   would: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   /** The actual write; its fields are merged into `{sent:true, …}`. */
   perform: () => Promise<R>;
+  /**
+   * A write that needs an `--if-match` value. `would()` returns it as `ifMatch`; a dry run's `next` names the command
+   * with it, and `--yes` without `given` is refused before `validate` and `perform`.
+   */
+  precondition?: { given: string | undefined; command: readonly string[]; /** Extra flags the dry run's `next` command carries, from the `would` object. */ extra?: (would: Record<string, unknown>) => string };
+  /** Where to look when `perform` throws an error whose outcome is unknown; replaces that error's hint. */
+  checkAt?: string;
   sink?: OutputSink;
+}
+
+const SAFE_WORD = /^[A-Za-z0-9_@%+=:,./-]+$/;
+
+/** A value quoted for a POSIX shell, so a command printed in `next` can be pasted as it is. */
+export function shellQuote(value: string): string {
+  return SAFE_WORD.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`;
+}
+
+/** A Graph answer with one of `statuses` becomes a `conflict` carrying `hint`; any other error is returned as it is. */
+export function asConflict(error: unknown, statuses: readonly number[], hint: string): unknown {
+  if (error instanceof MsgraphError && error.status !== undefined && statuses.includes(error.status)) {
+    return new MsgraphError('conflict', error.message, { hint, status: error.status, cause: error });
+  }
+  return error;
+}
+
+function dryRunNext(precondition: WriteGateOptions<Record<string, unknown>>['precondition'], would: Record<string, unknown>): string {
+  if (!precondition || typeof would.ifMatch !== 'string') return DRY_RUN_NEXT;
+  const command = precondition.command.map(shellQuote).join(' ');
+  return `${DRY_RUN_NEXT} Run: codemie msgraph ${command} --yes --if-match ${shellQuote(would.ifMatch)}${precondition.extra ? ` ${precondition.extra(would)}` : ''}`;
+}
+
+async function performChecked<R extends Record<string, unknown>>(options: WriteGateOptions<R>): Promise<R> {
+  try {
+    return await options.perform();
+  } catch (error) {
+    if (options.checkAt !== undefined && error instanceof MsgraphError && error.outcomeUnknown) {
+      throw new MsgraphError(error.code, error.message, { hint: options.checkAt, outcomeUnknown: true, status: error.status, cause: error.cause });
+    }
+    throw error;
+  }
 }
 
 export type WriteOutcome<R> = { sent: false } | { sent: true; result: R };
@@ -185,7 +321,8 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
   const sink = options.sink ?? processSink;
   if (options.kind !== 'draft') {
     if (!options.yes) {
-      writeJson(sink, { sent: false, would: await options.would(), next: DRY_RUN_NEXT });
+      const would = await options.would();
+      writeJson(sink, { sent: false, would, next: dryRunNext(options.precondition, would) });
       return { sent: false };
     }
     if (options.env.headless) {
@@ -193,9 +330,12 @@ export async function runWrite<R extends Record<string, unknown>>(options: Write
         hint: 'Create a draft instead (mail draft) and let the user send it.',
       });
     }
+    if (options.precondition && !options.precondition.given?.trim()) {
+      throw invalidInput('--yes needs --if-match.', 'Run the command without --yes first; it prints the --if-match value.');
+    }
   }
   await options.validate?.();
-  const result = await options.perform();
+  const result = await performChecked(options);
   writeJson(sink, { sent: true, ...result });
   return { sent: true, result };
 }

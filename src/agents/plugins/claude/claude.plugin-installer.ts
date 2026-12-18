@@ -13,7 +13,9 @@
 import { join, dirname } from 'path';
 import { fileURLToPath } from 'url';
 import { homedir } from 'os';
-import { BaseExtensionInstaller } from '../../core/extension/BaseExtensionInstaller.js';
+import { BaseExtensionInstaller, type ExtensionInstallationResult } from '../../core/extension/BaseExtensionInstaller.js';
+import { logger } from '../../../utils/logger.js';
+import { writeBundledSkills } from './claude.skill-sync.js';
 import type { AgentMetadata } from '../../core/types.js';
 
 /**
@@ -38,6 +40,22 @@ export class ClaudePluginInstaller extends BaseExtensionInstaller {
    */
   constructor(metadata: AgentMetadata) {
     super(metadata.name); // Pass agent name to parent
+  }
+
+  /**
+   * Install the plugin; when a new copy was written, rewrite the SKILL.md files already synced under
+   * ~/.claude/skills/ so they match it. None are created and nothing is deleted. The version gate is untouched.
+   */
+  override async install(): Promise<ExtensionInstallationResult> {
+    const result = await super.install();
+    if (result.success && (result.action === 'copied' || result.action === 'updated')) {
+      try {
+        await writeBundledSkills(result.targetPath, { onlyExisting: true });
+      } catch (error) {
+        logger.debug('[claude-plugin] Skill re-sync failed', { error });
+      }
+    }
+    return result;
   }
 
   /**

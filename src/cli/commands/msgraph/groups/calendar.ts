@@ -1,7 +1,7 @@
 /**
  * Group `calendar`: `events`, `event`, `availability`, and the two writes `create` and `respond`, which go through the
  * write gate. Every request asks Graph for UTC times; the text form prints them in the local zone with an offset
- * label (`2026-11-20 12:00 (UTC+3)`) and all-day events by date, as `msgraph.js` did.
+ * label (`2026-11-20 12:00 (UTC+3)`) and all-day events by date, as the former skill script did.
  */
 
 import type { Command } from 'commander';
@@ -29,7 +29,7 @@ import {
   type OutputSink,
 } from '../output.js';
 import { authorise, createRuntime, type GroupDeps } from '../runtime.js';
-import { DAY_MS, parseDays, parseInstant, parseWallTime } from '../time.js';
+import { DAY_MS, isoDay, parseDays, parseInstant, parseWallTime } from '../time.js';
 import { collect, parseRecipients, runWrite } from '../write.js';
 
 export type CalendarGroupDeps = GroupDeps;
@@ -81,15 +81,15 @@ function fmtRange(item: Shaped): string {
 
 /** An all-day end is next-day midnight (exclusive) in Graph; the shape and the text show the last day. */
 function lastDay(dateTime: string): string {
-  const last = new Date(`${dateTime.slice(0, 10)}T00:00:00Z`);
+  const last = new Date(`${isoDay(dateTime)}T00:00:00Z`);
   last.setUTCDate(last.getUTCDate() - 1);
-  return last.toISOString().slice(0, 10);
+  return isoDay(last.toISOString());
 }
 
 /** UTC ISO when Graph's value converts; otherwise the raw value with its zone name, never a guess. */
 function edge(time: GraphTime | undefined, allDay: boolean, which: 'start' | 'end'): string | null {
   if (!time?.dateTime) return null;
-  if (allDay) return which === 'end' ? lastDay(time.dateTime) : time.dateTime.slice(0, 10);
+  if (allDay) return which === 'end' ? lastDay(time.dateTime) : isoDay(time.dateTime);
   return toUtcIso(time) ?? `${time.dateTime.slice(0, 16).replace('T', ' ')}${time.timeZone ? ` (${time.timeZone})` : ''}`;
 }
 

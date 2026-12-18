@@ -85,7 +85,7 @@ export function toUtcIso(value: string | { dateTime?: string; timeZone?: string 
   return Number.isNaN(date.getTime()) ? undefined : date.toISOString();
 }
 
-/** `YYYY-MM-DD HH:MM <zone>` in the local zone, as `msgraph.js` prints times; `N/A` when there is no value. */
+/** `YYYY-MM-DD HH:MM <zone>` in the local zone, as the former skill script printed times; `N/A` when there is no value. */
 export function fmtLocal(iso: string | undefined | null): string {
   if (!iso) return 'N/A';
   const date = new Date(iso);
@@ -98,7 +98,7 @@ export function fmtLocal(iso: string | undefined | null): string {
 const pad2 = (n: number): string => String(n).padStart(2, '0');
 
 /**
- * `2026-11-20 12:00 (UTC+3)`: the local time with its offset, as `msgraph.js` printed calendar times. The label is
+ * `2026-11-20 12:00 (UTC+3)`: the local time with its offset, as the former skill script printed calendar times. The label is
  * `UTC` at offset zero and carries minutes only when there are some; an unreadable value is returned as it is.
  */
 export function fmtZoned(value: Date | string | null | undefined): string {
@@ -110,4 +110,22 @@ export function fmtZoned(value: Date | string | null | undefined): string {
   const minutes = abs % 60;
   const label = offset === 0 ? 'UTC' : `UTC${offset < 0 ? '-' : '+'}${Math.floor(abs / 60)}${minutes ? `:${pad2(minutes)}` : ''}`;
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())} (${label})`;
+}
+
+/** The `YYYY-MM-DD` day of a Graph date or date-time text (its first ten characters). */
+export function isoDay(dateTime: string): string {
+  return dateTime.slice(0, 10);
+}
+
+const MIDNIGHT_UTC = /T00:00:00\.000Z$/;
+const DAY_ONLY = /^\d{4}-\d{2}-\d{2}$/;
+
+/** The due rule: a UTC ISO time at midnight is a plain `YYYY-MM-DD` day, any other time stays UTC ISO. */
+export function dayIfMidnight(iso: string): string {
+  return MIDNIGHT_UTC.test(iso) ? isoDay(iso) : iso;
+}
+
+/** A plain day as it is, any other time as the zoned local time. */
+export function fmtDayOrZoned(value: string | null): string {
+  return value !== null && DAY_ONLY.test(value) ? value : fmtZoned(value);
 }

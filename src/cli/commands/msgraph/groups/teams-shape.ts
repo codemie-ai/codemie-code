@@ -11,7 +11,7 @@ export const CHAT_READ: readonly ScopeNeed[] = [['Chat.Read', 'Chat.ReadWrite']]
 export const CHAT_WRITE: readonly ScopeNeed[] = ['Chat.ReadWrite'];
 export const CHANNEL_READ: readonly ScopeNeed[] = ['ChannelMessage.Read.All'];
 export const CHANNEL_WRITE: readonly ScopeNeed[] = ['ChannelMessage.Send'];
-/** Team members are read through the team's group (as `msgraph.js` did), which the sign-in scope set covers. */
+/** Team members are read through the team's group (as the former skill script did), which the sign-in scope set covers. */
 export const GROUP_READ: readonly ScopeNeed[] = ['Group.Read.All'];
 /** The chat cap, also the most `--to` and `--with` look through. */
 export const CHAT_CAP = 200;

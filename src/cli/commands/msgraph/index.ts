@@ -3,13 +3,18 @@ import { initMsgraphEnv } from './env.js';
 import { MsgraphError } from './errors.js';
 import { registerAuthGroup } from './groups/auth.js';
 import { registerCalendarGroup } from './groups/calendar.js';
+import { registerDriveGroup } from './groups/drive.js';
 import { registerGraphGroup } from './groups/graph.js';
 import { registerMailGroup } from './groups/mail.js';
 import { registerMeGroup } from './groups/me.js';
 import { registerMeetingsGroup } from './groups/meetings.js';
+import { registerOnenoteGroup } from './groups/onenote.js';
 import { registerPeopleGroup } from './groups/people.js';
+import { registerPlannerGroup } from './groups/planner.js';
 import { registerSearchGroup } from './groups/search.js';
+import { registerSharepointGroup } from './groups/sharepoint.js';
 import { registerTeamsGroup } from './groups/teams.js';
+import { registerTodoGroup } from './groups/todo.js';
 import { reportError } from './output.js';
 
 /**
@@ -19,7 +24,7 @@ import { reportError } from './output.js';
 export function createMsgraphCommand(): Command {
   const cmd = new Command('msgraph');
 
-  cmd.description('Work with Microsoft 365 (mail, calendar, Teams, meetings, people) through the Graph API');
+  cmd.description('Work with Microsoft 365 (mail, calendar, Teams, meetings, people, OneDrive, SharePoint, OneNote, Planner, To Do) through the Graph API');
 
   cmd.hook('preAction', (_thisCommand, actionCommand) => {
     try {
@@ -38,6 +43,11 @@ export function createMsgraphCommand(): Command {
   registerPeopleGroup(cmd);
   registerMeetingsGroup(cmd);
   registerTeamsGroup(cmd);
+  registerDriveGroup(cmd);
+  registerSharepointGroup(cmd);
+  registerOnenoteGroup(cmd);
+  registerPlannerGroup(cmd);
+  registerTodoGroup(cmd);
   registerSearchGroup(cmd);
   registerGraphGroup(cmd);
 

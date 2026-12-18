@@ -1,0 +1,46 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 67,
+  "routing": "split-required",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "The work spans four subsystems and adds several new abstractions. In the msgraph CLI it adds five command groups (drive, sharepoint, onenote, planner, todo) and new shared helpers (drive-location, drive-transfer, drive-walk, task-item), and it extends the write gate (runWrite precondition/--if-match), upload, output, runtime and auth scopes. It moves the save core out of the SDK hosted-download command into the shared utility src/utils/safe-save.ts, which hosted download now imports. On the Claude agent plugin side it adds claude.skill-sync.ts, wired into the plugin installer and the skills-setup sync-plugin. It also migrates the bundled msgraph skill and deletes the legacy msgraph.js script. The base score is XL (4+ components, multiple subsystems, new abstractions); the shared-utility red flag raises it to XXL."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Closest patterns: the legacy msgraph.js (a feature reference), the hosted-download save path (safe save), the existing upload session for mail attachments, and the runWrite gate. Together they cover most mechanics, so the base is M. The security-sensitive parts go beyond those patterns: agent-instruction file names (CLAUDE.md, AGENTS.md) and Windows trailing-dot or device names are refused as download names; symlinks and existing targets are refused through a hard-link commit or an exclusive reservation; the upload URL is kept out of logs; a second interrupt removes partial files; and upload and complete writes must match a 409/412 etag. That divergence bumps the score to L. The default OAuth consent set also widens (Files.ReadWrite, Sites.ReadWrite.All, Notes.ReadWrite, Tasks.ReadWrite; login and token-store touched), which is the auth red flag and gives XL."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "The diffstat reports 67 files changed (+4715/-3748). By path: about 12 new source modules (drive.ts, drive-location.ts, drive-transfer.ts, drive-walk.ts, sharepoint.ts, onenote.ts, planner.ts, todo.ts, task-item.ts, safe-save.ts, claude.skill-sync.ts and related) and about 14 new or updated unit test files. The legacy 3.7k-line msgraph.js and its script-era integration tests are rewritten or deleted. Affected directories: src/cli/commands/msgraph, src/utils, src/cli/commands/sdk/hosted, src/cli/commands/skills/setup, src/agents/plugins/claude and tests/. This is well above the 16+ XXL threshold."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Five layers change: UI/CLI command surface (five new Commander groups), Service (runtime, write gate, transfer and walk logic), Persistence (the local file commit via safe-save and the token store), External (new Microsoft Graph workloads: OneDrive, SharePoint, OneNote, Planner, To Do), and Infrastructure (Claude plugin bundle, plugin.json and the skill sync into ~/.claude/skills). Safe save and signal trapping are cross-cutting: they are shared with the SDK hosted download. That matches XL: full stack plus an integration layer, with cross-cutting concerns in several layers."
+    },
+    {
+      "dimension": "calibration",
+      "reason": "This agrees with the bundled XL example epmcdme-10303-integrate-new-cloud-service (total 27, CS/TR/AL at XL). The project L anchor profile-provider-decoupling (23) is a smaller change: 14 files, 4 layers, no auth-scope change. This diff is about 5x larger in files and adds an auth-scope expansion and a legacy-script removal, so it sits one band above that anchor. The total of 27 is on the 26/27 boundary; the band leans higher because Component Scope is XXL and Technical Risk is XL."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL (5) to XXL (6): touches core shared utilities. The save core was extracted to src/utils/safe-save.ts and is now used by both msgraph and the SDK hosted download.",
+    "Component Scope 'Migrate/Refactor large subsystem' red flag (migrating the bundled msgraph skill and removing the 3.7k-line msgraph.js) also applies; the dimension was already capped at XXL (6).",
+    "Technical Risk bumped from L (4) to XL (5): affects authentication/authorization. Default Graph OAuth scopes were widened (Files.Read/ReadWrite, Sites.Read.All/ReadWrite.All, Notes.Read/ReadWrite, Tasks.ReadWrite), and auth/login.ts and auth/token-store.ts changed.",
+    "Technical Risk security-pattern auto-bump from M (3) to L (4): the closest patterns (hosted download save, mail upload session) do not cover agent-file-name refusal, Windows-name refusal, upload-URL secrecy or etag-bound replace/complete."
+  ],
+  "split_recommendation": "by-feature with a by-dependency foundation, single repo (codemie-code), 3 slices: (1) files: move the save core to src/utils/safe-save.ts and add the drive helpers (drive-location, drive-transfer, upload session, drive-walk) plus the drive and sharepoint groups and Files/Sites scopes; (2) notes and tasks, which depend only on the shared write gate: the onenote, planner and todo groups, the shared task-item shape, and Notes/Tasks scopes; (3) skill migration, after slices 1 and 2: rewrite SKILL.md/README for codemie msgraph, add the claude.skill-sync re-sync on plugin update, and remove msgraph.js and its script tests. Each slice is M-sized and independently shippable."
+}

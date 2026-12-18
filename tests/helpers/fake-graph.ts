@@ -14,6 +14,7 @@ import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { DEFAULT_SCOPES } from '../../src/cli/commands/msgraph/auth/scopes.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI_BIN = join(REPO_ROOT, 'bin', 'codemie.js');
@@ -54,6 +55,8 @@ export interface FakeGraph {
   close(): Promise<void>;
 }
 
+const PLANNER_REJECTED = /(^|&)\$(top|select|filter|orderby|expand)=/;
+
 export async function startFakeGraph(): Promise<FakeGraph> {
   const requests: RecordedRequest[] = [];
   const scripts = new Map<string, { replies: readonly ReplySpec[]; served: number }>();
@@ -73,7 +76,10 @@ export async function startFakeGraph(): Promise<FakeGraph> {
       requests.push(recorded);
       const script = scripts.get(`${recorded.method} ${recorded.path}`);
       let reply: FakeReply = { status: 404, json: { error: { code: 'itemNotFound', message: 'not scripted' } } };
-      if (script) {
+      if (recorded.path.includes('/planner') && PLANNER_REJECTED.test(decodeURIComponent(url.split('?')[1] ?? ''))) {
+        // Planner ignores OData options and answers 400 to them; the CLI must not send any.
+        reply = { status: 400, json: { error: { code: 'badRequest', message: 'Planner does not support OData query options.' } } };
+      } else if (script) {
         const index = script.served++;
         const spec = script.replies[Math.min(index, script.replies.length - 1)];
         reply = typeof spec === 'function' ? spec(recorded, index) : spec;
@@ -112,7 +118,7 @@ export function fakeJwt(claims: Record<string, unknown> = {}): string {
     upn: 'fake.user@example.com',
     tid: '00000000-0000-0000-0000-000000000001',
     oid: '00000000-0000-0000-0000-000000000002',
-    scp: 'User.Read Mail.Read Mail.ReadWrite Mail.Send Calendars.Read Calendars.ReadWrite Chat.Read Chat.ReadWrite',
+    scp: DEFAULT_SCOPES.join(' '),
     ...claims,
   };
   return `${encode({ alg: 'none', typ: 'JWT' })}.${encode(payload)}.fake-signature`;
@@ -169,6 +175,8 @@ export interface SpawnMsgraphOptions {
   homeOptions?: MsgraphHomeOptions;
   /** Extra variables; `undefined` deletes one. */
   env?: Record<string, string | undefined>;
+  /** Working directory of the child (default: the test process's). */
+  cwd?: string;
   /** Kill the child after this long (default 30 s). */
   timeoutMs?: number;
 }
@@ -203,7 +211,7 @@ export async function spawnMsgraph(options: SpawnMsgraphOptions): Promise<SpawnM
 
   try {
     return await new Promise<SpawnMsgraphResult>((done, fail) => {
-      const child = spawn(process.execPath, [CLI_BIN, ...argv], { env, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = spawn(process.execPath, [CLI_BIN, ...argv], { env, cwd: options.cwd, stdio: ['ignore', 'pipe', 'pipe'] });
       let stdout = '';
       let stderr = '';
       const timer = setTimeout(() => {

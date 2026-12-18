@@ -241,7 +241,7 @@ describe('teams group', () => {
     expect(calls[0].body).toMatchObject({ subject: 'Heads up' });
     calls.length = 0;
     await run(['members', 'team-1'], () => ({ json: { value: [] } }));
-    // Through the team's group, which Group.Read.All covers (msgraph.js parity); /teams/{id}/members needs a scope the sign-in lacks.
+    // Through the team's group, which Group.Read.All covers (as the former skill script did); /teams/{id}/members needs a scope the sign-in lacks.
     expect(calls[0].path).toBe('/v1.0/groups/team-1/members/microsoft.graph.user');
   });
 

@@ -15,7 +15,12 @@ const GROUPS: Record<string, { commands: string[]; flags: string[] }> = {
   calendar: { commands: ['events', 'event', 'availability', 'create', 'respond'], flags: [] },
   people: { commands: ['find', 'org'], flags: [] },
   meetings: { commands: ['list', 'transcript', 'insights'], flags: [] },
-  teams: { commands: ['chats', 'read', 'send', 'list', 'channel', 'replies', 'post', 'members'], flags: [] },
+  teams: { commands: ['chats', 'read', 'send', 'list', 'channel', 'replies', 'post', 'members', 'user'], flags: [] },
+  drive: { commands: ['list', 'info', 'download', 'upload'], flags: [] },
+  sharepoint: { commands: ['sites', 'site', 'drives', 'list', 'download'], flags: [] },
+  onenote: { commands: ['notebooks', 'sections', 'pages', 'read', 'search', 'create'], flags: [] },
+  planner: { commands: ['plans', 'tasks', 'buckets', 'task', 'create', 'complete'], flags: [] },
+  todo: { commands: ['lists', 'tasks', 'create', 'complete'], flags: [] },
   search: { commands: [], flags: ['--json', '--kinds', '--from', '--days', '--limit'] },
   graph: { commands: ['get'], flags: [] },
 };
@@ -41,11 +46,35 @@ function listFiles(dir: string): string[] {
 }
 
 describe('msgraph command surface (AC1)', () => {
-  it('lists all nine groups under `msgraph --help`', async () => {
+  it('lists all fourteen groups under `msgraph --help`', async () => {
     const result = await spawnMsgraph({ args: ['--help'] });
     expect(result.code).toBe(0);
+    expect(Object.keys(GROUPS)).toHaveLength(14);
     for (const group of Object.keys(GROUPS)) expect(result.stdout).toMatch(new RegExp(`^\\s{2}${group}\\b`, 'm'));
   });
+
+  it('every command and flag the skill shows appears in that command\'s --help', async () => {
+    const skill = readFileSync(join(process.cwd(), 'src/agents/plugins/claude/plugin/skills/msgraph/SKILL.md'), 'utf8');
+    const wanted = new Map<string, Set<string>>();
+    for (const line of skill.split('\n')) {
+      if (!line.startsWith('codemie msgraph ')) continue;
+      const tokens = line.replace(/"[^"]*"/g, '""').split(/\s+/).slice(2);
+      const group = tokens[0];
+      expect(Object.keys(GROUPS), line).toContain(group);
+      const path = [group];
+      if (tokens[1] && GROUPS[group].commands.includes(tokens[1])) path.push(tokens[1]);
+      const key = path.join(' ');
+      const flags = wanted.get(key) ?? new Set<string>();
+      for (const token of tokens) if (token.startsWith('--')) flags.add(token);
+      wanted.set(key, flags);
+    }
+    expect(wanted.size).toBeGreaterThan(30);
+    for (const [key, flags] of wanted) {
+      const result = await spawnMsgraph({ args: [...key.split(' '), '--help'] });
+      expect(result.code, key).toBe(0);
+      for (const flag of flags) expect(result.stdout, `${key} ${flag}`).toContain(flag);
+    }
+  }, 120_000);
 
   it.each(Object.entries(GROUPS))('`%s --help` lists its commands and flags', async (group, expected) => {
     const result = await spawnMsgraph({ args: [group, '--help'] });

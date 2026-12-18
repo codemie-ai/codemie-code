@@ -1,0 +1,171 @@
+{
+  "schema": 1,
+  "branch": "feat/EPMCDME-19074-msgraph-files-tasks-and-skill",
+  "head": "6d0a08431cec0aa9172c3e35fa89f35ec4451459",
+  "runner": "npm",
+  "started_at": "2026-12-15T17:14:25Z",
+  "completed_at": "2026-12-15T17:16:15Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1406,
+      "command": "npm run license-check",
+      "exit_code": 0,
+      "notes": "scripts/license-check.js tallies dependency licenses (MIT/Apache-2.0/ISC/...); it does not check Apache-2.0 headers in src/ as the guide says, so the guide description is out of date"
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 3288,
+      "command": "npm run lint",
+      "exit_code": 0,
+      "notes": "self-skip: exit 0 without linting the changed code. npm runs scripts with /bin/sh, and macOS /bin/sh (bash POSIX mode) expands the unquoted {src,tests}/**/*.ts to 208 depth-one files (only tests/integration/msgraph-*.test.ts of the msgraph code), so nothing under src/cli/commands/msgraph/** (including this commit's groups/drive.ts, planner.ts, todo.ts and write.ts) was linted. CI (ubuntu dash) passes the glob to ESLint unexpanded, so CI lints everything. Full-coverage result is in lint-ci (PASS); quoting the globs in package.json scripts.lint/lint:fix would fix the local run"
+    },
+    {
+      "id": "lint-ci",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 13710,
+      "command": "npx eslint '{src,tests}/**/*.ts' 'src/agents/plugins/pi/extension/*.js' --max-warnings=0",
+      "exit_code": 0,
+      "notes": "CI build job \"Lint code\" (npm run lint on ubuntu-latest, where ESLint expands the glob recursively), reproduced locally by quoting the globs; zero errors, zero warnings across all files"
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4574,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8605,
+      "command": "npm run build",
+      "exit_code": 0,
+      "notes": "dist/ rebuilt (dist/cli/commands/msgraph/write.js 19:14:55); copy-plugin ok; statusline.bundle.mjs and omp codemie-models.bundle.js emitted"
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npx vitest run --project unit",
+      "notes": "deferred to CI (host SentinelOne policy); CI jobs test-ubuntu and test-windows run the full suite. Affected scope ran as affected-unit (PASS)"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npx vitest run --project cli",
+      "notes": "deferred to CI (host SentinelOne policy); CI jobs test-ubuntu and test-windows run the full suite. Affected scope ran as affected-cli (PASS)"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 2253,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "self-skip: exit 0 with \"No staged changes to scan\". scripts/validate-secrets.js scans only the staged diff, and nothing is staged. Docker daemon is up (27.4.0), so the gate Skip-if did not apply. Staging changes would enable it; the branch diff was scanned in secrets-ci (PASS)"
+    },
+    {
+      "id": "secrets-ci",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 483,
+      "command": "git diff e562c6de42c08dee431be0f469704a320b8fd76c...HEAD | docker run --rm -i -v /Users/Vadym_Vlasenko/AI/projects/codemie-code/.gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "local equivalent of the CI secrets-detection job (reusable workflow codemie-ai/ci-workflows reusable-secrets-detection.yml; its exact command is not in this repo): branch diff merge_base...HEAD piped to the same gitleaks image and .gitleaks.toml that validate-secrets.js uses, --redact; \"scanned ~441206 bytes ... no leaks found\""
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 408,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "checks only HEAD~1..HEAD (6d0a0843)"
+    },
+    {
+      "id": "commitlint-branch",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 578,
+      "command": "npx --no -- commitlint --from e562c6de42c08dee431be0f469704a320b8fd76c --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": "the .husky/commit-msg commitlint, applied to all 20 commits in merge_base..HEAD: 20/20 found 0 problems, 0 warnings. Guide commitlint:last covers only the last commit (mismatch)"
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8506,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0,
+      "notes": "typecheck half ran in full. The lint half has the same macOS /bin/sh glob limitation as the lint gate; full lint coverage is in lint-ci"
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npm run ci",
+      "notes": "chains the full unit and cli suites: deferred to CI (host SentinelOne policy). Its other parts ran as separate gates: license-check (license), prices:check (prices-check), lint (lint-ci), build (build)"
+    },
+    {
+      "id": "prices-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 196,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "part of full-ci (npm run ci) that no other gate covers; \"4657 rows, source_date 2026-12-11 (4 days old)\""
+    },
+    {
+      "id": "affected-unit",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 15320,
+      "command": "npx vitest run --project unit src/cli/commands/msgraph/ src/utils/__tests__/safe-save.test.ts src/cli/commands/sdk/hosted/__tests__/ src/agents/plugins/claude/__tests__/ src/cli/commands/skills/setup/__tests__/sync-plugin.test.ts src/agents/core/extension/__tests__/ src/agents/plugins/agy/__tests__/agy.extension-installer.test.ts src/agents/plugins/gemini/__tests__/gemini.extension-installer.test.ts src/cli/commands/proxy/__tests__/analytics-destination.test.ts src/cli/commands/proxy/__tests__/connect-orchestrator.bedrock-gate.test.ts src/cli/commands/proxy/__tests__/connect-orchestrator.test.ts src/cli/commands/proxy/__tests__/index.test.ts src/cli/commands/proxy/__tests__/restart.test.ts src/cli/commands/proxy/__tests__/start.test.ts src/providers/plugins/sso/proxy/plugins/__tests__/sso.session-sync.plugin.test.ts src/agents/plugins/claude-code-otlp/__tests__/claude-code-otlp.plugin.test.ts src/agents/plugins/claude-code-otlp/event-fields/__tests__/session-env-fields.test.ts src/agents/plugins/claude-code-otlp/event-fields/__tests__/tool-fields.test.ts src/agents/plugins/claude-code-otlp/transcript/__tests__/session-summary.test.ts src/agents/plugins/claude/session/__tests__/claude-named-invocations.test.ts src/agents/plugins/claude/session/processors/__tests__/claude.metrics-processor-names.test.ts src/cli/commands/analytics/__tests__/native-loader.test.ts src/utils/__tests__/mcp-config.test.ts",
+      "exit_code": 0,
+      "notes": "stands in for the lint-staged \"vitest related --run\" step of .husky/pre-commit, scoped per the caller (the real related set reaches most of the suite through the agent registry). Covers all files changed in 6d0a0843 via src/cli/commands/msgraph/. 86 files, 1941 tests passed, 0 skipped"
+    },
+    {
+      "id": "affected-cli",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 50703,
+      "command": "npx vitest run --project cli tests/integration/msgraph- tests/integration/sso-claude-plugin.test.ts",
+      "exit_code": 0,
+      "notes": "tests/integration/msgraph-*.test.ts (4 files) plus sso-claude-plugin.test.ts, against the freshly built dist/: 5 files, 65 tests passed"
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "notes": "needs a Windows runner, which this host does not have; only CI can settle it. The guide CRLF repro covers only files with a shebang, and this diff adds none (the msgraph.js script was deleted)"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows reusable-codeql.yml (language: actions)",
+      "notes": "GitHub-hosted CodeQL scan of Actions workflows; it cannot run locally, and this diff changes no .github/workflows file"
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml",
+      "notes": "lints the PR title, and no PR exists yet. The title must follow Conventional Commits, like the 20 branch commits that passed commitlint-branch"
+    }
+  ],
+  "failures": {}
+}

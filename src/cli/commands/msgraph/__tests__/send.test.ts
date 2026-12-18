@@ -3,7 +3,7 @@ import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { resolveMsgraphEnv, type MsgraphEnv } from '../env.js';
 import { MsgraphError } from '../errors.js';
-import { createGraphClient, retryAfterMs, type GraphClient } from '../graph/send.js';
+import { createGraphClient, retryAfterMs, type DownloadBody, type GraphClient } from '../graph/send.js';
 import { buildTarget } from '../graph/target.js';
 
 interface Seen {
@@ -327,9 +327,199 @@ describe('request shaping, paging and download', () => {
       }
     };
     const { env, client } = setup();
-    const bytes = await client.download(buildTarget(env, '/file'));
-    expect(Buffer.from(bytes).toString()).toBe('DATA');
+    const parts: string[] = [];
+    await client.download(buildTarget(env, '/file'), collectInto(parts));
+    expect(parts.join('')).toBe('DATA');
     expect(seen[0].auth).toBe('Bearer tok-1');
     expect(seen[1].auth).toBeUndefined();
+  });
+});
+
+function collectInto(parts: string[], onChunk?: (text: string) => void): (body: DownloadBody) => Promise<void> {
+  return async ({ chunks }) => {
+    for await (const chunk of chunks) {
+      const text = Buffer.from(chunk).toString('utf8');
+      parts.push(text);
+      onChunk?.(text);
+    }
+  };
+}
+
+/** A body that yields one chunk per read and logs each pull, so the test sees when the stream is read. */
+function pulledStream(chunks: string[], events: string[], headers: Record<string, string> = {}): Response {
+  let next = 0;
+  const body = new ReadableStream<Uint8Array>(
+    {
+      pull(controller): void {
+        events.push(`pull ${next}`);
+        if (next < chunks.length) controller.enqueue(new TextEncoder().encode(chunks[next++]));
+        else controller.close();
+      },
+    },
+    { highWaterMark: 0 }
+  );
+  return new Response(body, { status: 200, headers });
+}
+
+function stubbedClient(responses: Array<() => Response>): { env: MsgraphEnv; client: GraphClient } {
+  const env = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TEST_GRAPH: origin }, false);
+  let call = 0;
+  const stubFetch = (async () => responses[Math.min(call++, responses.length - 1)]()) as typeof fetch;
+  const client = createGraphClient(env, { getToken: async () => 'tok-1' }, { fetch: stubFetch, sleep: async (ms) => void sleeps.push(ms) });
+  return { env, client };
+}
+
+describe('streaming download', () => {
+  it('streams chunks to the consumer without buffering', async () => {
+    const events: string[] = [];
+    const { env, client } = stubbedClient([() => pulledStream(['A', 'B', 'C'], events, { 'content-length': '3' })]);
+    let contentLength: number | undefined;
+    const parts: string[] = [];
+    await client.download(buildTarget(env, '/file'), async (body) => {
+      contentLength = body.contentLength;
+      await collectInto(parts, (text) => events.push(`got ${text}`))(body);
+    });
+    expect(parts).toEqual(['A', 'B', 'C']);
+    expect(contentLength).toBe(3);
+    // Each chunk reaches the consumer before the next one is read: nothing is collected first.
+    expect(events).toEqual(['pull 0', 'got A', 'pull 1', 'got B', 'pull 2', 'got C', 'pull 3']);
+  });
+
+  it('leaves contentLength out when the header is missing, invalid or counts an encoded body', async () => {
+    const lengths: Array<number | undefined> = [];
+    const { env, client } = stubbedClient([
+      () => pulledStream(['A'], [], {}),
+      () => pulledStream(['A'], [], { 'content-length': '-1' }),
+      () => pulledStream(['A'], [], { 'content-length': '12', 'content-encoding': 'gzip' }),
+    ]);
+    for (let i = 0; i < 3; i += 1) {
+      await client.download(buildTarget(env, '/file'), async (body) => {
+        lengths.push(body.contentLength);
+        await collectInto([])(body);
+      });
+    }
+    expect(lengths).toEqual([undefined, undefined, undefined]);
+  });
+
+  it('retries a 429 then a 503 on the first hop before any byte', async () => {
+    handler = (_r, res, n) => {
+      if (n === 1) reply(res, 429, {}, { 'retry-after': '2' });
+      else if (n === 2) reply(res, 503, {}, { 'retry-after': '3' });
+      else {
+        res.writeHead(200);
+        res.end('DATA');
+      }
+    };
+    const { env, client } = setup();
+    let consumerCalls = 0;
+    const parts: string[] = [];
+    await client.download(buildTarget(env, '/file'), async (body) => {
+      consumerCalls += 1;
+      await collectInto(parts)(body);
+    });
+    expect(consumerCalls).toBe(1);
+    expect(parts.join('')).toBe('DATA');
+    expect(sleeps).toEqual([2000, 3000]);
+    expect(seen.map((s) => s.auth)).toEqual(['Bearer tok-1', 'Bearer tok-1', 'Bearer tok-1']);
+  });
+
+  it('a stall mid-body fails as a timeout', async () => {
+    handler = (_r, res) => {
+      res.writeHead(200, { 'content-length': '10' });
+      res.write('ab'); // then never another byte
+    };
+    const { env, client } = setup({ MSGRAPH_REQUEST_TIMEOUT_MS: '200' });
+    const parts: string[] = [];
+    const error = await failure(client.download(buildTarget(env, '/file'), collectInto(parts)));
+    expect(error.code).toBe('graph_error');
+    expect(error.message).toMatch(/timed out/);
+    expect(parts).toEqual(['ab']);
+  });
+
+  it('an error from the consumer surfaces unchanged', async () => {
+    handler = (_r, res) => {
+      res.writeHead(200);
+      res.end('DATA');
+    };
+    const { env, client } = setup();
+    const boom = new Error('disk full');
+    await expect(
+      client.download(buildTarget(env, '/file'), async () => {
+        throw boom;
+      })
+    ).rejects.toBe(boom);
+  });
+
+  it('maps a connection failure before any response to the network error', async () => {
+    const env = resolveMsgraphEnv({ CODEMIE_MSGRAPH_TEST_GRAPH: origin }, false);
+    const failingFetch = (async () => {
+      throw new TypeError('fetch failed');
+    }) as typeof fetch;
+    const client = createGraphClient(env, { getToken: async () => 'tok-1' }, { fetch: failingFetch });
+    const error = await failure(client.download(buildTarget(env, '/file'), collectInto([])));
+    expect(error.code).toBe('graph_error');
+    expect(error.message).toMatch(/network error/);
+  });
+
+  it('maps a reset in the middle of the body to the network error', async () => {
+    const { env, client } = stubbedClient([
+      () => {
+        let sent = false;
+        const body = new ReadableStream<Uint8Array>({
+          pull(controller): void {
+            if (!sent) {
+              sent = true;
+              controller.enqueue(new TextEncoder().encode('ab'));
+            } else controller.error(new TypeError('terminated'));
+          },
+        });
+        return new Response(body, { status: 200 });
+      },
+    ]);
+    const parts: string[] = [];
+    const error = await failure(client.download(buildTarget(env, '/file'), collectInto(parts)));
+    expect(error.message).toMatch(/network error/);
+    expect(parts).toEqual(['ab']);
+  });
+
+  it('cancels the body when the consumer throws before reading', async () => {
+    let cancelled = false;
+    const { env, client } = stubbedClient([
+      () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller): void {
+              controller.enqueue(new Uint8Array([1]));
+            },
+            cancel(): void {
+              cancelled = true;
+            },
+          }),
+          { status: 200 }
+        ),
+    ]);
+    const boom = new Error('refused early');
+    await expect(
+      client.download(buildTarget(env, '/file'), async () => {
+        throw boom;
+      })
+    ).rejects.toBe(boom);
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(cancelled).toBe(true);
+  });
+
+  it('keeps contentLength for an identity encoding and drops an unsafe integer', async () => {
+    const lengths: Array<number | undefined> = [];
+    const { env, client } = stubbedClient([
+      () => pulledStream(['A'], [], { 'content-length': '1', 'content-encoding': 'identity' }),
+      () => pulledStream(['A'], [], { 'content-length': '99999999999999999999' }),
+    ]);
+    for (let i = 0; i < 2; i += 1) {
+      await client.download(buildTarget(env, '/file'), async (body) => {
+        lengths.push(body.contentLength);
+        await collectInto([])(body);
+      });
+    }
+    expect(lengths).toEqual([1, undefined]);
   });
 });

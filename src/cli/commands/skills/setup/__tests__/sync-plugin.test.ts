@@ -48,7 +48,7 @@ describe('syncPluginSkills', () => {
       { name: 'msgraph', isDirectory: () => true },
     ] as any);
     vi.mocked(fs.readFile).mockResolvedValue(
-      '# Skill\nnode ${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js status'
+      '# Skill\ncodemie msgraph auth status (plugin root: ${CLAUDE_PLUGIN_ROOT})'
     );
     vi.mocked(fs.mkdir).mockResolvedValue(undefined);
     vi.mocked(fs.writeFile).mockResolvedValue(undefined);
@@ -57,7 +57,7 @@ describe('syncPluginSkills', () => {
 
     expect(fs.writeFile).toHaveBeenCalledOnce();
     const [, writtenContent] = vi.mocked(fs.writeFile).mock.calls[0];
-    expect(writtenContent).toContain(`${mockTargetPath}/skills/msgraph/scripts/msgraph.js status`);
+    expect(writtenContent).toContain(`codemie msgraph auth status (plugin root: ${mockTargetPath})`);
     expect(writtenContent).not.toContain('${CLAUDE_PLUGIN_ROOT}');
   }, 120_000);
 
