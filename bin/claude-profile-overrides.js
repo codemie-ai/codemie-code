@@ -16,6 +16,27 @@ export function optionValue(args, flags) {
 }
 
 /**
+ * Like optionValue, but the last one wins, as in Commander, and nothing after `--` counts.
+ *
+ * @param {string[]} args
+ * @param {string[]} flags option names to look for, in any of their spellings
+ * @returns {string | undefined} the value of the last one present before `--`
+ */
+export function lastOptionValue(args, flags) {
+  const end = args.includes('--') ? args.indexOf('--') : args.length;
+  const options = args.slice(0, end);
+  let value;
+  for (const [index, arg] of options.entries()) {
+    if (flags.includes(arg)) value = options[index + 1];
+    else {
+      const flag = flags.find((name) => arg.startsWith(name + '='));
+      if (flag) value = arg.slice(flag.length + 1);
+    }
+  }
+  return value;
+}
+
+/**
  * @param {string[]} options
  * @param {string[]} flags options that take a value
  * @returns {string[]} the arguments without those options and their values
