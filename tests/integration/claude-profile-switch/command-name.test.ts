@@ -30,9 +30,9 @@ describe('terminal switch command name', () => {
     expect(existsSync(join(PLUGIN, 'commands', TERMINAL_COMMAND_NAME.split(':')[1] + '.md'))).toBe(true);
   });
 
-  it('is accepted by the hook pattern together with the stream command name', () => {
+  it('is accepted by the hook pattern, which leaves the stream command name to the stream launcher', () => {
     expect(SWITCH_PATTERN.test('/' + TERMINAL_COMMAND_NAME)).toBe(true);
-    expect(SWITCH_PATTERN.test('/' + STREAM_COMMAND_NAME)).toBe(true);
+    expect(SWITCH_PATTERN.test('/' + STREAM_COMMAND_NAME)).toBe(false);
     expect(SWITCH_PATTERN.exec('/' + TERMINAL_COMMAND_NAME + ' work')?.[1]).toBe('work');
     expect(SWITCH_PATTERN.test('/codemie:other')).toBe(false);
   });

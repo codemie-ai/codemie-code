@@ -1,5 +1,5 @@
 /**
- * UserPromptSubmit hook: matches the plugin and legacy switch-profile commands.
+ * UserPromptSubmit hook: matches only the plugin's /codemie:switch-profile command.
  * Spawns the real plugin script src/agents/plugins/claude/plugin/hooks/switch-hook.mjs against a unix socket listener.
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/hook.test.ts
  */
@@ -64,8 +64,6 @@ describe.skipIf(process.platform === 'win32')('plugin switch-hook', () => {
   it.each([
     ['/codemie:switch-profile b', 'b'],
     ['/codemie:switch-profile', undefined],
-    ['/codemie-switch-profile b', 'b'],
-    ['/codemie-switch-profile', undefined],
   ])('matches %s', async (prompt, profile) => {
     received = [];
     const out = await runHook(prompt);
@@ -98,7 +96,7 @@ describe.skipIf(process.platform === 'win32')('plugin switch-hook', () => {
     });
   });
 
-  it.each(['hello', '/codemie:other b', '/codemie-cli:switch-profile b'])('ignores %s', async (prompt) => {
+  it.each(['hello', '/codemie:other b', '/codemie-cli:switch-profile b', '/codemie-switch-profile b', '/codemie-switch-profile'])('ignores %s', async (prompt) => {
     received = [];
     const out = await runHook(prompt);
     expect(received).toEqual([]);

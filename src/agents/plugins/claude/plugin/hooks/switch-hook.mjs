@@ -4,8 +4,8 @@ import { createConnection } from 'node:net';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// The legacy /codemie-switch-profile name is a defensive match, not a supported terminal path.
-export const SWITCH_PATTERN = /^\/(?:codemie:switch-profile|codemie-switch-profile)(?:\s+([\s\S]*))?$/;
+// Only the plugin's registered command: the stream spelling /codemie-switch-profile is handled by the stream launcher.
+export const SWITCH_PATTERN = /^\/codemie:switch-profile(?:\s+([\s\S]*))?$/;
 
 /**
  * Handle one UserPromptSubmit event. Silent no-op without a launcher socket or on unreadable input;
