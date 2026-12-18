@@ -99,19 +99,26 @@ describe('hook rewriters leave the switch command alone', () => {
     switchCommands(JSON.parse(await readFile(file, 'utf-8')) as HooksFile);
 
   it('localizeInstalledHooks', async () => {
-    const { ClaudePluginInstaller } = await import('../claude.plugin-installer.js');
-    const installer = new ClaudePluginInstaller({
-      name: 'claude', displayName: 'Claude Code', description: 't', npmPackage: 'x', cliCommand: 'claude',
-      envMapping: {}, supportedProviders: [], dataPaths: { home: '.claude' },
-    } as never);
-    await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
-      .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
-    // The switch hook is pinned to the absolute node of this process, and stays so on a second run.
-    const pinned = `"${process.execPath}" "\${CLAUDE_PLUGIN_ROOT}/hooks/switch-hook.mjs"`;
-    expect(await switchIn(hooksFile)).toEqual([pinned]);
-    await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
-      .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
-    expect(await switchIn(hooksFile)).toEqual([pinned]);
+    // The hook is not installed on Windows, so pin the platform: this case is about the pinned command.
+    const original = Object.getOwnPropertyDescriptor(process, 'platform')!;
+    Object.defineProperty(process, 'platform', { value: 'linux' });
+    try {
+      const { ClaudePluginInstaller } = await import('../claude.plugin-installer.js');
+      const installer = new ClaudePluginInstaller({
+        name: 'claude', displayName: 'Claude Code', description: 't', npmPackage: 'x', cliCommand: 'claude',
+        envMapping: {}, supportedProviders: [], dataPaths: { home: '.claude' },
+      } as never);
+      await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
+        .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
+      // The switch hook is pinned to the absolute node of this process, and stays so on a second run.
+      const pinned = `"${process.execPath}" "\${CLAUDE_PLUGIN_ROOT}/hooks/switch-hook.mjs"`;
+      expect(await switchIn(hooksFile)).toEqual([pinned]);
+      await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
+        .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
+      expect(await switchIn(hooksFile)).toEqual([pinned]);
+    } finally {
+      Object.defineProperty(process, 'platform', original);
+    }
   });
 
   it.each([['win32', false], ['darwin', true], ['linux', true]])('installs the switch hook on %s: %s', async (platform, present) => {
