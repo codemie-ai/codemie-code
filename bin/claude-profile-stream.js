@@ -106,15 +106,18 @@ async function loadSelection(path) {
   return selection;
 }
 
-function createState(entry, args, id, paths, selection) {
-  // An explicit profile or provider override on the launch wins over the saved profile.
+// An explicit profile or provider override on the launch wins over the saved profile.
+function overridesSelection(args) {
   const named = splitOverrides(args).named;
-  const explicit = ['profile', 'provider', 'baseUrl', 'apiKey', 'jwtToken'].some((key) => named.has(key));
+  return ['profile', 'provider', 'baseUrl', 'apiKey', 'jwtToken'].some((key) => named.has(key));
+}
+
+function createState(entry, args, id, paths, selection) {
   const state = {
     entry, args, id, paths,
     settingsDir: paths.profile + '.settings',
     // The launch arguments of the running selection: what a failed switch restarts.
-    running: selection && !explicit ? ['--profile', selection.profile, ...args] : args,
+    running: args,
     activeId: selection?.sessionId ?? id,
     busy: true, inputClosed: false, switching: false, child: undefined,
     queued: [], controls: new Map(), settings: new Map(), replay: new Map(),
@@ -388,11 +391,17 @@ async function serve(state) {
 export async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   await ensureStateDir(stateDir);
-  const state = createState(entry, args, id, paths, await loadSelection(paths.profile));
+  const selection = await loadSelection(paths.profile);
+  const state = createState(entry, args, id, paths, selection);
   const signals = relaySignals(state);
   try {
+    if (selection && !overridesSelection(args)) {
+      // The saved profile decides the endpoint and credentials: the launch's own bindings must not override it.
+      state.running = ['--profile', selection.profile, ...await withoutLaunchBindings(args, state.settingsDir)];
+    }
     return await serve(state);
   } finally {
     signals.dispose();
+    await rm(state.settingsDir, { recursive: true, force: true });
   }
 }
