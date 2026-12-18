@@ -2,13 +2,29 @@
 import { createConnection } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
+import { lstat } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { lastOptionValue, optionValue } from './claude-profile-overrides.js';
 import { childMode, uuid } from './claude-profile-process.js';
+import { inspectStateDir } from './claude-profile-state-dir.js';
 import { runSwitchable, sessionPaths } from './claude-profile-stream.js';
 import { runTerminal, supportsTerminalSwitching } from './claude-profile-terminal.js';
 
+// Only a socket of this user in a directory nobody else can write to may hear the profile name.
+async function assertTrustedSocket(path) {
+  try {
+    await inspectStateDir(dirname(path));
+    const info = await lstat(path);
+    if (!info.isSocket() || info.uid !== process.getuid()) throw new Error('Not a control socket of this user: ' + path);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    throw new Error('No active switchable Claude session for this UUID.');
+  }
+}
+
 async function switchProfile(id, profile) {
   const paths = sessionPaths(id);
+  await assertTrustedSocket(paths.socket);
   const socket = createConnection(paths.socket);
   socket.setTimeout(30000, () => socket.destroy(new Error('Profile switch timed out.')));
   try {
@@ -23,6 +39,7 @@ async function switchProfile(id, profile) {
     for await (const line of lines) {
       const result = JSON.parse(line);
       if (result.error) throw new Error(result.error);
+      if (result.ok !== true) throw new Error('The Claude launcher did not confirm the selection.');
       console.log('Profile selected. Send the next message in the same chat.');
       return;
     }
