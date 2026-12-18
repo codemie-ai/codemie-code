@@ -26,6 +26,8 @@ export interface ClassifierUsageStore {
   hold(sessionId: string, usage: SafetyCheckUsage, observedAt: string): void;
   track(work: Promise<void>): void;
   flush(sessionIds: readonly string[]): Promise<void>;
+  /** Writes every held session that already has a stamped hook line, without waiting for a tick's walk (disk only, no network). */
+  flushHeld(): Promise<void>;
   /** Resolves once tracked work and running flushes have settled. */
   settle(): Promise<void>;
   /** At stop: logs why each row left in memory was not written, and drops them. */
@@ -172,6 +174,10 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       } finally {
         work.delete(running);
       }
+    },
+
+    async flushHeld() {
+      await store.flush([...held.keys()]);
     },
 
     async settle() {

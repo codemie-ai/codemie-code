@@ -410,6 +410,15 @@ class OtlpInterceptor implements ProxyInterceptor {
     // them is ticked or a held batch is replayed. A background daemon's job only: a session proxy's sessions are kept.
     if (!this.config?.analyticsDestination) await applyConsentRefusals(creds, await this.ownSegment(creds));
 
+    // The final tick of a session proxy with a forwarding login: held safety-check usage reaches the disk before the walk,
+    // whose root visit may be kept busy by one slow send until the stop budget cuts it and the rest is dropped from memory.
+    // Written first it stays spooled for the next matching proxy like the session's hook lines. With no login nothing is
+    // written (the early return above), and stop discards and logs it.
+    if (options.final && this.classifierUsage) {
+      await this.ownSegment(creds).catch(() => undefined);
+      await this.classifierUsage.flushHeld().catch(() => undefined);
+    }
+
     // A background daemon's segment sessions are sent to the stored destination: one spooled from a held batch before
     // replays recorded it (an older version) gets it now, before the walk, instead of being held until it is dropped.
     const replaySegment = await this.replaySegment(creds);
