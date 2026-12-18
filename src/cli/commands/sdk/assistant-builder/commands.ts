@@ -1,7 +1,8 @@
-import { readFile, writeFile } from "node:fs/promises";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { classifyIteration } from "./report/compare.js";
 import { renderHtmlReport } from "./report/html.js";
+import { buildPageData } from "./report/page-data.js";
 import { buildReportSummary, formatTerminalSummary } from "./report/summary.js";
 import { loadWorkspace } from "./report/workspace.js";
 import { loadTranscripts, loadTranscriptsByIds, type Transcript, type TranscriptError } from "./conversations.js";
@@ -233,10 +234,12 @@ export function registerBuilderCommands(cmd: Command): void {
     .command("report <workspace>")
     .description(
       "Compare test rounds in an assistant-builder workspace and write report.html\n" +
-        "into the latest iteration folder. --json prints the machine-readable summary.",
+        "into the latest iteration folder. --json prints the machine-readable summary.\n" +
+        "--page-data <dir> also writes <dir>/builder-results.json, the results-only data for the shareable page.",
     )
     .option("--name <name>", "Assistant name shown in the report")
     .option("--json", "Print the summary as JSON")
+    .option("--page-data <dir>", "Also write results-only page data to <dir>/builder-results.json")
     .action(async (workspace: string, opts) => {
       try {
         const iterations = await loadWorkspace(workspace);
@@ -247,6 +250,11 @@ export function registerBuilderCommands(cmd: Command): void {
         const reportPath = join(latest.dir, "report.html");
         const html = renderHtmlReport({ assistantName: opts.name ?? "Assistant", summary, iterations });
         await writeFile(reportPath, html, "utf-8");
+        if (opts.pageData) {
+          const page = buildPageData(opts.name ?? "Assistant", iterations);
+          await mkdir(opts.pageData, { recursive: true });
+          await writeFile(join(opts.pageData, "builder-results.json"), JSON.stringify(page, null, 2), "utf-8");
+        }
 
         if (opts.json) {
           outputJson({ ...summary, report_path: reportPath });
