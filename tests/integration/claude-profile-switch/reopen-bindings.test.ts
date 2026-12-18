@@ -59,4 +59,20 @@ describe.skipIf(!built || process.platform === 'win32')('reopen under a saved pr
     const { relay } = reopen([], false);
     expect(await reapply(relay)).toEqual(oldGateway);
   });
+
+  it('drops the previous gateway from settings re-sent after a live switch', async () => {
+    const { home, entry } = makeHome();
+    const id = randomUUID();
+    const relay = startRelay({ home, entry, args: streamArgs(id), env: { FAKE_RECORD_SESSION: '1' } });
+    relays.push(relay);
+    await relay.init();
+    await relay.say('hello', id);
+    const switched = await relay.say('/codemie:switch-profile b', id);
+    expect(switched.local_command).toBe('codemie:switch-profile');
+    await until(() => relay.starts().length === 2, 'the switched child: ' + relay.stderr());
+    relay.send({ type: 'control_request', request_id: 'again-2', request: { subtype: 'apply_flag_settings', settings: oldGateway } });
+    await until(() => relay.records().some((r) => r.line?.request_id === 'again-2'), 'settings request: ' + relay.stderr());
+    const seen = relay.records().find((r) => r.line?.request_id === 'again-2')!;
+    expect(seen.line.request.settings).toEqual({ theme: 'dark', env: { KEEP: '1' } });
+  });
 });

@@ -288,6 +288,8 @@ async function startSwitched(state, nextProfile, selected) {
   await rename(temporary, state.paths.profile);
   state.activeId = forkId;
   state.running = selected;
+  // The saved profile now owns the endpoint and credentials: a client re-sending the old ones must not undo it.
+  state.bound = true;
   // Keep what the new child received: a later failed switch restarts it with exactly this.
   for (const [subtype, saved] of state.settings) state.settings.set(subtype, withoutProfileSettings(saved));
 }
