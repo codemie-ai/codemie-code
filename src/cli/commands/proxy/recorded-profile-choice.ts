@@ -73,8 +73,10 @@ export interface ProfilePromptOptions {
 
 /**
  * The SSO-backed profile picked from a list (the active one preselected, unless `options.preselect` names another);
- * throws when no prompt can be shown. Ctrl+C chooses nothing: installed inquirer re-raises SIGINT instead of
- * rejecting, so a prompt-scoped SIGINT listener owns it, with a ref'd keep-alive so the event loop cannot drain first.
+ * throws when no prompt can be shown. Ctrl+C and Ctrl+D choose nothing: installed inquirer neither rejects on
+ * Ctrl+C (it closes its readline, then re-raises SIGINT) nor settles when its readline closes on Ctrl+D, so the
+ * readline close and a prompt-scoped SIGINT listener own both, with a ref'd keep-alive so the event loop cannot
+ * drain first.
  */
 export async function promptForProfile(names: string[], commandExample: string, options: ProfilePromptOptions = {}): Promise<string> {
   if (isNonInteractiveEnvironment()) {
@@ -84,11 +86,11 @@ export async function promptForProfile(names: string[], commandExample: string, 
     );
   }
   const active = options.preselect ?? (await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null));
-  let onSigint: () => void = () => undefined;
+  let chooseNothing: () => void = () => undefined;
   const interrupted = new Promise<null>((resolve) => {
-    onSigint = (): void => resolve(null);
+    chooseNothing = (): void => resolve(null);
   });
-  process.on('SIGINT', onSigint);
+  process.on('SIGINT', chooseNothing);
   const keepAlive = setInterval(() => undefined, 1 << 30);
   try {
     const asked = inquirer.prompt<{ profile: string }>([
@@ -100,6 +102,14 @@ export async function promptForProfile(names: string[], commandExample: string, 
         choices: names.map((name) => ({ name: options.labels?.[name] ?? name, value: name })),
       },
     ]);
+    // An answered prompt also closes its readline, after the answer is stored: only a close without one chooses nothing.
+    // On Ctrl+D inquirer's own cleanup never runs, so drop its exit hook: it would re-raise SIGINT as the CLI exits.
+    const ui = (asked as unknown as { ui?: PromptUi }).ui;
+    ui?.rl?.once('close', () => {
+      if (ui.answers && 'profile' in ui.answers) return;
+      if (ui.onForceClose) process.removeListener('exit', ui.onForceClose);
+      chooseNothing();
+    });
     const answer = await Promise.race([asked, interrupted]);
     if (answer === null) throw new ConfigurationError('No profile was chosen. Nothing was changed.');
     return answer.profile;
@@ -111,8 +121,16 @@ export async function promptForProfile(names: string[], commandExample: string, 
     throw error;
   } finally {
     clearInterval(keepAlive);
-    process.removeListener('SIGINT', onSigint);
+    process.removeListener('SIGINT', chooseNothing);
   }
+}
+
+/** The part of the UI installed inquirer attaches to its prompt promise (`promise.ui`) that {@link promptForProfile} reads. */
+interface PromptUi {
+  rl?: { once(event: 'close', listener: () => void): unknown };
+  answers?: Record<string, unknown>;
+  /** Registered on process `exit`; it closes the UI and re-raises SIGINT. */
+  onForceClose?: () => void;
 }
 
 export interface RecordedProfileDecision {
