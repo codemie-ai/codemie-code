@@ -396,7 +396,7 @@ plugin/
 
 ### Versioning
 
-Any change to a plugin script (for example `hooks/switch-hook.mjs`) or command file (for example `commands/switch-profile.md`) needs a version bump in `.claude-plugin/plugin.json`, otherwise installed copies are not refreshed.
+Any change to a plugin hook configuration (`hooks/hooks.json`) or command file (for example `commands/switch-profile.md`) needs a version bump in `.claude-plugin/plugin.json`, otherwise installed copies are not refreshed.
 
 ### Testing Changes
 

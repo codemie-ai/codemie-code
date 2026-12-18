@@ -21,8 +21,8 @@ if (!built) console.warn('launcher-terminal.test.ts skipped: run npm run build f
 
 // The installer writes the plugin under <HOME>/.codemie/claude-plugin whatever CODEMIE_HOME says.
 function installSwitchHook(home: string): void {
-  mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
-  writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+  mkdirSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin'), { recursive: true });
+  writeFileSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '1.0.37' }));
 }
 
 type Run = {

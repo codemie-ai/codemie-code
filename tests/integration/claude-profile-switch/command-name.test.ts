@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { COMMAND_NAME, command } from '../../../bin/claude-profile-process.js';
-import { SWITCH_PATTERN } from '../../../src/agents/plugins/claude/plugin/hooks/switch-hook.mjs';
+import { SWITCH_PATTERN } from '../../../src/cli/commands/hook/switch-prompt.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const PLUGIN = join(REPO_ROOT, 'src', 'agents', 'plugins', 'claude', 'plugin');
@@ -37,7 +37,7 @@ describe('switch command name', () => {
     expect(command.name).toBe(COMMAND_NAME);
   });
 
-  it('is accepted by the hook pattern, which ignores the unreleased hyphenated spelling', () => {
+  it('is accepted by the `codemie hook` pattern, which ignores the unreleased hyphenated spelling', () => {
     expect(SWITCH_PATTERN.test('/' + COMMAND_NAME)).toBe(true);
     expect(SWITCH_PATTERN.test('/codemie-switch-profile')).toBe(false);
     expect(SWITCH_PATTERN.exec('/' + COMMAND_NAME + ' work')?.[1]).toBe('work');

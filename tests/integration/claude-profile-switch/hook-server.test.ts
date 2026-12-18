@@ -1,5 +1,5 @@
 /**
- * The real plugin hook against the real launcher switch server over a real socket: the request fields
+ * The built `codemie hook` (the plugin's UserPromptSubmit handler) against the real launcher switch server over a real socket: the request fields
  * {profile, id, transcript}, the reply {reason} and the block decision on stdout.
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/hook-server.test.ts
  */
@@ -13,11 +13,11 @@ import { seedSession } from './helpers.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
-const HOOK = join(REPO_ROOT, 'src', 'agents', 'plugins', 'claude', 'plugin', 'hooks', 'switch-hook.mjs');
+const CLI = join(REPO_ROOT, 'bin', 'codemie.js');
 const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
 if (!built) console.warn('hook-server.test.ts skipped: run npm run build first');
 
-// First spawn runs the real hook as Claude would and records its stdout, then waits to be told to exit;
+// First spawn runs the real `codemie hook` as Claude would and records its stdout, then waits to be told to exit;
 // a restarted spawn only records its argv.
 const FAKE_ENTRY = `
 const { appendFileSync, readFileSync, existsSync } = require('node:fs');
@@ -30,7 +30,9 @@ let asked = false;
 let done = false;
 const finish = () => { if (asked && done) process.exit(0); };
 process.on('message', m => { if (m === 'switch-profile') { asked = true; finish(); } });
-const hook = spawn(process.execPath, [process.env.TEST_HOOK], { env: process.env });
+const hook = spawn(process.execPath, [process.env.TEST_CLI, 'hook'], {
+  env: { ...process.env, CODEMIE_AGENT: 'claude', CODEMIE_SESSION_ID: 'codemie-' + process.env.TEST_SESSION_ID },
+});
 let out = '';
 hook.stdout.on('data', c => { out += c; });
 hook.on('close', () => {
@@ -40,7 +42,7 @@ hook.on('close', () => {
   finish();
 });
 hook.stdin.end(JSON.stringify({
-  prompt: process.env.TEST_PROMPT, session_id: process.env.TEST_SESSION_ID, transcript_path: process.env.TEST_TRANSCRIPT,
+  prompt: process.env.TEST_PROMPT, hook_event_name: 'UserPromptSubmit', session_id: process.env.TEST_SESSION_ID, transcript_path: process.env.TEST_TRANSCRIPT,
 }));
 setTimeout(() => process.exit(4), 20000);
 `;
@@ -66,8 +68,8 @@ describe.skipIf(!built || process.platform === 'win32')('switch hook against the
   async function run(prompt: string, options: { transcript: boolean }) {
     counter += 1;
     const home = join(base, 'home' + counter);
-    mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
-    writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+    mkdirSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '1.0.37' }));
     writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
       version: 2, activeProfile: 'a',
       profiles: { a: { name: 'a', provider: 'ai-run-sso' }, b: { name: 'b', provider: 'bearer-auth' } },
@@ -78,8 +80,8 @@ describe.skipIf(!built || process.platform === 'win32')('switch hook against the
     if (options.transcript) writeFileSync(transcript, '{"type":"user"}\n');
     const record = join(base, 'record' + counter + '.jsonl');
     const env: NodeJS.ProcessEnv = {
-      ...process.env, CODEMIE_HOME: home, HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'),
-      TEST_RECORD: record, TEST_HOOK: HOOK, TEST_PROMPT: prompt, TEST_SESSION_ID: sessionId, TEST_TRANSCRIPT: transcript,
+      ...process.env, CODEMIE_HOME: home, HOME: home, USERPROFILE: home, CLAUDE_CONFIG_DIR: join(home, 'claude'),
+      TEST_RECORD: record, TEST_CLI: CLI, TEST_PROMPT: prompt, TEST_SESSION_ID: sessionId, TEST_TRANSCRIPT: transcript,
       TEST_PROMPT_SWITCHES: JSON.stringify(/\sb$/.test(prompt) && options.transcript),
       DRIVER_LAUNCHER: pathToFileURL(LAUNCHER).href, DRIVER_ENTRY: join(base, 'entry.cjs'),
     };

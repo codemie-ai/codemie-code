@@ -1,7 +1,7 @@
 // Interactive launcher: the codemie plugin's hook asks for a switch and Claude restarts in the same terminal.
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { existsSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import { mkdtemp, stat, rm } from 'node:fs/promises';
 import { constants, homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -28,14 +28,29 @@ export function providerLoadsPlugin(provider) {
     PLUGIN_LOADING_PROVIDERS.includes(REGISTERED_NAMES[provider] ?? provider);
 }
 
+/** First plugin version whose `codemie hook` answers the switch command; older installs still ship the script hook. */
+export const MIN_SWITCH_PLUGIN_VERSION = '1.0.37';
+
 /**
- * The installer ignores CODEMIE_HOME and always writes under the user's home directory.
+ * The installer ignores CODEMIE_HOME and always writes under the user's home directory, and refreshes the plugin
+ * whenever its version differs, so the installed version says whether its hooks carry the switch check.
  *
  * @param {string} homeDir the user's home directory
- * @returns {boolean} whether the installed plugin contains the switch hook
+ * @returns {boolean} whether the installed plugin is at least MIN_SWITCH_PLUGIN_VERSION; false when unreadable
  */
-export function installedSwitchHookExists(homeDir) {
-  return existsSync(join(homeDir, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'));
+export function installedPluginSupportsSwitching(homeDir) {
+  try {
+    const manifest = join(homeDir, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json');
+    const installed = String(JSON.parse(readFileSync(manifest, 'utf8')).version).split('.').map(Number);
+    const minimum = MIN_SWITCH_PLUGIN_VERSION.split('.').map(Number);
+    if (installed.length !== 3 || installed.some(part => !Number.isInteger(part))) return false;
+    for (let index = 0; index < 3; index++) {
+      if (installed[index] !== minimum[index]) return installed[index] > minimum[index];
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -120,7 +135,7 @@ async function runChildren(state, entry, args, socketPath) {
 
 // Whether this launch's own profile loads the installed codemie plugin, so that its command can ask for a switch.
 async function launchCanSwitch(args) {
-  if (!installedSwitchHookExists(homedir())) return false;
+  if (!installedPluginSupportsSwitching(homedir())) return false;
   try {
     const name = lastOptionValue(args, ['--profile']) ?? await activeProfileName();
     return providerLoadsPlugin((await validateProfile(name)).provider);

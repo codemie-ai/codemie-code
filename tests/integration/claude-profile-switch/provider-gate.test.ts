@@ -9,7 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
-  PLUGIN_LOADING_PROVIDERS, installedSwitchHookExists, providerLoadsPlugin,
+  MIN_SWITCH_PLUGIN_VERSION, PLUGIN_LOADING_PROVIDERS, installedPluginSupportsSwitching, providerLoadsPlugin,
 } from '../../../bin/claude-profile-terminal.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -38,13 +38,25 @@ describe('plugin-loading providers', () => {
     expect(providerLoadsPlugin('litellm')).toBe(false);
   });
 
-  it('finds the installed switch hook under the home directory', () => {
+  it('finds the installed plugin that answers the switch command', () => {
     const home = mkdtempSync(join('/tmp', 'cmg-'));
+    const manifest = join(home, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json');
     try {
-      expect(installedSwitchHookExists(home)).toBe(false);
-      mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
-      writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
-      expect(installedSwitchHookExists(home)).toBe(true);
+      expect(MIN_SWITCH_PLUGIN_VERSION).toBe('1.0.37');
+      expect(installedPluginSupportsSwitching(home)).toBe(false);
+      mkdirSync(dirname(manifest), { recursive: true });
+      writeFileSync(manifest, JSON.stringify({ name: 'codemie', version: '1.0.36' }));
+      expect(installedPluginSupportsSwitching(home)).toBe(false);
+      writeFileSync(manifest, JSON.stringify({ name: 'codemie', version: '1.0.37' }));
+      expect(installedPluginSupportsSwitching(home)).toBe(true);
+      writeFileSync(manifest, JSON.stringify({ name: 'codemie', version: '1.1.0' }));
+      expect(installedPluginSupportsSwitching(home)).toBe(true);
+      writeFileSync(manifest, JSON.stringify({ name: 'codemie', version: '1.0.100' }));
+      expect(installedPluginSupportsSwitching(home)).toBe(true);
+      writeFileSync(manifest, 'not json');
+      expect(installedPluginSupportsSwitching(home)).toBe(false);
+      writeFileSync(manifest, JSON.stringify({ name: 'codemie' }));
+      expect(installedPluginSupportsSwitching(home)).toBe(false);
     } finally {
       rmSync(home, { recursive: true, force: true });
     }
@@ -93,8 +105,8 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher provi
       profiles: Object.fromEntries(Object.entries(profiles).map(([name, provider]) => [name, { name, provider }])),
     }));
     if (options.script) {
-      mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
-      writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+      mkdirSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin'), { recursive: true });
+      writeFileSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '1.0.37' }));
     }
     const record = join(base, 'record' + counter + '.jsonl');
     const env: NodeJS.ProcessEnv = {

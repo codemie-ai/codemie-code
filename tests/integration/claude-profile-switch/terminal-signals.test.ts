@@ -44,8 +44,8 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher signa
       version: 2, activeProfile: 'a', profiles: { a: { name: 'a', provider: 'ai-run-sso' } },
     }));
     if (withHook) {
-      mkdirSync(join(tmp, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
-      writeFileSync(join(tmp, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+      mkdirSync(join(tmp, '.codemie', 'claude-plugin', '.claude-plugin'), { recursive: true });
+      writeFileSync(join(tmp, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '1.0.37' }));
     }
     const records = () => existsSync(record) ? readFileSync(record, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)) : [];
     const known = NAMES.map(name => process.listeners(name));

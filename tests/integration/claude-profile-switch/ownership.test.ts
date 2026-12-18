@@ -115,8 +115,8 @@ describe.skipIf(skip)('terminal ownership gate', () => {
     const transcript = join(home, 'transcript.jsonl');
     writeFileSync(transcript, '{"type":"user"}\n');
     // The plugin the profile's provider loads is installed under HOME, whatever CODEMIE_HOME says.
-    mkdirSync(join(home, '.codemie', 'claude-plugin', 'hooks'), { recursive: true });
-    writeFileSync(join(home, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'), '');
+    mkdirSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin'), { recursive: true });
+    writeFileSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '1.0.37' }));
     const env = { HOME: home, CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record,
       TEST_SESSION_ID: randomUUID(), TEST_TRANSCRIPT: transcript, CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD: '' };
     for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
