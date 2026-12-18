@@ -1,5 +1,4 @@
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import type { AllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 
 /**
@@ -94,6 +93,7 @@ async function promptConfirmDecline(message: string): Promise<boolean> {
 /** A Confirm (preselected) / Decline list: the answer, or `undefined` when the prompt was closed (Ctrl+C). */
 async function askConfirm(message: string): Promise<boolean | undefined> {
   try {
+    const inquirer = (await import('inquirer')).default;
     const { enable } = await inquirer.prompt<{ enable: boolean }>([
       {
         type: 'list',

@@ -4,7 +4,6 @@
  * Interactive setup flow for native Claude Code authentication.
  */
 
-import inquirer from 'inquirer';
 import type { ProviderCredentials, ProviderSetupSteps } from '../../core/types.js';
 import { ProviderRegistry } from '../../core/registry.js';
 import type { CodeMieConfigOptions } from '../../../env/types.js';
@@ -27,6 +26,7 @@ export const AnthropicSubscriptionSetupSteps: ProviderSetupSteps = {
   name: 'anthropic-subscription',
 
   async getCredentials(_isUpdate = false): Promise<ProviderCredentials> {
+    const inquirer = (await import('inquirer')).default;
     logger.info('Anthropic Subscription Setup');
     logger.info('This provider uses Claude Code native browser authentication.');
     logger.info('CodeMie will not store an Anthropic API key for this profile.');

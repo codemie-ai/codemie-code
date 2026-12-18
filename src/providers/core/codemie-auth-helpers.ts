@@ -1,4 +1,3 @@
-import inquirer from 'inquirer';
 import chalk from 'chalk';
 import { HTTPClient } from './base/http-client.js';
 import { ProviderName } from './types.js';
@@ -65,6 +64,7 @@ export async function promptForCodeMieUrl(
   defaultUrl: string = DEFAULT_CODEMIE_BASE_URL,
   message: string = 'CodeMie organization URL:'
 ): Promise<string> {
+  const inquirer = (await import('inquirer')).default;
   const answers = await inquirer.prompt([
     {
       type: 'input',
@@ -336,6 +336,7 @@ export async function selectCodeMieProject(
   } else {
     console.log(chalk.dim(`Found ${sortedProjects.length} accessible project(s)`));
 
+    const inquirer = (await import('inquirer')).default;
     const projectAnswers = await inquirer.prompt([
       {
         type: 'list',

@@ -3,7 +3,6 @@
  * earlier connection recorded is not the SSO-backed active profile, the list it may show, and the note it prints with
  * the `Using profile` line. `chooseConnectProfile` (`connect-destination.ts`) calls in here; nothing here writes.
  */
-import inquirer from 'inquirer';
 import { ConfigLoader } from '@/utils/config.js';
 import { ProviderRegistry } from '@/providers/index.js';
 import { ConfigurationError } from '@/utils/errors.js';
@@ -86,6 +85,8 @@ export async function promptForProfile(names: string[], commandExample: string, 
     );
   }
   const active = options.preselect ?? (await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null));
+  // Imported here, before the listeners below: connect loads this module whether or not a list is shown.
+  const inquirer = (await import('inquirer')).default;
   let chooseNothing: () => void = () => undefined;
   const interrupted = new Promise<null>((resolve) => {
     chooseNothing = (): void => resolve(null);
