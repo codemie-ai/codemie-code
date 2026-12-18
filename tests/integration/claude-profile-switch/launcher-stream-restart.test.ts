@@ -3,161 +3,59 @@
  * Drives the real bin/claude-profile-switch.js with a fake Claude entry (no real Claude, no tmux).
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/launcher-stream-restart.test.ts
  */
-import { describe, it, expect, afterEach, beforeEach, vi } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { PassThrough } from 'node:stream';
 import { spawn } from 'node:child_process';
 import { createConnection, createServer } from 'node:net';
 import { once } from 'node:events';
-
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
-const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
-if (!built) console.warn('launcher-stream-restart.test.ts skipped: run npm run build first');
-
-type Frame = Record<string, any>;
-
-// Announces and answers with its own current id: --session-id when forked, else --resume.
-const FAKE_ENTRY = `
-const { appendFileSync, existsSync, readFileSync, statSync } = require('node:fs');
-const { createInterface } = require('node:readline');
-const record = process.env.TEST_RECORD;
-const argv = process.argv.slice(2);
-const value = flag => argv.includes(flag) ? argv[argv.indexOf(flag) + 1] : undefined;
-const session = value('--session-id') || value('--resume');
-const { mkdirSync, writeFileSync } = require('node:fs');
-mkdirSync(process.env.CODEMIE_HOME + '/sessions', { recursive: true });
-writeFileSync(process.env.CODEMIE_HOME + '/sessions/fake-' + session + '.json',
-  JSON.stringify({ sessionId: 'fake-' + session, agentName: 'claude', correlation: { agentSessionId: session } }));
-// What a settings file passed to this child holds while it runs.
-const path = value('--settings');
-const settingsFile = path && existsSync(path)
-  ? { mode: statSync(path).mode & 0o777, content: JSON.parse(readFileSync(path, 'utf8')) } : undefined;
-appendFileSync(record, JSON.stringify({ start: true, session, argv, settingsFile }) + '\\n');
-const out = frame => process.stdout.write(JSON.stringify(frame) + '\\n');
-createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line => {
-  const message = JSON.parse(line);
-  appendFileSync(record, JSON.stringify({ session, line: message }) + '\\n');
-  if (message.type === 'control_request') {
-    // A switch to the profile named here fails while its child restores the stream settings.
-    if (message.request_id.startsWith('codemie-switch-') && value('--profile') && value('--profile') === process.env.TEST_FAIL_PROFILE) {
-      out({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id } });
-      return;
-    }
-    out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: { commands: [] } } });
-  } else if (message.type === 'user') {
-    out({ type: 'result', subtype: 'success', session_id: session, result: 'ok' });
-  }
-}).on('close', () => process.exit(0));
-`;
+import { built, makeHome, startRelay, streamArgs, until, type Frame, type Relay } from './helpers.js';
 
 describe.skipIf(!built || process.platform === 'win32')('stream-json launcher restart and chained switches', () => {
   const dirs: string[] = [];
-  const saved: Record<string, string | undefined> = {};
-  const stdinDescriptor = Object.getOwnPropertyDescriptor(process, 'stdin');
-
-  // The control socket lives under $XDG_RUNTIME_DIR when it is set (it is on CI runners); these tests look for it in /tmp.
-  beforeEach(() => {
-    if (!('XDG_RUNTIME_DIR' in saved)) saved.XDG_RUNTIME_DIR = process.env.XDG_RUNTIME_DIR;
-    delete process.env.XDG_RUNTIME_DIR;
-  });
+  const relays: Relay[] = [];
+  let failProfile: string | undefined;
 
   afterEach(() => {
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key]; else process.env[key] = value;
-    }
-    if (stdinDescriptor) Object.defineProperty(process, 'stdin', stdinDescriptor);
-    process.exitCode = undefined;
+    failProfile = undefined;
+    for (const relay of relays.splice(0)) relay.cleanup();
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
   });
 
+  /** A launcher over a home with profiles a, b and c and an optional pre-written selection. */
+  function open(id: string, selection: string | undefined, extraArgs: string[]) {
+    const { home, entry } = makeHome({ profiles: { a: 'ollama', b: 'ollama', c: 'ollama' } });
+    const profileDir = join(home, 'claude-profile-switch');
+    mkdirSync(profileDir, { recursive: true, mode: 0o700 });
+    if (selection !== undefined) writeFileSync(join(profileDir, id + '.profile'), selection);
+    // startRelay drops XDG_RUNTIME_DIR, so the control socket is in /tmp/cmsw-<uid> whatever the runner sets.
+    const relay = startRelay({ home, entry, args: [...streamArgs(id), ...extraArgs], env: { FAKE_RECORD_SESSION: '1', ...(failProfile ? { TEST_FAIL_PROFILE: failProfile } : {}) } });
+    relays.push(relay);
+    return { relay, profileFile: join(profileDir, id + '.profile') };
+  }
+
   /** One launcher lifetime: optional pre-written selection, then each step: a text sent as a user message, or a control frame. */
-  async function lifetime(id: string, selection: string | undefined, steps: Array<string | Frame>, prepare?: (stateDir: string) => Promise<void>, extraArgs: string[] = []) {
-    const dir = mkdtempSync(join('/tmp', 'cmsr-'));
-    dirs.push(dir);
-    const record = join(dir, 'record.jsonl');
-    const entry = join(dir, 'entry.cjs');
-    writeFileSync(entry, FAKE_ENTRY);
-    writeFileSync(join(dir, 'codemie-cli.config.json'), JSON.stringify({
-      version: 2, activeProfile: 'a',
-      profiles: { a: { name: 'a', provider: 'ollama' }, b: { name: 'b', provider: 'ollama' }, c: { name: 'c', provider: 'ollama' } },
-    }));
-    if (selection !== undefined) {
-      mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
-      writeFileSync(join(dir, 'claude-profile-switch', id + '.profile'), selection);
-    }
-    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
-    await prepare?.(join(dir, 'claude-profile-switch'));
-    for (const key of ['CODEMIE_HOME', 'CODEMIE_CLAUDE_PROFILE_FORK', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD', 'TEST_RECORD']) {
-      if (!(key in saved)) saved[key] = process.env[key];
-    }
-    delete process.env.CODEMIE_CLAUDE_PROFILE_FORK;
-    delete process.env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD;
-    process.env.CODEMIE_HOME = dir;
-    process.env.TEST_RECORD = record;
-
-    const stdin = new PassThrough();
-    Object.defineProperty(process, 'stdin', { value: stdin, configurable: true });
-    const outbound: Frame[] = [];
-    let partial = '';
-    const write = vi.spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => {
-      partial += chunk.toString();
-      const lines = partial.split('\n');
-      partial = lines.pop() ?? '';
-      for (const line of lines) {
-        try { outbound.push(JSON.parse(line)); } catch { /* not a protocol frame */ }
+  async function lifetime(id: string, selection: string | undefined, steps: Array<string | Frame>,
+    prepare?: () => Promise<void>, extraArgs: string[] = []) {
+    await prepare?.();
+    const { relay, profileFile } = open(id, selection, extraArgs);
+    await relay.init();
+    for (const step of steps) {
+      if (typeof step === 'string') {
+        await relay.say(step, id);
+        continue;
       }
-      return true;
-    }) as typeof process.stdout.write);
-    const results = () => outbound.filter(f => f.type === 'result');
-    const until = async (predicate: () => boolean, what: string) => {
-      for (let i = 0; i < 400; i += 1) {
-        if (predicate()) return;
-        await new Promise(r => setTimeout(r, 25));
-      }
-      throw new Error('timed out waiting for ' + what);
-    };
-    const send = (frame: Frame) => stdin.write(JSON.stringify(frame) + '\n');
-
-    vi.resetModules();
-    const { handleClaudeProfileSwitch } = await import(LAUNCHER);
-    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--session-id', id, ...extraArgs];
-    const launcher = handleClaudeProfileSwitch(entry, args) as Promise<boolean>;
-    try {
-      send({ type: 'control_request', request_id: 'init-1', request: { subtype: 'initialize' } });
-      // A launcher that refuses to start fails here with its own error instead of timing out.
-      await Promise.race([
-        launcher.then(() => undefined),
-        until(() => outbound.some(f => f.type === 'control_response'), 'initialize response'),
-      ]);
-      let sent = 0;
-      for (const step of steps) {
-        if (typeof step !== 'string') {
-          send(step);
-          await until(() => outbound.some(f => f.response?.request_id === step.request_id), 'response ' + step.request_id);
-          continue;
-        }
-        sent += 1;
-        send({
-          type: 'user', session_id: id, parent_tool_use_id: null,
-          message: { role: 'user', content: [{ type: 'text', text: step }] },
-        });
-        await until(() => results().length === sent, 'result ' + sent);
-      }
-      stdin.end();
-      expect(await launcher).toBe(true);
-    } finally {
-      write.mockRestore();
+      relay.send(step);
+      await until(() => relay.frames.some(f => f.response?.request_id === step.request_id), 'response ' + step.request_id + ': ' + relay.stderr());
     }
-    const entries: Array<Record<string, any>> = readFileSync(record, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l));
+    relay.child.stdin!.end();
+    expect(await relay.exited).toBe(0);
     return {
-      outbound,
-      starts: entries.filter(e => e.start),
-      seen: entries.filter(e => !e.start),
-      profileFile: join(dir, 'claude-profile-switch', id + '.profile'),
+      outbound: relay.frames,
+      starts: relay.starts(),
+      seen: relay.records().filter(e => e.line),
+      profileFile,
     };
   }
 
@@ -193,9 +91,10 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   ])('rejects a saved selection with %s and spawns no child, with or without --profile', async (_case, selection) => {
     for (const extraArgs of [[], ['--profile', 'a']]) {
       const id = randomUUID();
-      await expect(lifetime(id, selection, [], undefined, extraArgs))
-        .rejects.toThrow(new RegExp(`^Invalid saved profile selection: .*${id}\\.profile$`));
-      expect(existsSync(join(dirs.at(-1)!, 'record.jsonl'))).toBe(false);
+      const { relay } = open(id, selection, extraArgs);
+      expect(await relay.exited).not.toBe(0);
+      expect(relay.stderr().split('\n').some(line => new RegExp(`^(Error: )?Invalid saved profile selection: .*${id}\\.profile$`).test(line))).toBe(true);
+      expect(relay.starts()).toEqual([]);
     }
   });
 
@@ -228,8 +127,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     !['--resume', '--session-id', '--fork-session'].includes(arg) && !['--resume', '--session-id'].includes(argv[i - 1]));
 
   function failSwitchTo(profile: string) {
-    if (!('TEST_FAIL_PROFILE' in saved)) saved.TEST_FAIL_PROFILE = process.env.TEST_FAIL_PROFILE;
-    process.env.TEST_FAIL_PROFILE = profile;
+    failProfile = profile;
   }
 
   it('reopens with an explicit --profile without applying or rewriting the saved selection', async () => {
@@ -413,23 +311,14 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
 
   it('refuses to take over a session another launcher is still running, and leaves its socket alone', async () => {
     const id = randomUUID();
-    const dir = mkdtempSync(join('/tmp', 'cmsr-'));
-    dirs.push(dir);
-    mkdirSync(join(dir, 'claude-profile-switch'), { recursive: true, mode: 0o700 });
     const socketPath = controlSocket(id);
     const other = createServer(socket => socket.on('error', () => undefined));
     other.listen(socketPath);
     await once(other, 'listening');
-    for (const key of ['CODEMIE_HOME', 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD']) {
-      if (!(key in saved)) saved[key] = process.env[key];
-    }
-    delete process.env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD;
-    process.env.CODEMIE_HOME = dir;
-    vi.resetModules();
-    const { handleClaudeProfileSwitch } = await import(LAUNCHER);
     try {
-      await expect(handleClaudeProfileSwitch('unused', ['--input-format', 'stream-json', '--output-format', 'stream-json', '--session-id', id]))
-        .rejects.toThrow(/already running/);
+      const { relay } = open(id, undefined, []);
+      expect(await relay.exited).not.toBe(0);
+      expect(relay.stderr()).toMatch(/already running/);
       // The other launcher still answers: its socket was not removed.
       const probe = createConnection(socketPath);
       await once(probe, 'connect');
@@ -438,5 +327,4 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
       other.close();
     }
   });
-
 });

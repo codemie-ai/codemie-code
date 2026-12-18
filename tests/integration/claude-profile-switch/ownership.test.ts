@@ -1,10 +1,10 @@
 /**
- * A chat CodeMie has no record of cannot be switched, in either launcher.
+ * A chat CodeMie has no record of cannot be switched in the stream launcher; the terminal launcher's gate is in terminal.test.ts.
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/ownership.test.ts
  */
-import { describe, it, expect, afterEach, vi } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { built, makeHome, seedSession, startRelay, streamArgs, type Relay } from './helpers.js';
 
@@ -75,62 +75,5 @@ describe.skipIf(skip)('stream ownership gate', () => {
     expect(relay.starts()).toHaveLength(3); // the original, the unrecorded fork, the restart of the original
     expect(relay.starts().at(-1)!.argv.join(' ')).not.toContain('--fork-session');
     expect((await relay.say('still there?', id)).is_error).toBeFalsy();
-  });
-});
-
-// Asks for a switch over the hook socket and records what the launcher answered.
-const TERMINAL_ENTRY = `
-const { appendFileSync, existsSync } = require('node:fs');
-const { createConnection } = require('node:net');
-const note = entry => appendFileSync(process.env.TEST_RECORD, JSON.stringify(entry) + '\\n');
-const restarted = existsSync(process.env.TEST_RECORD);
-note({ start: true });
-if (restarted) process.exit(0);
-process.on('message', () => process.exit(0));
-const socket = createConnection(process.env.CODEMIE_CLAUDE_SWITCH_SOCKET);
-socket.on('connect', () => socket.write(JSON.stringify({
-  id: process.env.TEST_SESSION_ID, profile: 'b', transcript: process.env.TEST_TRANSCRIPT,
-}) + '\\n'));
-socket.on('data', data => note({ reply: JSON.parse(data) }));
-socket.on('end', () => setTimeout(() => process.exit(0), 200));
-`;
-
-describe.skipIf(skip)('terminal ownership gate', () => {
-  const descriptors = [process.stdin, process.stdout]
-    .map((stream) => [stream, Object.getOwnPropertyDescriptor(stream, 'isTTY')] as const);
-
-  afterEach(() => {
-    for (const [stream, descriptor] of descriptors) {
-      if (descriptor) Object.defineProperty(stream, 'isTTY', descriptor);
-      else delete (stream as { isTTY?: boolean }).isTTY;
-    }
-    vi.unstubAllEnvs();
-    process.exitCode = undefined;
-  });
-
-  it('replies with the refusal to the hook and does not restart', async () => {
-    const { home, record } = makeHome();
-    const entry = join(home, 'terminal.cjs');
-    writeFileSync(entry, TERMINAL_ENTRY);
-    const transcript = join(home, 'transcript.jsonl');
-    writeFileSync(transcript, '{"type":"user"}\n');
-    // The plugin the profile's provider loads is installed under HOME, whatever CODEMIE_HOME says.
-    mkdirSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin'), { recursive: true });
-    writeFileSync(join(home, '.codemie', 'claude-plugin', '.claude-plugin', 'plugin.json'), JSON.stringify({ version: '1.0.37' }));
-    const env = { HOME: home, CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record,
-      TEST_SESSION_ID: randomUUID(), TEST_TRANSCRIPT: transcript, CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD: '' };
-    for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
-    for (const [stream] of descriptors) Object.defineProperty(stream, 'isTTY', { value: true, configurable: true });
-    const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
-    try {
-      const { handleClaudeProfileSwitch } = await import('../../../bin/claude-profile-switch.js');
-      expect(await handleClaudeProfileSwitch(entry, ['--profile', 'a'])).toBe(true);
-      const entries = readFileSync(record, 'utf8').split('\n').filter(Boolean).map((line) => JSON.parse(line));
-      expect(entries.filter((e) => e.start)).toHaveLength(1);
-      expect(entries.find((e) => e.reply)!.reply.reason).toMatch(/no record of this chat/);
-    } finally {
-      log.mockRestore();
-      rmSync(home, { recursive: true, force: true });
-    }
   });
 });
