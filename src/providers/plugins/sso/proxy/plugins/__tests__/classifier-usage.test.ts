@@ -8,6 +8,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const warn = vi.fn();
+const reductionNow = vi.fn(async (_cwd: string) => false);
+vi.mock('@/agents/core/reduction-decision.js', () => ({ isReductionOnForDirectory: (cwd: string) => reductionNow(cwd) }));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() } }));
 
 const SEG = 'seg-own';
@@ -67,6 +69,8 @@ describe('classifier usage store', () => {
   beforeEach(async () => {
     vi.resetModules();
     warn.mockClear();
+    reductionNow.mockReset();
+    reductionNow.mockResolvedValue(false);
     base = await mkdtemp(join(tmpdir(), 'cls-spool-'));
     home = await mkdtemp(join(tmpdir(), 'cls-home-'));
     vi.stubEnv('CODEMIE_HOME', home);
@@ -163,6 +167,34 @@ describe('classifier usage store', () => {
       analytics_reduction: true,
     });
     expect(String(row['user_email'])).toContain('REDACTED');
+  });
+
+  it('reduces the row when the setting is on now, although the line it copies was written before', async () => {
+    const store = await makeStore();
+    await seedHook('s1', stamped());
+    reductionNow.mockResolvedValueOnce(true);
+    store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+    await store.flush(['s1']);
+    expect(reductionNow).toHaveBeenCalledWith('/work');
+    const [row] = await rowsOf('s1');
+    expect(row).toMatchObject({ analytics_reduction: true });
+    expect(String(row['user_email'])).toContain('REDACTED');
+  });
+
+  it('reduces the row of a session an earlier hook marked, with no status and only the copy kept in memory', async () => {
+    const { markReducedSession } = await import('@/agents/core/reduced-session.js');
+    const { rm } = await import('node:fs/promises');
+    const store = await makeStore();
+    await seedHook('s1', stamped());
+    store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+    await store.flush(['s1']); // the copy of the line is kept, the row is unreduced
+    expect(String((await rowsOf('s1'))[0]['user_email'])).not.toContain('REDACTED');
+    await rm(join(base, SEG), { recursive: true, force: true }); // the sweep deletes the session's files and status
+    await markReducedSession('claude-code-otlp', 's1');
+    store.hold('s1', usage('msg_2'), '2026-12-17T10:09:00.000Z');
+    await store.flush(['s1']);
+    const rows = await rowsOf('s1');
+    expect(String(rows.find((r) => r['message_id'] === 'msg_2')?.['user_email'])).toContain('REDACTED');
   });
 
   it('writes the same message once across a repeated hold and overlapping flushes', async () => {
