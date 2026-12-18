@@ -1,0 +1,313 @@
+{
+  "schema": 1,
+  "ticket": "gemini-native-turns-models",
+  "generated": "2026-12-18T17:40:00Z",
+  "budget": { "cap": 15, "planned": 10, "candidates": 12 },
+  "cases": [
+    {
+      "id": "gemini-native-turns-models_TC_001",
+      "title": "Reported steps: native Gemini chat no longer reports one turn and no models",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC5",
+        "Row 2: integration discovery -> parse -> synthesize -> analytics JSON, turns 2, both models, tokens and perModelCost unchanged"
+      ],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp user home, CodeMie home and Gemini home; the machine's own homes are never read"
+      ],
+      "steps": [
+        {
+          "action": "create the ticket's native Gemini chat (2 user messages; gemini-2.5-pro then gemini-2.5-flash replies with tokens) as a .json file under the temp Gemini home, with the ticket's fixture script",
+          "expected": "one chat file exists under tmp/<projectHash>/chats"
+        },
+        {
+          "action": "run the CLI as reported: analytics --include-external --agent gemini --export json -o out.json (bare flag)",
+          "expected": "exit code 0; a deprecation notice for the bare flag is allowed"
+        },
+        {
+          "action": "read out.json and the printed summary",
+          "expected": "sessions[0].turns is 2 (not 1), sessions[0].models is [gemini-2.5-pro, gemini-2.5-flash] (not empty), the printed summary says Turns: 2"
+        }
+      ],
+      "verification": {
+        "approach": "read the exported JSON and the stdout of the built CLI; expected values from the ticket's Expected section and spec AC5",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_002",
+      "title": "Explicit --include-external always reports real turns, both models and the title",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5",
+        "AC1",
+        "AC2",
+        "Row 2: integration discovery -> parse -> synthesize -> analytics JSON, turns 2, both models, tokens and perModelCost unchanged"
+      ],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp user home, CodeMie home and Gemini home holding the ticket's .json chat"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; one session"
+        },
+        {
+          "action": "read sessions[0] and meta.totals in out.json",
+          "expected": "turns 2; models is [gemini-2.5-pro, gemini-2.5-flash]; title is 'QA-BUG4 first prompt'; meta.totals.turns is 2"
+        },
+        {
+          "action": "read the Models table in the printed summary",
+          "expected": "gemini-2.5-pro and gemini-2.5-flash each show 1 call"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON fields and the summary table of the built CLI; spec AC1, AC2 and AC5",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_003",
+      "title": "Tokens, per-model cost, times, project, branch and provider stay as they were",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6",
+        "Row 2: integration discovery -> parse -> synthesize -> analytics JSON, turns 2, both models, tokens and perModelCost unchanged"
+      ],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding the ticket's .json chat"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json and read sessions[0]",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "check tokens and perModelCost",
+          "expected": "tokens input 320, output 70, cacheRead 100, total 495; perModelCost has gemini-2.5-pro (input 120, output 30, total 155) and gemini-2.5-flash (input 200, output 40, cacheRead 100, total 340)"
+        },
+        {
+          "action": "check cost",
+          "expected": "costUSD is above 0 and equals the sum of the perModelCost costUSD values (the plan accepted this form over the literal 0.0006175, because the price table moves)"
+        },
+        {
+          "action": "check times, project, branch and provider",
+          "expected": "startTime 1793268000000, durationMs 70000, project 'Unknown', branch 'Unknown' (not the chat file path), provider 'native-external'"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON fields of the built CLI; spec AC6 with the cost form accepted at plan approval",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_004",
+      "title": "The same chat as a .jsonl file gives the same turns, models and title",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC1", "AC2"],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding the ticket's chat written as .jsonl: a header line, then one line per message"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; one session"
+        },
+        {
+          "action": "read sessions[0] in out.json",
+          "expected": "turns 2; models is [gemini-2.5-pro, gemini-2.5-flash]; title is 'QA-BUG4 first prompt'; tokens total 495"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON fields; the JSONL chat is rebuilt by the adapter into the same parsed shape (spec Behavior)",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_005",
+      "title": "A chat with no Gemini replies does not break the run and reports one turn",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3"],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding two chats: one with a user message and no gemini message, one with messages: []"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; no stack trace or unhandled error in stderr"
+        },
+        {
+          "action": "read the session built from the user-only chat",
+          "expected": "turns 1; models is []; title is that user prompt"
+        },
+        {
+          "action": "read the session built from the messages: [] chat, if the report lists one",
+          "expected": "turns 1 and models []"
+        }
+      ],
+      "verification": {
+        "approach": "assert exit code, stderr and the exported JSON of the built CLI; spec AC3 and the floor of 1 turn",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_006",
+      "title": "Several replies from one model give one call each",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding a chat with one user prompt and three gemini replies, all gemini-2.5-pro, each with tokens (tool round trips)"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; one session"
+        },
+        {
+          "action": "read sessions[0].turns, sessions[0].models and the Models table in the printed summary",
+          "expected": "turns 3; models is [gemini-2.5-pro]; the table shows gemini-2.5-pro with 3 calls"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON and the calls column of the summary table; spec AC4 and the risk note that one prompt can draw several replies",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_007",
+      "title": "Both reply type spellings count, and a reply without a model adds no model",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding a chat with: user, gemini reply with model gemini-2.5-pro, assistant-type reply with model gemini-2.5-flash, gemini reply with no model field"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; one session"
+        },
+        {
+          "action": "read sessions[0].turns and sessions[0].models",
+          "expected": "turns 3 (all three replies count); models is [gemini-2.5-pro, gemini-2.5-flash] with no empty or placeholder entry for the reply without a model"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON; spec Behavior (turns from type gemini or assistant; a message without model adds no entry)",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_008",
+      "title": "The title skips a first prompt that has no text of its own",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding a chat whose first user message is only a session_context block, whose second user message has array content with the text 'real prompt text', followed by one gemini reply"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; one session"
+        },
+        {
+          "action": "read sessions[0].title",
+          "expected": "title is 'real prompt text' (the first user message that yields text, with the session_context block not used as the title)"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON; spec Behavior (title is the first user message that yields non-empty text)",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_009",
+      "title": "A native Claude session next to a Gemini one is reported as before",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC7"],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding the ticket's Gemini chat and one native Claude session with a user prompt and two assistant replies of claude-sonnet-4-6"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --export json -o out.json (no --agent filter)",
+          "expected": "exit code 0; two sessions, one per agent"
+        },
+        {
+          "action": "read the Claude session",
+          "expected": "turns 2 (one per assistant message); models is [claude-sonnet-4-6]; title is the Claude prompt"
+        },
+        {
+          "action": "read the Gemini session",
+          "expected": "turns 2 and models [gemini-2.5-pro, gemini-2.5-flash]: the Gemini branch does not change the Claude result"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON for both agents; spec AC7 (Claude output unchanged). Codex, Pi and Agy are covered by their existing unit tests in the unit gate",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "gemini-native-turns-models_TC_010",
+      "title": "A chat whose messages carry no timestamps still reports",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built CLI (dist) at HEAD",
+        "temp homes holding a chat with the header startTime and lastUpdated, and messages that have no timestamp field (2 user, 2 gemini with models and tokens)"
+      ],
+      "steps": [
+        {
+          "action": "run analytics --include-external always --agent gemini --export json -o out.json",
+          "expected": "exit code 0; one session"
+        },
+        {
+          "action": "read sessions[0]",
+          "expected": "turns 2 and both models; startTime is a positive finite number and durationMs a finite number of 0 or more (descriptor times as the fallback; spec Times)"
+        }
+      ],
+      "verification": {
+        "approach": "assert the exported JSON; spec Behavior (times come from message timestamps with descriptor times as fallback)",
+        "observable": true
+      },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    }
+  ]
+}
