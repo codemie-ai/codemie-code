@@ -33,6 +33,7 @@ CodeMie CLI is the all-in-one AI coding assistant for developers.
 - 🧩 **CodeMie Assistants in Claude** - Connect your available CodeMie assistants as Claude subagents or skills.
 - 🛠️ **CodeMie Platform Skills** - Install CodeMie platform skills directly as Claude Code slash commands with auto-sync.
 - 📊 **Usage Analytics** - Track and analyze AI usage across all agents with detailed insights.
+- 🔒 **Analytics Privacy** - Opt in (`codemie setup`) to send commands and ticket numbers instead of prompt text, file paths and branch names. See [Proxy and analytics](docs/PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
 - 🔧 **CI/CD Workflows** - Automated code review, fixes, and feature implementation.
 
 Perfect for developers seeking a powerful alternative to GitHub Copilot or Cursor.
@@ -648,7 +649,7 @@ codemie doctor           # Health check and diagnostics
 
 ### Analytics from an export file
 
-`codemie analytics view` reads a file written by `codemie analytics --export json` and never opens an agent log, so it answers at once for any range the file covers. By default it prints a JSON summary (`codemie.analytics.summary/1`) with the report's totals, a day or week series, tools, models, projects, efficiency figures and the session list. `--session <id>` prints one session with its step trace instead, and `--export html -o <file>` writes the usual HTML report for the matching sessions. Filters are `--from`/`--to` (a UTC day or an ISO timestamp), `--last`, `--agent`, `--project` (the exact project path or its folder name) and `--branch` (the session's main branch); `--compare` adds the previous range of the same length, and `--redact` leaves out prompt text and absolute paths as in `codemie analytics --redact`. The series buckets are local calendar days (weeks beyond 35 days); the first and last bucket are cut to the range. Flags, errors and every field of both schemas: [View subcommand](docs/ANALYTICS-REPORT.md#view-subcommand).
+`codemie analytics view` reads a file written by `codemie analytics --export json` and never opens an agent log, so it answers at once for any range the file covers. By default it prints a JSON summary (`codemie.analytics.summary/1`) with the report's totals, a day or week series, tools, models, projects, efficiency figures and the session list. `--session <id>` prints one session with its step trace instead, and `--export html -o <file>` writes the usual HTML report for the matching sessions. Filters are `--from`/`--to` (a UTC day or an ISO timestamp), `--last`, `--agent`, `--project` (the exact project path or its folder name, `/` and `\` alike) and `--branch` (the session's main branch); `--compare` adds the previous range of the same length, and `--redact` leaves out prompt text and absolute paths as in `codemie analytics --redact`. The series buckets are local calendar days (weeks beyond 35 days); the first and last bucket are cut to the range. Flags, errors and every field of both schemas: [View subcommand](docs/ANALYTICS-REPORT.md#view-subcommand).
 
 ```bash
 codemie analytics view --input report.json --last 30d --compare

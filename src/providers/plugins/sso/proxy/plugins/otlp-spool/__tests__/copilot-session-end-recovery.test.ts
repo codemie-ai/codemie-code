@@ -37,6 +37,7 @@ import {
   settlePendingEnrichments,
 } from '../copilot-usage-enrichment.js';
 import { appendSpool } from '../spool-io.js';
+import { readStatus } from '../session-status.js';
 import { updateSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
 
 /**
@@ -150,6 +151,40 @@ describe('recoverMissingSessionEnds', () => {
     expect(toolIds(events, 'agent.tool.start').filter((id) => String(id).startsWith('ra-'))).toEqual(['ra-1-0', 'ra-2-0']);
     expect(toolIds(events, 'agent.tool.end')).toEqual(['ra-1-0', 'ra-2-0']);
     expect(events.filter((e) => e['tool_name'] === 'read_agent' && e['type'] === 'agent.tool.start')).toHaveLength(2);
+  });
+
+  it('stamps the recovered end with the run\'s reduction decision and binds it in the session status', async () => {
+    await spool([hook('agent.session.start', 0, { analytics_reduction: true }), hook('agent.tool.start', 1, { tool_name: 'view', tool_use_id: 'hooked-0', analytics_reduction: true })]);
+    await writeTranscript(runLines(0, 5_000));
+
+    await recover();
+
+    const end = (await spooled()).find((e) => e['type'] === 'agent.session.end');
+    expect(end).toMatchObject({ analytics_reduction: true });
+    expect((await readStatus(SID))?.reduction).toBe(true);
+  });
+
+  it('stamps the recovered end with the session\'s bound decision when the run\'s records carry no stamp', async () => {
+    const records = [hook('agent.session.start', 0), hook('agent.tool.start', 1, { tool_name: 'view', tool_use_id: 'hooked-0' })];
+    await appendSpool(SID, 'hooks', records.map((e) => JSON.stringify({ agentName: COPILOT_CLI_OTLP_AGENT, hookEvent: JSON.stringify(e) })).join('\n') + '\n', undefined, { reduced: true });
+    await writeTranscript(runLines(0, 5_000));
+
+    await recover();
+
+    const end = (await spooled()).find((e) => e['type'] === 'agent.session.end');
+    expect(end).toMatchObject({ analytics_reduction: true });
+    expect((await readStatus(SID))?.reduction).toBe(true);
+  });
+
+  it('leaves the recovered end unstamped when no decision is bound', async () => {
+    await spool([hook('agent.session.start', 0), hook('agent.tool.start', 1, { tool_name: 'view', tool_use_id: 'hooked-0' })]);
+    await writeTranscript(runLines(0, 5_000));
+
+    await recover();
+
+    const end = (await spooled()).find((e) => e['type'] === 'agent.session.end');
+    expect(end).not.toHaveProperty('analytics_reduction');
+    expect((await readStatus(SID))?.reduction).toBeUndefined();
   });
 
   it('recovers a recreated spool without replaying a run that was already swept', async () => {

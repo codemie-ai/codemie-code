@@ -13,7 +13,7 @@ import { JWTTemplate } from '../../providers/plugins/jwt/jwt.template.js';
 import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
-import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
+import { isNonInteractiveEnvironment, isMsgraphHeadlessLaunch, MSGRAPH_HEADLESS_ENV } from '../../utils/interactive.js';
 import { BUILTIN_AGENT_NAME } from '../registry.js';
 import { resolveAgentReplacement } from '../../cli/commands/shared/agent-replacement.js';
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
@@ -288,7 +288,7 @@ export class AgentCLI {
 
         const hasNoConfig = !options.provider
           && !(await ConfigLoader.hasGlobalConfig())
-          && !(await ConfigLoader.hasLocalConfig(configDir));
+          && !(await ConfigLoader.hasLocalProfileStore(configDir));
 
         if (hasNoConfig) {
           config.provider = ProviderName.BEARER_AUTH;
@@ -472,6 +472,13 @@ export class AgentCLI {
       finalizeLaunchIdentity(launchIdentity, providerEnv);
       providerEnv.CODEMIE_CLI_VERSION = this.version;
 
+      // Runs nobody can answer (--task, --silent, CODEMIE_NO_PROMPTS=1, the agent's -p print mode or its batch
+      // subcommand) refuse msgraph `--yes` writes. A value the user already set, 0 included, is inherited, so
+      // nothing is assigned over it (AC30).
+      if (isMsgraphHeadlessLaunch(options, args, this.adapter.metadata?.batchSubcommands) && !process.env[MSGRAPH_HEADLESS_ENV]) {
+        providerEnv[MSGRAPH_HEADLESS_ENV] = '1';
+      }
+
       // Record where the model came from. Plugin-side model resolution (e.g. the Claude
       // plugin's live-catalog refresh) otherwise cannot tell a value the user typed seconds
       // ago from a profile value that has gone stale, and silently replaces both. Mirrors
@@ -481,6 +488,12 @@ export class AgentCLI {
         : ConfigLoader.modelResolutionOf(config)?.envModelUsed
           ? 'env'
           : 'default';
+      // A provider whose exportEnvVars blanks CODEMIE_MODEL (anthropic-subscription defers to
+      // Claude's own defaults) would drop a model typed with --model: the flag is consumed here,
+      // so nothing else forwards it to the agent. An explicit choice wins over that blank.
+      if (typeof options.model === 'string' && options.model) {
+        providerEnv.CODEMIE_MODEL = options.model;
+      }
       // Always set, so a nested launch never inherits a stale override marker for the banner.
       const envModelShown = providerEnv.CODEMIE_MODEL_SOURCE === 'env' && Boolean(providerEnv.CODEMIE_MODEL);
       providerEnv[MODEL_ENV_ORIGIN_ENV] = envModelShown ? (resolveModelEnvOrigin(process.env) ?? '') : '';

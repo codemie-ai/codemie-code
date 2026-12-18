@@ -4,7 +4,7 @@
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { MetricsDataLoader, type RawSessionData } from '../data-loader.js';
@@ -14,7 +14,7 @@ import { parseDateOnly } from '../../../../utils/date-filter.js';
 // The file system as it is, unless a test makes one of its checks fail.
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>();
-  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+  return { ...actual, existsSync: vi.fn(actual.existsSync), readdirSync: vi.fn(actual.readdirSync) };
 });
 
 function rawSession(sessionId: string): RawSessionData {
@@ -54,6 +54,53 @@ describe('MetricsDataLoader.sessionMatchesFilter', () => {
     const loader = new MetricsDataLoader('/nonexistent');
     const session = rawSession('abc-123');
     expect(loader.sessionMatchesFilter(session, { agentName: 'claude' })).toBe(true);
+  });
+});
+
+describe('MetricsDataLoader.sessionMatchesFilter — projectPattern', () => {
+  const loader = new MetricsDataLoader('/nonexistent');
+  const inDir = (workingDirectory: string): RawSessionData => {
+    const session = rawSession('s');
+    session.startEvent.data.workingDirectory = workingDirectory;
+    return session;
+  };
+  const matches = (workingDirectory: string, projectPattern: string): boolean =>
+    loader.sessionMatchesFilter(inDir(workingDirectory), { projectPattern });
+
+  const windowsPatterns = [
+    'C:/projects/qa-analytics-fixture',
+    'projects/qa-analytics-fixture',
+    'c:\\projects\\qa-analytics-fixture',
+    'C:\\projects\\qa-analytics-fixture',
+    'qa-analytics-fixture',
+  ];
+  it.each(
+    ['C:\\projects\\qa-analytics-fixture', 'C:\\projects\\qa-analytics-fixture\\src\\sub'].flatMap((dir) =>
+      windowsPatterns.map((pattern) => [dir, pattern])
+    )
+  )('a session in %s matches %s', (dir, pattern) => {
+    expect(matches(dir, pattern)).toBe(true);
+  });
+
+  it.each(['team/app', 'app', 'team\\app'])('a session in /work/team/app matches %s', (pattern) => {
+    expect(matches('/work/team/app', pattern)).toBe(true);
+  });
+
+  it.each([
+    ['/work/team/service', 'team/app'],
+    ['C:\\projects\\other', 'projects/qa-analytics-fixture'],
+  ])('a session in %s does not match %s', (dir, pattern) => {
+    expect(matches(dir, pattern)).toBe(false);
+  });
+
+  it.each([
+    'C:\\projects\\qa-analytics-fixture',
+    'C:\\projects\\qa-analytics-fixture\\src\\sub',
+    '/work/team/app',
+    '/work/team/service',
+    'C:\\projects\\other',
+  ])('an empty pattern matches a session in %s', (dir) => {
+    expect(matches(dir, '')).toBe(true);
   });
 });
 
@@ -341,6 +388,38 @@ describe('MetricsDataLoader.loadSessions — marker sidecars and malformed recor
       'claude-1',
     ]);
     expect(new MetricsDataLoader(dir).loadSessions()).toHaveLength(2);
+  });
+});
+
+describe('MetricsDataLoader.loadSessions — the sessions folder itself', () => {
+  let dir: string;
+
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'data-loader-folder-'));
+  });
+
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it('a folder that does not exist answers no sessions', () => {
+    expect(new MetricsDataLoader(join(dir, 'missing')).loadSessions()).toEqual([]);
+  });
+
+  it('a folder that cannot be listed throws its EACCES', () => {
+    writeFileSync(join(dir, 's1.json'), JSON.stringify({ startTime: 1000, agentName: 'claude' }));
+    vi.mocked(readdirSync).mockImplementationOnce(() => {
+      throw Object.assign(new Error(`EACCES: permission denied, scandir '${dir}'`), { code: 'EACCES' });
+    });
+
+    expect(() => new MetricsDataLoader(dir).loadSessions()).toThrow(`EACCES: permission denied, scandir '${dir}'`);
+  });
+
+  it('a path that is a file throws its ENOTDIR', () => {
+    const file = join(dir, 'sessions');
+    writeFileSync(file, '');
+
+    expect(() => new MetricsDataLoader(file).loadSessions()).toThrow(expect.objectContaining({ code: 'ENOTDIR' }));
   });
 });
 

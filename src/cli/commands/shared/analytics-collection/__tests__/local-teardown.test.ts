@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -51,6 +52,9 @@ describe('the teardown of sync uninstall', () => {
     const { writeLocalFolderDestination } = await import('../stored-destination.js');
     await writeLocalFolderDestination();
     writeFileSync(codemie('proxy-connection.json'), JSON.stringify({ version: 1, profile: '', updatedAt: 'x' }));
+    writeFileSync(codemie('proxy-daemon-start-failure.json'), JSON.stringify({ at: '2026-12-11T10:00:00.000Z', reason: 'r', log: 'l' }));
+    mkdirSync(codemie('logs'), { recursive: true });
+    writeFileSync(codemie('logs', 'proxy-daemon-start.log'), '[proxy-daemon] Invalid --port value: abc\n');
     const hookFile = join(home, '.copilot', 'hooks', 'codemie-copilot-cli-hooks.json');
     mkdirSync(join(home, '.copilot', 'hooks'), { recursive: true });
     writeFileSync(hookFile, '{"version":1,"hooks":{}}\n');
@@ -64,7 +68,74 @@ describe('the teardown of sync uninstall', () => {
     expect(existsSync(codemie('background-destination.json'))).toBe(false);
     expect(existsSync(codemie('proxy-connection.json'))).toBe(false);
     expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
+    expect(existsSync(codemie('proxy-daemon-start-failure.json'))).toBe(false);
+    expect(existsSync(codemie('logs', 'proxy-daemon-start.log'))).toBe(false);
     expect(existsSync(codemie('analytics', 'sessions', 's0.hooks.jsonl'))).toBe(true);
+  });
+
+  it('the local folder with a start log that cannot be removed: the teardown completes and the warning is logged', async () => {
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        rm: async (...args: Parameters<typeof actual.rm>) => {
+          if (String(args[0]).endsWith('proxy-daemon-start.log')) {
+            throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+          }
+          return actual.rm(...args);
+        },
+      };
+    });
+    try {
+      const { writeLocalFolderDestination } = await import('../stored-destination.js');
+      await writeLocalFolderDestination();
+      mkdirSync(codemie('logs'), { recursive: true });
+      writeFileSync(codemie('logs', 'proxy-daemon-start.log'), '[proxy-daemon] Invalid --port value: abc\n');
+      const { logger } = await import('@/utils/logger.js');
+      const warn = vi.spyOn(logger, 'warn');
+      const { uninstallTeardown } = await import('../local.js');
+      const removeInstall = vi.fn(async () => {});
+
+      expect(await (await uninstallTeardown())(removeInstall)).toBe(true);
+
+      expect(existsSync(codemie('background-destination.json'))).toBe(false);
+      expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
+      expect(warn).toHaveBeenCalledWith('[proxy-daemon] the start log was not removed', expect.objectContaining({ err: 'EACCES: permission denied' }));
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
+  });
+
+  it('the local folder with a failed-start record that cannot be removed: the teardown completes and the warning is logged', async () => {
+    vi.doMock('node:fs/promises', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('node:fs/promises')>();
+      return {
+        ...actual,
+        rm: async (...args: Parameters<typeof actual.rm>) => {
+          if (String(args[0]).endsWith('proxy-daemon-start-failure.json')) {
+            throw Object.assign(new Error('EPERM: operation not permitted'), { code: 'EPERM' });
+          }
+          return actual.rm(...args);
+        },
+      };
+    });
+    try {
+      const { writeLocalFolderDestination } = await import('../stored-destination.js');
+      await writeLocalFolderDestination();
+      writeFileSync(codemie('proxy-daemon-start-failure.json'), JSON.stringify({ at: '2026-12-11T10:00:00.000Z', reason: 'r', log: 'l' }));
+      const { logger } = await import('@/utils/logger.js');
+      const warn = vi.spyOn(logger, 'warn');
+      const { uninstallTeardown } = await import('../local.js');
+      const removeInstall = vi.fn(async () => {});
+
+      expect(await (await uninstallTeardown())(removeInstall)).toBe(true);
+
+      expect(existsSync(codemie('background-destination.json'))).toBe(false);
+      expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
+      expect(warn).toHaveBeenCalledWith('[proxy-daemon] the failed-start record was not removed', expect.objectContaining({ err: 'EPERM: operation not permitted' }));
+    } finally {
+      vi.doUnmock('node:fs/promises');
+    }
   });
 
   it('the local folder with Claude Code settings that do not parse: stopped before anything is removed', async () => {
@@ -168,5 +239,63 @@ describe('the teardown of sync uninstall', () => {
     await (await uninstallTeardown())(removeInstall);
 
     expect(removeInstall).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('sync uninstall of the local folder on Windows over a local daemon whose /health gives no answer', () => {
+  const hostPlatform = process.platform;
+  let standIn: ChildProcess;
+
+  beforeEach(() => {
+    // A live process holds the state's pid; the request to its port gets no answer within the deadline.
+    standIn = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    writeFileSync(codemie('proxy-daemon.json'), JSON.stringify({
+      pid: standIn.pid, port: 47131, url: 'http://127.0.0.1:47131', profile: '', gatewayKey: 'codemie-proxy', mode: 'local',
+      startedAt: new Date().toISOString(),
+    }));
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }));
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', { value: hostPlatform });
+    vi.unstubAllGlobals();
+    standIn.kill('SIGKILL');
+  });
+
+  it('fails half-done: the clients cleared, the job, the record, the state and the local spool kept; a run after the process ends completes', async () => {
+    const { writeLocalFolderDestination } = await import('../stored-destination.js');
+    await writeLocalFolderDestination();
+    const hookFile = join(home, '.copilot', 'hooks', 'codemie-copilot-cli-hooks.json');
+    mkdirSync(dirname(hookFile), { recursive: true });
+    writeFileSync(hookFile, '{"version":1,"hooks":{}}\n');
+    const { uninstallTeardown } = await import('../local.js');
+    const removeInstall = vi.fn(async () => {});
+
+    await expect((await uninstallTeardown())(removeInstall)).rejects.toThrow(
+      `Tool proxy-daemon failed: the process at pid ${standIn.pid} could not be confirmed as the proxy daemon (no answer on port 47131 within 5 s), ` +
+        'so it was not stopped; if Task Manager shows it as node.exe running CodeMie, end it, else restart Windows; then run the command again'
+    );
+
+    expect(existsSync(hookFile)).toBe(false);
+    expect(removeInstall).not.toHaveBeenCalled();
+    expect(existsSync(codemie('background-destination.json'))).toBe(true);
+    expect(existsSync(codemie('proxy-daemon.json'))).toBe(true);
+    expect(existsSync(codemie('analytics', 'spool', 's1.hooks.ndjson'))).toBe(true);
+
+    standIn.kill('SIGKILL');
+    await new Promise<void>((resolve) => {
+      if (standIn.exitCode !== null || standIn.signalCode !== null) resolve();
+      else standIn.once('exit', () => resolve());
+    });
+
+    expect(await (await uninstallTeardown())(removeInstall)).toBe(true);
+
+    expect(removeInstall).toHaveBeenCalledTimes(1);
+    expect(existsSync(codemie('background-destination.json'))).toBe(false);
+    expect(existsSync(codemie('proxy-daemon.json'))).toBe(false);
+    expect(existsSync(codemie('analytics', 'spool'))).toBe(false);
   });
 });

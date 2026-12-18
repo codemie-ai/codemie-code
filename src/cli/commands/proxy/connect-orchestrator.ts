@@ -631,6 +631,7 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * spool stays for the daemon started here. One that is still alive afterwards
  * throws, so nothing is started and no answer is confirmed while it can send.
  * Called under the daemon lock.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureDaemon(
   requested: RequestedDaemonConfig,

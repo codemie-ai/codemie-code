@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readdir, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { excludedSessionsRoot, isSessionExcluded, markSessionExcluded } from '../analytics-exclusion-mark.js';
+import { excludedSessionsRoot, isSessionExcluded, markSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 
 describe('analytics exclusion mark', () => {
   let home: string;

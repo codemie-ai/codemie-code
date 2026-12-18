@@ -195,6 +195,37 @@ describe('LocalAnalyticsPlugin', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('a session its hook stamped reduced lands in the folder with its native logs reduced, and binds no project (EPMCDME-19108)', async () => {
+    const first = await started();
+    await first.post('/v1/analytics/hooks', {
+      agentName: 'claude-code-otlp',
+      hookEvents: [{ type: 'agent.session.start', session_id: SID, analytics_reduction: true }],
+    });
+    await first.post('/v1/analytics/otlp/v1/logs', { resourceLogs: [{
+      resource: { attributes: [{ key: 'session.id', value: { stringValue: SID } }] },
+      scopeLogs: [{ logRecords: [{ attributes: [
+        { key: 'event.name', value: { stringValue: 'tool_result' } },
+        { key: 'tool_name', value: { stringValue: 'Bash' } },
+        { key: 'tool_parameters', value: { stringValue: '{"full_command":"cat /nope/SECRET-CMD","description":"SECRET-DESC"}' } },
+      ] }] }],
+    }] }, { 'content-type': 'application/json' });
+    await stopped(first.interceptor);
+    expect(status()).toMatchObject({ reduction: true });
+    expect(status()).not.toHaveProperty('project');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 120 * MINUTE);
+    // The sweep this start begins: the move.
+    await stopped((await started()).interceptor);
+
+    const folder = join(home, 'analytics', 'sessions');
+    const logs = readFileSync(join(folder, `${SID}.otel_logs.jsonl`), 'utf-8');
+    expect(logs).toContain('"Bash"');
+    expect(logs).not.toContain('SECRET-CMD');
+    expect(logs).not.toContain('SECRET-DESC');
+    expect(spooledFiles(SID)).toEqual([]);
+  });
+
   it('a batch with agent.session.end marks the session ended; one without does not', async () => {
     const other = '11111111-2222-4333-8444-666666666666';
     const { interceptor, post } = await started();
@@ -768,6 +799,193 @@ describe('LocalAnalyticsPlugin', () => {
         expect(ends().map((event) => event['timestamp'])).toEqual([at(5_000)]);
         expect(spooled().some((r) => r['type'] === 'agent.session.summary' && r['is_final'] === true)).toBe(true);
         expect(existsSync(join(stateDir, `${session}.session.json`))).toBe(true);
+      });
+
+      describe('a repeated end hook of a run', () => {
+        const transcriptFile = () => join(home, '.copilot', 'session-state', session, 'events.jsonl');
+        const transcriptLine = (type: string, ms: number, data: Record<string, unknown>): string =>
+          JSON.stringify({ type, timestamp: at(ms), data });
+        const START = () => transcriptLine('session.start', 0, { startTime: at(0), copilotVersion: '1.0.92' });
+        const MESSAGE = () => transcriptLine('assistant.message', 3_000, { messageId: 'm1', model: 'gpt-6-luna', outputTokens: 10 });
+        const SHUTDOWN = () => transcriptLine('session.shutdown', 5_000, {
+          modelMetrics: { 'gpt-6-luna': { requests: { count: 1 }, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } } },
+        });
+        /** Copilot's transcript of the session as it stands, aged past the recovery's settle time. */
+        const writeRun = (...lines: string[]): void => {
+          mkdirSync(join(home, '.copilot', 'session-state', session), { recursive: true });
+          writeFileSync(transcriptFile(), lines.join('\n') + '\n');
+          const aged = new Date(Date.now() - 60_000);
+          utimesSync(transcriptFile(), aged, aged);
+        };
+        const folderRecords = async () => (await import('../otlp-spool/analytics-folder.js')).readFolderHookRecords(session);
+        const finalSummaries = (records: Record<string, unknown>[]) =>
+          records.filter((r) => r['type'] === 'agent.session.summary' && r['is_final'] === true);
+        /** A start of the proxy past every grace: its sweep moves the session into the analytics folder. */
+        const move = async (): Promise<void> => {
+          vi.useFakeTimers({ toFake: ['Date'] });
+          vi.setSystemTime(Date.now() + 120 * MINUTE);
+          await stopped((await started()).interceptor);
+          await usagePassesSettled();
+          expect(spoolFiles()).toEqual([]);
+        };
+        // A first start of the daemon: the spool root of the batches posted below is the local one.
+        beforeEach(async () => {
+          await stopped((await started()).interceptor);
+        });
+        /** The usage passes under way, settled; one still waiting for a shutdown ends at its 10 s bound. */
+        const passesSettled = async (): Promise<void> => {
+          if (vi.isFakeTimers()) vi.setSystemTime(Date.now() + 10_000);
+          await usagePassesSettled();
+        };
+
+        it('a hook end, then a second end 20 s later before the move → one end after the move', async () => {
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await passesSettled();
+
+          const res = await post([hook('agent.session.end', 24_000)]);
+          await passesSettled();
+          await move();
+
+          expect(res.statusCode).toBe(202);
+          expect(folderEnds()).toBe(1);
+        });
+
+        it('a hook end, the move, then a second end → 202, not written, one end in the folder', async () => {
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await passesSettled();
+          await move();
+
+          const res = await post([hook('agent.session.end', 24_000)]);
+          await passesSettled();
+
+          expect(res.statusCode).toBe(202);
+          expect(spoolFiles()).toEqual([]);
+          expect(folderEnds()).toBe(1);
+        });
+
+        it('a session moved with no end, then its end and a repeated one → the end written once, one final summary', async () => {
+          writeRun(START());
+          await post([hook('agent.session.start', 0)]);
+          await move();
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+
+          await post([hook('agent.session.end', 4_900)]);
+          await passesSettled();
+          await post([hook('agent.session.end', 24_000)]);
+          await passesSettled();
+          await move();
+
+          expect(folderEnds()).toBe(1);
+          expect(finalSummaries(await folderRecords())).toHaveLength(1);
+        });
+
+        it('a late end skipped with no final summary in the folder → its usage pass writes one, under the session id and the identity', async () => {
+          writeRun(START(), MESSAGE());
+          // On the fake clock before the end: its usage pass, which never sees a shutdown, ends at the bound at once.
+          vi.useFakeTimers({ toFake: ['Date'] });
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await passesSettled();
+          await move();
+          expect(finalSummaries(await folderRecords())).toEqual([]);
+          vi.useRealTimers();
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+
+          const res = await post([hook('agent.session.end', 24_000)]);
+          await passesSettled();
+
+          expect(res.statusCode).toBe(202);
+          expect(ends()).toEqual([]);
+          expect(finalSummaries(spooled())).toEqual([expect.objectContaining({ session_id: session, ...identity })]);
+          expect(folderEnds()).toBe(1);
+        });
+
+        it('a duplicate end while the first usage pass waits for the shutdown → one final summary and one row per request after the move', async () => {
+          writeRun(START(), MESSAGE());
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await post([hook('agent.session.end', 24_000)]);
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+          await passesSettled();
+          await move();
+
+          const records = await folderRecords();
+          expect(folderEnds()).toBe(1);
+          expect(finalSummaries(records)).toHaveLength(1);
+          expect(records.filter((r) => r['type'] === 'agent.usage.request')).toHaveLength(1);
+        });
+
+        it('a session resumed whose resume hook was never taken, then its end → written, one end per run, the second run\'s final summary', async () => {
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await passesSettled();
+          writeRun(
+            START(), MESSAGE(), SHUTDOWN(),
+            transcriptLine('session.resume', 60_000, {}),
+            transcriptLine('assistant.message', 63_000, { messageId: 'm2', model: 'gpt-6-luna', outputTokens: 10 }),
+            transcriptLine('session.shutdown', 65_000, {
+              modelMetrics: { 'gpt-6-luna': { requests: { count: 1 }, usage: { inputTokens: 100, outputTokens: 10, cacheReadTokens: 0, cacheWriteTokens: 0 } } },
+            }),
+          );
+
+          const res = await post([hook('agent.session.end', 64_000)]);
+          await passesSettled();
+          await move();
+
+          expect(res.statusCode).toBe(202);
+          expect(folderEnds()).toBe(2);
+          expect(finalSummaries(await folderRecords()).map((r) => r['ended_at']).sort()).toEqual([at(5_000), at(65_000)]);
+        });
+
+        it('transcript starts only, no start hook held: a repeated end of one run → skipped', async () => {
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+          await post([hook('agent.session.end', 4_000)]);
+          await passesSettled();
+
+          const res = await post([hook('agent.session.end', 24_000)]);
+          await passesSettled();
+          await move();
+
+          expect(res.statusCode).toBe(202);
+          expect(folderEnds()).toBe(1);
+        });
+
+        it('a recovery whose end comes from the folder → its rows and final summary carry the session id and the identity', async () => {
+          writeRun(START(), MESSAGE());
+          // On the fake clock before the end: its usage pass, which never sees a shutdown, ends at the bound at once.
+          vi.useFakeTimers({ toFake: ['Date'] });
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await passesSettled();
+          await move();
+          vi.useRealTimers();
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+
+          await post([hook('agent.tool.start', 4_500)]);
+          await restartedSweep();
+
+          const written = spooled().filter((r) => r['type'] === 'agent.usage.request' || r['type'] === 'agent.session.summary');
+          expect(finalSummaries(written)).toHaveLength(1);
+          expect(written.length).toBeGreaterThan(1);
+          for (const record of written) expect(record).toMatchObject({ session_id: session, ...identity });
+        });
+
+        it('edge: a recovery whose end comes from the folder, its spool records holding an empty session id → nothing written', async () => {
+          writeRun(START(), MESSAGE());
+          // On the fake clock before the end: its usage pass, which never sees a shutdown, ends at the bound at once.
+          vi.useFakeTimers({ toFake: ['Date'] });
+          await post([hook('agent.session.start', 0)], [hook('agent.session.end', 4_000)]);
+          await passesSettled();
+          await move();
+          vi.useRealTimers();
+          writeRun(START(), MESSAGE(), SHUTDOWN());
+          const line = JSON.stringify({ agentName: 'copilot-cli-otlp', hookEvent: JSON.stringify({ ...hook('agent.tool.start', 4_500), session_id: '' }) });
+          mkdirSync(localSpool(), { recursive: true });
+          writeFileSync(hooksFile(), line + '\n');
+
+          await restartedSweep();
+
+          expect(readFileSync(hooksFile(), 'utf-8')).toBe(line + '\n');
+        });
       });
     });
 

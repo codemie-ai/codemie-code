@@ -7,7 +7,7 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import type { MetricDelta } from '../../../agents/core/metrics/types.js';
 import type { AnalyticsFilter } from './types.js';
-import { getCodemiePath } from '../../../utils/paths.js';
+import { getCodemiePath, normalizePathSeparators } from '@/utils/paths.js';
 import { logger } from '@/utils/logger.js';
 import { getErrorMessage } from '@/utils/errors.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -213,28 +213,30 @@ export class MetricsDataLoader {
   /**
    * Load all sessions with optional filtering. A session record whose content is broken is left out and named in
    * the answer's `leftOut`; one whose file could not be opened, or whose build throws, is left out and not named.
+   * A sessions folder that does not exist answers no sessions; one that cannot be listed for any other reason throws.
    */
   loadSessions(filter?: AnalyticsFilter): RawSessionData[] & { leftOut?: LeftOutRecord[] } {
     const sessions: RawSessionData[] & { leftOut?: LeftOutRecord[] } = [];
     const leftOut: LeftOutRecord[] = [];
 
+    let files: string[];
     try {
-      const files = readdirSync(this.sessionsDir);
+      files = readdirSync(this.sessionsDir);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') return [];
+      throw err;
+    }
 
-      // Find all .json files (session metadata). Ownership sidecars (`<id>-codemie-marker.json`)
-      // live in the same directory but carry no session fields, so they are not sessions.
-      const sessionFiles = files.filter(
-        f => f.endsWith('.json') && !f.includes('_metrics') && !f.endsWith(MARKER_FILE_SUFFIX)
-      );
-      const seenSessionIds = new Set<string>();
+    // Find all .json files (session metadata). Ownership sidecars (`<id>-codemie-marker.json`)
+    // live in the same directory but carry no session fields, so they are not sessions.
+    const sessionFiles = files.filter(
+      f => f.endsWith('.json') && !f.includes('_metrics') && !f.endsWith(MARKER_FILE_SUFFIX)
+    );
+    const seenSessionIds = new Set<string>();
 
-      for (const sessionFile of sessionFiles) {
-        const sessionData = this.sessionOfFile(sessionFile, filter, seenSessionIds, leftOut);
-        if (sessionData) sessions.push(sessionData);
-      }
-    } catch {
-      // Sessions directory doesn't exist or can't be read
-      return [];
+    for (const sessionFile of sessionFiles) {
+      const sessionData = this.sessionOfFile(sessionFile, filter, seenSessionIds, leftOut);
+      if (sessionData) sessions.push(sessionData);
     }
 
     if (leftOut.length > 0) sessions.leftOut = leftOut;
@@ -382,14 +384,15 @@ export class MetricsDataLoader {
    * - Basename match: "codemie-code" matches "/path/to/codemie-code"
    * - Partial path: "codemie-ai/codemie-code" matches full path
    * - Full path match
+   * `\` and `/` are the same separator in both, and the match ignores case.
    */
   private matchesProjectPattern(projectPath: string, pattern: string): boolean {
     if (!pattern) {
       return true;
     }
 
-    const normalizedPath = projectPath.toLowerCase();
-    const normalizedPattern = pattern.toLowerCase();
+    const normalizedPath = normalizePathSeparators(projectPath).toLowerCase();
+    const normalizedPattern = normalizePathSeparators(pattern).toLowerCase();
 
     // Exact match
     if (normalizedPath === normalizedPattern) {
@@ -397,7 +400,7 @@ export class MetricsDataLoader {
     }
 
     // Basename match
-    const basename = projectPath.split('/').pop()?.toLowerCase() || '';
+    const basename = normalizedPath.split('/').pop() || '';
     if (basename === normalizedPattern) {
       return true;
     }
