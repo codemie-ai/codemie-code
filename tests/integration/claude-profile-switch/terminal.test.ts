@@ -182,14 +182,15 @@ describe.skipIf(skip)('terminal launcher', () => {
   });
 });
 
-// Records its start and every signal; exits 7 after a short while, or at once on SIGTERM.
+// Records its start and every signal; exits 7 after a short while, or at once on SIGTERM. The start record comes last:
+// a test treats it as "ready for signals", so the handlers must already be installed or an early signal kills it unrecorded.
 const SIGNAL_ENTRY = `
 const { appendFileSync } = require('node:fs');
 const note = entry => appendFileSync(process.env.TEST_RECORD, JSON.stringify(entry) + '\\n');
-note({ start: true });
 process.on('SIGINT', () => note({ signal: 'SIGINT' }));
 process.on('SIGTERM', () => { note({ signal: 'SIGTERM' }); process.exit(0); });
 setTimeout(() => process.exit(7), 600);
+note({ start: true });
 `;
 
 describe.skipIf(skip)('terminal launcher signals', () => {
