@@ -83,6 +83,13 @@ describe.skipIf(process.platform === 'win32')('claude-profile-hook', () => {
     expect(result).toEqual({ out: '', err: '', code: 0 });
   });
 
+  it('lets the prompt through on malformed stdin when the socket is set', async () => {
+    received = [];
+    const result = await runHookRaw('not json', socketPath);
+    expect(result).toEqual({ out: '', err: '', code: 0 });
+    expect(received).toEqual([]);
+  });
+
   it('still blocks with the reason when the socket cannot be reached', async () => {
     const payload = JSON.stringify({ prompt: '/codemie-cli:switch-profile b', session_id: 's', transcript_path: '/t' });
     const result = await runHookRaw(payload, join(dir, 'missing.sock'));

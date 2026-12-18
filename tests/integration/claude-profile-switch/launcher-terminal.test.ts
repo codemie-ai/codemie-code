@@ -6,7 +6,7 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
 import {
-  existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
@@ -246,6 +246,18 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher persi
     const home = makeHome();
     writeFileSync(join(home, 'claude-switch-plugin'), 'x');
     assertWithoutSwitching(await launch(home));
+  }, 60000);
+
+  it.skipIf(process.getuid?.() === 0)('starts without switching, with one notice, when the plugin root cannot be written', async () => {
+    const home = makeHome();
+    mkdirSync(join(home, 'sessions'));
+    chmodSync(home, 0o500);
+    try {
+      assertWithoutSwitching(await launch(home));
+      expect(existsSync(join(home, 'claude-switch-plugin'))).toBe(false);
+    } finally {
+      chmodSync(home, 0o700);
+    }
   }, 60000);
 
   it('starts without switching when the plugin root is a symlink', async () => {
