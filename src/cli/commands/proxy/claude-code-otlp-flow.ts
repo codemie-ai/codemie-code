@@ -25,6 +25,8 @@ export interface ClaudeCodeOtlpDisplay {
   codeMieUrl?: string;
   /** Labels of the Claude clients this run routes through the proxy. */
   routedClients?: string[];
+  /** Why this profile was used (`recordedProfileHint`); shown after the profile in the confirmation header. */
+  profileHint?: string;
 }
 
 /** The label of the Claude Code analytics target in the connect summary. */
@@ -132,6 +134,7 @@ export async function confirmClaudeCodeOtlp(
     allowlist,
     repositoryName,
     routedClients: display.routedClients,
+    ...(display.profileHint ? { profileHint: display.profileHint } : {}),
     ...(askConsent && { workConsentQuestion: true as const }),
   });
 
