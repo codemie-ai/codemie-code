@@ -106,7 +106,12 @@ describe('hook rewriters leave the switch command alone', () => {
     } as never);
     await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
       .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
-    expect(await switchIn(hooksFile)).toEqual([SWITCH_COMMAND]);
+    // The switch hook is pinned to the absolute node of this process, and stays so on a second run.
+    const pinned = `"${process.execPath}" "\${CLAUDE_PLUGIN_ROOT}/hooks/switch-hook.mjs"`;
+    expect(await switchIn(hooksFile)).toEqual([pinned]);
+    await (installer as unknown as { localizeInstalledHooks(p: string): Promise<void> })
+      .localizeInstalledHooks(join(home, '.codemie', 'claude-plugin'));
+    expect(await switchIn(hooksFile)).toEqual([pinned]);
   });
 
   it('migrations 006 and 008', async () => {

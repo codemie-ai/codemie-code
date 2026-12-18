@@ -9,7 +9,7 @@ import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { TERMINAL_COMMAND_NAME } from './claude-profile-commands.js';
 import { lastOptionValue, splitOverrides, withoutOptions } from './claude-profile-overrides.js';
-import { installedSwitchHookExists, providerLoadsPlugin } from './claude-profile-plugin-providers.js';
+import { installedSwitchHookExists, providerLoadsPlugin, refusalReason } from './claude-profile-plugin-providers.js';
 import {
   activeProfileName, assertResumable, command, launchEnv, uuid, validateProfile, waitForExit,
 } from './claude-profile-process.js';
@@ -40,7 +40,7 @@ function switchServer(state) {
         if (!profile) throw new Error('Usage: /' + TERMINAL_COMMAND_NAME + ' ' + command.argumentHint);
         const target = await validateProfile(profile);
         if (!providerLoadsPlugin(target.provider)) {
-          throw new Error('Cannot switch to profile ' + profile + ': its provider does not load the codemie plugin.');
+          throw new Error(refusalReason(profile, target.provider));
         }
         if (!uuid.test(id) || !transcript || !(await stat(transcript).catch(() => null))?.size) {
           throw new Error('Finish a conversation turn before switching profiles.');
@@ -106,12 +106,22 @@ export async function runTerminal(entry, args, deps = {}) {
   const makeDir = deps.mkdtemp ?? mkdtemp;
   const listen = deps.listen ?? listenOn;
   const state = { child: undefined, next: undefined, stopped: false };
-  // Without the plugin in Claude there is no command to ask for a switch: start without a socket, silently.
-  if (!await launchCanSwitch(args)) return runChildren(state, entry, args, undefined);
   const stop = signal => {
     state.stopped = true;
     state.child?.kill(signal);
   };
+  const signals = ['SIGTERM', 'SIGHUP', 'SIGINT'];
+  // Every launch forwards signals to its child, switching or not.
+  for (const name of signals) process.on(name, stop);
+  const release = () => { for (const name of signals) process.off(name, stop); };
+  // Without the plugin in Claude there is no command to ask for a switch: start without a socket, silently.
+  if (!await launchCanSwitch(args)) {
+    try {
+      return await runChildren(state, entry, args, undefined);
+    } finally {
+      release();
+    }
+  }
   let dir;
   let server;
   let socketPath;
@@ -125,23 +135,19 @@ export async function runTerminal(entry, args, deps = {}) {
     socketPath = path;
     console.log('To switch profiles, type /' + TERMINAL_COMMAND_NAME + ' <profile>');
     cleanup = async () => {
-      for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.off(name, stop);
       server.close();
       await rm(dir, { recursive: true, force: true });
     };
-    process.on('SIGTERM', stop);
-    process.on('SIGHUP', stop);
-    process.on('SIGINT', stop);
   } catch (error) {
     const reason = String(error?.message ?? error).replace(/\.$/, '');
     console.error('Cannot set up profile switching (' + reason + '). Starting without it.');
     server?.close();
     if (dir) await rm(dir, { recursive: true, force: true }).catch(() => {});
-    for (const name of ['SIGTERM', 'SIGHUP', 'SIGINT']) process.off(name, stop);
   }
   try {
     return await runChildren(state, entry, args, socketPath);
   } finally {
+    release();
     await cleanup();
   }
 }

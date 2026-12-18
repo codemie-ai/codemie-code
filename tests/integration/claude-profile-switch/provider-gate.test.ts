@@ -114,7 +114,19 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher provi
   it('refuses a target profile whose provider does not load the codemie plugin', async () => {
     const { runs } = await launch({ a: 'ai-run-sso', b: 'bedrock' }, 'a', { script: true });
     expect(runs).toHaveLength(1);
-    expect(JSON.parse(runs[0].answer).reason).toContain('its provider does not load the codemie plugin');
+    expect(JSON.parse(runs[0].answer).reason).toBe(
+      'Cannot switch to profile "b": its provider "bedrock" does not load the codemie plugin, ' +
+      'so you could not switch back from that session. ' +
+      'Switching works for these providers: ' + PLUGIN_LOADING_PROVIDERS.join(', ') + '.');
+  }, 60000);
+
+  it('refuses a target profile with no provider set, with its own message', async () => {
+    const { runs } = await launch({ a: 'ai-run-sso', b: '' }, 'a', { script: true });
+    expect(runs).toHaveLength(1);
+    expect(JSON.parse(runs[0].answer).reason).toBe(
+      'Cannot switch to profile "b": it has no provider set, so it does not load the codemie plugin ' +
+      'and you could not switch back from that session. ' +
+      'Switching works for these providers: ' + PLUGIN_LOADING_PROVIDERS.join(', ') + '.');
   }, 60000);
 
   it('gives no socket and no hint without the installed script', async () => {
@@ -138,5 +150,32 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher provi
       expect(typeof runs[0].socket).toBe('string');
       expect(stdout).toContain('type /codemie:switch-profile');
     }
+  }, 60000);
+
+  it('forwards SIGTERM to the child on a launch that cannot switch', async () => {
+    counter += 1;
+    const home = join(base, 'home' + counter);
+    mkdirSync(home);
+    writeFileSync(join(home, 'codemie-cli.config.json'), JSON.stringify({
+      version: 2, activeProfile: 'a', profiles: { a: { name: 'a', provider: 'ai-run-sso' } },
+    }));
+    const marker = join(base, 'term' + counter);
+    writeFileSync(join(base, 'waiting.cjs'), `
+const fs = require('node:fs');
+process.on('SIGTERM', () => { fs.writeFileSync(${JSON.stringify(marker)}, 'got'); process.exit(0); });
+fs.writeFileSync(${JSON.stringify(marker + '.ready')}, '1');
+setTimeout(() => process.exit(3), 20000);
+`);
+    const env: NodeJS.ProcessEnv = {
+      ...process.env, CODEMIE_HOME: home, HOME: home, CLAUDE_CONFIG_DIR: join(home, 'claude'),
+      DRIVER_LAUNCHER: pathToFileURL(LAUNCHER).href, DRIVER_ENTRY: join(base, 'waiting.cjs'),
+    };
+    delete env.CODEMIE_CLAUDE_SWITCH_SOCKET;
+    const child = spawn(process.execPath, [join(base, 'driver.mjs')], { cwd: home, env, stdio: 'ignore' });
+    const closed = new Promise(done => child.on('close', done));
+    for (let i = 0; i < 200 && !existsSync(marker + '.ready'); i += 1) await new Promise(r => setTimeout(r, 50));
+    child.kill('SIGTERM');
+    await closed;
+    expect(existsSync(marker)).toBe(true);
   }, 60000);
 });

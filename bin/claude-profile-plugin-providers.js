@@ -26,3 +26,17 @@ export function providerLoadsPlugin(provider) {
 export function installedSwitchHookExists(homeDir) {
   return existsSync(join(homeDir, '.codemie', 'claude-plugin', 'hooks', 'switch-hook.mjs'));
 }
+
+/**
+ * @param {string} profile name of the target profile
+ * @param {unknown} provider provider of the target profile, when it has one
+ * @returns {string} the reason shown when a switch to this profile is refused
+ */
+export function refusalReason(profile, provider) {
+  const supported = 'Switching works for these providers: ' + PLUGIN_LOADING_PROVIDERS.join(', ') + '.';
+  return typeof provider === 'string' && provider
+    ? 'Cannot switch to profile "' + profile + '": its provider "' + provider +
+      '" does not load the codemie plugin, so you could not switch back from that session. ' + supported
+    : 'Cannot switch to profile "' + profile + '": it has no provider set, so it does not load the codemie plugin ' +
+      'and you could not switch back from that session. ' + supported;
+}
