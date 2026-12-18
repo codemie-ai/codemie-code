@@ -14,10 +14,13 @@ import { stopReason } from '@/agents/core/evidence/stop-marker.js';
 import { sessionDeliveryFacts, type SessionDeliveryFacts } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/delivery-summary.js';
 import { readSessionDestination } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.js';
 import { listSessionIds, listSpoolSegments, withSpoolSegment } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
-import { NO_DESTINATION_HOLD, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
+import { NO_DESTINATION_HOLD, isSpoolSegmentBinding, spoolSegment } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isOlderVersionDaemon, readDaemonStatus } from './daemon-manager.js';
-import { isoTime, sessionState, type SessionFacts, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
+import { codeMieUrlFromApiBase } from '@/providers/core/codemie-auth-helpers.js';
+import type { SessionAnalyticsDestination } from '@/providers/plugins/sso/proxy/proxy-types.js';
+import { isoTime, sessionState, type PendingBinding, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
 
 /** Text output prints at most this many session lines, then how many more there are. */
 export const SESSION_LINE_LIMIT = 50;
@@ -61,23 +64,89 @@ async function spoolSessions(only?: string): Promise<Map<string, SpoolSession>> 
   return sessions;
 }
 
+/** What the running daemon tells the session lines. */
+interface DaemonFacts {
+  /**
+   * The daemon is of an older CLI version, whose delivery times this CLI does not read. By version only: a same-version
+   * daemon without the consent protocol marker records deliveries as this CLI reads them.
+   */
+  olderDaemon: boolean;
+  /** The held-retention window the daemon enforces; this shell's own setting when no running daemon reports one. */
+  heldRetentionMs: number;
+}
+
+const reportedWindow = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
+
 /**
- * Whether the running daemon is of an older CLI version, whose delivery times this CLI does not read. By version only:
- * a same-version daemon without the consent protocol marker records deliveries as this CLI reads them.
+ * With `askDaemon` false the running daemon is not looked up at all (a single session's line reads local files only):
+ * `olderDaemon` stays false and the window is this shell's own setting.
  */
-async function olderDaemonRunning(): Promise<boolean> {
+async function daemonFacts(askDaemon: boolean): Promise<DaemonFacts> {
+  if (!askDaemon) return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
   try {
     const { running, state } = await readDaemonStatus();
-    return Boolean(running && state && (await isOlderVersionDaemon(state)));
+    if (!running || !state) return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
+    return {
+      olderDaemon: await isOlderVersionDaemon(state),
+      heldRetentionMs: reportedWindow(state.heldRetentionMs) ? state.heldRetentionMs : heldRetentionMs(),
+    };
   } catch {
-    return false;
+    return { olderDaemon: false, heldRetentionMs: heldRetentionMs() };
   }
 }
 
-function bindingOf(entry: { binding: string }, storedSegment: string | undefined): NonNullable<SessionFacts['pending']>['binding'] {
+type HeldEntry = PendingOwnerEntry & { binding: string };
+
+function bindingOf(
+  entry: { binding: string },
+  storedSegment: string | undefined,
+  record: SessionAnalyticsDestination | null
+): PendingBinding {
   if (entry.binding === fpDirName(NO_DESTINATION_HOLD)) return 'no_destination';
   if (storedSegment !== undefined && entry.binding === fpDirName(storedSegment)) return 'stored_segment';
-  return 'other';
+  // Only with a readable stored destination: an unreadable one must not mislabel its own segment as another one.
+  if (storedSegment === undefined || !isSpoolSegmentBinding(entry.binding)) return 'other';
+  // A proxy that holds a batch for its destination's owner records that destination for the session first: a segment
+  // the record names is that destination's (a running launch's session proxy sends it once signed in as its owner).
+  return record && entry.binding === fpDirName(spoolSegment(record)) ? 'other_destination' : 'earlier_destination';
+}
+
+/** Which binding a session with batches held under several shows: the one a step of the user releases first. */
+const BINDING_RANK: Record<PendingBinding, number> = {
+  stored_segment: 0,
+  no_destination: 1,
+  other: 2,
+  other_destination: 3,
+  earlier_destination: 4,
+};
+
+/** The session's held entry to report, with its binding: the best-ranked of them, the first in queue order on a tie. */
+function reportedHold(
+  entries: readonly HeldEntry[] | undefined,
+  storedSegment: string | undefined,
+  record: SessionAnalyticsDestination | null
+): { entry: HeldEntry; binding: PendingBinding } | undefined {
+  let best: { entry: HeldEntry; binding: PendingBinding } | undefined;
+  for (const entry of entries ?? []) {
+    const binding = bindingOf(entry, storedSegment, record);
+    if (!best || BINDING_RANK[binding] < BINDING_RANK[best.binding]) best = { entry, binding };
+  }
+  return best;
+}
+
+/**
+ * The login address of an environment's API address, for `codemie profile login --url`: the API address without its
+ * `/code-assistant-api` part, so a deployment under a path (`https://host/team`) keeps it. None for an address that is
+ * not a URL.
+ */
+function loginUrlOf(environmentUrl: string): string | undefined {
+  const loginUrl = codeMieUrlFromApiBase(environmentUrl.trim());
+  try {
+    new URL(loginUrl);
+    return loginUrl;
+  } catch {
+    return undefined;
+  }
 }
 
 /** A name read from a file: a non-blank string, else nothing (a damaged file may carry any JSON value). */
@@ -96,11 +165,12 @@ async function evidenceProject(key: string | undefined): Promise<string | undefi
 interface LineInputs {
   id: string;
   spool?: SpoolSession;
-  pending?: PendingOwnerEntry & { binding: string };
+  pending?: readonly HeldEntry[];
   stored?: StoredDestination;
   storedSegment?: string;
   identity: Identity | null;
   olderDaemon: boolean;
+  heldRetentionMs: number;
 }
 
 async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDetail?: string }> {
@@ -109,23 +179,30 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const record = await readSessionDestination(id);
   const key = identity ? recordKey(identity.api_identity, identity.owner_hash, id) : undefined;
   const stopCode = facts?.holdReason === 'publication_stopped' && key ? await stopReason(key).catch(() => undefined) : undefined;
+  const hold = reportedHold(pending, storedSegment, record);
   const project =
-    named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(pending?.fields.project) ?? null;
+    named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(hold?.entry.fields.project) ?? null;
 
+  const pendingBinding = hold?.binding;
   const atRoot = spool !== undefined && spool.segment === undefined;
   let environment: string | null = record?.environmentUrl ?? null;
   let environmentIsCurrent = false;
-  if (!environment && stored) {
+  // An earlier destination's environment is unknown without a record: never borrow the current one, root data or not.
+  const heldForEarlier = pendingBinding === 'earlier_destination' || pendingBinding === 'other_destination';
+  if (!environment && stored && !heldForEarlier) {
     if (atRoot) {
       environment = stored.environmentUrl;
       environmentIsCurrent = true;
-    } else if (pending || (spool?.segment !== undefined && spool.segment === storedSegment)) {
+    } else if (
+      pendingBinding !== undefined ||
+      (spool?.segment !== undefined && spool.segment === storedSegment)
+    ) {
       environment = stored.environmentUrl;
     }
   }
 
   const verdict = sessionState({
-    ...(pending && { pending: { binding: bindingOf(pending, storedSegment) } }),
+    ...(pendingBinding !== undefined && { pending: { binding: pendingBinding } }),
     ...(facts?.holdReason && { holdReason: facts.holdReason }),
     ...(stopCode !== undefined && { stopCode }),
     ...(facts?.endingDiscardReason !== undefined && { endingDiscardReason: facts.endingDiscardReason }),
@@ -133,6 +210,8 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     hasUnsent: (facts?.unsentBytes ?? 0) > 0,
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
+    ...(pendingBinding === 'other_destination' && record && { otherLoginUrl: loginUrlOf(record.environmentUrl) }),
+    heldRetentionMs: input.heldRetentionMs,
   });
   const lastDeliveryAt = (!input.olderDaemon && facts?.lastDeliveryAt !== undefined ? isoTime(facts.lastDeliveryAt) : undefined) ?? null;
   const line: SessionLine = {
@@ -145,6 +224,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     state: verdict.state,
     ...(verdict.reason !== undefined && { reason: verdict.reason }),
     ...(verdict.command !== undefined && { command: verdict.command }),
+    ...(verdict.action !== undefined && { action: verdict.action }),
   };
   return { line, ...(verdict.doctorDetail !== undefined && { doctorDetail: verdict.doctorDetail }) };
 }
@@ -181,26 +261,27 @@ async function collect(only?: string): Promise<SessionReport> {
   const stored = storedRead.kind === 'stored' ? storedRead.value : undefined;
   const storedSegment = stored ? spoolSegment(stored) : undefined;
   const all = only === undefined;
-  const [identity, olderDaemon, spool, entries] = await Promise.all([
+  const [identity, daemon, spool, entries] = await Promise.all([
     all ? currentEvidenceIdentity(null, { recordedProfile: true }).catch(() => null) : null,
-    all ? olderDaemonRunning() : false,
+    daemonFacts(all),
     spoolSessions(only),
     listPendingOwnerEntries(),
   ]);
-  const pending = new Map<string, PendingOwnerEntry & { binding: string }>();
+  // Every held entry of a session: one held under several bindings reports the one the user can release first.
+  const pending = new Map<string, HeldEntry[]>();
   for (const entry of entries) {
-    if (!pending.has(entry.session_id) && (all || entry.session_id === only)) pending.set(entry.session_id, entry);
+    if (all || entry.session_id === only) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
   }
 
   const lines: SessionLine[] = [];
   const doctorDetails: Record<string, string> = {};
   for (const id of new Set([...pending.keys(), ...spool.keys()])) {
-    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, olderDaemon });
+    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, ...daemon });
     lines.push(line);
     if (doctorDetail !== undefined) doctorDetails[id] = doctorDetail;
   }
   lines.sort(byWaitingThenId);
-  return { lines, olderDaemon, ...(Object.keys(doctorDetails).length > 0 && { doctorDetails }) };
+  return { lines, olderDaemon: daemon.olderDaemon, ...(Object.keys(doctorDetails).length > 0 && { doctorDetails }) };
 }
 
 /**
@@ -235,7 +316,11 @@ function lastDeliveryText(line: SessionLine, olderDaemon: boolean): string {
 function stateText(line: SessionLine, doctorDetail: string | undefined): string {
   let text = line.state ? STATE_TEXT[line.state] : 'no state';
   if (line.state === 'rejected' && line.reason) text += ` (${sanitizeDisplayText(line.reason)})`;
-  text = line.command ? renderHint({ reason: text, command: sanitizeDisplayText(line.command) }) : text;
+  if (line.command) {
+    text = renderHint({ reason: text, command: sanitizeDisplayText(line.command) });
+    // A command that needs a condition to work (another destination's sign-in) carries it as its action.
+    if (line.action) text += ` (${sanitizeDisplayText(line.action)})`;
+  } else if (line.action) text = renderHint({ reason: text, action: sanitizeDisplayText(line.action) });
   return doctorDetail ? `${text} (${sanitizeDisplayText(doctorDetail)})` : text;
 }
 

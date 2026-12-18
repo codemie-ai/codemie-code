@@ -31,7 +31,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true });
+  // Windows can briefly hold the handle of a read stream that was just destroyed on a file under the temp dir.
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
 describe('resolveInheritedUuids', () => {

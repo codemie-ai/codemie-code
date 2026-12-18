@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { buildSummary } from '../summary.js';
+import { buildSummary, filterRecords } from '../summary.js';
 import { parseViewDate, readExportFile } from '../input.js';
 import { DAY_MS, dispatch, payload, record, tokens, unpricedRecord } from './record-fixture.js';
 
@@ -325,6 +325,18 @@ describe('buildSummary', () => {
     expect(s.filter.branch).toBe('feat/x');
     expect(s.totals).toMatchObject({ sessions: 2, costUSD: 5 });
     expect(s.sessions.map((r) => r.sessionId).sort()).toEqual(['feat-1', 'feat-2']);
+  });
+
+  it('filters by --project on the full path or its last segment, `\\` and `/` alike', () => {
+    const kept = (project: string, filterProject: string): boolean =>
+      filterRecords([record({ project })], { project: filterProject }).length === 1;
+
+    for (const p of ['C:/projects/qa-analytics-fixture', 'C:\\projects\\qa-analytics-fixture', 'qa-analytics-fixture']) {
+      expect(kept('C:\\projects\\qa-analytics-fixture', p), p).toBe(true);
+    }
+    expect(kept('C:\\projects\\qa-analytics-fixture', 'C:/projects/other')).toBe(false);
+    expect(kept('/work/team/app', '/work/team/app')).toBe(true);
+    expect(kept('/work/team/app', 'app')).toBe(true);
   });
 
   it('starts the range, and so the series, at the earliest session when it is before periodStart', () => {

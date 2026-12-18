@@ -15,14 +15,13 @@ import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
 import { logger } from '../../../utils/logger.js';
-import { parseDateOnly } from '@/utils/date-filter.js';
+import { invalidDurationMessage, parseDateOnly, parseDuration } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
 import { createViewCommand } from './view/view-command.js';
 import { createHealthCommand } from './health/command.js';
 import type { AnalyticsSource } from './sources/types.js';
 import { ConfigLoader } from '../../../utils/config.js';
-import { parseDuration } from './date-args.js';
 import { EMAIL_REGEX } from './sync/identity.js';
 import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
@@ -521,7 +520,7 @@ function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
   if (options.last) {
     const duration = parseDuration(options.last);
     if (!duration) {
-      throw new ConfigurationError(`Invalid --last duration "${options.last}" — use a number and a unit, e.g. 7d, 24h, 30m`);
+      throw new ConfigurationError(invalidDurationMessage(options.last));
     }
     filter.fromDate = new Date(Date.now() - duration);
     filter.toDate = new Date();
