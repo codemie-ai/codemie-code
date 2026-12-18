@@ -10,7 +10,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   PLUGIN_LOADING_PROVIDERS, installedSwitchHookExists, providerLoadsPlugin,
-} from '../../../bin/claude-profile-plugin-providers.js';
+} from '../../../bin/claude-profile-terminal.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const LAUNCHER = join(REPO_ROOT, 'bin', 'claude-profile-switch.js');
@@ -111,22 +111,21 @@ describe.skipIf(!built || process.platform === 'win32')('terminal launcher provi
     return { runs, stdout };
   }
 
+  const refusal = (detail: string) =>
+    'Cannot switch to profile "b" (' + detail + '): it would not load the codemie plugin, ' +
+    'so switching back from that session would be impossible. ' +
+    'Working providers: ' + PLUGIN_LOADING_PROVIDERS.join(', ') + '.';
+
   it('refuses a target profile whose provider does not load the codemie plugin', async () => {
     const { runs } = await launch({ a: 'ai-run-sso', b: 'bedrock' }, 'a', { script: true });
     expect(runs).toHaveLength(1);
-    expect(JSON.parse(runs[0].answer).reason).toBe(
-      'Cannot switch to profile "b": its provider "bedrock" does not load the codemie plugin, ' +
-      'so you could not switch back from that session. ' +
-      'Switching works for these providers: ' + PLUGIN_LOADING_PROVIDERS.join(', ') + '.');
+    expect(JSON.parse(runs[0].answer).reason).toBe(refusal('provider "bedrock"'));
   }, 60000);
 
-  it('refuses a target profile with no provider set, with its own message', async () => {
+  it('refuses a target profile with no provider set, with the same wording', async () => {
     const { runs } = await launch({ a: 'ai-run-sso', b: '' }, 'a', { script: true });
     expect(runs).toHaveLength(1);
-    expect(JSON.parse(runs[0].answer).reason).toBe(
-      'Cannot switch to profile "b": it has no provider set, so it does not load the codemie plugin ' +
-      'and you could not switch back from that session. ' +
-      'Switching works for these providers: ' + PLUGIN_LOADING_PROVIDERS.join(', ') + '.');
+    expect(JSON.parse(runs[0].answer).reason).toBe(refusal('no provider set'));
   }, 60000);
 
   it('gives no socket and no hint without the installed script', async () => {
