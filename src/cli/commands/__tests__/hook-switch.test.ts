@@ -33,9 +33,8 @@ import type { BaseHookEvent } from '@/agents/core/types.js';
 const promptEvent = (prompt: string): BaseHookEvent =>
   ({ session_id: 'agent-session-1', hook_event_name: 'UserPromptSubmit', transcript_path: '/t/x.jsonl', prompt }) as BaseHookEvent;
 
-describe('codemie hook switch check', () => {
+describe.skipIf(process.platform === 'win32')('codemie hook switch check', () => {
   const originalEnv = { ...process.env };
-  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
   let dir: string;
   let server: Server;
   let received: Array<Record<string, unknown>>;
@@ -64,7 +63,6 @@ describe('codemie hook switch check', () => {
   });
 
   afterEach(() => {
-    Object.defineProperty(process, 'platform', originalPlatform);
     process.env = { ...originalEnv };
     server.close();
     rmSync(dir, { recursive: true, force: true });
@@ -98,16 +96,39 @@ describe('codemie hook switch check', () => {
     await processEvent(promptEvent('/codemie:switch-profile b'));
     expect(decisions()).toEqual([{ decision: 'block', reason: 'Profile switching is unavailable in this session.' }]);
   });
+});
 
-  it('makes no decision when CODEMIE_CLAUDE_SWITCH_SOCKET is unset or on win32', async () => {
+describe('codemie hook switch check without a launcher socket', () => {
+  const originalEnv = { ...process.env };
+  const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!;
+  let stdout: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    process.env.CODEMIE_AGENT = 'claude';
+    process.env.CODEMIE_SESSION_ID = 'codemie-session-1';
+    stdout = vi.spyOn(console, 'log').mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    Object.defineProperty(process, 'platform', originalPlatform);
+    process.env = { ...originalEnv };
+    vi.restoreAllMocks();
+  });
+
+  it('makes no decision when CODEMIE_CLAUDE_SWITCH_SOCKET is unset or empty', async () => {
     delete process.env.CODEMIE_CLAUDE_SWITCH_SOCKET;
     await processEvent(promptEvent('/codemie:switch-profile b'));
     process.env.CODEMIE_CLAUDE_SWITCH_SOCKET = '';
     await processEvent(promptEvent('/codemie:switch-profile b'));
-    process.env.CODEMIE_CLAUDE_SWITCH_SOCKET = join(dir, 's.sock');
+    expect(stdout).not.toHaveBeenCalled();
+  });
+
+  it('makes no decision on win32 even when a socket path is set', async () => {
+    // The path is never connected to: the check returns before createConnection on win32.
+    process.env.CODEMIE_CLAUDE_SWITCH_SOCKET = join(tmpdir(), 'hsw-never-opened.sock');
     Object.defineProperty(process, 'platform', { value: 'win32' });
     await processEvent(promptEvent('/codemie:switch-profile b'));
-    expect(received).toEqual([]);
-    expect(decisions()).toEqual([]);
+    expect(stdout).not.toHaveBeenCalled();
   });
 });
