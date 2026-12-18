@@ -9,6 +9,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
 import type { ReportPayload } from '../../src/cli/commands/analytics/report/types.js';
+import { costForUsage } from '../../src/utils/cost-calculator.js';
+import { lookupPrice } from '../../src/utils/pricing.js';
 import { describeRun, expectExit, realDir, runIsolatedCli } from '../helpers/isolated-cli.js';
 
 const TEST_TIMEOUT_MS = 60_000;
@@ -97,11 +99,19 @@ describe('a native Gemini chat through codemie analytics --include-external', ()
     const [session] = report.sessions;
 
     expect(session.tokens).toMatchObject({ input: 320, output: 70, cacheRead: 100, total: 495 });
-    const byModel = Object.fromEntries(session.perModelCost.map((cost) => [cost.model, cost.tokens]));
-    expect(byModel['gemini-2.5-pro']).toMatchObject({ input: 120, output: 30, cacheRead: 0, total: 155 });
-    expect(byModel['gemini-2.5-flash']).toMatchObject({ input: 200, output: 40, cacheRead: 100, total: 340 });
+    const byModel = Object.fromEntries(session.perModelCost.map((cost) => [cost.model, cost]));
+    expect(byModel['gemini-2.5-pro'].tokens).toMatchObject({ input: 120, output: 30, cacheRead: 0, total: 155 });
+    expect(byModel['gemini-2.5-flash'].tokens).toMatchObject({ input: 200, output: 40, cacheRead: 100, total: 340 });
 
-    // The sum, not a literal price: a price refresh moves the total and not the sum.
+    // Each model is charged its own rates for its own tokens. Derived from the price table rather than a
+    // literal, so a price refresh moves both sides, while swapped costs between the models still fail.
+    for (const cost of session.perModelCost) {
+      const price = lookupPrice(cost.model);
+      expect(price, `no price for ${cost.model}`).not.toBeNull();
+      expect(cost.costUSD).toBeGreaterThan(0);
+      expect(cost.costUSD).toBeCloseTo(costForUsage(cost.tokens, price!), 10);
+    }
+
     const priced = session.perModelCost.reduce((sum, cost) => sum + cost.costUSD, 0);
     expect(session.costUSD).toBeGreaterThan(0);
     expect(session.costUSD).toBeCloseTo(priced, 10);
