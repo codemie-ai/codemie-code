@@ -1,6 +1,6 @@
 # Pages for codemie-analytics
 
-Read this only when the codemie-analytics skill invoked this one. Everything in SKILL.md still
+Read this when a calling skill's reference sends you here, or when codemie-analytics invoked this one. Everything in SKILL.md still
 holds; this adds the contract its scripts depend on.
 
 - Every JS variable that holds data from an API response is a placeholder, never inline values:
