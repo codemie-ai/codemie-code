@@ -50,6 +50,30 @@ export async function assertResumable(id) {
 }
 
 /**
+ * Waits for CodeMie's session record of a fork the launcher has just started: only a destination with CodeMie session
+ * hooks writes one, and without it the next launch refuses to resume the chat.
+ *
+ * @param {string} id native Claude session UUID of the fork
+ * @param {number} [waitMs] how long the hook may take
+ * @returns {Promise<void>}
+ * @throws {Error} when no record appears in time
+ */
+export async function assertForkRecorded(id, waitMs = 3000) {
+  const deadline = Date.now() + waitMs;
+  for (;;) {
+    try {
+      await assertResumable(id);
+      return;
+    } catch {
+      if (Date.now() >= deadline) break;
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+  }
+  throw new Error('The new profile did not record the switched chat with CodeMie, so it could not be reopened. ' +
+    'The chat stays on its current profile.');
+}
+
+/**
  * @param {string} [forkId] session id of a native fork
  * @returns {NodeJS.ProcessEnv} the environment of a launched Claude child
  */

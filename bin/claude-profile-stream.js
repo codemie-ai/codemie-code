@@ -8,7 +8,7 @@ import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
 import { once } from 'node:events';
 import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
-import { assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
+import { assertForkRecorded, assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 import { relaySignals } from './claude-profile-signals.js';
 import { ensureStateDir } from './claude-profile-state-dir.js';
 
@@ -271,6 +271,8 @@ async function startSwitched(state, nextProfile, selected) {
   const forkId = randomUUID();
   state.child = startChild(state, selected, true, forkId);
   await restoreSettings(state, true);
+  // Only a fork CodeMie recorded can be reopened later: never save a selection that would not resume.
+  await assertForkRecorded(forkId);
   const temporary = state.paths.profile + '.next';
   await writeFile(temporary, JSON.stringify({ profile: nextProfile, sessionId: forkId }), { mode: 0o600 });
   await rename(temporary, state.paths.profile);

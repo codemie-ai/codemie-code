@@ -4,7 +4,7 @@
  */
 import { describe, it, expect, afterEach, vi } from 'vitest';
 import { randomUUID } from 'node:crypto';
-import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { built, makeHome, seedSession, startRelay, streamArgs, type Relay } from './helpers.js';
 
@@ -16,11 +16,11 @@ afterEach(() => {
 });
 
 /** A stream session whose chat is recorded only when `seed` says so. */
-async function session(seed?: (home: string, id: string) => void) {
+async function session(seed?: (home: string, id: string) => void, env?: Record<string, string>) {
   const { home, entry } = makeHome();
   const id = randomUUID();
   seed?.(home, id);
-  const relay = startRelay({ home, entry, args: streamArgs(id) });
+  const relay = startRelay({ home, entry, args: streamArgs(id), env });
   relays.push(relay);
   await relay.init();
   await relay.say('hello', id); // a switch is only accepted between replies
@@ -59,11 +59,22 @@ describe.skipIf(skip)('stream ownership gate', () => {
     await expectRefused(relay, id);
   });
 
-  it('switches a recorded chat and then checks the fork id', async () => {
+  it('switches a recorded chat and then switches its recorded fork', async () => {
     const { relay, id } = await session(seedSession);
     expect((await relay.say('/codemie-switch-profile b', id)).is_error).toBe(false);
-    expect(relay.starts()).toHaveLength(2);
-    await expectRefused(relay, id, 2);
+    expect((await relay.say('/codemie-switch-profile a', id)).is_error).toBe(false);
+    expect(relay.starts()).toHaveLength(3);
+  });
+
+  it('refuses a switch whose fork CodeMie never records, keeps the old selection and restarts the old profile', async () => {
+    const { relay, id, home } = await session(seedSession, { FAKE_RECORD_FORK: '' });
+    const refused = await relay.say('/codemie-switch-profile b', id);
+    expect(refused.is_error).toBe(true);
+    expect(refused.errors[0]).toMatch(/did not record the switched chat/);
+    expect(existsSync(join(home, 'claude-profile-switch', id + '.profile'))).toBe(false);
+    expect(relay.starts()).toHaveLength(3); // the original, the unrecorded fork, the restart of the original
+    expect(relay.starts().at(-1)!.argv.join(' ')).not.toContain('--fork-session');
+    expect((await relay.say('still there?', id)).is_error).toBeFalsy();
   });
 });
 

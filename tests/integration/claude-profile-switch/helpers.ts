@@ -17,7 +17,8 @@ export const built = existsSync(join(REPO_ROOT, 'dist', 'utils', 'config.js'));
 export type Frame = Record<string, any>;
 
 // Env switches: FAKE_INIT_DELAY, FAKE_EXIT_DELAY (after stdin ends), FAKE_REPLAY_DELAY (milliseconds),
-// FAKE_RECORD_SESSION, FAKE_FAIL_REPLAY, FAKE_IGNORE_EOF (restarted child only), FAKE_HELPER (a grandchild
+// FAKE_RECORD_SESSION, FAKE_RECORD_FORK (record only a switch fork, as a destination with CodeMie hooks does;
+// startRelay sets it, an empty value models a destination without hooks), FAKE_FAIL_REPLAY, FAKE_IGNORE_EOF (restarted child only), FAKE_HELPER (a grandchild
 // that holds the stdout pipe, as Claude does under the wrapper).
 const FAKE_ENTRY = `
 const fs = require('node:fs');
@@ -31,7 +32,7 @@ const note = entry => fs.appendFileSync(env.TEST_RECORD, JSON.stringify({ pid: p
 const later = (name, run) => setTimeout(run, Number(env[name] || 0));
 process.on('SIGINT', () => note({ signal: 'SIGINT' }));
 for (const signal of ['SIGTERM', 'SIGHUP', 'SIGQUIT']) process.on(signal, () => { note({ signal }); process.exit(0); });
-if (env.FAKE_RECORD_SESSION) {
+if (env.FAKE_RECORD_SESSION || (env.FAKE_RECORD_FORK && argv.includes('--fork-session'))) {
   fs.mkdirSync(join(env.CODEMIE_HOME, 'sessions'), { recursive: true });
   fs.writeFileSync(join(env.CODEMIE_HOME, 'sessions', 'fake-' + session + '.json'),
     JSON.stringify({ sessionId: 'fake-' + session, agentName: 'claude', correlation: { agentSessionId: session } }));
@@ -129,7 +130,7 @@ export function startRelay(options: { home: string; entry: string; args: string[
   const { home, entry, args } = options;
   const record = join(home, 'record.jsonl');
   const env: NodeJS.ProcessEnv = {
-    ...process.env, CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record, ...options.env,
+    ...process.env, CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record, FAKE_RECORD_FORK: '1', ...options.env,
     DRIVER_LAUNCHER: pathToFileURL(LAUNCHER).href, DRIVER_ENTRY: entry, DRIVER_ARGS: JSON.stringify(args),
   };
   delete env.CODEMIE_CLAUDE_PROFILE_FORK;
