@@ -122,14 +122,20 @@ class OtlpInterceptor implements ProxyInterceptor {
       this.classifierUsage = store;
       this.hookLifecycle = {
         beforeSessionTicks: async (sessionIds) => {
-          await baseLifecycle?.beforeSessionTicks(sessionIds);
-          await store.flush(sessionIds);
+          try {
+            await baseLifecycle?.beforeSessionTicks(sessionIds);
+          } finally {
+            await store.flush(sessionIds);
+          }
         },
         skipAppend: (agentName, sessionId, events) => baseLifecycle?.skipAppend(agentName, sessionId, events),
         afterBatchAccepted: (agentName, events) => baseLifecycle?.afterBatchAccepted(agentName, events),
         pendingWork: async () => {
-          await baseLifecycle?.pendingWork?.();
-          await store.settle();
+          try {
+            await baseLifecycle?.pendingWork?.();
+          } finally {
+            await store.settle();
+          }
         },
       };
     } else {

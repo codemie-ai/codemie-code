@@ -79,7 +79,12 @@ function parseSse(text: string): SafetyCheckParse {
       if (isRecord(message['usage'])) usage = { ...message['usage'] };
     } else if (event['type'] === 'message_delta') {
       if (isRecord(event['delta']) && typeof event['delta']['stop_reason'] === 'string') stopReason = event['delta']['stop_reason'];
-      if (isRecord(event['usage'])) usage = { ...usage, ...event['usage'] };
+      if (isRecord(event['usage'])) {
+        // A translating gateway may send null or 0 for counts it does not repeat; keep the message_start value then.
+        for (const [key, value] of Object.entries(event['usage'])) {
+          if (value !== null && value !== undefined && !(value === 0 && typeof usage[key] === 'number' && usage[key] !== 0)) usage[key] = value;
+        }
+      }
     } else if (event['type'] === 'message_stop') {
       stopped = true;
     }

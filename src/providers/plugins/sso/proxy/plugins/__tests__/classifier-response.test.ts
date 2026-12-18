@@ -78,6 +78,18 @@ describe('parseSafetyCheckResponse', () => {
   });
 });
 
+describe('SSE usage merge', () => {
+  it('keeps message_start counts when message_delta sends null or 0', () => {
+    const sse = [
+      { type: 'message_start', message: { id: 'msg_1', model: 'm', usage: { input_tokens: 107, output_tokens: 1, cache_read_input_tokens: 5 } } },
+      { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { input_tokens: 0, output_tokens: 7, cache_read_input_tokens: null } },
+      { type: 'message_stop' },
+    ].map((e) => `event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`).join('');
+    const parsed = parseSafetyCheckResponse(Buffer.from(sse), 'text/event-stream') as { usage: Record<string, number> };
+    expect(parsed.usage).toMatchObject({ input_tokens: 107, output_tokens: 7, cache_read_input_tokens: 5 });
+  });
+});
+
 describe('decodeBody', () => {
   const plain = Buffer.from('hello classifier');
   const cases: Array<[string, Buffer]> = [
@@ -90,6 +102,11 @@ describe('decodeBody', () => {
   ];
   it.each(cases)('round-trips %s', async (encoding, body) => {
     expect((await decodeBody(encoding, body, 1024)).equals(plain)).toBe(true);
+  });
+
+  it('undoes a list of encodings and ignores identity', async () => {
+    expect((await decodeBody('gzip, identity', gzipSync(plain), 1024)).equals(plain)).toBe(true);
+    expect((await decodeBody('deflate, gzip', gzipSync(deflateSync(plain)), 1024)).equals(plain)).toBe(true);
   });
 
   it('rejects output over the limit and unknown encodings', async () => {

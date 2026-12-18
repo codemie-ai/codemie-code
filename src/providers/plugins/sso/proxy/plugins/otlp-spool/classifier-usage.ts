@@ -74,9 +74,17 @@ function buildRow(
   return reduced ? reduceHookEvent({ ...row, analytics_reduction: true }) : row;
 }
 
+/** The stop-time scans must not hold up shutdown: a scan that outlasts this counts as "nothing held". */
+const STOP_SCAN_MS = 2000;
+const withinStopBound = (scan: Promise<boolean>): Promise<boolean> =>
+  Promise.race([scan.catch(() => false), new Promise<boolean>((resolve) => setTimeout(() => resolve(false), STOP_SCAN_MS).unref())]);
+
 export function createClassifierUsageStore(options: ClassifierUsageOptions): ClassifierUsageStore {
   const held = new Map<string, Map<string, HeldUsage>>();
   const writeFailed = new Set<string>();
+  /** The last stamped hook line seen per session, so a late row still has identity fields after the line is swept. */
+  const templates = new Map<string, Record<string, unknown>>();
+  const capWarned = new Set<string>();
   const work = new Set<Promise<void>>();
   let total = 0;
 
@@ -94,17 +102,27 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
 
   const writeSession = async (sessionId: string): Promise<void> => {
     const records = await listHookRecords(sessionId);
-    const template = [...records].reverse().find(isStamped);
+    const found = [...records].reverse().find(isStamped);
+    if (found) templates.set(sessionId, found);
+    const template = found ?? templates.get(sessionId);
     if (!template) return;
     const reduced = template['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
     const present = new Set(records.map((record) => record['event_id']));
     const rows = takeOut(sessionId);
     const fresh = rows.filter((row) => !present.has(buildClassifierEventId(sessionId, row.usage.messageId)));
     if (fresh.length === 0) return;
+    const lines: string[] = [];
+    for (const row of fresh) {
+      try {
+        lines.push(JSON.stringify({ agentName: AGENT_NAME, hookEvent: JSON.stringify(buildRow(sessionId, row, template, reduced)) }));
+      } catch (err) {
+        // A row that cannot be built never will be: drop it once instead of retrying every tick.
+        logger.warn('[otlp-ingest] safety-check usage dropped: not buildable', ...sanitizeLogArgs({ reason: 'unbuildable', sessionId, err: err instanceof Error ? err.message : String(err) }));
+      }
+    }
+    if (lines.length === 0) return;
     try {
-      const data = fresh
-        .map((row) => JSON.stringify({ agentName: AGENT_NAME, hookEvent: JSON.stringify(buildRow(sessionId, row, template, reduced)) }))
-        .join('\n') + '\n';
+      const data = lines.join('\n') + '\n';
       await appendSpool(sessionId, 'hooks', data, undefined, { reduced });
       writeFailed.delete(sessionId);
     } catch (err) {
@@ -119,7 +137,10 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       const rows = held.get(sessionId) ?? new Map<string, HeldUsage>();
       if (rows.has(usage.messageId)) return;
       if (rows.size >= MAX_HELD_PER_SESSION || total >= MAX_HELD_TOTAL) {
-        logger.warn('[otlp-ingest] safety-check usage dropped: too many held', ...sanitizeLogArgs({ reason: 'held_cap', sessionId }));
+        if (!capWarned.has(sessionId)) {
+          capWarned.add(sessionId);
+          logger.warn('[otlp-ingest] safety-check usage dropped: too many held (further drops of this session not logged)', ...sanitizeLogArgs({ reason: 'held_cap', sessionId }));
+        }
         return;
       }
       rows.set(usage.messageId, { usage, observedAt });
@@ -161,7 +182,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       const segment = options.ownSegment();
       for (const [sessionId, rows] of [...held]) {
         let reason = 'no_forwarding_login';
-        if (await hasHeldOwnerBatch(sessionId)) {
+        if (await withinStopBound(hasHeldOwnerBatch(sessionId))) {
           reason = 'hook_events_held';
         } else {
           const records = segment ? await withSpoolSegment(segment, () => listHookRecords(sessionId)).catch(() => []) : [];
@@ -172,6 +193,8 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       }
       held.clear();
       writeFailed.clear();
+      templates.clear();
+      capWarned.clear();
       total = 0;
     },
   };
