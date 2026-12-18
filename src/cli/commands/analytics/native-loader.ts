@@ -45,6 +45,7 @@ import {
 } from '../../../agents/plugins/pi/pi.types.js';
 import { COPILOT_CLI_AGENT_NAME, COPILOT_DESKTOP_AGENT_NAME } from '../../../agents/plugins/copilot-cli/copilot-cli.constants.js';
 import { stepTime, userPromptText, type AgyStep } from '../../../agents/plugins/agy/session/agy-transcript.js';
+import { isAssistantMessage, type GeminiMessage } from '@/agents/plugins/gemini/session/utils/turn-detector.js';
 
 /** Agents whose native logs we discover + synthesize. */
 const NATIVE_AGENTS = ['claude', 'codex', 'copilot-cli', 'pi', 'gemini', 'agy'] as const;
@@ -689,10 +690,41 @@ export function synthesizeAgyRawSession(
 }
 
 /**
+ * Synthesize {@link RawSessionData} from a parsed Gemini chat (a ConversationRecord: `user` and
+ * `gemini` messages, each reply carrying its own top-level `model`).
+ *
+ * A turn per reply, not per prompt: one prompt draws a reply for every tool round trip, and the
+ * tokens and cost are attributed per reply, so the turn and model counts match them. The times
+ * are the earliest and latest message, because a `.json` chat keeps the order it was written in.
+ *
+ * The cwd is the descriptor's, never `parsed.metadata.projectPath`: the Gemini adapter fills that
+ * with the chat FILE's path. Gemini records no project path and no branch.
+ */
+export function synthesizeGeminiRawSession(
+  agentName: string,
+  descriptor: SessionDescriptor,
+  parsed: ParsedSession
+): RawSessionData {
+  const messages = (parsed.messages ?? []) as GeminiMessage[];
+  const responses = messages.filter(isAssistantMessage);
+  const bounds = claudeFamilyBounds(parsed, messages);
+
+  return buildNativeRawSession(agentName, descriptor, parsed, {
+    cwd: descriptor.projectPath ?? 'Unknown',
+    startTime: bounds?.startTime ?? descriptor.createdAt,
+    endTime: bounds?.endTime ?? descriptor.updatedAt ?? descriptor.createdAt,
+    turns: Math.max(responses.length, 1),
+    models: responses.flatMap((m) => (m.model ? [m.model] : [])),
+  });
+}
+
+/**
  * Synthesize a {@link RawSessionData} from a parsed native session, dispatching to the reader
- * that understands the agent's log shape. The Claude-shaped path below is the fallback: turns
- * map to assistant messages, since Claude interleaves tool results into `user` messages and so
- * has no prompt count to key on.
+ * that understands the agent's log shape. An agent in {@link NATIVE_AGENTS} with no branch of its
+ * own gets the Claude-shaped path below: turns map to assistant messages, since Claude
+ * interleaves tool results into `user` messages and so has no prompt count to key on.
+ * `copilot-cli` relies on that by contract (its records are Claude-shaped); Gemini used to land
+ * here by mistake, which reported every native Gemini chat as one turn with no models.
  *
  * A post-/clear file starts with the /clear sentinel as its first user message; stripClear strips
  * it so it is never mistaken for the session's opening prompt.
@@ -710,6 +742,9 @@ export function synthesizeRawSession(
   }
   if (isAgyFamilyAgent(agentName)) {
     return synthesizeAgyRawSession(agentName, descriptor, parsed);
+  }
+  if (agentName === 'gemini') {
+    return synthesizeGeminiRawSession(agentName, descriptor, parsed);
   }
   const messages = stripClear((parsed.messages ?? []) as RawMessage[]) as RawMessage[];
   const assistantMsgs = messages.filter(isAssistant);
