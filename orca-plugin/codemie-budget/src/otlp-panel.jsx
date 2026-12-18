@@ -301,6 +301,18 @@ function ProjectSection({ connector, data, busyNow, signal }) {
   const rule = view.rule
   if (!rule) return <Text size="xs" muted>{scopeText(view)} Project collection cannot be changed here.</Text>
   const blocked = busyNow || Boolean(project.blocked)
+  if (rule.clients) return <Stack gap="xs">
+    {rule.clients.map(client => <Stack key={client.id} gap="xs">
+      <Text size="xs">{client.id === 'copilot-chat-otlp' ? 'Copilot Chat' : 'Copilot CLI'} · {scopeText(client)}</Text>
+      {client.rule.paths.map(entry => <Row key={entry.label} justify="between" gap="xs" wrap>
+        <Text size="xs" muted>{entry.label}</Text>
+        <Badge>{!client.enabled ? 'Paused' : entry.included ? 'Collected' : 'Excluded'}</Badge>
+      </Row>)}
+      {project.linked && client.scope === 'project' && <Switch label="Add new workspaces automatically"
+        checked={project.follow?.[connector.name] === true} disabled={blocked}
+        onChange={enabled => change({ action: 'follow', connector: connector.name, enabled, projectKey: project.key }, signal)} />}
+    </Stack>)}
+  </Stack>
   const perProject = view.scope === 'project'
   const follows = project.follow?.[connector.name] === true
   return <Stack gap="xs">

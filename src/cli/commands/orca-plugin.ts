@@ -48,7 +48,7 @@ function buildCommand(
     root.addCommand(
       new Command(action)
         .description(ACTIONS[action])
-        .option('-y, --yes', 'Skip confirmation prompts (take-over and Orca approval)', false)
+        .option('-y, --yes', 'Confirm source replacement only. Worker access requires separate approval.', false)
         .action(async (options: { yes?: boolean }) => {
           const deps = await createDeps();
           const result = await runInstaller({ action, yes: Boolean(options.yes), deps });

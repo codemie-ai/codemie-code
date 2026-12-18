@@ -36,7 +36,7 @@ export function shouldOfferOrcaPlugin(
   if (env.CODEMIE_NO_PROMPTS === '1') return false;
   if (!stdio.stdin.isTTY || !canPrompt()) return false;
   // Same rule as the what's-new notice: stdout is a TTY, not a hook, not --version/--help/--task.
-  if (!shouldRunUpgradeNotice(argv, stdio.stdout.isTTY)) return false;
+  if (argv.includes('-h') || !shouldRunUpgradeNotice(argv, stdio.stdout.isTTY)) return false;
   const invocation = getInvocationContext({ argv: ['node', 'codemie', ...argv] });
   if (invocation.silent || invocation.json || invocation.completion) return false;
   return !argv.includes('orca-plugin');

@@ -28,7 +28,7 @@ export async function searchDirectories() {
 
 export async function findExecutable(name) {
   for (const dir of await searchDirectories()) {
-    const path = join(dir, name)
+    const path = join(dir, process.platform === 'win32' && name === 'claude' ? 'claude.exe' : name)
     if (await access(path, constants.X_OK).then(() => true, () => false)) return path
   }
   return null

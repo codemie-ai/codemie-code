@@ -31,13 +31,13 @@ function sdk() {
 function serverUrl(value) {
   if (typeof value !== 'string' || !URL.canParse(value.trim())) return null
   const url = new URL(value.trim())
-  if (!['https:', 'http:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) return null
+  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.hash) return null
   return url.href.replace(/\/+$/, '')
 }
 
 function environmentFor(client, value) {
   const input = serverUrl(value)
-  if (!input) throw new ProfileError('Enter an HTTP or HTTPS CodeMie server URL.')
+  if (!input) throw new ProfileError('Enter an HTTPS CodeMie server URL.')
   const url = client.helpers.codeMieUrlFromApiBase(input)
   return { url, apiUrl: client.helpers.ensureApiBase(url), origin: new URL(url).origin }
 }
@@ -61,10 +61,11 @@ function profileProject(profile, workspace, environment) {
 }
 
 async function account(client, environment) {
+  if (!serverUrl(environment.apiUrl) || !serverUrl(environment.url)) return null
   const session = await client.auth.resolveSSOAuthForUrl(environment.url)
   if (!session) return null
   const sessionUrl = serverUrl(session.apiUrl)
-  if (sessionUrl && new URL(sessionUrl).origin !== environment.origin) return null
+  if (session.apiUrl && (!sessionUrl || new URL(sessionUrl).origin !== environment.origin)) return null
   const material = client.auth.authMaterial(session)
   try {
     const user = await client.helpers.fetchCodeMieUserInfo(environment.apiUrl, material, {

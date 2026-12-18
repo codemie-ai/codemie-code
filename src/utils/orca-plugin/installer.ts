@@ -1,6 +1,6 @@
 /**
  * Installer for the bundled Orca plugin: `install | update | status` over an injected `OrcaRunner`.
- * Orca's output is passed through unchanged; approval is passed only after TTY confirmation or `--yes`.
+ * Orca's output is passed through unchanged; approval is passed only after TTY confirmation.
  */
 import { readFile } from 'fs/promises';
 import { join } from 'path';
@@ -82,13 +82,6 @@ export async function runInstaller(options: {
   const { write } = deps;
   const canAsk = (): boolean => yes || deps.isTTY;
 
-  // The plugin finds this CLI through the marker, so refresh it on every run (a failure must not block the command).
-  try {
-    await writePackageRootMarker(deps.packageRoot ?? PACKAGE_ROOT);
-  } catch {
-    /* marker is best-effort */
-  }
-
   const assessment = await assess(deps.runner, dir, deps.resolvePath);
   if (assessment.status === 'orca-missing') {
     write('Orca CLI not found. Install Orca, or set ORCA_CLI_COMMAND to its CLI path.\n');
@@ -105,7 +98,16 @@ export async function runInstaller(options: {
     write(describeState(assessment, dir, version));
     return { exitCode: 0, status: 'ok', decision };
   }
+  // Status must never redirect the worker to a different CLI installation.
+  const refreshMarker = async (): Promise<void> => {
+    try {
+      await writePackageRootMarker(deps.packageRoot ?? PACKAGE_ROOT);
+    } catch {
+      /* marker is best-effort */
+    }
+  };
   if (decision.action === 'up-to-date') {
+    await refreshMarker();
     write(`${PLUGIN_KEY} is up to date (v${version}).\n`);
     return { exitCode: 0, status: 'ok', decision };
   }
@@ -133,13 +135,15 @@ export async function runInstaller(options: {
 
   const args =
     decision.action === 'update' ? ['plugin', 'update', PLUGIN_KEY] : ['plugin', 'install', dir];
-  return execute(runner, args, { yes, deps, versionLine, decision });
+  const result = await execute(runner, args, { deps, versionLine, decision });
+  if (result.exitCode === 0) await refreshMarker();
+  return result;
 }
 
 async function execute(
   runner: OrcaRunner,
   args: string[],
-  ctx: { yes: boolean; deps: InstallerDeps; versionLine: string; decision: Decision },
+  ctx: { deps: InstallerDeps; versionLine: string; decision: Decision },
 ): Promise<InstallerResult> {
   const { deps, decision } = ctx;
   const failed = (error: unknown): InstallerResult => {
@@ -165,15 +169,13 @@ async function execute(
     deps.write('Orca asked for approval but printed no --approve value; not retrying.\n');
     return { exitCode: 3, status: 'ok', decision };
   }
-  if (!ctx.yes) {
-    if (!deps.isTTY) {
-      deps.write('Approval needed: run in a terminal to confirm, or pass --yes.\n');
-      return { exitCode: 3, status: 'ok', decision, declined: true };
-    }
-    if (!(await deps.confirm(`Approve the access Orca listed above?\n${ctx.versionLine}`))) {
-      deps.write('Not approved; nothing changed.\n');
-      return { exitCode: 3, status: 'ok', decision, declined: true };
-    }
+  if (!deps.isTTY) {
+    deps.write('Approval needed: run in a terminal to confirm.\n');
+    return { exitCode: 3, status: 'ok', decision, declined: true };
+  }
+  if (!(await deps.confirm(`Approve the access Orca listed above?\n${ctx.versionLine}`))) {
+    deps.write('Not approved; nothing changed.\n');
+    return { exitCode: 3, status: 'ok', decision, declined: true };
   }
   try {
     result = await runner([...args, '--approve', approve]);

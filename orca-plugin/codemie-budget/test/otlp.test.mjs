@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join } from 'node:path'
+import { dirname, join, sep } from 'node:path'
 import { after, test } from 'node:test'
 
 import { registerOtlp } from '../src/otlp.mjs'
@@ -48,7 +48,7 @@ function fakeSdk({
     }),
     collectCopilotAnalyticsStatus: async id => ({ ...idle(id), ...(copilot[id] ?? {}) }),
     canonicalizePath: async path => path,
-    isPathInside: (path, root) => path === root || path.startsWith(root + '/'),
+    isPathInside: (path, root) => path === root || path.startsWith(root + sep),
     resolveProjectRoot: start => {
       let current = start
       while (true) {
@@ -273,14 +273,15 @@ test('Copilot shows Chat and CLI as one connection that is on only when both are
   assert.deepEqual([copilot.connected, copilot.scope, copilot.enabled], [true, 'user', false])
 })
 
-test('Copilot connectors with different scopes are flagged and give no project rule', async () => {
+test('Copilot connectors with different scopes are shown separately', async () => {
   const copilot = (await setup({
     copilot: {
       'copilot-chat-otlp': { connected: true, scope: 'user' },
       'copilot-cli-otlp': { connected: true, scope: 'project', trackedProjects: [a] }
     }
   }).read()).copilot
-  assert.deepEqual([copilot.scope, copilot.rule], ['mixed', null])
+  assert.equal(copilot.scope, 'mixed')
+  assert.deepEqual(copilot.rule.clients.map(client => client.rule.mode), ['included', 'mixed'])
 })
 
 test('a project is tracked by Copilot only where both connectors track it', async () => {
@@ -427,6 +428,9 @@ test('a workspace outside any project cannot be followed', async () => {
 })
 
 const followed = { follow: { p1: { claude: true } } }
+const managed = (id, path) => ({
+  ...followed, registry: { [id]: { projectId: 'p1', path, owned: ['claude'] } }
+})
 const created = id => ({ workspaceId: id, workspaceListId: id, kind: 'worktree', path: join(base, id), branch: id })
 const addRow = (view, id, projectId = 'p1') => view.rows.push(worktree(id, join(base, id), projectId, projectId === 'p1' ? 'demo' : 'other'))
 
@@ -500,7 +504,7 @@ test('a new workspace outside any project is logged and left alone', async () =>
 
 test('a removed workspace is taken off the list by its real path, not the one in the event', async () => {
   const gone = join(base, 'gone-ws')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [a, b, gone] })
+  const { sdk, view, read, emit } = setup({ stored: managed('gone-1', gone), tracked: [a, b, gone] })
   view.rows.push(worktree('gone-1', gone, 'p1', 'demo'))
   await read()
   view.rows.splice(view.rows.findIndex(row => row.id === 'gone-1'), 1)
@@ -513,7 +517,7 @@ test('a removed workspace is taken off the list by its real path, not the one in
 
 test('the last tracked path is never taken off, because that would remove the whole connection', async () => {
   const gone = join(base, 'gone-last')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [gone] })
+  const { sdk, view, read, emit } = setup({ stored: managed('gone-2', gone), tracked: [gone] })
   view.rows.push(worktree('gone-2', gone, 'p1', 'demo'))
   await read()
   await emit('workspace.removed', { workspaceId: 'gone-2', kind: 'worktree', path: gone })
@@ -568,14 +572,14 @@ test('an event handler that cannot reach the CLI logs and does not raise', async
   }
   registerOtlp(orca, async () => { throw new Error('no CLI') }, { sleep: async () => {} })
   await events['workspace.created'](created('w1'))
-  assert.deepEqual(logged, ['Could not handle workspace.created: no CLI'])
+  assert.deepEqual(logged, ['Could not handle workspace.created.'])
 })
 
 const gone = name => join(base, name)
 
 test('reading the panel never forgets a workspace that is about to be removed', async () => {
   const path = gone('late-1')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [a, b, path] })
+  const { sdk, view, read, emit } = setup({ stored: managed('late-1', path), tracked: [a, b, path] })
   view.rows.push(worktree('late-1', path, 'p1', 'demo'))
   await read()
   view.rows.splice(view.rows.findIndex(row => row.id === 'late-1'), 1)
@@ -593,7 +597,7 @@ test('only the workspaces of followed projects are remembered', async () => {
 
 test('a removal missed while the plugin was down is taken off the list when Orca changes', async () => {
   const path = gone('missed-1')
-  const { sdk, view, read, emit, storage } = setup({ stored: followed, tracked: [a, b, path] })
+  const { sdk, view, read, emit, storage } = setup({ stored: managed('missed-1', path), tracked: [a, b, path] })
   view.rows.push(worktree('missed-1', path, 'p1', 'demo'))
   await read()
   view.rows.splice(view.rows.findIndex(row => row.id === 'missed-1'), 1)
@@ -614,7 +618,7 @@ test('a workspace made while the plugin was down is added when Orca changes, onc
 
 test('a list Orca did not finish never removes anything', async () => {
   const path = gone('partial-1')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [a, b, path] })
+  const { sdk, view, read, emit } = setup({ stored: managed('partial-1', path), tracked: [a, b, path] })
   view.rows.push(worktree('partial-1', path, 'p1', 'demo'))
   await read()
   view.rows.splice(view.rows.findIndex(row => row.id === 'partial-1'), 1)
@@ -625,7 +629,7 @@ test('a list Orca did not finish never removes anything', async () => {
 
 test('a removed workspace inside another repository is kept, because the command would drop the repository', async () => {
   const inner = join(a, 'inner-ws')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [a, b, inner] })
+  const { sdk, view, read, emit } = setup({ stored: managed('inner-1', inner), tracked: [a, b, inner] })
   view.rows.push(worktree('inner-1', inner, 'p1', 'demo'))
   await read()
   await emit('workspace.removed', { workspaceId: 'inner-1', kind: 'worktree', path: inner })
@@ -635,7 +639,7 @@ test('a removed workspace inside another repository is kept, because the command
 
 test('a removed workspace whose parent folder is gone is kept and its folders are not made again', async () => {
   const path = join(base, 'no-parent', 'ws')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [a, b, path] })
+  const { sdk, view, read, emit } = setup({ stored: managed('orphan-1', path), tracked: [a, b, path] })
   view.rows.push(worktree('orphan-1', path, 'p1', 'demo'))
   await read()
   await emit('workspace.removed', { workspaceId: 'orphan-1', kind: 'worktree', path })
@@ -646,7 +650,7 @@ test('a removed workspace whose parent folder is gone is kept and its folders ar
 
 test('a removal the list does not show afterwards is recorded as failed', async () => {
   const path = gone('stuck-1')
-  const { sdk, view, read, emit } = setup({ stored: followed, tracked: [a, b, path] })
+  const { sdk, view, read, emit } = setup({ stored: managed('stuck-1', path), tracked: [a, b, path] })
   view.rows.push(worktree('stuck-1', path, 'p1', 'demo'))
   await read()
   const run = sdk.run

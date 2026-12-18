@@ -301,14 +301,14 @@ export function registerOtlp(orca, sdk = analyticsApi, { sleep = ms => new Promi
       return
     }
     if (input.action === 'project' && project && project.key === input.projectKey) {
-      if (!rule) throw new Error('This connection has no project scope to change. Review its settings in CodeMie.')
+      if (!rule || rule.clients) throw new Error('This connection has no project scope to change. Review its settings in CodeMie.')
       if (input.enabled && rule.inherited) throw new Error('A parent folder already excludes this project. Remove that exclusion in CodeMie first.')
       // Switching a project on also follows it, so its next workspaces are collected; switching it off stops that.
       await changeProject(api, project, input.enabled, name, flag, Boolean(project.projectId) && (!input.enabled || connector.scope === 'project'))
       return
     }
     if (input.action === 'follow' && project && project.key === input.projectKey && project.projectId) {
-      if (input.enabled && connector.scope !== 'project') throw new Error('This connection already collects every project, so there is nothing to follow.')
+      if (input.enabled && connector.scope !== 'project' && !rule?.clients?.some(client => client.scope === 'project')) throw new Error('This connection already collects every project, so there is nothing to follow.')
       await setFollow(orca.storage, project.projectId, name, input.enabled)
       return
     }
@@ -331,10 +331,8 @@ export function registerOtlp(orca, sdk = analyticsApi, { sleep = ms => new Promi
           storage: orca.storage, api, label, now: Date.now, sleep, log: message => orca.log(message),
           listWorkspaces: () => listWorkspaces(orca.host)
         }, payload)
-      } catch (reason) {
-        // The text of the error, so that a failure in Orca can be told from a missing access.
-        const detail = [reason?.code, String(reason?.message ?? reason).split('\n')[0].slice(0, 200)].filter(Boolean).join(' ')
-        orca.log(`Could not handle ${name}: ${detail}`)
+      } catch {
+        orca.log('Could not handle ' + name + '.')
       }
     }))
   }

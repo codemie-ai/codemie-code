@@ -11,23 +11,32 @@ import { sessionHistoryLookup } from './session-titles.mjs'
 
 const pageSize = 30
 
-function run(program, args, cwd, timeout = 55_000) {
+function run(program, args, cwd, timeout = 55_000, identities) {
   return new Promise((resolve, reject) => {
-    const child = spawn(program, args, { cwd, stdio: 'ignore', timeout, killSignal: 'SIGKILL', windowsHide: true })
+    const child = spawn(program, args, {
+      cwd, timeout, killSignal: 'SIGKILL', windowsHide: true,
+      stdio: identities ? ['ignore', 'ignore', 'ignore', 'ipc'] : 'ignore',
+      env: identities ? { ...process.env, CODEMIE_ORCA_SESSION_IPC: '1' } : process.env
+    })
+    if (identities) child.on('message', message => {
+      if (message?.type !== 'orca.sessionIdentity') return
+      for (const identity of message.identities) identities.set(identity.id, identity)
+    })
     child.once('error', reject)
     child.once('close', code => code === 0 ? resolve() : reject(new Error('Could not run ' + program)))
   })
 }
 
-async function analytics(args, cwd) {
-  await run(process.execPath, [await codeMieExecutable(), 'analytics', ...args], cwd)
+async function analytics(args, cwd, identities) {
+  await run(process.execPath, [await codeMieExecutable(), 'analytics', ...args], cwd, undefined, identities)
 }
 
 async function exportSessions(includeNative) {
   const directory = await mkdtemp(join(tmpdir(), 'orca-codemie-sessions-'))
   const output = join(directory, 'sessions.json')
   try {
-    await analytics(['--include-external', includeNative ? 'always' : 'never', '--export', 'json', '--output', output], directory)
+    const identities = new Map()
+    await analytics(['--include-external', includeNative ? 'always' : 'never', '--export', 'json', '--output', output], directory, identities)
     const json = await readFile(output, 'utf8').catch(error => {
       if (error.code === 'ENOENT') return null
       throw error
@@ -36,7 +45,7 @@ async function exportSessions(includeNative) {
     if (json === null) return { meta: {}, rows: [] }
     const { meta, sessions } = JSON.parse(json)
     if (!Array.isArray(sessions) || !meta) throw new Error('Invalid CodeMie analytics export')
-    return { meta, rows: sessions.map(projectSession).sort((a, b) => b.start - a.start) }
+    return { meta, identities, rows: sessions.map(session => projectSession(session, identities.get(session.sessionId))).sort((a, b) => b.start - a.start) }
   } finally {
     await rm(directory, { recursive: true, force: true })
   }
@@ -73,7 +82,8 @@ async function openReport(path) {
   }
 }
 
-function projectSession(session) {
+function projectSession(session, identity) {
+  const project = identity?.project ?? session.project
   const models = session.perModelCost ?? []
   const priced = session.costUSD > 0 || session.costSource === 'authoritative' ||
     models.some(model => model.unpriced === false) || (!models.length && session.costSource === 'native-estimate')
@@ -83,7 +93,7 @@ function projectSession(session) {
     title: typeof session.title === 'string' ? session.title.replace(/\s+/g, ' ').trim().slice(0, 160) : '',
     agent: session.agentName || 'Agent',
     start: Number.isFinite(session.startTime) ? session.startTime : 0,
-    path: typeof session.project === 'string' && isAbsolute(session.project) ? resolve(session.project) : null,
+    path: typeof project === 'string' && isAbsolute(project) ? resolve(project) : null,
     cost,
     record: session
   }
@@ -137,8 +147,8 @@ async function sessionHistory(orca, workspaceId) {
   }
 }
 
-async function hasTranscript({ record, cost }) {
-  const path = record.agentSessionFile
+async function hasTranscript({ record, cost }, identities) {
+  const path = identities.get(record.sessionId)?.transcript ?? record.agentSessionFile
   if (cost === null || typeof path !== 'string' || !isAbsolute(path)) return false
   const info = await stat(path).catch(() => null)
   return Boolean(info?.isFile() && info.size > 0)
@@ -168,18 +178,24 @@ export function registerSessions(orca) {
       sessionHistory(orca),
       scopeContext.then(context => context.workspaceId ? sessionHistory(orca, context.workspaceId) : [])
     ])
-    const [{ meta, rows }, context, historyRows] = await Promise.all([
+    const [{ meta, rows, identities = new Map() }, context, historyRows] = await Promise.all([
       pending.get(includeNative) ?? snapshots.get(includeNative),
       scopeContext, history
     ])
     const selected = rows.filter(context.matches).map(row => row.record)
-    const grouped = groupSessionRecords(selected, sessionHistoryLookup(historyRows.flat()))
+    const lookup = sessionHistoryLookup(historyRows.flat())
+    // Never reintroduce a full Orca history title into a reduced session.
+    const grouped = groupSessionRecords(
+      selected,
+      records => records.some(record => identities.has(record.sessionId)) ? {} : lookup(records),
+      record => identities.get(record.sessionId)?.transcript ?? record.agentSessionFile
+    )
       .map(({ active, ...record }) => ({ ...projectSession(record), active }))
     const matching = terms.length ? grouped.filter(({ title, agent, id }) => {
       const text = `${title} ${agent} ${id}`.toLowerCase()
       return terms.every(term => text.includes(term))
     }) : grouped
-    const hasFile = await Promise.all(matching.map(hasTranscript))
+    const hasFile = await Promise.all(matching.map(row => hasTranscript(row, identities)))
     const filtered = matching.filter((_, index) => hasFile[index]).sort((a, b) => b.start - a.start)
     return { meta, context, filtered }
   }

@@ -210,10 +210,11 @@ describe('runInstaller', () => {
       expect(result.exitCode).not.toBe(0);
     });
 
-    it('--yes approves without prompting', async () => {
+    it('--yes leaves worker approval pending without a terminal', async () => {
       const t = build({ mutate: [approval, { code: 0 }], isTTY: false });
-      await runInstaller({ action: 'install', yes: true, deps: t.deps });
-      expect(t.mutating()[1]).toEqual(['plugin', 'install', bundled, '--approve', 'ap1-abc_DEF=']);
+      const result = await runInstaller({ action: 'install', yes: true, deps: t.deps });
+      expect(result.exitCode).toBe(3);
+      expect(t.mutating()).toHaveLength(1);
       expect(t.confirm).not.toHaveBeenCalled();
     });
 
@@ -255,12 +256,12 @@ describe('runInstaller', () => {
     });
   });
 
-  it('refreshes the package-root marker on every run, including Orca missing', async () => {
+  it('only successful installation writes the package-root marker', async () => {
     const marker = join(root, 'home', 'orca-plugin.json');
-    const t = build({ noRunner: true });
+    const t = build({ bundledHash: 'abc' });
     t.deps.packageRoot = '/pkg/now';
     await runInstaller({ action: 'status', deps: t.deps });
-    expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual({ packageRoot: '/pkg/now' });
+    await expect(readFile(marker, 'utf8')).rejects.toMatchObject({ code: 'ENOENT' });
     t.deps.packageRoot = '/pkg/next';
     await runInstaller({ action: 'install', deps: t.deps });
     expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual({ packageRoot: '/pkg/next' });

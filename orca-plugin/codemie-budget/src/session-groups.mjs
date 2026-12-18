@@ -128,14 +128,16 @@ function mergeRecords(records) {
   return merged
 }
 
-export function groupSessionRecords(records, detailsFor) {
+export function groupSessionRecords(records, detailsFor, transcriptFor = row => row.agentSessionFile) {
   const seen = new Set()
   const unique = records.filter(row => {
     if (seen.has(row.sessionId)) return false
     seen.add(row.sessionId)
     return true
   })
-  const groups = groupsBy(unique, row => typeof row.agentSessionFile === 'string' && isAbsolute(row.agentSessionFile)
-    ? normalize(row.agentSessionFile) : row)
+  const groups = groupsBy(unique, row => {
+    const path = transcriptFor(row)
+    return typeof path === 'string' && isAbsolute(path) ? normalize(path) : row
+  })
   return [...groups.values()].map(rows => ({ ...mergeRecords(rows), ...detailsFor?.(rows) }))
 }

@@ -4,7 +4,7 @@
  * @group unit
  */
 import { spawnSync } from 'node:child_process';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -110,28 +110,28 @@ describe('scripts/orca-plugin.mjs launcher', () => {
   });
 
   // A harmless stand-in for Orca: an empty plugin list and a fixed hash for `inspect`.
-  const stub = join(tmp, 'fake-orca.mjs');
+  // Node consumes 'plugin' as the script name in the isolated cwd on Windows and Unix.
+  const stub = join(tmp, 'plugin');
   writeFileSync(
     stub,
-    `#!/usr/bin/env node
-const a = process.argv.slice(2).join(' ');
-if (a.startsWith('plugin list')) console.log(JSON.stringify({ ok: true, result: { plugins: [] } }));
-else if (a.startsWith('plugin inspect')) console.log(JSON.stringify({ ok: true, result: { contentHash: 'abc123', plugin: { version: '1.0.0' } } }));
+    `const a = process.argv.slice(2).join(' ');
+if (a.startsWith('list')) console.log(JSON.stringify({ ok: true, result: { plugins: [] } }));
+else if (a.startsWith('inspect')) console.log(JSON.stringify({ ok: true, result: { contentHash: 'abc123', plugin: { version: '1.0.0' } } }));
 else { console.error('unexpected: ' + a); process.exit(9); }
 `,
   );
-  chmodSync(stub, 0o755);
 
   const run = (args: string[]) =>
     spawnSync(process.execPath, [script, ...args], {
       encoding: 'utf8',
-      stdin: 'ignore',
-      env: { ...process.env, ORCA_CLI_COMMAND: stub, CODEMIE_HOME: join(tmp, 'home'), CODEMIE_NO_PROMPTS: '1' },
+      cwd: tmp,
+      stdio: 'pipe',
+      env: { ...process.env, ORCA_CLI_COMMAND: process.execPath, CODEMIE_HOME: join(tmp, 'home'), CODEMIE_NO_PROMPTS: '1' },
     } as Parameters<typeof spawnSync>[2]);
 
   it.skipIf(!built)('status runs the shared installer logic against the stub and exits 0', () => {
     const r = run(['status']);
-    expect(r.status).toBe(0);
+    expect(r.status, String(r.stderr)).toBe(0);
     expect(String(r.stdout)).toContain('Installed: no');
   });
 

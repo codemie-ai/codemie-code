@@ -1,7 +1,7 @@
 import { mkdir, rmdir, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
 
-import { connectorFlag, connectorFlags, projectRule, readConnectors } from './connectors.mjs'
+import { connectorFlag, connectorFlags, copilotConnectorIds, projectRule, readConnectors } from './connectors.mjs'
 
 // Collection in CodeMie is path based: a worktree Orca creates later is a new path that nothing tracks. A
 // project that is switched on here is "followed": its workspaces are kept on CodeMie's list as the project
@@ -13,7 +13,7 @@ import { connectorFlag, connectorFlags, projectRule, readConnectors } from './co
 //
 // Kept in the plugin's own storage:
 //   follow   { <projectId>: { claude?: true, copilot?: true } }  which projects to follow, per connector
-//   registry { <workspaceId>: { path, projectId } }  the workspaces of followed projects, with their real path,
+//   registry { <workspaceId>: { path, projectId, owned } }  the workspaces of followed projects, with their real path,
 //            because a removal event names a pseudo path for a project workspace and the folder is gone by then
 //   journal  [{ at, kind, connector, label, detail? }]  the last automatic changes, newest last
 
@@ -62,6 +62,13 @@ async function record(ctx, entry) {
   await ctx.storage.set('journal', journal.slice(-journalLimit))
 }
 
+// Old registry rows prove presence only. Only a successful automatic include grants removal rights.
+function workspace(previous, path, projectId) {
+  const owned = previous?.path === path && previous.projectId === projectId && Array.isArray(previous.owned)
+    ? previous.owned.filter(id => id === 'claude' || copilotConnectorIds.includes(id)) : []
+  return { path, projectId, owned }
+}
+
 async function readRegistry(storage) {
   const stored = plain(await storage.get('registry'))
   return Object.fromEntries(Object.entries(stored)
@@ -77,13 +84,15 @@ export async function rememberWorkspaces(storage, rows, canonicalize) {
   const registry = Object.fromEntries(Object.entries(await readRegistry(storage)).filter(([, entry]) => follow[entry.projectId]))
   for (const row of rows) {
     if (!row.projectId || !follow[row.projectId]) continue
-    registry[row.id] = { path: await Promise.resolve(canonicalize(row.path)).catch(() => row.path), projectId: row.projectId }
+    registry[row.id] = workspace(registry[row.id], await Promise.resolve(canonicalize(row.path)).catch(() => row.path), row.projectId)
   }
   await storage.set('registry', registry)
 }
 
 const covers = async (ctx, connector, path) =>
   (await projectRule(ctx.api, { paths: [path] }, connector, ctx.label))?.mode === 'included'
+
+const flagFor = id => copilotConnectorIds.includes(id) ? '--' + id : connectorFlag(id)
 
 async function addPath(ctx, name, connector, path, report) {
   const entry = { connector: name, label: ctx.label(path) }
@@ -97,10 +106,14 @@ async function addPath(ctx, name, connector, path, report) {
     if (report) await record(ctx, { ...entry, kind: 'skipped', detail: 'settings unavailable' })
     return
   }
+  for (const root of connector.excludedProjects) {
+    if (ctx.api.isPathInside(path, await ctx.api.canonicalizePath(root))) return
+  }
   if (await covers(ctx, connector, path)) return
   try {
-    await ctx.api.run(['analytics', 'include', connectorFlag(name), path], path)
+    await ctx.api.run(['analytics', 'include', flagFor(connector.id ?? name), path], path)
     await record(ctx, { ...entry, kind: 'added' })
+    return true
   } catch {
     await record(ctx, { ...entry, kind: 'failed', detail: 'could not add' })
   }
@@ -114,9 +127,10 @@ async function addPath(ctx, name, connector, path, report) {
 // Returns false when the removal failed and should be tried again, true when it is settled (removed, not
 // tracked, or deliberately kept).
 async function dropPath(ctx, name, path) {
-  const entry = { connector: name, label: ctx.label(path) }
+  const entry = { connector: name === 'claude' ? name : 'copilot', label: ctx.label(path) }
   const tracked = async () => {
-    const connector = (await readConnectors(ctx.api))[name]
+    const all = await readConnectors(ctx.api)
+    const connector = name === 'claude' ? all.claude : all.copilot?.clients?.find(client => client.id === name)
     if (!connector?.connected || connector.scope !== 'project' || connector.corrupt) return null
     return Promise.all(connector.trackedProjects.map(item => canonical(ctx, item)))
   }
@@ -132,7 +146,7 @@ async function dropPath(ctx, name, path) {
   const exists = await stat(path).then(() => true, () => false)
   try {
     if (!exists) await mkdir(path)
-    await ctx.api.run(['disconnect', connectorFlag(name), '--scope', 'project', '--yes'], path)
+    await ctx.api.run(['disconnect', flagFor(name), '--scope', 'project', '--yes'], path)
   } catch {
     await record(ctx, { ...entry, kind: 'failed', detail: 'could not remove' })
     return false
@@ -146,10 +160,14 @@ async function dropPath(ctx, name, path) {
 }
 
 // Drops the path for every followed connector; true only when none of them needs another attempt.
-async function dropEverywhere(ctx, names, path) {
-  let settled = true
-  for (const name of names) settled = (await dropPath(ctx, name, path)) && settled
-  return settled
+async function dropEverywhere(ctx, names, entry) {
+  const retry = []
+  for (const id of workspace(entry, entry.path, entry.projectId).owned) {
+    if (!names.includes(id === 'claude' ? 'claude' : 'copilot')) continue
+    if (!await dropPath(ctx, id, entry.path)) retry.push(id)
+  }
+  entry.owned = retry
+  return retry.length === 0
 }
 
 async function findRow(ctx, event) {
@@ -177,9 +195,15 @@ export async function reconcile(ctx, { projectId, reportId = null } = {}) {
     const current = rows.filter(row => row.projectId === id)
     for (const row of current) {
       const path = await canonical(ctx, row.path)
-      registry[row.id] = { path, projectId: id }
+      const entry = workspace(registry[row.id], path, id)
+      registry[row.id] = entry
       for (const name of Object.keys(follow[id])) {
-        await addPath(ctx, name, (await readConnectors(ctx.api))[name], path, row.id === reportId)
+        const connector = (await readConnectors(ctx.api))[name]
+        if (connector?.corrupt) continue
+        for (const client of connector?.clients ?? [connector]) {
+          const key = client?.id ?? name
+          if (await addPath(ctx, name, client, path, row.id === reportId) && !entry.owned.includes(key)) entry.owned.push(key)
+        }
       }
     }
     // Only a complete list can say that a workspace is gone, and an empty one (Orca still starting) says nothing.
@@ -190,7 +214,7 @@ export async function reconcile(ctx, { projectId, reportId = null } = {}) {
       // Still listed, perhaps under another project: not removed.
       if (listed.has(workspaceId)) continue
       // A failed removal stays remembered, so a later pass tries again.
-      if (await dropEverywhere(ctx, Object.keys(follow[id]), entry.path)) delete registry[workspaceId]
+      if (await dropEverywhere(ctx, Object.keys(follow[id]), entry)) delete registry[workspaceId]
     }
   }
   await ctx.storage.set('registry', registry)
@@ -217,7 +241,6 @@ export async function onRemoved(ctx, event) {
   }
   const entry = registry[id]
   const followed = (await readFollow(ctx.storage))[entry.projectId]
-  if (!await dropEverywhere(ctx, Object.keys(followed ?? {}), entry.path)) return
-  for (const item of ids) delete registry[item]
+  if (await dropEverywhere(ctx, Object.keys(followed ?? {}), entry)) delete registry[id]
   await ctx.storage.set('registry', registry)
 }

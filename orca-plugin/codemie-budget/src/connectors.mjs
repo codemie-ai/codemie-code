@@ -32,6 +32,7 @@ export function combineCopilot(statuses) {
   const scopes = [...new Set(active.map(status => status.scope))]
   const [first, ...rest] = active.map(status => status.trackedProjects)
   return {
+    clients: statuses.map((status, index) => ({ ...status, id: copilotConnectorIds[index], corrupt: status.preferencesCorrupt })).filter(client => client.connected),
     connected: true,
     scope: scopes.length === 1 ? scopes[0] : 'mixed',
     enabled: active.every(status => status.enabled),
@@ -54,6 +55,17 @@ export async function readConnectors(api) {
 // means a parent folder is what excludes it. `tracked` tells whether one path is already on the
 // connection's own list of tracked projects (what removing a workspace has to clean up).
 export async function projectRule(api, project, connector, label) {
+  if (project && connector?.scope === 'mixed' && !connector.corrupt) {
+    const clients = await Promise.all(connector.clients.map(async client => ({
+      id: client.id, trackedProjects: client.trackedProjects.length, enabled: client.enabled, scope: client.scope,
+      rule: await projectRule(api, project, client, label)
+    })))
+    if (clients.some(client => !client.rule)) return null
+    const paths = project.paths.map((path, i) => ({
+      label: label(path), included: clients.every(client => client.rule.paths[i].included)
+    }))
+    return { clients, paths, mode: paths.every(p => p.included) ? 'included' : paths.some(p => p.included) ? 'mixed' : 'excluded' }
+  }
   if (!project || !connector?.connected || !knownScopes.includes(connector.scope) || connector.corrupt) return null
   const [tracked, excluded] = await Promise.all([
     Promise.all(connector.trackedProjects.map(api.canonicalizePath)),

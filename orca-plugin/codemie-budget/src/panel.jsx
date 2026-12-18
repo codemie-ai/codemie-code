@@ -95,7 +95,7 @@ function BudgetRow({ budget }) {
 function Budgets() {
   const snapshot = read(budgets)
   const loading = read(busy)
-  const error = read(requestError)
+  const error = read(requestError) || snapshot?.error
   const projects = snapshot?.projects ?? []
   const override = read(selection)
   const preferredId = override?.scopeKey === snapshot?.scopeKey ? override?.id : null

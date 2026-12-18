@@ -17,6 +17,9 @@ const pollIntervalMs = 5 * 60_000
 let stop
 
 class BudgetError extends Error {}
+class SignInRequired extends BudgetError {
+  constructor() { super('Sign in to this CodeMie environment, then refresh.') }
+}
 
 async function loadBudgets(environment, headers) {
   const response = await fetch(`${environment.apiUrl}/v1/analytics/budget_usage`, {
@@ -24,7 +27,7 @@ async function loadBudgets(environment, headers) {
     redirect: 'error',
     signal: AbortSignal.timeout(5000)
   })
-  if ([401, 403].includes(response.status)) throw new BudgetError('Sign in to this CodeMie environment, then refresh.')
+  if ([401, 403].includes(response.status)) throw new SignInRequired()
   if (!response.ok) throw new BudgetError('The CodeMie gateway did not return budget data.')
 
   const payload = await response.json()
@@ -46,9 +49,9 @@ export default function activate(orca) {
       scope = await readBudgetScope()
       if (scope.environment) {
         const key = scope.environment.apiUrl
-        reading = readings.get(key)
         const account = await readBudgetAccount(scope.environment)
-        if (!account) throw new BudgetError('Sign in to this CodeMie environment, then refresh.')
+        if (!account?.email) throw new SignInRequired()
+        reading = readings.get(key)
         if (reading && reading.email !== account.email) {
           readings.delete(key)
           reading = undefined
@@ -58,11 +61,15 @@ export default function activate(orca) {
         readings.set(key, reading)
       }
     } catch (reason) {
+      if (reason instanceof SignInRequired) {
+        readings.delete(scope.environment.apiUrl)
+        reading = undefined
+      }
       // Only expose messages defined by the plugin.
       error = reason instanceof BudgetError ? reason.message : 'Could not refresh CodeMie budgets. Try again.'
     }
     if (!active) return { snapshot, error }
-    if (!scope && snapshot) return { snapshot, error }
+
 
     const projects = reading ? organizeBudgets(reading.rows, reading.email, scope.profiles) : []
     const activeProject = projects.find(project => project.id === scope?.project?.toLowerCase())
@@ -70,6 +77,7 @@ export default function activate(orca) {
     const preferred = activeProject ?? defaultProject
     snapshot = {
       projects,
+      error: reading ? null : error,
       scopeKey: JSON.stringify([scope?.environment?.apiUrl, scope?.profileName, scope?.project]),
       environment: scope?.environment?.url ?? null,
       profileName: scope?.profileName ?? null,
