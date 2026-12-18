@@ -675,11 +675,7 @@ and a switch to such a profile is refused.
 The first launch after upgrading CodeMie may not have the plugin installed yet, so
 switching appears from the next launch.
 
-Verified on 2026-12-18 with Claude Code 2.1.351 in an interactive terminal under
-`codemie-claude`: the hook script resolves from the installed plugin, `/codemie:switch-profile`
-is blocked by the hook and the chat restarts under the other profile with the SSO-gate
-hook group present, a switch to a provider that does not load the plugin is refused, and
-plain `claude` with the same plugin is not blocked.
+Verified with Claude Code 2.1.351.
 
 The `SessionStart` hook of a forked session was observed with `source` `fork` and
 the new session id in headless mode (`claude -p`); analytics also accept `resume`
@@ -1902,7 +1898,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike) (repeatable). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
