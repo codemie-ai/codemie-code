@@ -9,6 +9,7 @@ import { join } from 'node:path';
 import {
   isDesktopConnectedTo,
   isDesktopPointedAtLocalProxy,
+  readDesktopAppliedState,
   readDesktopGatewayConfig,
   readDesktopGatewayState,
 } from '../claude-desktop.gateway.js';
@@ -133,6 +134,48 @@ describe('readDesktopGatewayState', () => {
   it('takes an unparsable _meta.json for a gateway, never throwing', async () => {
     await writeFile(join(baseDir, 'configLibrary', '_meta.json'), '{not json');
     await expect(readDesktopGatewayState(baseDir)).resolves.toEqual({ gateway: null, namesGateway: true });
+  });
+});
+
+describe('readDesktopAppliedState', () => {
+  it.each([
+    ['a loopback gateway profile', gateway(), 'loopback-gateway', true],
+    ['a gateway profile on another URL', gateway({ inferenceGatewayBaseUrl: 'https://gateway.example.com' }), 'foreign-gateway', true],
+    ['a gateway profile with a loopback URL that has no port', gateway({ inferenceGatewayBaseUrl: 'http://127.0.0.1' }), 'loopback-gateway', true],
+    ['another provider', { inferenceProvider: 'bedrock' }, 'other-provider', false],
+    ['no provider', { managedMcpServers: '[]' }, 'other-provider', false],
+  ])('tells %s', async (_case, entry, applied, names) => {
+    await writeLibrary({ appliedId: 'a' }, entry);
+    await expect(readDesktopAppliedState(baseDir)).resolves.toMatchObject({ applied, namesGateway: names });
+  });
+
+  it('tells an applied entry that cannot be parsed: unreadable, and counted as naming a gateway', async () => {
+    await writeFile(join(baseDir, 'configLibrary', '_meta.json'), JSON.stringify({ appliedId: 'a' }));
+    await writeFile(join(baseDir, 'configLibrary', 'a.json'), '{nope');
+    await expect(readDesktopAppliedState(baseDir)).resolves.toEqual({ gateway: null, namesGateway: true, applied: 'unreadable' });
+  });
+
+  it('tells no applied entry from an unreadable index', async () => {
+    await writeLibrary({ appliedId: 'a' });
+    await expect(readDesktopAppliedState(baseDir)).resolves.toMatchObject({ applied: 'none', namesGateway: false });
+    await writeFile(join(baseDir, 'configLibrary', '_meta.json'), '{nope');
+    await expect(readDesktopAppliedState(baseDir)).resolves.toMatchObject({ applied: 'unreadable', namesGateway: true });
+  });
+});
+
+describe('the gateway of a v2 profile', () => {
+  const v2 = (apiKey: string): Record<string, unknown> => ({
+    $schemaVersion: 2,
+    inference: { provider: 'gateway', baseUrl: 'http://127.0.0.1:50272', credential: { kind: 'static', apiKey } },
+  });
+
+  it.each([
+    ['a key', 'codemie-proxy.claude-desktop', { port: 50272, apiKey: 'codemie-proxy.claude-desktop' }],
+    ['a sealed key', '__sealed__:v1:QUJD', { port: 50272, sealed: true }],
+  ])('is read with %s as the flat layout reads it', async (_case, key, expected) => {
+    await writeLibrary({ appliedId: 'a' }, v2(key));
+    await expect(readDesktopGatewayConfig(baseDir)).resolves.toEqual(expected);
+    await expect(readDesktopGatewayState(baseDir)).resolves.toEqual({ gateway: expected, namesGateway: true });
   });
 });
 

@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17807_claude-desktop-gateway-import",
+  "head": "c2c1b39c4afba214cf7396fd10432c00679e50e0",
+  "runner": "npm",
+  "started_at": "2026-12-02T06:55:00Z",
+  "completed_at": "2026-12-02T07:20:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 4604, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 72967, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 26544, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 29836, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 391804, "command": "npx vitest run --project unit", "exit_code": 0, "notes": "744 files, 14121 passed, 7 skipped (14128). Previous run at 16cb2426: 14122 passed, 7 skipped."},
+    {"id": "integration", "source": "guide", "status": "PASS", "duration_ms": 213883, "command": "E=$(mktemp -d); unshare -rm sh -c \"mount --bind $E /etc/bash_completion.d && npx vitest run --project cli\"", "exit_code": 0, "notes": "Run with /etc/bash_completion.d hidden via bind mount in a user namespace (known env issue with _python_argcomplete_global in documented-setup.test.ts). 60 files passed, 3 skipped; 517 passed, 14 skipped."},
+    {"id": "secrets", "source": "hook", "status": "PASS", "duration_ms": 2097, "command": "git diff origin/main...HEAD | gitleaks v8.30.1 detect --pipe --verbose --config=.gitleaks.toml", "exit_code": 0, "notes": "npm run validate:secrets scans only the staged diff and printed 'No staged changes to scan' (would be SKIPPED). Range diff origin/main...HEAD (810 KB) scanned instead: no leaks found."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 380, "command": "npm run commitlint:last", "exit_code": 0, "notes": "HEAD~1..HEAD only, as defined by the guide."}
+  ],
+  "failures": {}
+}
