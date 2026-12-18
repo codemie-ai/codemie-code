@@ -2,9 +2,10 @@
  * The session reason-to-state table: first match wins, in table order.
  * @group unit
  */
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { HOLD_REASONS, DELIVERY_LOSS_REASONS, type HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 import { sessionState, type SessionFacts } from '../session-state.js';
+import { shellArg } from '@/utils/hint.js';
 
 const base: SessionFacts = { hasUnsent: true, project: 'proj' };
 const CONNECT = 'codemie proxy connect';
@@ -27,6 +28,76 @@ describe('sessionState', () => {
 
   it('pending, any other binding: connect', () => {
     expect(sessionState({ ...base, pending: { binding: 'other' } })).toEqual({ state: 'waiting_login', command: CONNECT });
+  });
+
+  it('pending, earlier destination: not sent, a prose action naming the retention window and no command', () => {
+    const v = sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldRetentionMs: 86_400_000, storedLoginUrl: 'https://x.example' });
+    expect(v).toMatchObject({ state: 'not_sent', reason: 'earlier_destination' });
+    expect(v.command).toBeUndefined();
+    expect(v.action).toContain('earlier account or destination');
+    expect(v.action).toContain('24h');
+    expect(v.action).toContain('restored');
+  });
+
+  it('pending, earlier destination: a retention that is not whole hours reads in minutes', () => {
+    const v = sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldRetentionMs: 90 * 60_000 });
+    expect(v.action).toContain('90m');
+  });
+
+  it('pending, earlier destination: a fractional-minute retention reads to one decimal, under a minute in seconds', () => {
+    const at = (ms: number) => sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldRetentionMs: ms }).action;
+    expect(at(1.5 * 60_000)).toContain('deleted 1.5m after');
+    expect(at(0.25 * 60_000)).toContain('deleted 15s after');
+  });
+
+  it('pending, stored segment: a login address with a space or shell metacharacter is quoted as one word', () => {
+    const v = sessionState({ ...base, pending: { binding: 'stored_segment' }, storedLoginUrl: "https://x.example/a b;c'd" });
+    // Quoted for this platform's shell; the quoting itself is covered in hint.test.ts.
+    expect(v.command).toBe(`codemie profile login --url ${shellArg("https://x.example/a b;c'd")}`);
+    expect(v.command).not.toBe("codemie profile login --url https://x.example/a b;c'd");
+  });
+
+  it('pending, other destination: not sent, that environment\'s sign-in with when it works, on every surface', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other_destination' }, otherLoginUrl: 'https://o.example', heldRetentionMs: 86_400_000 });
+    expect(v).toMatchObject({ state: 'not_sent', reason: 'other_destination', command: 'codemie profile login --url https://o.example' });
+    expect(v.action).toContain('a running CodeMie launch of it sends it once signed in as its owner');
+    expect(v.action).toContain('the current background destination cannot, unless that destination is restored');
+    expect(v.action).toContain('deleted 24h after it was held otherwise');
+    expect(v.doctorDetail).toBeUndefined();
+  });
+
+  describe('on Windows', () => {
+    const platform = process.platform;
+    beforeEach(() => {
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+    });
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', { value: platform });
+    });
+
+    it('a login address the shell would change is named in prose, with no command', () => {
+      const v = sessionState({ ...base, pending: { binding: 'stored_segment' }, storedLoginUrl: 'https://x.example/%USERNAME%' });
+      expect(v.state).toBe('waiting_login');
+      expect(v.command).toBeUndefined();
+      expect(v.action).toBe('sign in at https://x.example/%USERNAME% with codemie profile login --url and that address');
+    });
+
+    it('another destination with such an address keeps the explanation after the prose sign-in', () => {
+      const v = sessionState({ ...base, pending: { binding: 'other_destination' }, otherLoginUrl: 'https://o.example/$x', heldRetentionMs: 86_400_000 });
+      expect(v.command).toBeUndefined();
+      expect(v.action).toContain('sign in at https://o.example/$x with codemie profile login --url and that address; held for another destination');
+    });
+  });
+
+  it('pending, other destination without a login address reads as an earlier destination', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other_destination' }, heldRetentionMs: 86_400_000 });
+    expect(v).toMatchObject({ state: 'not_sent', reason: 'earlier_destination' });
+    expect(v.command).toBeUndefined();
+  });
+
+  it('pending, other binding keeps connect and carries no action', () => {
+    const v = sessionState({ ...base, pending: { binding: 'other' }, heldRetentionMs: 86_400_000 });
+    expect(v).toEqual({ state: 'waiting_login', command: CONNECT });
   });
 
   it('pending beats a hold', () => {

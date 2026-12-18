@@ -29,6 +29,7 @@ import { isPiFamilyAgent, sessionAdapterKey } from './cost/pi-agent.js';
 import { isAgyFamilyAgent } from './cost/agy-agent.js';
 import { firstCodexUserText } from '../../../agents/plugins/codex/session/codex-user-prompt.js';
 import { collectCodexChildThreadIds } from '../../../agents/plugins/codex/session/codex-collab-links.js';
+import { codexTurnContextModel } from '@/agents/plugins/codex/codex-message-types.js';
 import { firstPiUserText } from '../../../agents/plugins/pi/session/pi-user-prompt.js';
 import { PI_FORKED_CONTINUATION, PI_SUBAGENT_RUN, piConversationEntries } from '../../../agents/plugins/pi/pi.session.js';
 import { extractPiNamedInvocations, sumPiNamedInvocations } from '../../../agents/plugins/pi/session/pi-named-invocations.js';
@@ -486,7 +487,10 @@ function buildNativeRawSession(
   };
 }
 
-/** Synthesize {@link RawSessionData} from a parsed Codex rollout (non-Claude JSONL shape). */
+/**
+ * Synthesize {@link RawSessionData} from a parsed Codex rollout (non-Claude JSONL shape). Its models
+ * are the distinct `turn_context` models in first-use order, else the adapter's resolved model.
+ */
 export function synthesizeCodexRawSession(
   agentName: string,
   descriptor: SessionDescriptor,
@@ -495,6 +499,8 @@ export function synthesizeCodexRawSession(
   const records = (parsed.messages ?? []) as CodexRolloutLine[];
   const timestamps = codexTimestamps(records);
   const meta = parsed.metadata as { projectPath?: string; branch?: string; model?: string } | undefined;
+  // Every model the session's own rollout switched to, in first-use order (child rollouts stay out).
+  const turnModels = [...new Set(records.map(codexTurnContextModel).filter((m): m is string => m !== undefined))];
 
   return buildNativeRawSession(agentName, descriptor, parsed, {
     cwd: meta?.projectPath ?? descriptor.projectPath ?? 'Unknown',
@@ -502,7 +508,7 @@ export function synthesizeCodexRawSession(
     startTime: timestamps.length ? Math.min(...timestamps) : descriptor.createdAt,
     endTime: timestamps.length ? Math.max(...timestamps) : descriptor.updatedAt ?? descriptor.createdAt,
     turns: countCodexTurns(records),
-    models: meta?.model ? [meta.model] : [],
+    models: turnModels.length ? turnModels : meta?.model ? [meta.model] : [],
     openingPrompt: firstCodexUserText(records),
   });
 }
