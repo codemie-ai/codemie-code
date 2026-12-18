@@ -145,3 +145,40 @@ describe('synthesizeRawSession — gemini times and project', () => {
     expect(raw.startEvent!.data.workingDirectory).toBe('Unknown');
   });
 });
+
+describe('synthesizeRawSession — gemini title', () => {
+  // @case gemini_native_title_TC_001
+  it.each(['json', 'jsonl'] as const)('titles the session from the first prompt of a .%s chat', async (format) => {
+    const raw = await synthesizeChat(format, ticketMessages);
+
+    expect(raw.deltas[0].userPrompts).toEqual([{ count: 1, text: 'QA-BUG4 first prompt' }]);
+  });
+
+  // @case gemini_native_title_TC_002
+  it('titles a chat that holds a prompt and no reply, as one turn with no models', async () => {
+    const raw = await synthesizeChat('json', [userMessage('u1', '2026-10-29T10:00:00.000Z', 'only a prompt')]);
+
+    expect(raw.endEvent!.data.totalTurns).toBe(1);
+    expect(raw.deltas[0].models).toEqual([]);
+    expect(raw.deltas[0].userPrompts).toEqual([{ count: 1, text: 'only a prompt' }]);
+  });
+
+  // @case gemini_native_title_TC_003
+  it('takes the first prompt that has text: skips an empty one and one that is only session context', async () => {
+    const raw = await synthesizeChat('json', [
+      userMessage('u1', '2026-10-29T10:00:00.000Z', ''),
+      userMessage('u2', '2026-10-29T10:00:01.000Z', '<session_context>\nthe injected context\n</session_context>'),
+      userMessage('u3', '2026-10-29T10:00:02.000Z', [{ text: 'a' }, { text: 'b' }]),
+      userMessage('u4', '2026-10-29T10:00:03.000Z', 'a later prompt'),
+    ]);
+
+    expect(raw.deltas[0].userPrompts).toEqual([{ count: 1, text: 'a\nb' }]);
+  });
+
+  // @case gemini_native_title_TC_004
+  it('has no title when the chat holds no prompt', async () => {
+    const raw = await synthesizeChat('json', [geminiMessage('g1', '2026-10-29T10:00:00.000Z', 'gemini-2.5-pro')]);
+
+    expect(raw.deltas[0].userPrompts).toBeUndefined();
+  });
+});

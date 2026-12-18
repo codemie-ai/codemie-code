@@ -46,6 +46,7 @@ import {
 import { COPILOT_CLI_AGENT_NAME, COPILOT_DESKTOP_AGENT_NAME } from '../../../agents/plugins/copilot-cli/copilot-cli.constants.js';
 import { stepTime, userPromptText, type AgyStep } from '../../../agents/plugins/agy/session/agy-transcript.js';
 import { isAssistantMessage, type GeminiMessage } from '@/agents/plugins/gemini/session/utils/turn-detector.js';
+import { extractMessageText } from '@/agents/plugins/gemini/session/utils/message-text.js';
 
 /** Agents whose native logs we discover + synthesize. */
 const NATIVE_AGENTS = ['claude', 'codex', 'copilot-cli', 'pi', 'gemini', 'agy'] as const;
@@ -690,6 +691,19 @@ export function synthesizeAgyRawSession(
 }
 
 /**
+ * The first user prompt with text of its own, as the session title. A prompt that is empty or only
+ * a `<session_context>` block carries none, so the next one is used.
+ */
+function firstGeminiPrompt(messages: GeminiMessage[]): string | undefined {
+  for (const message of messages) {
+    if (message.type !== 'user') continue;
+    const text = extractMessageText(message.content);
+    if (text) return text;
+  }
+  return undefined;
+}
+
+/**
  * Synthesize {@link RawSessionData} from a parsed Gemini chat (a ConversationRecord: `user` and
  * `gemini` messages, each reply carrying its own top-level `model`).
  *
@@ -715,6 +729,7 @@ export function synthesizeGeminiRawSession(
     endTime: bounds?.endTime ?? descriptor.updatedAt ?? descriptor.createdAt,
     turns: Math.max(responses.length, 1),
     models: responses.flatMap((m) => (m.model ? [m.model] : [])),
+    openingPrompt: firstGeminiPrompt(messages),
   });
 }
 
