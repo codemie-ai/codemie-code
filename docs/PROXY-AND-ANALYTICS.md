@@ -157,7 +157,7 @@ By default analytics carries the text of your prompts, tool input and output, fi
 
 **What is sent:** event, tool, command, skill and agent type names (including MCP tool names); model names and usage figures; token counts and other numbers; session and project identifiers; ticket and merge or pull request numbers; the repository name and git remote.
 
-**What is hidden** (replaced by `REDACTED:<FIELD>`, for example `REDACTED:TOOL-INPUT`): prompt text, tool input and responses, file paths and transcript paths, session titles, error messages and descriptions, and any field added later.
+**What is hidden** (replaced by `REDACTED:<FIELD>`, for example `REDACTED:TOOL-INPUT`): prompt text, tool input and responses, file paths and transcript paths, session titles, error messages and descriptions, and any field added later. Object keys follow the same rule as values: a key that is not a single identifier-like token becomes the key `REDACTED:<FIELD>` (the parent field, never the key's text; `REDACTED:KEY` at the top level of a record) with its count kept. Entries that land on one key are merged: numbers are summed, objects merged, arrays concatenated, otherwise the first value stays. So a skill, tool or agent name containing a space is treated as free text and replaced, and so is the string value of `skill_name`, `subagent_type` and `agent_type`.
 
 How individual values are reduced:
 

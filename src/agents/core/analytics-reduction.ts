@@ -11,6 +11,8 @@ import { autoPromptMarker, resolveCommandFields } from './prompt-grammar.js';
 
 export interface KeepList {
   readonly keep: ReadonlySet<string>;
+  /** Kept string fields the model writes (a name taken from tool input): sent only when identifier-like, else replaced. */
+  readonly identifier?: ReadonlySet<string>;
   readonly nested?: Readonly<Record<string, KeepList>>;
 }
 
@@ -185,7 +187,8 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return proto === Object.prototype || proto === null;
 }
 
-function reduceValue(key: string, value: unknown, keepList: KeepList): unknown {
+// `field` names the placeholder; it differs from `key` when `key` is free text that must not reach the output.
+function reduceValue(key: string, value: unknown, keepList: KeepList, field: string = key): unknown {
   if (value === null || value === undefined) {
     return value;
   }
@@ -196,28 +199,63 @@ function reduceValue(key: string, value: unknown, keepList: KeepList): unknown {
   if (nested && isPlainObject(value)) {
     return reduceRecord(value, nested);
   }
+  if (keepList.identifier?.has(key) && typeof value === 'string') {
+    return value === '' || NESTED_IDENTIFIER_RE.test(value) ? value : placeholder(field);
+  }
   if (keepList.keep.has(key)) {
-    return reduceKept(key, value);
+    return reduceKept(field, value);
   }
   if (Array.isArray(value)) {
-    return [placeholder(key)];
+    return [placeholder(field)];
   }
   // strings, objects and any other type carry potential content
-  return placeholder(key);
+  return placeholder(field);
 }
 
 /** Single-token identifier (tool, model, id): the only free-form string allowed inside a kept container. */
-const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
+export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
 
 /**
- * A kept key keeps its string verbatim. A container (array/object) under a kept key keeps scalars and
- * identifier-like strings only; any other nested string is replaced, so free text cannot ride along.
+ * A kept key keeps its string verbatim, except a field on the keep-list's `identifier` set. A container
+ * (array/object) under a kept key keeps scalars and identifier-like strings and keys only; any other
+ * nested string or key is replaced. A replaced key becomes `REDACTED:<FIELD>` (the parent field, never
+ * the key's text; `REDACTED:KEY` at the top level of a record). Entries that land on one key are
+ * merged: numbers summed, objects merged, arrays concatenated, otherwise the first value stays.
  */
 function reduceKept(key: string, value: unknown): unknown {
   if (typeof value === 'string') {
     return value;
   }
   return reduceNested(key, value);
+}
+
+function reduceKey(key: string, field: string): string {
+  return NESTED_IDENTIFIER_RE.test(key) ? key : placeholder(field);
+}
+
+function defineEntry(out: Record<string, unknown>, key: string, value: unknown): void {
+  Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true });
+}
+
+// defineProperty and an own-property check: a key such as "__proto__" or "constructor" must stay an own entry.
+function setReducedEntry(out: Record<string, unknown>, key: string, value: unknown): void {
+  if (!Object.prototype.hasOwnProperty.call(out, key)) {
+    defineEntry(out, key, value);
+    return;
+  }
+  const prev = out[key];
+  if (typeof prev === 'number' && typeof value === 'number') {
+    defineEntry(out, key, prev + value);
+  } else if (isPlainObject(prev) && isPlainObject(value)) {
+    for (const k of Object.keys(value)) setReducedEntry(prev, k, value[k]);
+  } else if (Array.isArray(prev) && Array.isArray(value)) {
+    defineEntry(out, key, [...prev, ...value]);
+  } else if ((prev === null || prev === undefined) && value !== null && value !== undefined) {
+    defineEntry(out, key, value);
+  } else if (typeof prev !== 'number' && typeof value === 'number') {
+    defineEntry(out, key, value);
+  }
+  // otherwise keep the first value: both are already reduced placeholders or counts
 }
 
 function reduceNested(key: string, value: unknown): unknown {
@@ -233,7 +271,8 @@ function reduceNested(key: string, value: unknown): unknown {
   if (isPlainObject(value)) {
     const out: Record<string, unknown> = {};
     for (const entryKey of Object.keys(value)) {
-      out[entryKey] = reduceNested(entryKey, value[entryKey]);
+      const entryField = NESTED_IDENTIFIER_RE.test(entryKey) ? entryKey : key;
+      setReducedEntry(out, reduceKey(entryKey, key), reduceNested(entryField, value[entryKey]));
     }
     return out;
   }
@@ -244,13 +283,15 @@ function reduceNested(key: string, value: unknown): unknown {
 export function reduceRecord<T extends Record<string, unknown>>(record: T, keepList: KeepList): T {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(record)) {
+    const outKey = reduceKey(key, 'key');
     try {
-      out[key] = reduceValue(key, record[key], keepList);
+      const field = NESTED_IDENTIFIER_RE.test(key) ? key : 'key';
+      setReducedEntry(out, outKey, reduceValue(key, record[key], keepList, field));
     } catch (err) {
-      out[key] = FAILED;
+      setReducedEntry(out, outKey, FAILED);
       // AC15: the failure is logged outside debug mode too (the log file only), without content.
       logger.warn(
-        `[analytics-reduction] failed to reduce field "${key}": ${err instanceof Error ? err.name : 'UnknownError'}`
+        `[analytics-reduction] failed to reduce field "${outKey}": ${err instanceof Error ? err.name : 'UnknownError'}`
       );
     }
   }
