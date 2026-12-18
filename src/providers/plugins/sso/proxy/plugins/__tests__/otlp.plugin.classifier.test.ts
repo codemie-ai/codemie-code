@@ -181,6 +181,20 @@ describe('OtlpPlugin — safety-check usage', () => {
     expect(await usageRows()).toHaveLength(1);
   });
 
+  it('writes a held row at stop even when a session of the spool root keeps the final tick busy past the stop budget', async () => {
+    const rootEvent = { type: 'agent.tool.end', session_id: 'root-1', schema_version: 3, platform: 'claude-code', user_email: 'a@example.com', codemie_project_name: 'Proj Seg', timestamp: '2026-12-17T10:00:00.000Z' };
+    await writeFile(join(spool, 'root-1.hooks.ndjson'), `${JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(rootEvent) })}\n`);
+    await writeFile(join(spool, 'root-1.destination.json'), JSON.stringify(DEST));
+    const { createStatus, writeStatus } = await import('../otlp-spool/session-status.js');
+    await writeStatus('root-1', createStatus());
+    fetchMock.mockImplementation(() => new Promise(() => undefined)); // the backend never answers: the stop budget cuts the final tick
+    const interceptor = await interceptorFor(sessionConfig());
+    await proxy(interceptor);
+    await interceptor.onProxyStop();
+    expect(fetchMock.mock.calls.length).toBeGreaterThan(0); // the root session was being sent when the budget ran out
+    expect(await usageRows()).toHaveLength(1);
+  }, 20_000);
+
   it.each([
     ['JSON', { chunks: [Buffer.from(JSON.stringify(message))] }],
     ['SSE', { chunks: sseChunks(), responseHeaders: { 'content-type': 'text/event-stream' } }],
