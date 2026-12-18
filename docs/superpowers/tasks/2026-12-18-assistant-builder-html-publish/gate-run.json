@@ -1,10 +1,10 @@
 {
   "schema": 1,
   "branch": "feat/assistant-builder-html-publish",
-  "head": "b62ad7caeca4b0c3bc93584d3d9d14dc4e1837a7",
+  "head": "27ef7c371a5271fc24b61f952e37f3ab76f3bb6b",
   "runner": "npm",
-  "started_at": "2026-12-18T17:09:04Z",
-  "completed_at": "2026-12-18T17:18:09Z",
+  "started_at": "2026-12-18T17:35:59Z",
+  "completed_at": "2026-12-18T17:39:57Z",
   "status": "BLOCKED",
   "drift_detected": false,
   "gates": [
@@ -12,7 +12,7 @@
       "id": "license",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 918,
+      "duration_ms": 1066,
       "command": "npm run license-check",
       "exit_code": 0
     },
@@ -20,7 +20,7 @@
       "id": "lint",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 2142,
+      "duration_ms": 2370,
       "command": "npm run lint",
       "exit_code": 0
     },
@@ -28,7 +28,7 @@
       "id": "typecheck",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 3977,
+      "duration_ms": 2957,
       "command": "npm run typecheck",
       "exit_code": 0
     },
@@ -36,51 +36,49 @@
       "id": "build",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 7653,
+      "duration_ms": 4943,
       "command": "npm run build",
       "exit_code": 0
     },
     {
       "id": "unit",
       "source": "guide",
-      "status": "FAIL",
-      "duration_ms": 164674,
+      "status": "PASS",
+      "duration_ms": 37524,
       "command": "npx vitest run --project unit",
-      "exit_code": 1,
-      "notes": "1/17212 failed: src/agents/core/__tests__/analytics-reduction.test.ts 'keeps a ref at the end of a 100 KB prompt, in linear time' (61.6ms vs <50ms timing bound, under full-suite load). File not in branch diff; passes in isolation and passed in the later 'npm run ci' unit stage (876/876 files) - timing flake."
+      "exit_code": 0
     },
     {
       "id": "integration",
       "source": "guide",
       "status": "FAIL",
-      "duration_ms": 47282,
+      "duration_ms": 47762,
       "command": "npx vitest run --project cli",
       "exit_code": 1,
-      "notes": "2 failed: tests/integration/relaunch.test.ts (cwd '/private/var/folders/...' vs '/var/folders/...', macOS tmpdir symlink) and tests/integration/cli-startup-update-relaunch.test.ts AC4 (exit 1 vs 0). Reproducible in isolation and in 'npm run ci'; neither test nor bin/relaunch is in the branch diff. Not verified against origin/main."
+      "notes": "2 failures outside the branch diff: tests/integration/relaunch.test.ts (cwd /private/var vs /var macOS symlink) and tests/integration/cli-startup-update-relaunch.test.ts (AC4 exit 1); no Auto-fix defined"
     },
     {
       "id": "secrets",
       "source": "guide",
       "status": "SKIPPED",
-      "duration_ms": 677,
+      "duration_ms": 740,
       "command": "npm run validate:secrets",
       "exit_code": 0,
-      "notes": "Self-skip: 'No staged changes to scan' (script scans only the staged diff). Branch diff covered by secrets-branch gate."
+      "notes": "self-skip: 'No staged changes to scan' (scans staged changes only); branch diff covered by secrets-branch gate; stage changes to run locally"
     },
     {
       "id": "commitlint",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 530,
+      "duration_ms": 277,
       "command": "npm run commitlint:last",
-      "exit_code": 0,
-      "notes": "Checks HEAD~1..HEAD only; all branch commits covered by commitlint-branch."
+      "exit_code": 0
     },
     {
       "id": "pre-commit",
       "source": "guide",
       "status": "PASS",
-      "duration_ms": 6809,
+      "duration_ms": 5971,
       "command": "npm run check:pre-commit",
       "exit_code": 0
     },
@@ -88,60 +86,32 @@
       "id": "ci",
       "source": "guide",
       "status": "FAIL",
-      "duration_ms": 228944,
+      "duration_ms": 93349,
       "command": "npm run ci",
       "exit_code": 1,
-      "notes": "license, prices:check, lint, build, unit (876/876 files) passed; failed at 'vitest run --project cli' on the same 2 integration tests. Guide/ci.yml mismatch: ci.yml does not run prices:check; npm run ci does."
+      "notes": "unit 17238 passed; fails at vitest --project cli with the same 2 integration failures; license, lint, build passed inside ci"
     },
     {
       "id": "commitlint-branch",
       "source": "hook",
       "status": "PASS",
+      "duration_ms": 2012,
       "command": "for c in $(git rev-list origin/main..HEAD); do git log -1 --format=%B $c | npx --no -- commitlint; done",
       "exit_code": 0,
-      "notes": "commit-msg hook (.husky/commit-msg) applied to every commit in origin/main..HEAD; all pass."
+      "notes": "guide commitlint:last covers HEAD~1 only; this checks every commit in origin/main..HEAD"
     },
     {
       "id": "secrets-branch",
       "source": "ci",
       "status": "PASS",
-      "duration_ms": 219,
+      "duration_ms": 544,
       "command": "git diff origin/main...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --config=/gitleaks.toml",
       "exit_code": 0,
-      "notes": "Composed equivalent of CI secrets-detection (gitleaks) over the branch diff with --redact: 'no leaks found' (~35.8 KB scanned)."
-    },
-    {
-      "id": "lint-staged",
-      "source": "hook",
-      "status": "N/A",
-      "command": "npx lint-staged",
-      "notes": "Nothing staged; its eslint and vitest-related steps are covered by lint and unit gates."
-    },
-    {
-      "id": "pr-title-lint",
-      "source": "ci",
-      "status": "N/A",
-      "command": ".github/workflows/pr-title-lint.yml",
-      "notes": "Needs an open PR; runs only in CI."
-    },
-    {
-      "id": "codeql",
-      "source": "ci",
-      "status": "N/A",
-      "command": ".github/workflows/codeql.yml",
-      "notes": "GitHub CodeQL analysis; runs only in CI."
-    },
-    {
-      "id": "test-windows",
-      "source": "ci",
-      "status": "N/A",
-      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
-      "notes": "Needs a Windows runner; diff adds no shebang .mjs/.js files."
+      "notes": "CI-equivalent gitleaks scan of the branch diff with --redact; no leaks found"
     }
   ],
   "failures": {
-    "unit": "Deprecated: codemie proxy connect --yes without --profile \u2014 use codemie proxy connect --yes --profile <name> instead (removal on 2026-12-31)\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nDeprecated: codemie proxy connect --yes without --profile \u2014 use codemie proxy connect --yes --profile <name> instead (removal on 2026-12-31)\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nCodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\nProject access was not checked: the projects of u@example.com could not be fetched; project proj is used as configured.\n--include-personal-subscriptions now records consent for the whole project, in every folder, whatever --scope says.\nAnalytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.\n- Fetching user integrations...\n- Fetching user integrations...\n\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K \u276f |unit| src/agents/core/__tests__/analytics-reduction.test.ts (59 tests | 1 failed) 78ms\n     \u00d7 keeps a ref at the end of a 100 KB prompt, in linear time 65ms\n\u26a0\ufe0f  CodeMie profile \"g\" has no project of its own; this session uses project \"profile-project\" (last saved by setup, possibly for another profile). To fix: launch this profile once in a terminal, or run `codemie setup`.\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |unit| src/agents/core/__tests__/analytics-reduction.test.ts > reducePrompt > keeps a ref at the end of a 100 KB prompt, in linear time\nAssertionError: expected 61.639041000000006 to be less than 50\n \u276f src/agents/core/__tests__/analytics-reduction.test.ts:164:39\n    162|     const start = performance.now();\n    163|     const out = reducePrompt(raw, {});\n    164|     expect(performance.now() - start).toBeLessThan(50);\n       |                                       ^\n    165|     expect(out).toBe('EPMCDME-9 \u00b7 Chatted with the agent');\n    166|   });\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n\n Test Files  1 failed | 875 passed (876)\n      Tests  1 failed | 17197 passed | 14 skipped (17212)\n   Start at  19:09:24\n   Duration  164.02s (transform 34.04s, setup 5.82s, import 296.93s, tests 601.35s, environment 147ms)\n",
-    "integration": "- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n \u276f |cli| tests/integration/relaunch.test.ts (8 tests | 1 failed) 1156ms\n     \u00d7 hands argv, cwd and the re-entry marker to the child and keeps the rest of the env 80ms\n \u276f |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 20845ms\n       \u00d7 update exits 0 and installs once (AC4) 1366ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 2 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n \u276f tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/2]\u23af\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/28/rkzp3f2954130\u2026' to be '/var/folders/28/rkzp3f2954130sqv2ld0v\u2026' // Object.is equality\n\nExpected: \"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-5kuqam/cwd-rzbiyn\"\nReceived: \"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-5kuqam/cwd-rzbiyn\"\n\n \u276f tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/2]\u23af\n\n\n Test Files  2 failed | 73 passed | 3 skipped (78)\n      Tests  2 failed | 614 passed | 37 skipped (653)\n   Start at  19:12:09\n   Duration  46.63s (transform 9.49s, setup 473ms, import 28.34s, tests 367.06s, environment 4ms)\n",
-    "ci": "- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n \u276f |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 26901ms\n       \u00d7 update exits 0 and installs once (AC4) 1558ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 2 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n \u276f tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/2]\u23af\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/28/rkzp3f2954130\u2026' to be '/var/folders/28/rkzp3f2954130sqv2ld0v\u2026' // Object.is equality\n\nExpected: \"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-pgrwnu/cwd-mamk2z\"\nReceived: \"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-pgrwnu/cwd-mamk2z\"\n\n \u276f tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/2]\u23af\n\n\n Test Files  2 failed | 73 passed | 3 skipped (78)\n      Tests  2 failed | 614 passed | 37 skipped (653)\n   Start at  19:16:57\n   Duration  50.06s (transform 7.48s, setup 352ms, import 23.09s, tests 343.87s, environment 4ms)\n"
+    "integration": "- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n ❯ |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 31528ms\n       × update exits 0 and installs once (AC4) 3094ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/28/rkzp3f2954130…' to be '/var/folders/28/rkzp3f2954130sqv2ld0v…' // Object.is equality\n\nExpected: \"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-mrj4r4/cwd-3tte8g\"\nReceived: \"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-mrj4r4/cwd-3tte8g\"\n\n ❯ tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯\n\n\n Test Files  2 failed | 84 passed | 3 skipped (89)\n      Tests  2 failed | 780 passed | 37 skipped (819)\n   Start at  19:36:50\n   Duration  47.15s (transform 15.19s, setup 448ms, import 29.88s, tests 411.51s, environment 6ms)\n\n",
+    "ci": "- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n ❯ |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 32130ms\n       × update exits 0 and installs once (AC4) 3019ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/28/rkzp3f2954130…' to be '/var/folders/28/rkzp3f2954130sqv2ld0v…' // Object.is equality\n\nExpected: \"/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-qxiyfr/cwd-owjzur\"\nReceived: \"/private/var/folders/28/rkzp3f2954130sqv2ld0vvk80000gn/t/codemie-relaunch-qxiyfr/cwd-owjzur\"\n\n ❯ tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯\n\n\n Test Files  2 failed | 84 passed | 3 skipped (89)\n      Tests  2 failed | 780 passed | 37 skipped (819)\n   Start at  19:38:28\n   Duration  48.86s (transform 10.58s, setup 423ms, import 28.39s, tests 441.06s, environment 6ms)\n\n"
   }
 }
