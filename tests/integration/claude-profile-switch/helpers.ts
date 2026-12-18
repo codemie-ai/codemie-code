@@ -133,6 +133,7 @@ export function startRelay(options: { home: string; entry: string; args: string[
     ...process.env, CODEMIE_HOME: home, CLAUDE_CONFIG_DIR: home, TEST_RECORD: record, FAKE_RECORD_FORK: '1', ...options.env,
     DRIVER_LAUNCHER: pathToFileURL(LAUNCHER).href, DRIVER_ENTRY: entry, DRIVER_ARGS: JSON.stringify(args),
   };
+  if (!options.env || !('XDG_RUNTIME_DIR' in options.env)) delete env.XDG_RUNTIME_DIR; // sockets default to /tmp/cmsw-<uid>
   delete env.CODEMIE_CLAUDE_PROFILE_FORK;
   delete env.CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD;
   const child = spawn(process.execPath, [join(home, 'driver.mjs')], { detached: true, env, stdio: 'pipe' });

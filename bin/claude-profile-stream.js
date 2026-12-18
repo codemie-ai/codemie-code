@@ -10,13 +10,14 @@ import { once } from 'node:events';
 import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSettings } from './claude-profile-overrides.js';
 import { assertForkRecorded, assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 import { relaySignals } from './claude-profile-signals.js';
+import { resolveSocketDir } from './claude-profile-socket-dir.js';
 import { ensureStateDir } from './claude-profile-state-dir.js';
 
 const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const stateDir = join(codemieHome, 'claude-profile-switch');
 // A Unix socket address holds about 100 bytes, so the control sockets live in a short private directory of their own
 // instead of under the configured home. The saved selections stay under the home.
-const socketDir = join('/tmp', 'cmsw-' + (process.getuid?.() ?? 0));
+const socketDir = resolveSocketDir();
 const replayable = new Set([
   'initialize', 'set_permission_mode',
   'set_prompt_suggestions_paused', 'set_flag_settings', 'apply_flag_settings',
@@ -397,7 +398,6 @@ export async function runSwitchable(entry, args, id) {
   const paths = sessionPaths(id);
   try {
     await ensureStateDir(stateDir);
-    await ensureStateDir(socketDir);
   } catch (error) {
     // A directory that cannot be created holds no saved selection and nothing untrusted: launch without switching.
     // An existing directory that is not private still stops the chat.
@@ -406,6 +406,14 @@ export async function runSwitchable(entry, args, id) {
     return;
   }
   const selection = await loadSelection(paths.profile);
+  const socketProblem = await ensureStateDir(socketDir).then(() => undefined, (error) => error);
+  if (socketProblem) {
+    // The socket folder sits in shared tmp, where another account can pre-create it: it is never trusted, but it must
+    // not stop a chat that has nothing saved to restore. A saved selection still needs the relay, so it stops.
+    if (selection) throw socketProblem;
+    console.error(socketProblem.message + ' Starting without profile switching.');
+    return;
+  }
   const state = createState(entry, args, id, paths, selection);
   const signals = relaySignals(state);
   try {
