@@ -6,7 +6,7 @@
  * reports spawn errors and signals, which keeps a timeout from looking like an empty run.
  */
 
-import { spawnSync } from 'child_process';
+import { spawn, spawnSync } from 'child_process';
 import { mkdirSync, readdirSync, realpathSync, statSync } from 'fs';
 import { delimiter, join, relative, resolve } from 'path';
 import { expect } from 'vitest';
@@ -49,31 +49,38 @@ export function isolatedEnv(): Record<string, string | undefined> {
   return env;
 }
 
-export function runIsolatedCli(
-  homes: IsolatedHomes,
-  args: string[],
-  options: IsolatedRunOptions & { cwd: string; timeoutMs?: number }
-): IsolatedRunResult {
+/** The environment the isolated CLI runs with: the scrubbed parent's, the private homes, then `options.env`. */
+export function isolatedCliEnv(homes: IsolatedHomes, options: IsolatedRunOptions): NodeJS.ProcessEnv {
   const baseEnv = isolatedEnv();
   if (options.pathPrefix) {
     // Windows spells the variable `Path`; setting a second `PATH` would be ambiguous.
     const pathKey = Object.keys(baseEnv).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
     baseEnv[pathKey] = `${options.pathPrefix}${delimiter}${baseEnv[pathKey] ?? ''}`;
   }
-  const result = spawnSync(process.execPath, [resolve('./bin/codemie.js'), ...args], {
+  return {
+    ...baseEnv,
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
+    CODEMIE_HOME: homes.codemieHome,
+    HOME: homes.userHome,
+    USERPROFILE: homes.userHome,
+    ...options.env,
+  };
+}
+
+const CLI_BIN = (): string => resolve('./bin/codemie.js');
+
+export function runIsolatedCli(
+  homes: IsolatedHomes,
+  args: string[],
+  options: IsolatedRunOptions & { cwd: string; timeoutMs?: number }
+): IsolatedRunResult {
+  const result = spawnSync(process.execPath, [CLI_BIN(), ...args], {
     cwd: options.cwd,
     input: options.input ?? '',
     encoding: 'utf-8',
     timeout: options.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS,
-    env: {
-      ...baseEnv,
-      NO_COLOR: '1',
-      FORCE_COLOR: '0',
-      CODEMIE_HOME: homes.codemieHome,
-      HOME: homes.userHome,
-      USERPROFILE: homes.userHome,
-      ...options.env,
-    },
+    env: isolatedCliEnv(homes, options),
   });
   return {
     stdout: result.stdout ?? '',
@@ -82,6 +89,46 @@ export function runIsolatedCli(
     signal: result.signal,
     error: result.error?.message,
   };
+}
+
+/**
+ * `runIsolatedCli` without blocking the test's event loop, for a CLI that talks to a server the test itself runs (a
+ * mock backend in this process cannot answer while `spawnSync` waits). A timeout kills the child and is reported in
+ * `error`, as `spawnSync` reports it.
+ */
+export function runIsolatedCliAsync(
+  homes: IsolatedHomes,
+  args: string[],
+  options: IsolatedRunOptions & { cwd: string; timeoutMs?: number }
+): Promise<IsolatedRunResult> {
+  const timeoutMs = options.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS;
+  return new Promise((done) => {
+    const child = spawn(process.execPath, [CLI_BIN(), ...args], {
+      cwd: options.cwd,
+      env: isolatedCliEnv(homes, options),
+      windowsHide: true,
+    });
+    let stdout = '';
+    let stderr = '';
+    let error: string | undefined;
+    child.stdout.on('data', (chunk) => (stdout += chunk));
+    child.stderr.on('data', (chunk) => (stderr += chunk));
+    const timer = setTimeout(() => {
+      error = `timed out after ${timeoutMs}ms`;
+      child.kill('SIGKILL');
+    }, timeoutMs);
+    const finish = (status: number | null, signal: NodeJS.Signals | null): void => {
+      clearTimeout(timer);
+      done({ stdout, stderr, status, signal, ...(error ? { error } : {}) });
+    };
+    // A child that cannot be spawned may emit no `close`.
+    child.on('error', (err) => {
+      error = err.message;
+      if (child.pid === undefined) finish(null, null);
+    });
+    child.on('close', finish);
+    child.stdin.end(options.input ?? '');
+  });
 }
 
 /** Assertion message that surfaces a timeout or spawn error instead of an empty run. */

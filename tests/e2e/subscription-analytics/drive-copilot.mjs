@@ -23,7 +23,7 @@ const OUT = need('E2E_OUT');
 const CH = need('CODEMIE_HOME');
 const HOME = need('HOME');
 const HERE = dirname(fileURLToPath(import.meta.url));
-const REG = pathToFileURL(join(HERE, 'no-keytar-register.mjs')).href;
+const REG = pathToFileURL(join(HERE, '..', '..', 'helpers', 'no-keytar-register.mjs')).href;
 const norm = (p) => p.replace(/\\/g, '/');
 if (!norm(CH).startsWith(norm(WORK)) || !norm(HOME).startsWith(norm(WORK))) { console.error('refusing: CODEMIE_HOME/HOME are not under the scratch dir'); process.exit(9); }
 const USER = 'probe@example.invalid';
