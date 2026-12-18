@@ -77,6 +77,8 @@ rollback, whatever the platform does). Use it wherever this skill says "resolve 
      tool calls), `added_in` (the version the first round will test, i.e. N from "Version N"), `origin`
      (`initial` | `past-chat` | `user-feedback`), and `source_conversation` for `past-chat`.
    - IDs (scenario and check) match `^[a-z0-9][a-z0-9-]{0,63}$`. Every check has `text`.
+   - Titles and check `text` describe behaviour ("Asks for the project code before filing"). Fixture values and
+     replayed messages go only in `turns`, because titles and check text appear on the shareable results page.
    - Tool assertions: `{"id":"calls-search","text":"Calls search_projects for the project code","kind":"tool_called","tool":"search_projects"}`
      (or `tool_not_called`). The platform reports tools by display name ("Search Projects"); matching ignores case and
      treats `_`, `-` and spaces alike, so the MCP tool name works as `tool`.
