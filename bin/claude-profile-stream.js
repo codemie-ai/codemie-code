@@ -147,6 +147,8 @@ function handleResponse(state, message) {
     state.settings.set(request.request.subtype, request);
     const commands = response.response?.commands;
     if (request.request.subtype === 'initialize' && Array.isArray(commands)) {
+      // Claude with the codemie plugin loaded already lists the command.
+      if (commands.some((entry) => entry?.name === command.name)) return;
       commands.push(command);
       return 'changed';
     }
@@ -160,8 +162,10 @@ function clientLine(state, line, nativeId) {
   if (outcome === 'consumed') return;
   let changed = outcome === 'changed';
   if (message?.type === 'system' && message.subtype === 'init' && Array.isArray(message.slash_commands)) {
-    message.slash_commands.push(command.name);
-    changed = true;
+    if (!message.slash_commands.includes(command.name)) {
+      message.slash_commands.push(command.name);
+      changed = true;
+    }
   }
   // Keep the original stream handle stable across native forks. Only
   // translate the transport envelope, never message or tool content.

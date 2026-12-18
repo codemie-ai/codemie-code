@@ -1,11 +1,11 @@
 // What the stream and terminal launchers share: the command, the child environment and profile validation.
 import { once } from 'node:events';
-import { STREAM_COMMAND_NAME } from './claude-profile-commands.js';
+import { COMMAND_NAME } from './claude-profile-commands.js';
 
 export const childMode = 'CODEMIE_CLAUDE_PROFILE_SWITCH_CHILD';
 export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 export const command = {
-  name: STREAM_COMMAND_NAME,
+  name: COMMAND_NAME,
   argumentHint: '<profile>',
   description: 'Resume this session with another CodeMie profile and share its context with that provider.',
 };

@@ -28,7 +28,7 @@ async function session(seed?: (home: string, id: string) => void, env?: Record<s
 }
 
 async function expectRefused(relay: Relay, id: string, starts = 1) {
-  const refused = await relay.say('/codemie-switch-profile b', id);
+  const refused = await relay.say('/codemie:switch-profile b', id);
   expect(refused.is_error).toBe(true);
   expect(refused.errors[0]).toMatch(/no record of this chat/);
   const pid = relay.starts().at(-1)!.pid;
@@ -61,14 +61,14 @@ describe.skipIf(skip)('stream ownership gate', () => {
 
   it('switches a recorded chat and then switches its recorded fork', async () => {
     const { relay, id } = await session(seedSession);
-    expect((await relay.say('/codemie-switch-profile b', id)).is_error).toBe(false);
-    expect((await relay.say('/codemie-switch-profile a', id)).is_error).toBe(false);
+    expect((await relay.say('/codemie:switch-profile b', id)).is_error).toBe(false);
+    expect((await relay.say('/codemie:switch-profile a', id)).is_error).toBe(false);
     expect(relay.starts()).toHaveLength(3);
   });
 
   it('refuses a switch whose fork CodeMie never records, keeps the old selection and restarts the old profile', async () => {
     const { relay, id, home } = await session(seedSession, { FAKE_RECORD_FORK: '' });
-    const refused = await relay.say('/codemie-switch-profile b', id);
+    const refused = await relay.say('/codemie:switch-profile b', id);
     expect(refused.is_error).toBe(true);
     expect(refused.errors[0]).toMatch(/did not record the switched chat/);
     expect(existsSync(join(home, 'claude-profile-switch', id + '.profile'))).toBe(false);

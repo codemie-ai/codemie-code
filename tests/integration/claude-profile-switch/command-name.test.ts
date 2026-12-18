@@ -1,6 +1,6 @@
 /**
- * Guards the terminal switch command name: the plugin name, the command file, the hook pattern and the launcher
- * constant must agree, and the command must not leak into the skills sync.
+ * Guards the single switch command name: the plugin name, the command file, the hook pattern and the launcher
+ * constants must agree, and the command must not leak into the skills sync.
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/command-name.test.ts
  */
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { STREAM_COMMAND_NAME, TERMINAL_COMMAND_NAME } from '../../../bin/claude-profile-commands.js';
+import { command } from '../../../bin/claude-profile-process.js';
 import { SWITCH_PATTERN } from '../../../src/agents/plugins/claude/plugin/hooks/switch-hook.mjs';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
@@ -21,7 +22,7 @@ vi.mock('../../../src/agents/plugins/claude/claude.plugin-installer.js', () => (
   },
 }));
 
-describe('terminal switch command name', () => {
+describe('switch command name', () => {
   it('equals <plugin name>:<command file> derived from the plugin sources', () => {
     const { name } = JSON.parse(readFileSync(join(PLUGIN, '.claude-plugin', 'plugin.json'), 'utf8'));
     const commands = readdirSync(join(PLUGIN, 'commands')).filter(file => file.endsWith('.md') && file !== 'README.md');
@@ -30,9 +31,15 @@ describe('terminal switch command name', () => {
     expect(existsSync(join(PLUGIN, 'commands', TERMINAL_COMMAND_NAME.split(':')[1] + '.md'))).toBe(true);
   });
 
-  it('is accepted by the hook pattern, which leaves the stream command name to the stream launcher', () => {
-    expect(SWITCH_PATTERN.test('/' + TERMINAL_COMMAND_NAME)).toBe(true);
-    expect(SWITCH_PATTERN.test('/' + STREAM_COMMAND_NAME)).toBe(false);
+  it('is one name for the stream launcher, the terminal launcher and the launcher command', () => {
+    expect(STREAM_COMMAND_NAME).toBe(TERMINAL_COMMAND_NAME);
+    expect(STREAM_COMMAND_NAME).toBe('codemie:switch-profile');
+    expect(command.name).toBe(TERMINAL_COMMAND_NAME);
+  });
+
+  it('is accepted by the hook pattern, which ignores the unreleased hyphenated spelling', () => {
+    expect(SWITCH_PATTERN.test('/' + STREAM_COMMAND_NAME)).toBe(true);
+    expect(SWITCH_PATTERN.test('/codemie-switch-profile')).toBe(false);
     expect(SWITCH_PATTERN.exec('/' + TERMINAL_COMMAND_NAME + ' work')?.[1]).toBe('work');
     expect(SWITCH_PATTERN.test('/codemie:other')).toBe(false);
   });

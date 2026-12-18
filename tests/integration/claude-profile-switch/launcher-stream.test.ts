@@ -1,5 +1,5 @@
 /**
- * Stream-json launcher: keeps the legacy `codemie-switch-profile` command and translates
+ * Stream-json launcher: handles the `codemie:switch-profile` command itself and translates
  * the native fork id back to the original session id.
  * Drives the real bin/claude-profile-switch.js with a fake Claude entry (no real Claude, no tmux).
  * Run: npx vitest run --project cli tests/integration/claude-profile-switch/launcher-stream.test.ts
@@ -40,7 +40,8 @@ createInterface({ input: process.stdin, crlfDelay: Infinity }).on('line', line =
   appendFileSync(record, JSON.stringify({ run, session, line: message }) + '\\n');
   if (message.type === 'control_request') {
     out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id,
-      response: { commands: [{ name: 'compact', description: 'x', argumentHint: '' }] } } });
+      response: { commands: [{ name: 'compact', description: 'x', argumentHint: '' },
+        { name: 'codemie:switch-profile', description: 'from the plugin', argumentHint: '<profile>' }] } } });
   } else if (message.type === 'user') {
     out({ type: 'result', subtype: 'success', session_id: session, result: 'ok' });
   }
@@ -118,7 +119,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher', 
       send(userMessage('hello', sessionId));
       await until(() => results().length === 1, 'first result');
 
-      send(userMessage('/codemie-switch-profile b', sessionId));
+      send(userMessage('/codemie:switch-profile b', sessionId));
       await until(() => results().length === 2, 'switch result');
 
       send(userMessage('after switch', sessionId));
@@ -142,21 +143,23 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher', 
     rmSync(dir, { recursive: true, force: true });
   });
 
-  it('advertises codemie-switch-profile in commands and slash_commands', () => {
-    expect(initializeCommands.map(c => c.name)).toContain('codemie-switch-profile');
-    const init = outbound.find(f => f.type === 'system' && f.subtype === 'init')!;
-    expect(init.slash_commands).toContain('codemie-switch-profile');
+  // The fake Claude lists the command in `commands` the way Claude with the codemie plugin does, but not in
+  // `slash_commands`, so one run covers both the no-duplicate and the add-when-missing paths.
+  it('lists codemie:switch-profile once in commands, though Claude already lists it', () => {
+    expect(initializeCommands.filter(c => c.name === 'codemie:switch-profile')).toHaveLength(1);
+    expect(initializeCommands.find(c => c.name === 'codemie:switch-profile')!.description).toBe('from the plugin');
   });
 
-  it('does not advertise the plugin command', () => {
-    expect(initializeCommands.map(c => c.name)).not.toContain('codemie:switch-profile');
-    for (const frame of outbound.filter(f => f.type === 'system' && f.subtype === 'init')) {
-      expect(frame.slash_commands).not.toContain('codemie:switch-profile');
+  it('adds codemie:switch-profile to slash_commands once when Claude does not list it', () => {
+    const inits = outbound.filter(f => f.type === 'system' && f.subtype === 'init');
+    expect(inits.length).toBeGreaterThan(0);
+    for (const frame of inits) {
+      expect(frame.slash_commands.filter((n: string) => n === 'codemie:switch-profile')).toHaveLength(1);
     }
   });
 
-  it('handles /codemie-switch-profile b as a local switch and forks the session', () => {
-    const switched = results().find(f => f.local_command === 'codemie-switch-profile')!;
+  it('handles /codemie:switch-profile b as a local switch and forks the session', () => {
+    const switched = results().find(f => f.local_command === 'codemie:switch-profile')!;
     expect(switched.is_error).toBe(false);
     expect(switched.result).toBe('Switched to CodeMie profile b.');
     const starts = readFileSync(record, 'utf8').split('\n').filter(Boolean).map(l => JSON.parse(l)).filter(e => e.start);
@@ -166,7 +169,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher', 
     expect(starts[1].argv.slice(0, 2)).toEqual(['--profile', 'b']);
     expect(starts[1].argv.join(' ')).toContain(`--resume ${sessionId} --fork-session --session-id ${forkId}`);
     // The command itself never reaches Claude.
-    expect(seen.some(e => JSON.stringify(e.line).includes('/codemie-switch-profile'))).toBe(false);
+    expect(seen.some(e => JSON.stringify(e.line).includes('/codemie:switch-profile'))).toBe(false);
   });
 
   it('translates inbound session ids to the fork id and outbound ones back to the original', () => {

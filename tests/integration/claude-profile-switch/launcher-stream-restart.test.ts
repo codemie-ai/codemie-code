@@ -202,7 +202,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   it('translates ids across two chained switches', async () => {
     const id = randomUUID();
     const run = await lifetime(id, undefined, [
-      'hello', '/codemie-switch-profile b', 'second', '/codemie-switch-profile a', 'third',
+      'hello', '/codemie:switch-profile b', 'second', '/codemie:switch-profile a', 'third',
     ]);
     expect(run.starts).toHaveLength(3);
     const fork1: string = run.starts[1].session;
@@ -260,7 +260,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     });
 
   it('drops every launch override from a switched child and keeps the rest', async () => {
-    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined, [
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie:switch-profile b'], undefined, [
       '--profile', 'a', '--provider', 'p', '--base-url=u', '--api-key', 'k', '--jwt-token=j',
       '--model', 'm1', '-m', 'm2', '-sm', 'v', '--timeout', '9',
     ]);
@@ -275,7 +275,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     ['with an explicit --profile', ['--profile', 'a'], [], 'c'],
   ])('restarts the previous child after a failed switch on a reopen %s', async (_case, extraArgs, prepended, target) => {
     failSwitchTo(target);
-    const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello', '/codemie-switch-profile ' + target], undefined, extraArgs);
+    const run = await lifetime(randomUUID(), selectionOfB(randomUUID()), ['hello', '/codemie:switch-profile ' + target], undefined, extraArgs);
     expect(run.outbound.filter(f => f.type === 'result').map(f => f.is_error ?? false)).toEqual([false, true]);
     expect(run.starts).toHaveLength(3);
     const expected = [...prepended, '--input-format', 'stream-json', '--output-format', 'stream-json', ...extraArgs];
@@ -286,7 +286,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   it('restarts the switched child after a later switch fails', async () => {
     failSwitchTo('c');
     const run = await lifetime(randomUUID(), undefined,
-      ['hello', '/codemie-switch-profile b', '/codemie-switch-profile c'], undefined, ['--model', 'v']);
+      ['hello', '/codemie:switch-profile b', '/codemie:switch-profile c'], undefined, ['--model', 'v']);
     expect(run.starts).toHaveLength(4);
     expect(overrides(run.starts[3].argv)).toEqual(overrides(run.starts[1].argv));
     expect(run.starts[3].argv.join(' ')).toContain(`--resume ${run.starts[1].session}`);
@@ -313,13 +313,13 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     .map(e => e.line.request.settings);
 
   it('replays flag settings to a new profile without the previous profile bindings', async () => {
-    const run = await lifetime(randomUUID(), undefined, ['hello', applySettings, '/codemie-switch-profile b']);
+    const run = await lifetime(randomUUID(), undefined, ['hello', applySettings, '/codemie:switch-profile b']);
     expect(replayedSettings(run)).toEqual([{ permissions: { allow: ['Read'] }, env: { MY_FLAG: '1', AWS_REGION: 'r' } }]);
   });
 
   it('replays flag settings unchanged when a failed switch restarts the previous profile', async () => {
     failSwitchTo('b');
-    const run = await lifetime(randomUUID(), undefined, ['hello', applySettings, '/codemie-switch-profile b'], undefined, ['--profile', 'a']);
+    const run = await lifetime(randomUUID(), undefined, ['hello', applySettings, '/codemie:switch-profile b'], undefined, ['--profile', 'a']);
     // The failing child stops at the replayed initialize, so only the restarted one gets the flag settings.
     expect(replayedSettings(run)).toEqual([flagSettings]);
   });
@@ -327,7 +327,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   it('does not replay the earlier profile bindings when a switch fails after a successful one', async () => {
     failSwitchTo('c');
     const run = await lifetime(randomUUID(), undefined,
-      ['hello', applySettings, '/codemie-switch-profile b', '/codemie-switch-profile c']);
+      ['hello', applySettings, '/codemie:switch-profile b', '/codemie:switch-profile c']);
     const filtered = { permissions: { allow: ['Read'] }, env: { MY_FLAG: '1', AWS_REGION: 'r' } };
     // The switched child, then the one restarted after c failed at its replayed initialize.
     expect(replayedSettings(run)).toEqual([filtered, filtered]);
@@ -344,7 +344,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     [['--settings', launchSettings, '--fallback-model', 'f']],
     [['--settings=' + launchSettings, '--fallback-model=f']],
   ])('switches without the profile bindings of inline launch settings and fallback model (%#)', async (extraArgs) => {
-    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined, extraArgs);
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie:switch-profile b'], undefined, extraArgs);
     const argv: string[] = run.starts[1].argv;
     expect(optionValues(argv, '--settings').map(value => JSON.parse(value))).toEqual([keptSettings]);
     expect(argv.join(' ')).not.toContain('--fallback-model');
@@ -355,7 +355,7 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
     dirs.push(dir);
     const file = join(dir, 'settings.json');
     writeFileSync(file, launchSettings);
-    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined, ['--settings', file]);
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie:switch-profile b'], undefined, ['--settings', file]);
     const [copy] = optionValues(run.starts[1].argv, '--settings');
     expect(copy).not.toBe(file);
     expect(run.starts[1].settingsFile).toEqual({ mode: 0o600, content: keptSettings });
@@ -364,13 +364,13 @@ describe.skipIf(!built || process.platform === 'win32')('stream-json launcher re
   });
 
   it('drops launch settings that hold only profile bindings', async () => {
-    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b'], undefined,
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie:switch-profile b'], undefined,
       ['--settings', JSON.stringify({ model: 'm', env: { ANTHROPIC_API_KEY: 'k' } })]);
     expect(run.starts[1].argv).not.toContain('--settings');
   });
 
   it('refuses a switch over unreadable launch settings and keeps the session', async () => {
-    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie-switch-profile b', 'again'], undefined,
+    const run = await lifetime(randomUUID(), undefined, ['hello', '/codemie:switch-profile b', 'again'], undefined,
       ['--settings', '{"env":{"ANTHROPIC_API_KEY":"leaked"']);
     expect(run.starts).toHaveLength(1);
     const failed = run.outbound.filter(f => f.type === 'result' && f.is_error);

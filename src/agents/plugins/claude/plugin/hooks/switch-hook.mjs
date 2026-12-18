@@ -4,7 +4,8 @@ import { createConnection } from 'node:net';
 import { readFileSync, realpathSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-// Only the plugin's registered command: the stream spelling /codemie-switch-profile is handled by the stream launcher.
+// Only the plugin's registered command. Stream-JSON sessions get no socket, so this hook stays a no-op there and the
+// stream launcher handles the same /codemie:switch-profile message itself.
 export const SWITCH_PATTERN = /^\/codemie:switch-profile(?:\s+([\s\S]*))?$/;
 
 /**

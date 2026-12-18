@@ -39,7 +39,7 @@ const seen = (relay: Relay, what: (r: Frame) => boolean) => until(() => relay.re
 
 function startSwitch(relay: Relay, id: string) {
   relay.send({ type: 'user', session_id: id, parent_tool_use_id: null,
-    message: { role: 'user', content: '/codemie-switch-profile b' } });
+    message: { role: 'user', content: '/codemie:switch-profile b' } });
 }
 
 describe.skipIf(skip)('SIGINT pass-through', () => {
@@ -54,7 +54,7 @@ describe.skipIf(skip)('SIGINT pass-through', () => {
 
   it('reaches the child that replaced the first one', async () => {
     const { relay, id } = await ready();
-    expect((await relay.say('/codemie-switch-profile b', id)).is_error).toBe(false);
+    expect((await relay.say('/codemie:switch-profile b', id)).is_error).toBe(false);
     relay.child.kill('SIGINT');
     await seen(relay, (r) => r.signal);
     expect(signals(relay).map((r) => [r.pid, r.signal])).toEqual([[relay.starts()[1].pid, 'SIGINT']]);
