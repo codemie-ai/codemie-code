@@ -21,6 +21,9 @@ codemie analytics --open --from 2025-01-01 --to 2025-01-31
 # Filter to one project
 codemie analytics --open --project codemie-code
 
+# Several projects in one report: a session matching any pattern is included
+codemie analytics --open --project /a --project /b
+
 # Save to a specific path
 codemie analytics --export -o ~/reports/weekly.html
 
@@ -292,7 +295,7 @@ The JSON output deliberately ends in `.report.json` rather than `.json` so a dir
 - blanks each session's `title` — otherwise the full first user prompt, which can contain code, URLs, or secrets;
 - reduces `project` from the absolute path (which usually contains your OS user name) to its last path segment;
 - removes `agentSessionFile` (the absolute native log path) — `hadLog` still says whether a log was found;
-- replaces a `--project` filter value in `meta.projectFilter` with `<redacted>`.
+- replaces a `--project` filter value in `meta.projectFilter` with `<redacted>`. With several `--project` flags, `meta.projectFilter` is the `", "`-joined list (`analytics view --project` is single-valued).
 
 All metrics (tokens, cost, turns, tools, models, durations) are unchanged. `meta.userEmail` and `branch` are kept; branch names can still hint at a ticket or topic. It affects only the exported file — terminal output and local session data are untouched.
 
@@ -385,7 +388,7 @@ Filter flags:
   --last <duration>         Last N days/hours/minutes: 7d, 24h, 30m
   --from <YYYY-MM-DD>       Start date (inclusive, UTC calendar day)
   --to   <YYYY-MM-DD>       End date (inclusive: the whole UTC day, through 23:59:59.999Z)
-  --project <pattern>       Filter by project name (basename, partial, or full path; / and \ alike)
+  --project <pattern>       Filter by project name (basename, partial, or full path; / and \ alike) (repeatable)
   --agent <name>            Filter by agent: claude, codex, agy, gemini, etc.
   --branch <name>           Filter by git branch
   --session <id>            Filter to a single session

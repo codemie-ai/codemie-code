@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Make `codemie analytics --project` repeatable (any pattern matches) and carry the multi-pattern filter through the data loader, OTEL source, report meta, view command and docs, with regression tests.",
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Five components across the analytics tree: commander option in index.ts, types.ts filter contract, data-loader.ts matcher, sources/otel-source.ts, report meta/redact, and view/view-command.ts. All stay inside one module with no new abstraction, so L rather than XL." },
+    { "dimension": "file_change_estimate", "reason": "About 8 modified files (index.ts, types.ts, data-loader.ts, otel-source.ts, view-command.ts, report/types.ts, docs/COMMANDS.md, docs/ANALYTICS-REPORT.md) plus 1-2 new test files across 3+ directories (src/cli/commands/analytics, report, view, docs). Falls in the L band of 8-10 modified." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing single-value --project and matchesProjectPattern with it.each tables, so the matcher is reusable. Risk is M, not higher: no commander collect/argParser precedent exists in analytics, and output contracts (meta.projectFilter string, summary filter.project) plus the view/analytics matching divergence need care. Redaction already covers any non-'all' string." },
+    { "dimension": "requirements_clarity", "reason": "Acceptance cases are specific (one pattern unchanged, two patterns either-match, no match, nested patterns, help text). Open questions remain: the joined-string format for the meta projectFilter, and whether analytics view --project also becomes repeatable given its stricter exact/last-segment matching. Scored M." },
+    { "dimension": "affected_layers", "reason": "CLI, service (data-loader and OTEL source), and report/view output are touched. No persistence schema, migration, or external integration. Scored M." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

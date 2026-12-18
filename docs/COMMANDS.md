@@ -928,6 +928,7 @@ codemie analytics                # Show all analytics with aggregated metrics
 
 # Filter by criteria
 codemie analytics --project codemie-code        # Filter by project
+codemie analytics --project /a --project /b     # Sessions from any of several projects
 codemie analytics --agent claude                # Filter by agent
 codemie analytics --branch main                 # Filter by branch
 codemie analytics --from 2025-12-01             # Date range filter
@@ -1890,7 +1891,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
