@@ -41,9 +41,11 @@ describe('terminal switch command name', () => {
 describe('plugin skills sync', () => {
   let dir: string;
   let home: string | undefined;
+  let profile: string | undefined;
 
   afterEach(() => {
     if (home === undefined) delete process.env.HOME; else process.env.HOME = home;
+    if (profile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = profile;
     rmSync(dir, { recursive: true, force: true });
   });
 
@@ -52,7 +54,10 @@ describe('plugin skills sync', () => {
     installTarget.path = join(dir, 'plugin');
     cpSync(PLUGIN, installTarget.path, { recursive: true });
     home = process.env.HOME;
+    profile = process.env.USERPROFILE;
+    // homedir() reads HOME on POSIX and USERPROFILE on Windows.
     process.env.HOME = join(dir, 'home');
+    process.env.USERPROFILE = join(dir, 'home');
     const { syncPluginSkills } = await import('../../../src/cli/commands/skills/setup/sync-plugin.js');
     await syncPluginSkills();
     const synced = readdirSync(join(dir, 'home', '.claude', 'skills'));
