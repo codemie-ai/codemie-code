@@ -27,6 +27,7 @@ import { type AuthGateResult, ensureCodeMieSsoAuthOrWait } from '@/providers/plu
 import { describeLogin, SSO_LOGIN_WAIT_MS } from '@/providers/plugins/sso/sso.detached-login.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { logger } from '@/utils/logger.js';
+import { isValidUuid } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { parsePromptFields } from '@/agents/core/ticket-parser.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
@@ -196,6 +197,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   /** The one-shot user notice of this hook, printed once at the end (or merged into a block answer). */
   private pendingNotice?: string;
   private promptAuthResult?: AuthGateResult;
+  private preparedFork?: SessionStartHookInput;
 
   public override async processOtlpEvent(rawHookInput: string, deps: OtlpAdapterDeps): Promise<void> {
     this.promptAuthResult = undefined;
@@ -243,13 +245,12 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   private async prepareProfileFork(input: SessionStartHookInput): Promise<boolean> {
     const id = input.session_id;
     const parent = process.env[RESUME_SESSION_ENV_KEY];
-    const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
     // Claude 2.1.351 headless (`-p --resume A --fork-session --session-id B`) sends source "fork" with the new id.
     // 'resume' is also accepted: the interactive TUI was not observed, and the env id match scopes it to launcher forks.
-    const forkSource = input.source === 'fork' || (input.source === 'resume' && id === process.env.CODEMIE_CLAUDE_PROFILE_FORK);
+    const forkSource = input.source === 'fork' || input.source === 'resume';
     if (!forkSource || id !== process.env.CODEMIE_CLAUDE_PROFILE_FORK ||
         !process.env.CODEMIE_SESSION_ID || process.env.CODEMIE_AGENT !== 'claude' || isExternalOrigin(null) ||
-        !parent || !uuid.test(parent) || !uuid.test(id) || id === parent ||
+        !parent || !isValidUuid(parent) || !isValidUuid(id) || id === parent ||
         !input.transcript_path || basename(input.transcript_path) !== id + '.jsonl') return false;
 
     const inherited = await readInherited(join(dirname(input.transcript_path), parent + '.jsonl'));
@@ -269,8 +270,6 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return input.hook_event_name === 'SessionStart' &&
       (input.source === 'startup' || input.source === 'clear' || this.preparedFork === input);
   }
-
-  private preparedFork?: SessionStartHookInput;
 
   /**
    * After the global gates: a stopped session spools nothing; a non-startup hook with no record is a session of
