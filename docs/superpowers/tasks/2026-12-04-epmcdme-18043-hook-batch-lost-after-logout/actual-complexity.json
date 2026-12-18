@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 12,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two components in one layer: the shared OtlpAgentAdapter base class (new protected holdsWhenUndelivered predicate, deliver() switched to it) and the Claude OTLP plugin (isFreshStart extraction, UserPromptSubmit opt-in). The base class is a shared contract inherited by the Copilot adapters, which keep the default." },
+    { "dimension": "technical_risk", "reason": "The change touches the delivery and hold-on-refusal path, which decides whether telemetry is lost when the daemon refuses a batch with 401. holdsUntilDelivered and the owner-pending hold are the closest existing pattern. It is reused unchanged, and the certainly-not-taken logic is untouched. No new security surface, so the risk stays moderate." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

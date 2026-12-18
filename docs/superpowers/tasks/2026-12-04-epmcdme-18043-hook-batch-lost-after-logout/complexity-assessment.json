@@ -1,0 +1,39 @@
+{
+  "schema": 1,
+  "task": "Hold and later deliver the first prompt hook batch (and SessionStart) of a new Claude Code session that the signed-out awaiting-login proxy daemon refuses with 401 after codemie profile logout.",
+  "generated": "2026-12-04T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "requirements_clarity",
+      "reason": "Hold scope is an open design decision (widen holdsUntilDelivered to UserPromptSubmit only, or to all hooks). The ticket's root-cause bullet 4 (SessionStart has no record) is outdated at HEAD because of the stored destination from #956, and the referenced reproduction test is absent from this branch. Replay order and first-prompt semantics depend on backend behaviour that cannot be verified here."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "The closest pattern is the #897 fresh-SessionStart hold (holdUndelivered plus processPendingOwner replay). It does not cover non-start hooks. holdsUntilDelivered also drives recoverWithoutDaemon and the unresolved-start hold, so widening it changes three behaviours at once. Held batches replay out of order. They are bound to fp and api_identity, so a different login expires them after 24 h. Frequent tool hooks could fill the owner-pending queue. A timeout during the sign-in swap leaves the batch lost (excluded by the certainly-not-taken rule). There is no test of a real awaiting-login daemon for a hook other than SessionStart."
+    }
+  ],
+  "red_flags_applied": [
+    "Requirements Clarity set at L: ticket claim contradicted by HEAD code (stored destination hold) and the referenced reproduction test is missing",
+    "Technical Risk set at L: predicate shared by three behaviours; replay ordering and fingerprint binding are open risks"
+  ],
+  "split_recommendation": null
+}

@@ -57,7 +57,7 @@ interface PreparedForward {
   failure?: string;
   /** The events are durably held for their login (owner not resolved yet): the hook batch counts as accepted. */
   pendingStored?: true;
-  /** The stamped record and its login, from which an undelivered batch can be held (see `holdsUntilDelivered`). */
+  /** The stamped record and its login, from which an undelivered batch can be held (see `holdsWhenUndelivered`). */
   stamped?: { record: EvidenceRecord; fp: string };
   /** The batch carries this session's held start (`unresolved-start.ts`): released once the batch is accepted. */
   releasesHeldStart?: string;
@@ -259,7 +259,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
 
   /**
    * The transport step: one send, one retry when the handler asks for it (same prepared bytes and event IDs). A batch whose
-   * loss would lose the whole session is held for the daemon only when every attempt was certainly not taken (no daemon state,
+   * loss is not acceptable (`holdsWhenUndelivered`) is held for the daemon only when every attempt was certainly not taken (no daemon state,
    * refused connection, or a 401 answered before any spool): one attempt that may have reached it (timeout, reset, other error
    * status) means it may already be spooled, so it is neither held nor replayed. A held batch counts as accepted.
    */
@@ -270,7 +270,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     retryOnce: boolean,
     hookInput: TInput
   ): Promise<boolean> {
-    const hold = batch.stamped && this.holdsUntilDelivered(hookInput) ? batch.stamped : undefined;
+    const hold = batch.stamped && this.holdsWhenUndelivered(hookInput) ? batch.stamped : undefined;
     const undelivered = { value: false };
     const options = hold ? { ...batch.options, undelivered } : batch.options;
     let maybeReceived = false;
@@ -307,12 +307,13 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
           logger.warn(`[${this.name}] owner not resolved yet; ${decision.payload.length} event(s) held for this login`);
           return { events: [], pendingStored: true };
         }
-        if (stamp.detail === PROJECT_UNRESOLVED && context.sessionId && this.holdsUntilDelivered(hookInput)) {
+        const startWaitsForRecord = stamp.detail === PROJECT_UNRESOLVED || stamp.reason === 'no_credentials';
+        if (startWaitsForRecord && context.sessionId && this.holdsUntilDelivered(hookInput)) {
           // A fresh start with no record would leave every later hook a session of unknown scope: let the session make its
-          // first record once the lookup works, and keep the start's events for that hook.
+          // first record once the lookup works (or the user signs in), and keep the start's events for that hook.
           await markOwnerlessSessionStart(context.sessionId);
           if (await this.holdUnresolvedStart(context, decision.payload, hookInput)) {
-            logger.warn(`[${this.name}] analytics project not resolved yet; ${decision.payload.length} session-start event(s) held until it is`);
+            logger.warn(`[${this.name}] ${stamp.reason === 'no_credentials' ? 'not signed in' : 'analytics project not resolved'} yet; ${decision.payload.length} session-start event(s) held until the session has a record`);
             return { events: [], pendingStored: true };
           }
         }
@@ -501,11 +502,21 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   }
 
   /**
-   * Events of this hook whose loss would lose the whole session (its start): when the daemon is certainly unreachable
-   * they are held for it instead of dropped. Other events keep commit-after-send. Default: none.
+   * Events of this hook that are a session's start. It drives only the start-only behaviours: `recoverWithoutDaemon` in the
+   * hook's evidence inputs and the unresolved-start hold. Holding a batch the daemon refused is `holdsWhenUndelivered`.
+   * Default: none.
    */
   protected holdsUntilDelivered(_input: TInput): boolean {
     return false;
+  }
+
+  /**
+   * Events of this hook whose loss is not acceptable: when the daemon certainly did not take the batch (not reachable, or
+   * not signed in) they are held for it instead of dropped. Other events keep commit-after-send. Default: the same hooks
+   * as `holdsUntilDelivered`; a hook widens it to hold more than a session's start.
+   */
+  protected holdsWhenUndelivered(input: TInput): boolean {
+    return this.holdsUntilDelivered(input);
   }
 
   /**

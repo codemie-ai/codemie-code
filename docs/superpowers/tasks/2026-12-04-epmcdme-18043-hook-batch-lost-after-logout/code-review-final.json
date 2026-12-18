@@ -1,0 +1,136 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User accepted all recommended; CR-001 accepted, no blocking findings."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User accepted all recommended; CR-001 accepted, no blocking findings."
+    }
+  ],
+  "reviewed_head": "5f0ff378776a275038cf43678a78abeb4dcfdcce",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and acceptance lenses ran and standards audit is clean; no blocking findings. One advisory question (replay ordering, reachability unconfirmed); 2 candidates dismissed (1 intended per AC6, 1 pre-existing retention behavior); AC2 and AC7 are pending-stage-7. Dismissed list: code-review-dismissed.local.md.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/OtlpAgentAdapter.ts",
+      "line": 273,
+      "title": "Held prompt may replay behind later hooks' events",
+      "problem": "A held UserPromptSubmit batch is replayed from owner-pending after sign-in, so a tool or stop event spooled after sign-in but before the replay could reach the consumer ahead of the prompt event.",
+      "impact": "Narrow trigger: only hooks that fire between sign-in and the replay tick; reachability unconfirmed, and events carry their own timestamps. Matters only if the analytics consumer assumes arrival order.",
+      "recommendation": "Confirm the analytics consumer orders by event timestamp rather than arrival; if it does not, order the replay by hook time.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: UserPromptSubmit batch refused with 401 is held for the stamping login and counted accepted",
+      "status": "pass",
+      "notes": "holdsWhenUndelivered true for UserPromptSubmit; deliver() holds via holdUndelivered"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: held prompt replayed after same login with hook-time facts and original event ids",
+      "status": "pending-stage-7",
+      "notes": "reuses existing holdUndelivered/owner-pending replay; end-to-end run remains"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: timed-out, reset or non-401 prompt batch is not held",
+      "status": "pass",
+      "notes": "maybeReceived rule unchanged, applies to prompts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: prompt with no daemon state or refused connection is held like SessionStart",
+      "status": "pass",
+      "notes": "same undelivered flag/hold path"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: SessionStart startup/clear behavior unchanged",
+      "status": "pass",
+      "notes": "holdsUntilDelivered still fresh-start only"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: other hooks and other OtlpAgentAdapter subclasses behave as before",
+      "status": "pass",
+      "notes": "base default delegates to holdsUntilDelivered; only claude-code-otlp overrides"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: stored background destination holds post-logout SessionStart until sign-in",
+      "status": "pending-stage-7",
+      "notes": "no code change; existing hold paths seen; runtime confirmation remains"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: queue full or unwritable drops prompt with existing warning; hook exits 0",
+      "status": "pass",
+      "notes": "existing warning path unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: ARCHITECTURE-OTLP-PLUGIN.md states a prompt opts in",
+      "status": "pass",
+      "notes": "line 179 updated"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in the range match <type>(<scope>): <subject>; types fix/refactor/docs and scope analytics are allowed; all under 100 chars; imperative mood"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed files OtlpAgentAdapter.ts and claude-code-otlp.plugin.ts: new protected methods have explicit return types, JSDoc explains why, no console.log, no any, no commented-out code; docs/ARCHITECTURE-OTLP-PLUGIN.md updated to match"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no credentials logged (hold warnings log only event counts and error names), no path built from input, no attribution header or user-field change, no new injection path"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses ran and standards audit is clean; no blocking findings. One advisory question (replay ordering, reachability unconfirmed); 2 candidates dismissed (1 intended per AC6, 1 pre-existing retention behavior); AC2 and AC7 are pending-stage-7. Dismissed list: code-review-dismissed.local.md.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}
