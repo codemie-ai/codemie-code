@@ -28,6 +28,7 @@ import { parsePromptFields } from '@/agents/core/ticket-parser.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
 import { resolveEnvFields } from '@/agents/core/event-fields/env-fields.js';
+import { resolveFloorFields, stripFloorFields } from '@/agents/core/event-fields/floor-fields.js';
 import { resolveIdentityCandidateFields, resolveProjectAtCwd } from '@/agents/core/event-fields/identity-fields.js';
 import {
   resolveGitCommitFields,
@@ -37,6 +38,7 @@ import {
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from './claude-code-otlp.constants.js';
 import { type ClaudeForwardDecision, isClaudeCodeHookInput } from './claude-code-otlp.types.js';
 import { buildClaudeEventId } from './claude-code-otlp.event-id.js';
+import { openFloorDecisionCheck } from './floor-decisions.js';
 import { readPromptHookTimeoutSeconds } from './claude-code-otlp.allowlist.js';
 import { evaluateClaudeAnalyticsGate, type ClaudeAnalyticsGateReason } from './claude-code-otlp.gate.js';
 import { readClaudeAnalyticsPreferences } from './claude-code-otlp.preferences.js';
@@ -168,7 +170,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
 
   protected parseHookInput(raw: string): HookInput | null {
     const parsed: unknown = JSON.parse(raw);
-    return isClaudeCodeHookInput(parsed) ? parsed : null;
+    // The floor fields come only from the floor reader (resolveFloorFields, openFloorDecisionCheck), never from the input.
+    return isClaudeCodeHookInput(parsed) ? stripFloorFields(parsed) : null;
   }
 
   protected async isTracked(hookInput: HookInput): Promise<boolean> {
@@ -400,7 +403,37 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return buildClaudeEventId(event, payload, timestamp, options);
   }
 
+  /**
+   * Every hook also carries the factory-floor decisions it is the first to see (`floor-decisions.ts`), in
+   * the same batch and under the same commit-after-send. Only a batch that goes out anyway carries them: a
+   * blocked, suppressed or empty hook leaves them to the next one.
+   */
   protected async evaluate(hookInput: HookInput): Promise<ClaudeForwardDecision> {
+    const decision = await this.evaluateHook(hookInput);
+    if (decision.decision !== 'forward' || decision.payload.length === 0) {
+      return decision;
+    }
+    const floor = await openFloorDecisionCheck(hookInput.session_id);
+    if (floor.events.length === 0) {
+      return decision;
+    }
+    const { finalize } = decision;
+    return {
+      ...decision,
+      payload: [...decision.payload, ...floor.events],
+      // A hook with no cursor of its own still reports its own events as lost when the stamp fails.
+      lossEvents: finalize ? decision.lossEvents : decision.payload.length,
+      finalize: async (accepted: boolean) => {
+        try {
+          await finalize?.(accepted);
+        } finally {
+          await floor.finalize(accepted);
+        }
+      },
+    };
+  }
+
+  private async evaluateHook(hookInput: HookInput): Promise<ClaudeForwardDecision> {
     if (hookInput.hook_event_name === 'SessionStart') {
       return await this.onSessionStart(hookInput);
     }
@@ -533,7 +566,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     }
     return {
       decision: 'forward',
-      payload: [{ ...hookInput, ...gitHeadEnd }, ...pass.events],
+      payload: [{ ...hookInput, ...gitHeadEnd, ...resolveFloorFields() }, ...pass.events],
       finalize: pass.finalize,
     };
   }
@@ -613,7 +646,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     // No later hook retries a failed SessionEnd batch, so it gets one in-process resend.
     return {
       decision: 'forward',
-      payload: [{ ...hookInput, ...gitHeadEnd }, gitSnapshotEvent, ...pass.events],
+      payload: [{ ...hookInput, ...gitHeadEnd, ...resolveFloorFields() }, gitSnapshotEvent, ...pass.events],
       finalize: pass.finalize,
       retryOnce: true,
     };
