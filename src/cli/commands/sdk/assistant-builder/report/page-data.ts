@@ -23,22 +23,40 @@ export interface BuilderResultsPage {
 /** The change.md heading whose bullets are published; improver.md owns the format. */
 export const CHANGES_HEADING = "## Changes";
 
-/** Bullet lines under `## Changes`, up to the next `##` heading. */
+/** A level-2 heading (`##`, not `###`), indentation allowed. */
+const LEVEL_TWO_HEADING = /^\s*##(?!#)/;
+/** A `- ` or `* ` bullet, indentation allowed. */
+const BULLET = /^\s*[-*] /;
+
+/**
+ * Bullet lines (`- ` or `* `) under `## Changes`, up to the next level-2 heading.
+ * `###` sub-headings stay inside the section; lines are returned trimmed.
+ */
 export function parseChangeLines(change: string | null): string[] {
   if (!change) return [];
   const lines: string[] = [];
   let inside = false;
   for (const raw of change.split(/\r?\n/)) {
-    const line = raw.trimEnd();
-    if (line.startsWith("##")) {
-      inside = line.trim() === CHANGES_HEADING;
+    if (LEVEL_TWO_HEADING.test(raw)) {
+      inside = raw.trim() === CHANGES_HEADING;
       continue;
     }
-    if (inside && line.startsWith("- ")) lines.push(line);
+    if (inside && BULLET.test(raw)) lines.push(raw.trim());
   }
   return lines;
 }
 
+/**
+ * Project a builder workspace onto the results-only shape the shareable page publishes.
+ *
+ * Scenario checks and their verdicts come from `best_version`, or from the latest iteration when no round
+ * was graded. Change notes of versions above that `scenarios_version` are left out, so a rolled-back change
+ * never appears. Nothing from turns, answers, tool calls, grading reasons or observations is copied.
+ *
+ * @param assistantName - Name shown on the page
+ * @param iterations - The workspace rounds in version order; must be non-empty (as `loadWorkspace` guarantees)
+ * @returns The page data written to `builder-results.json`
+ */
 export function buildPageData(assistantName: string, iterations: IterationData[]): BuilderResultsPage {
   const scores = scoreRounds(iterations);
   const latest = iterations[iterations.length - 1];

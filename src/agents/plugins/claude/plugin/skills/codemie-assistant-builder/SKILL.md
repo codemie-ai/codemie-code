@@ -150,11 +150,12 @@ Repeat for round k = 1..max_rounds. Do not ask the user anything inside the loop
    broken state: roll back immediately to the version tested last (N), then continue.
    Run `report --json` once more. If `best_version` differs from the current N:
    `codemie sdk assistants rollback <id> <best_version>` (pre-authorized at the checkpoint), resolve N again, and say so.
-2. **Build the results page.** Delete `<ws>/final-report/assistant-report.src.html` and
-   `<ws>/final-report/assistant-report.html` if they exist, then run
-   `codemie sdk assistants report <ws> --name "<name>" --page-data <ws>/final-report/data`. It writes
+2. **Build the results page.** Delete `<ws>/final-report/assistant-report.src.html`,
+   `<ws>/final-report/assistant-report.html` and `<ws>/final-report/data/builder-results.json` if they exist, then
+   run `codemie sdk assistants report <ws> --name "<name>" --page-data <ws>/final-report/data`. It writes
    `<ws>/final-report/data/builder-results.json`: results only (scenario titles, check text and verdicts, scores,
-   `## Changes` lines), never turns, answers, tool calls or grading reasons.
+   `## Changes` lines), never turns, answers, tool calls or grading reasons. If that command exits non-zero, the
+   page was not built: make no hand-off and go to step 3's no-page path.
 
    **Hand off to codemie-html-report.** Invoke the `codemie-html-report` skill. Pass:
    1. **The schema**: `<ws>/final-report/data/builder-results.json` is the page's only data; its fields are the file.
@@ -181,13 +182,16 @@ Repeat for round k = 1..max_rounds. Do not ask the user anything inside the loop
    `<ws>/final-report/assistant-report.html` so the author can look before answering:
    - No `<ws>/hosted-app.json`: "Publish it as a CodeMie hosted app?"
    - With `<ws>/hosted-app.json`: first `codemie sdk hosted-apps get <app_id> --json`. If the app is found and its
-     `access` is `manage`: "Update the published report at <link>?" If it is gone or only `view`, say so and ask
-     whether to publish it as a new app instead.
+     `access` is `manage`: "Update the published report at <link>?" If the result is not found (the app is gone)
+     or its `access` is only `view`, say so and ask whether to publish it as a new app instead. Any other `get`
+     failure (authorization, network, server): report it, offer no new app, and leave `<ws>/hosted-app.json`
+     unchanged.
 
    On a yes, follow codemie-sdk `examples/hosted-apps.md` with `<ws>/final-report/assistant-report.html` (already
    built with `--hosted`, so skip its step 1):
-   - New app: from its step 2, running `codemie sdk hosted-apps list --scope mine --search "<name>" --json` before
-     creating one, then its step 3 (confirm name, description, project) and on.
+   - New app: from its step 2, running `codemie sdk hosted-apps list --scope mine --search "<name>" --json` and
+     `codemie sdk hosted-apps list --scope project --search "<name>" --json` before creating one, then its step 3
+     (confirm name, description, project) and on.
    - Stored app: `--app <app_id>` from its step 4.
    - That flow's own confirmations (a new app's details, deploy after the dry run, activation) follow the publish
      question; each needs its own yes.

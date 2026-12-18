@@ -63,4 +63,30 @@ describe("assistants report --page-data", () => {
       await rm(ws, { recursive: true, force: true });
     }
   });
+
+  it("refuses a --page-data folder outside the workspace and writes nothing there", async () => {
+    const root = await mkdtemp(join(tmpdir(), "builder-report-"));
+    const ws = join(root, "ws");
+    const errors = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => {
+      throw new Error("exit");
+    }) as never);
+    try {
+      const dir = join(ws, "iterations", "v1");
+      await mkdir(dir, { recursive: true });
+      await writeFile(
+        join(dir, "scenarios.json"),
+        JSON.stringify({ scenarios: [{ id: "s1", title: "Scenario one", turns: ["hi"], checks: [{ id: "c1", text: "asks" }] }] }),
+      );
+      const outside = join(ws, "..", "outside");
+      await expect(runReport([ws, "--page-data", outside])).rejects.toThrow("exit");
+      expect(exit).toHaveBeenCalledWith(1);
+      await expect(access(outside)).rejects.toThrow();
+      await expect(access(join(dir, "report.html"))).rejects.toThrow();
+    } finally {
+      exit.mockRestore();
+      errors.mockRestore();
+      await rm(root, { recursive: true, force: true });
+    }
+  });
 });

@@ -122,6 +122,8 @@ describe("normalizeVerdict", () => {
   it("keeps the four verdicts and maps the rest to not_graded", () => {
     expect(normalizeVerdict("blocked")).toBe("blocked");
     expect(normalizeVerdict("pass")).toBe("pass");
+    expect(normalizeVerdict("fail")).toBe("fail");
+    expect(normalizeVerdict("error")).toBe("error");
     expect(normalizeVerdict("maybe")).toBe("not_graded");
     expect(normalizeVerdict(null)).toBe("not_graded");
     expect(normalizeVerdict(undefined)).toBe("not_graded");
@@ -136,5 +138,14 @@ describe("parseChangeLines", () => {
     ).toEqual(["- a", "- b"]);
     expect(parseChangeLines(null)).toEqual([]);
     expect(parseChangeLines("Tightened tone")).toEqual([]);
+  });
+
+  it("keeps the section open across ### sub-headings and accepts * bullets and indented headings", () => {
+    expect(parseChangeLines("## Changes\n- a\n### Detail\n* b\n  - c\n  ## Recommendations (not applied)\n- r")).toEqual([
+      "- a",
+      "* b",
+      "- c",
+    ]);
+    expect(parseChangeLines("  ## Changes\n- a")).toEqual(["- a"]);
   });
 });
