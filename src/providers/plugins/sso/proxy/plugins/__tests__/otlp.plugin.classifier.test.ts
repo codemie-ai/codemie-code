@@ -227,6 +227,11 @@ describe('OtlpPlugin — safety-check usage', () => {
       await none(await interceptorFor(sessionConfig()), { status: 529 });
     });
 
+    it('for an unsupported content-encoding, logging the reason with its cause', async () => {
+      await none(await interceptorFor(sessionConfig()), { responseHeaders: { 'content-encoding': 'zstd' } });
+      expect(JSON.stringify(debug.mock.calls)).toContain('unsupported content-encoding: zstd');
+    });
+
     it('for a partial body', async () => {
       await none(await interceptorFor(sessionConfig()), { chunks: [Buffer.from(JSON.stringify(message).slice(0, 40))] });
       await none(await interceptorFor(sessionConfig()), { chunks: sseChunks().slice(0, 2), responseHeaders: { 'content-type': 'text/event-stream' } });
