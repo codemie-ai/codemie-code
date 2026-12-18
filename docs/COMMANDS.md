@@ -675,6 +675,12 @@ and a switch to such a profile is refused.
 The first launch after upgrading CodeMie may not have the plugin installed yet, so
 switching appears from the next launch.
 
+Verified on 2026-12-18 with Claude Code 2.1.351 in an interactive terminal under
+`codemie-claude`: the hook script resolves from the installed plugin, `/codemie:switch-profile`
+is blocked by the hook and the chat restarts under the other profile with the SSO-gate
+hook group present, a switch to a provider that does not load the plugin is refused, and
+plain `claude` with the same plugin is not blocked.
+
 The `SessionStart` hook of a forked session was observed with `source` `fork` and
 the new session id in headless mode (`claude -p`); analytics also accept `resume`
 when the id matches the launcher's fork.
