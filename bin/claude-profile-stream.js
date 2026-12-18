@@ -2,7 +2,6 @@
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { createInterface } from 'node:readline';
@@ -11,10 +10,10 @@ import { splitOverrides, withoutLaunchBindings, withoutOptions, withoutProfileSe
 import { assertForkRecorded, assertResumable, command, isProfileName, launchEnv, uuid, validateProfile, waitForExit } from './claude-profile-process.js';
 import { relaySignals } from './claude-profile-signals.js';
 import { resolveSocketDir } from './claude-profile-socket-dir.js';
+import { codemieHome } from './claude-profile-codemie-home.js';
 import { ensureStateDir } from './claude-profile-state-dir.js';
 
-const codemieHome = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
-const stateDir = join(codemieHome, 'claude-profile-switch');
+const stateDir = join(codemieHome(), 'claude-profile-switch');
 // A Unix socket address holds about 100 bytes, so the control sockets live in a short private directory of their own
 // instead of under the configured home. The saved selections stay under the home.
 const socketDir = resolveSocketDir();
