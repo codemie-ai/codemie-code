@@ -321,13 +321,15 @@ The earlier deep-check option of `proxy status` is deprecated (removal on 2026-1
 | State | When | Command |
 | --- | --- | --- |
 | `Waiting for login` | a batch held for a login: of the background destination | `codemie profile login --url <its login address>` |
-| `Waiting for login` | a batch held with no background destination saved, or for another destination | `codemie proxy connect` |
+| `Waiting for login` | a batch held with no background destination saved, or for a login whose owner is not resolved yet | `codemie proxy connect` |
+| `Not sent yet` | a batch held for another destination that the session's destination record names (a `codemie-<agent>` launch's session proxy, or an earlier background destination) | `codemie profile login --url <that environment's login address>`, with when it works: a running CodeMie launch of that destination sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted after `OTLP_HELD_RETENTION_MINUTES` (default 24h, as the running daemon reports it) otherwise |
+| `Not sent yet` | a batch held for an earlier account or destination that no record names | — cannot be sent from the current destination; deleted after `OTLP_HELD_RETENTION_MINUTES` (default 24h, as the running daemon reports it) unless that destination is restored |
 | `Waiting for consent` | held for lack of consent for a personal subscription | `codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands` |
 | `Rejected by backend` | CodeMie refused the session: its stop code (`contract_unsupported`, `consent_invalid`, `requires_session`, `response_unverified`), its reason text, or the HTTP code of a rejected delivery | — |
 | `Not sent yet` | held for any other reason, a delivery failure that is retried, or unsent data | — |
 | `no state` | nothing unsent | — |
 
-`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason` and `command`.
+`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `On Windows a login address that cmd.exe or PowerShell would change inside double quotes (a `"`, `$`, backtick, `!` or a `%` that is not a `%XX` escape) is named in prose instead of a command. A session held under several bindings shows the one the user can release first: the background destination's, then no destination, a login, another destination, an earlier one. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason`, `command` and `action` (the prose remedy of a line no single command fixes, such as a batch held for an earlier account or destination).
 
 #### `codemie proxy clients`
 
@@ -554,7 +556,7 @@ codemie-claude models remove <model...> [--profile <name>]   # remove by the ID 
 
 `add` and `remove` are the scriptable counterparts of `select`: `add` accepts only non-Claude models the project catalog serves, and `remove` works from the profile alone, so it also clears a model the catalog no longer offers.
 
-The choice is saved as `claudeExtraModels` in the profile, and the list offered is the profile's project catalog (its Models tab). Claude Code picks it up on its next start; restart Claude Desktop to refresh its model list. Non-Claude models may not support every Claude-specific feature (thinking, prompt caching, some tools).
+The choice is saved as `claudeExtraModels` in the profile, and the list offered is the profile's project catalog (its Models tab). Claude Code picks it up on its next start (a launch that leaves Claude Code's telemetry to [your own collector](PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code) and is given your own `--settings` gets no CodeMie `/model` list); restart Claude Desktop to refresh its model list. Non-Claude models may not support every Claude-specific feature (thinking, prompt caching, some tools).
 
 **Claude Code** lists an extra model under its real ID, marked *Not a Claude model* in `/model`. Anthropic does not support Claude Code with non-Claude models; CodeMie's proxy forwards the request to the model as-is.
 
@@ -1768,7 +1770,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike)
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
@@ -1794,6 +1796,20 @@ Dates are UTC calendar days and must be real calendar dates (`2026-02-30` is rej
 
 For detailed usage examples and filtering options, see the [Analytics Commands](#analytics-commands) section above.
 
+### `codemie analytics health`
+
+Print the health of this session's analytics collection as one versioned, secret-free JSON result: the OTEL proxy and its delivery, or the local sync per target. Read-only.
+
+**Usage:**
+```bash
+codemie analytics health --json
+```
+
+**Options:**
+- `--json` - Print the result as JSON (the only output format)
+
+Exits 0 whenever a result prints, `warn` and `error` included. The whole run is bound to 7 s. The fields, levels, reasons and fixes are the output contract in [Analytics Health](ANALYTICS-HEALTH.md).
+
 ### `codemie log`
 
 View, filter, and manage debug logs and agent sessions.
@@ -1811,7 +1827,7 @@ codemie log <subcommand> [options] # Execute subcommand
 - `--level <level>` - Filter by log level (debug, info, warn, error)
 - `--from <date>` - Filter from date (YYYY-MM-DD or YYYY-MM-DDTHH:MM timestamp)
 - `--to <date>` - Filter to date (YYYY-MM-DD or YYYY-MM-DDTHH:MM timestamp)
-- `--last <duration>` - Filter last duration (e.g., 7d, 24h, 30m)
+- `--last <duration>` - Filter last duration (e.g., 7d, 24h, 30m). An invalid or impossible `--from`, `--to` or `--last` value (`2026-02-30`, `3x`) is an error (exit 1)
 - `--grep <pattern>` - Search pattern (supports regex)
 - `-n, --lines <number>` - Number of lines to show (default: 50)
 - `-v, --verbose` - Show full details including session IDs and profiles
@@ -1861,7 +1877,7 @@ Options:
 - `--agent <name>` - Filter by agent
 - `--from <date>` - Filter from date
 - `--to <date>` - Filter to date
-- `--last <duration>` - Filter last duration
+- `--last <duration>` - Filter last duration. An invalid or impossible `--from`, `--to` or `--last` value (`2026-02-30`, `3x`) is an error (exit 1)
 - `--sort <field>` - Sort by field (time, duration, agent)
 - `--reverse` - Reverse sort order
 - `--format <format>` - Output format (text, json)

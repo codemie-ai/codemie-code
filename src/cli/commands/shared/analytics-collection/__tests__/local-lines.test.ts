@@ -167,6 +167,30 @@ describe('the lines of the local folder', () => {
     ]);
   });
 
+  it('doctor: a failed last run stays a warn row (as before the shared grade), a partial send too; an old sent run is a warn', async () => {
+    const { localDoctorSections } = await import('../local-lines.js');
+    const lastRunRow = async (log: string) =>
+      (await localDoctorSections({ ...status(null), readLog: async () => log }))[0].rows.find((r) => r.message.startsWith('Last run (webhook)'));
+
+    expect(await lastRunRow('2026-12-09T03:00:05.000Z fail send HTTP 500 target=webhook'))
+      .toMatchObject({ status: 'warn', hint: 'Run `codemie analytics sync status`.' });
+    expect(await lastRunRow('2026-12-09T03:00:05.000Z fail export boom (sent 2 files 2048) target=webhook')).toMatchObject({ status: 'warn' });
+    expect(await lastRunRow('2026-12-01T03:00:05.000Z ok sent r.json 12 target=webhook')).toMatchObject({ status: 'warn' });
+    expect(await lastRunRow('2026-12-09T03:00:05.000Z ok sent r.json 12 target=webhook')).toMatchObject({ status: 'ok' });
+  });
+
+  it('doctor: a job state that could not be checked is an info row, a disabled job the OS does not know is an error', async () => {
+    const { localDoctorSections } = await import('../local-lines.js');
+    const jobRow = async (state: 'unchecked' | 'disabled', presence: 'absent' | 'unknown') => {
+      const scheduler = { ...job(null), query: async () => state, exists: async () => presence } as Scheduler;
+      return (await localDoctorSections({ ...status(null), schedulerFor: () => scheduler }))[0].rows.find((r) => r.message.startsWith('Scheduled job'));
+    };
+
+    expect(await jobRow('unchecked', 'unknown')).toMatchObject({ status: 'info', message: expect.stringContaining('could not be checked') });
+    expect(await jobRow('disabled', 'absent')).toMatchObject({ status: 'error' });
+    expect(await jobRow('disabled', 'unknown')).toMatchObject({ status: 'info' });
+  });
+
   it('doctor: the folder row over 300 000 sessions names the count and the newest time', async () => {
     const { localDoctorSections } = await import('../local-lines.js');
     const sessions = new Map<string, number>();

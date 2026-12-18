@@ -5,7 +5,7 @@ import { tmpdir } from 'os';
 
 import { SyncSchedulerRegisterError } from '@/utils/errors.js';
 
-import { attempt, commandOutput } from './exec.js';
+import { attempt, boundedOptions, commandOutput, isTimeout } from './exec.js';
 import { taskSchedulerXml, type JobCommand } from './generators.js';
 import type { JobState, RegisterResult, SchedulerDeps, TaskPresence, UnregisterResult } from './index.js';
 
@@ -65,15 +65,15 @@ export async function registerWindows(deps: SchedulerDeps, name: string, cmd: Jo
 }
 
 /** Whether the task `name` is enabled; a task that is missing or a query that fails answers `disabled`. Never throws. */
-export async function queryWindows(deps: SchedulerDeps, name: string): Promise<JobState> {
+export async function queryWindows(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   try {
-    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V']);
+    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V'], boundedOptions(timeoutMs));
     if (result.code !== 0) {
       return 'disabled';
     }
     return /Status:\s*Disabled/i.test(result.stdout) ? 'disabled' : 'enabled';
-  } catch {
-    return 'disabled';
+  } catch (err) {
+    return isTimeout(err) ? 'unchecked' : 'disabled';
   }
 }
 
@@ -81,10 +81,10 @@ export async function queryWindows(deps: SchedulerDeps, name: string): Promise<J
 const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
 
 /** Whether the top-level task `name` is in the user's task listing; a listing that fails answers `unknown`. Never throws. */
-export async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+export async function existsWindows(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<TaskPresence> {
   try {
     // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
-    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
+    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH'], boundedOptions(timeoutMs));
     if (result.code !== 0) {
       return 'unknown';
     }

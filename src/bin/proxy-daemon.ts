@@ -24,6 +24,7 @@ import { ProxyWatcher } from '../cli/commands/proxy/watcher.js';
 import { DAEMON_CONSENT_PROTOCOL, daemonStartedAt, readConnectionRecord } from '../cli/commands/proxy/daemon-manager.js';
 import { startAwaitingLoginListener, type AwaitingLoginListener } from '../cli/commands/proxy/awaiting-login-listener.js';
 import { RESTART_FAILED_PREFIX, RESTART_IN_PROGRESS_REASON } from '../cli/commands/proxy/health-reasons.js';
+import { heldRetentionMs } from '../providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
 import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors.js';
 import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
 import { startDetachedSsoLogin, type DetachedLoginOutcome } from '../providers/plugins/sso/sso.detached-login.js';
@@ -410,6 +411,8 @@ if (local) {
       model,
       version: config.version,
       consentProtocol: DAEMON_CONSENT_PROTOCOL,
+      // Status and doctor name this window: the daemon's own env sets it, not the env of the shell that asks.
+      heldRetentionMs: heldRetentionMs(),
       // The default client, for an older CLI that reads the state; nothing in this one reads it.
       clientType: config.clientType,
       syncApiUrl: config.syncApiUrl,

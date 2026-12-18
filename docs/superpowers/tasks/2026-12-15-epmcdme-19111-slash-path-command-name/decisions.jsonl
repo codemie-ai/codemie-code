@@ -1,0 +1,3 @@
+{"ts":"2026-12-15T14:05:54Z","gate_id":"plan.approved","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved the 3-task plan via AskUserQuestion","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-15T14:18:12Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"request-changes","rationale":"User chose Fix all: CR-001..CR-004 fix-now","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
+{"ts":"2026-12-15T14:25:47Z","gate_id":"code-review.final","mode":"hitl","verdict":{"decision":"approve","rationale":"User approved the fix-up (28ef4a92) closing CR-001..CR-004","follow_ups":[],"confidence":"high","source":"hitl"},"escalated":false}
