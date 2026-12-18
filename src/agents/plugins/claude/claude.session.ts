@@ -7,8 +7,8 @@
 
 import { join, dirname, basename, resolve } from 'path';
 import { homedir } from 'os';
-import { existsSync } from 'fs';
-import { readdir, readFile, stat } from 'fs/promises';
+import { existsSync, realpathSync } from 'fs';
+import { open, readdir, readFile, stat } from 'fs/promises';
 import { latestRecordTime, type SessionAdapter, type ParsedSession, type AggregatedResult } from '../../core/session/BaseSessionAdapter.js';
 import type { SessionDiscoveryOptions, SessionDescriptor } from '../../core/session/discovery-types.js';
 import type { SessionProcessor, ProcessingContext } from '../../core/session/BaseProcessor.js';
@@ -19,18 +19,98 @@ import { logger } from '../../../utils/logger.js';
 import { MetricsProcessor } from './session/processors/claude.metrics-processor.js';
 import { ConversationsProcessor } from './session/processors/claude.conversations-processor.js';
 import { SessionStore } from '../../core/session/SessionStore.js';
+import type { Session } from '../../core/session/types.js';
+import { nextRecordStartInDirectory } from '../../core/session/next-record-start.js';
+import { getCodemiePath } from '../../../utils/paths.js';
 import { applyClaudeBaseline } from './session/claude-baseline.js';
 import { extractClaudeFileOperation, type ClaudeFileOperation } from './session/claude-file-operation.js';
 import { collectToolOutcomes, extractNamedInvocations } from './session/claude-named-invocations.js';
 import { isCountedTranscriptLine, keepFirstAcrossCompaction } from './session/transcript-lines.js';
+
+/** When a transcript began: its first event's timestamp, else the file's last-write time. */
+async function transcriptStartTime(path: string, fallbackMs: number): Promise<number> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+    const buffer = Buffer.alloc(16384);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const firstLine = buffer.toString('utf-8', 0, bytesRead).split('\n')[0];
+    const match = /"timestamp"\s*:\s*"([^"]+)"/.exec(firstLine);
+    const parsed = match ? Date.parse(match[1]) : NaN;
+    return Number.isNaN(parsed) ? fallbackMs : parsed;
+  } catch {
+    return fallbackMs;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/** How far into a transcript the first `entrypoint` is looked for: it is not on the first line (a queue-operation line comes first). */
+const ENTRYPOINT_SCAN_BYTES = 262144;
+
+/** The `entrypoint` of the first event that carries one ('cli' terminal, 'sdk-cli' ACP); undefined when none. */
+async function transcriptEntrypoint(path: string): Promise<string | undefined> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+    const buffer = Buffer.alloc(ENTRYPOINT_SCAN_BYTES);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    return /"entrypoint"\s*:\s*"([^"]+)"/.exec(buffer.toString('utf-8', 0, bytesRead))?.[1];
+  } catch {
+    return undefined;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/** The transcript paths named by CodeMie records and ownership markers of sessions other than `sessionId`. */
+async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
+  const claimed = new Set<string>();
+  const sessionsDir = getCodemiePath('sessions');
+  let names: string[];
+  try {
+    names = (await readdir(sessionsDir)).filter((name) => name.endsWith('.json'));
+  } catch {
+    return claimed;
+  }
+  for (const name of names) {
+    try {
+      if (name.endsWith('-codemie-marker.json')) {
+        const marker = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as { transcriptPath?: string; codemieSessionId?: string };
+        if (marker.transcriptPath && marker.codemieSessionId !== sessionId) claimed.add(marker.transcriptPath);
+        continue;
+      }
+      const other = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as Session;
+      const file = other.correlation?.agentSessionFile;
+      if (file && other.sessionId !== sessionId) claimed.add(file);
+    } catch {
+      // An unreadable record claims nothing
+    }
+  }
+  return claimed;
+}
 
 /**
  * Best-effort decode of a Claude Code project directory name back to a filesystem path.
  * Claude encodes the cwd by replacing every '/' with '-'; the encoding is lossy when the
  * original path contains '-', so this is only a hint (exact cwd is read from session messages).
  */
-function decodeClaudeProjectDir(encoded: string): string {
+export function decodeClaudeProjectDir(encoded: string): string {
   return '/' + encoded.replace(/^-+/, '').replace(/-/g, '/');
+}
+
+/**
+ * The directory name Claude Code uses under projects/ for a cwd: the realpath (the input when it
+ * does not exist) with every non-alphanumeric character replaced by '-'.
+ */
+export function encodeClaudeProjectDir(cwd: string): string {
+  let resolved = cwd;
+  try {
+    resolved = realpathSync(cwd);
+  } catch {
+    // A cwd that no longer exists is encoded as given
+  }
+  return resolved.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
 /**
@@ -84,6 +164,74 @@ export class ClaudeSessionAdapter implements SessionAdapter {
       return null;
     }
     return join(homedir(), home, 'projects');
+  }
+
+  /**
+   * Find the transcripts of a record that names none, read-only: the `*.jsonl` files of the projects
+   * directory of the record's working directory that began within its run window (at or after
+   * its start, before the next record of any agent in that directory or past its last recorded activity), minus files another
+   * record already names. Sorted by time; empty when none.
+   */
+  async locateTranscript(record: Session, options: { stranded?: boolean } = {}): Promise<string[]> {
+    // Only an ACP run has no hook to name its transcript; a plain claude record keeps its hook-driven path
+    if (record.agentName !== 'claude-acp') return [];
+    const projectsDir = this.getProjectsDir();
+    const encoded = encodeClaudeProjectDir(record.workingDirectory);
+    const dir = projectsDir ? join(projectsDir, encoded) : undefined;
+    logger.debug(`[claude-locate] cwd=${record.workingDirectory} encoded=${encoded} dir=${dir ?? 'n/a'}`);
+    if (!dir || !existsSync(dir)) {
+      logger.debug('[claude-locate] project directory does not exist');
+      return [];
+    }
+
+    let names: string[];
+    try {
+      names = (await readdir(dir)).filter((name) => name.endsWith('.jsonl'));
+    } catch {
+      return [];
+    }
+
+    // Stat first: files outside the window are dropped before anything is read
+    // The run ends at the next record of any agent in this directory; a stranded (hard-killed) run
+    // has no end of its own, so it also ends at its last recorded activity when it has any beyond its
+    // start. A live run (onSessionEnd) is not cut there: its hooks may have gone quiet before a later chat.
+    const nextStart = await nextRecordStartInDirectory(record, { anyAgent: true });
+    let activityBound: number | undefined;
+    if (options.stranded) {
+      const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
+      const lastActivity = await lastRecordedActivityAt(record);
+      activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
+    }
+    const until = nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
+    const inWindow: Array<{ path: string; time: number }> = [];
+    let outside = 0;
+    let terminalSkipped = 0;
+    for (const name of names) {
+      const path = join(dir, name);
+      const info = await stat(path).catch(() => null);
+      if (!info) continue;
+      const time = await transcriptStartTime(path, info.mtimeMs);
+      if (time < record.startTime || (until !== undefined && time >= until)) {
+        outside++;
+        continue;
+      }
+      // Interactive terminal Claude shares the project directory; it is never an ACP run's transcript
+      if ((await transcriptEntrypoint(path)) === 'cli') {
+        terminalSkipped++;
+        continue;
+      }
+      inWindow.push({ path, time });
+    }
+
+    const claimed = await claimedTranscripts(record.sessionId);
+    const found = inWindow
+      .filter(({ path }) => !claimed.has(path))
+      .sort((a, b) => a.time - b.time || a.path.localeCompare(b.path))
+      .map(({ path }) => path);
+    logger.debug(
+      `[claude-locate] files=${names.length} found=${found.length} outsideWindow=${outside} terminalSkipped=${terminalSkipped} claimed=${inWindow.length - found.length}`
+    );
+    return found;
   }
 
   /**
