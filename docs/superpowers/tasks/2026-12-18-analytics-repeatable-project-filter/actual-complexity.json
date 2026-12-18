@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components touched: the analytics CLI command (index.ts), the project-filter helper (project-filter.ts), the shared MetricsDataLoader matcher (data-loader.ts) and the OTEL source (sources/otel-source.ts), plus types.ts. The change stays in the CLI and service tiers. Shared data-loader matching is involved, so the scope is L rather than M." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports about 12 files changed (382 diff lines): 5 source files, 2 docs (COMMANDS.md, ANALYTICS-REPORT.md) and the __tests__ suite. The rubric maps 11-15 files to XL." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

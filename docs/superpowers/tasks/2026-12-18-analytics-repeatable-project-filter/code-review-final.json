@@ -1,0 +1,229 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "CR-001 resolved per the check verdict file"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "1 blocking: AC10, COMMANDS.md --project entry lacks (repeatable)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "CR-001 resolved per the check verdict file"
+    }
+  ],
+  "reviewed_head": "0dcbe8198e4dfda6111c95df2e75752449e7a1e4",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The one blocking finding (CR-001) is resolved: docs/COMMANDS.md:1892 now carries the (repeatable) wording. No new findings were sought on this round.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [
+    "analytics filter and loader: data-loader.ts, types.ts, medium",
+    "analytics option parsing and report meta: index.ts, medium",
+    "OTEL source: sources/**, medium"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/COMMANDS.md",
+      "line": 1892,
+      "title": "COMMANDS.md --project listing lacks (repeatable) wording",
+      "problem": "AC10 requires option listings to match the new (repeatable) help text. The docs/COMMANDS.md --project listing describes repeatability as 'Repeatable: ...' prose and never uses the '(repeatable)' wording; ANALYTICS-REPORT.md:391 does.",
+      "impact": "A required spec criterion is only partially met, so the change does not fully satisfy the story. Runtime behavior is unaffected; the cost is docs drift from the help text.",
+      "recommendation": "Add the (repeatable) wording to the --project option listing in docs/COMMANDS.md so it matches the help text at src/cli/commands/analytics/index.ts:282.",
+      "status": "resolved",
+      "check_notes": "docs/COMMANDS.md:1892 now reads '... treated alike) (repeatable). Repeatable: ...'; docs/COMMANDS.md is in changed_files",
+      "fix": {
+        "change": "Added (repeatable) wording to the --project listing in docs/COMMANDS.md",
+        "test": "n/a"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: One --project pattern selects exactly the sessions it selects today",
+      "status": "pass",
+      "notes": "per-pattern loop over unchanged matcher; existing cases kept"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: Two patterns select sessions matching either one",
+      "status": "pass",
+      "notes": "any-pattern .some() in data-loader; tests cover it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: Patterns matching no session yield an empty selection",
+      "status": "pass",
+      "notes": "loader and OTEL no-match tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Nested or overlapping patterns select each session once",
+      "status": "pass",
+      "notes": "single .some() per session; overlapping test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: The OTEL source applies the same any-pattern filter",
+      "status": "pass",
+      "notes": "otel-source.ts:35 forwards list; tests added"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: meta.projectFilter raw/joined/'all'; redacted",
+      "status": "pass",
+      "notes": "projectFilterLabel; tests incl. redaction"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: analytics --help contains (repeatable) on --project line",
+      "status": "pass",
+      "notes": "asserted in analytics-project-option.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: Real commander parsing keeps both patterns in order",
+      "status": "pass",
+      "notes": "collectProject in applyCommonOptions; parse test"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: --project '' and [] select all; label 'all'",
+      "status": "pass",
+      "notes": "length guards in loader and OTEL; tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: COMMANDS.md and ANALYTICS-REPORT.md show repeated example and listings match help text",
+      "status": "partial",
+      "notes": "COMMANDS.md:1892 listing says 'Repeatable:' without '(repeatable)' help wording"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec: parsing returns undefined, never [], when no non-empty value remains",
+      "status": "pass",
+      "notes": "collectProject and parseFilterOptions guards; tested"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec: analytics view --project not extended (non-goal)",
+      "status": "pass",
+      "notes": "no change under view/"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects use <type>(analytics): <subject> with feat/docs types, the allowed analytics scope, imperative mood, and lengths under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed analytics files follow the guide: kebab-case file names, .js import suffixes, import type usage, explicit return types, JSDoc on exported helpers, short functions, no any or console.log; tests added as *.test.ts"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "security guide covers attribution headers, the user body field and JWT claims; the change touches none of them. No concrete security issue seen"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Edge-case and acceptance lenses ran clean on code; AC10 is partial because the docs/COMMANDS.md --project listing omits the (repeatable) wording of the help text. 0 deferred, 0 advisory, 0 dismissed; standards audit passed with no coverage gap.",
+    "confidence": "high",
+    "risk_flags": [
+      "analytics filter and loader: data-loader.ts, types.ts, medium",
+      "analytics option parsing and report meta: index.ts, medium",
+      "OTEL source: sources/**, medium"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "medium",
+    "level": "medium",
+    "components": [
+      {
+        "name": "analytics option parsing and report meta",
+        "level": "medium",
+        "why": "--project becomes repeatable and the projectFilter label is joined from the list",
+        "files": 1
+      },
+      {
+        "name": "analytics filter and loader",
+        "level": "medium",
+        "why": "a session matches when any pattern matches; filter type becomes a list",
+        "files": 2
+      },
+      {
+        "name": "OTEL source",
+        "level": "medium",
+        "why": "forwards the pattern list to the same loader method",
+        "files": 1
+      },
+      {
+        "name": "report payload and redaction",
+        "level": "minor",
+        "why": "projectFilter stays a string and redaction is unchanged",
+        "files": 0
+      },
+      {
+        "name": "documentation",
+        "level": "minor",
+        "why": "describe repeatable --project",
+        "files": 2
+      }
+    ],
+    "critical_hits": [],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/cli/commands/analytics/__tests__/analytics-cli-metadata.test.ts",
+      "src/cli/commands/analytics/__tests__/analytics-project-option.test.ts",
+      "src/cli/commands/analytics/__tests__/data-loader.test.ts",
+      "src/cli/commands/analytics/__tests__/otel-source-project-filter.test.ts",
+      "src/cli/commands/analytics/__tests__/project-filter.test.ts",
+      "src/cli/commands/analytics/project-filter.ts"
+    ],
+    "outside_plan": [
+      "src/cli/commands/analytics/__tests__/analytics-cli-metadata.test.ts",
+      "src/cli/commands/analytics/__tests__/analytics-project-option.test.ts",
+      "src/cli/commands/analytics/__tests__/data-loader.test.ts",
+      "src/cli/commands/analytics/__tests__/otel-source-project-filter.test.ts",
+      "src/cli/commands/analytics/__tests__/project-filter.test.ts",
+      "src/cli/commands/analytics/data-loader.ts",
+      "src/cli/commands/analytics/index.ts",
+      "src/cli/commands/analytics/project-filter.ts",
+      "src/cli/commands/analytics/sources/otel-source.ts",
+      "src/cli/commands/analytics/types.ts"
+    ],
+    "confirmed": false,
+    "effect": "no step-down: medium"
+  }
+}
