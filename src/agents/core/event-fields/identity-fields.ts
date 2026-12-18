@@ -311,9 +311,13 @@ export async function loadHookConfig(
     const launched = launchMode(process.env) === 'managed' ? process.env['CODEMIE_PROFILE_NAME']?.trim() : undefined;
     const profileName = opts.profile || launched || (await ConfigLoader.getActiveProfileName(configDir));
     const selection = profileName ? { name: profileName } : undefined;
-    const config = envDir === configDir
-      ? await ConfigLoader.load(configDir, selection)
-      : await ConfigLoader.load(configDir, selection, envDir);
+    // A global pick at startup exported this marker; the reload must skip a same-named local profile too.
+    const loadOptions = launched && process.env['CODEMIE_IGNORE_LOCAL_PROFILE'] === '1' ? { ignoreLocalProfile: true } : undefined;
+    const config = loadOptions
+      ? await ConfigLoader.load(configDir, selection, envDir, loadOptions)
+      : envDir === configDir
+        ? await ConfigLoader.load(configDir, selection)
+        : await ConfigLoader.load(configDir, selection, envDir);
     return { config, configDir };
   } catch (error) {
     logger.debug(`[event-fields] hook config unavailable (${errorName(error)})`);

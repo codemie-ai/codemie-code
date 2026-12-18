@@ -1,0 +1,30 @@
+{
+  "schema": 1,
+  "task": "Gate the existing startup profile choice (local-profile warning and per-run prompt) behind an opt-in setting toggled by `codemie profile startup-profile-choice on|off`, default off.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 13,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Three components: new profile subcommand in the profile CLI group, a persisted setting in the config layer (ConfigLoader and config types), and a guard around the existing prompt call in AgentCLI.handleRun. Each follows an existing pattern (profile subcommands, config fields, canPromptForProject-style gates)." },
+    { "dimension": "file_change_estimate", "reason": "About 5 modified source and doc files (config types, config.ts, profile/index.ts, AgentCLI.ts, project-config guide) plus 2 to 3 test files touched or added, across src/utils, src/cli/commands/profile and src/agents/core." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
