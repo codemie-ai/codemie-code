@@ -5,31 +5,24 @@
  *
  * Requires dist/ built (`npm run build`); without it the suite skips.
  */
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { spawn, spawnSync } from 'node:child_process';
-import http from 'node:http';
-import type { AddressInfo } from 'node:net';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { spawnSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { alive, cleanUpHomes, freeLoopbackPort, killDaemon, runHook, stateOf } from '../helpers/local-daemon.js';
+import { localFolderHome, staleLocalState, type LocalClientName, type LocalFolderHome } from '../helpers/local-folder-home.js';
+import { expectExit, realDir, runIsolatedCli } from '../helpers/isolated-cli.js';
+import { playStep } from '../helpers/client-events.js';
+import { schedulerStandIns } from '../helpers/scheduler-stand-ins.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const DAEMON_DIST = join(REPO_ROOT, 'dist', 'bin', 'proxy-daemon.js');
-const BIN = join(REPO_ROOT, 'bin', 'codemie.js');
 const CLI_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
 const KEY = 'codemie-proxy';
 const A = '11111111-2222-4333-8444-555555555555';
 const B = '11111111-2222-4333-8444-666666666666';
-
-/** A loopback port no process listens on now. */
-async function freeLoopbackPort(): Promise<number> {
-  const server = http.createServer();
-  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
-  const { port } = server.address() as AddressInfo;
-  await new Promise<void>((done) => server.close(() => done()));
-  return port;
-}
 
 describe.skipIf(!existsSync(DAEMON_DIST))('the local daemon (real spawn)', () => {
   let home: string;
@@ -153,44 +146,14 @@ describe.skipIf(!existsSync(DAEMON_DIST))('the daemon entry\'s --mode', () => {
 });
 
 describe.skipIf(!existsSync(DAEMON_DIST))('a hook of the local folder after its daemon was killed (the CLI as a process)', () => {
-  const HOOK_TIMEOUT_MS = 30_000;
   let home: string;
-
-  const stateOf = (): { pid: number; mode?: string } =>
-    JSON.parse(readFileSync(join(home, 'proxy-daemon.json'), 'utf-8')) as { pid: number; mode?: string };
-  const alive = (pid: number): boolean => {
-    try {
-      process.kill(pid, 0);
-      return true;
-    } catch {
-      return false;
-    }
-  };
+  const homes = () => ({ codemieHome: home, userHome: home });
 
   /** This build's `codemie hook` for a fresh Claude Code SessionStart of `sessionId`, in the test's home. */
-  function runHook(sessionId: string): Promise<number | null> {
-    const env: NodeJS.ProcessEnv = { ...process.env };
-    for (const key of Object.keys(env)) {
-      if (key.startsWith('CODEMIE_') || key.startsWith('VITEST')) delete env[key];
-    }
-    Object.assign(env, { HOME: home, USERPROFILE: home, CODEMIE_HOME: home, DO_NOT_TRACK: '1' });
-    const input = JSON.stringify({ hook_event_name: 'SessionStart', source: 'startup', session_id: sessionId, transcript_path: join(home, 'transcript.jsonl'), cwd: home });
-    return new Promise((done, fail) => {
-      // Not `home` as the working folder: the daemon the hook starts inherits it, and on Windows a folder a process
-      // works in cannot be removed, also for a moment after that process was killed.
-      const child = spawn(process.execPath, [BIN, 'hook', '--agent', 'claude-code-otlp'], { cwd: tmpdir(), env, stdio: ['pipe', 'ignore', 'ignore'], windowsHide: true });
-      const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        fail(new Error(`codemie hook did not exit within ${HOOK_TIMEOUT_MS}ms`));
-      }, HOOK_TIMEOUT_MS);
-      child.on('error', fail);
-      child.on('close', (code) => {
-        clearTimeout(timer);
-        done(code);
-      });
-      child.stdin.end(input);
-    });
-  }
+  const sessionStart = async (sessionId: string): Promise<number | null> =>
+    (await runHook(homes(), 'claude-code-otlp', {
+      hook_event_name: 'SessionStart', source: 'startup', session_id: sessionId, transcript_path: join(home, 'transcript.jsonl'), cwd: home,
+    })).code;
 
   beforeAll(async () => {
     home = mkdtempSync(join(tmpdir(), 'proxy-local-daemon-hook-'));
@@ -200,33 +163,122 @@ describe.skipIf(!existsSync(DAEMON_DIST))('a hook of the local folder after its 
       join(home, 'analytics-sync.json'),
       JSON.stringify({ webhookUrl: 'https://hooks.example.invalid/x', format: 'json', at: '03:00', includeExternal: 'always' })
     );
-    // The port the daemon is started on: a free one of the test's, never the default.
-    writeFileSync(join(home, 'proxy-connection.json'), JSON.stringify({ version: 1, port: await freeLoopbackPort(), updatedAt: '' }));
+    // The port the daemon is started on: a free one of the test's, never the default. A connection record with no
+    // profile is ignored; the port of the last daemon state is used.
+    writeFileSync(join(home, 'proxy-daemon.json'), JSON.stringify(staleLocalState(await freeLoopbackPort())));
   });
 
-  afterAll(async () => {
-    // The daemon holds its home until it has exited: on Windows a folder a live process holds cannot be removed.
-    const pid = existsSync(join(home, 'proxy-daemon.json')) ? stateOf().pid : undefined;
-    if (pid !== undefined && alive(pid)) {
-      process.kill(pid, 'SIGKILL');
-      await vi.waitFor(() => expect(alive(pid)).toBe(false), { timeout: 10_000, interval: 50 });
-    }
-    rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  });
+  // The daemon holds its home until it has exited: on Windows a folder a live process holds cannot be removed.
+  afterAll(() => cleanUpHomes(home, [home]));
 
   it('the next hook starts a local daemon again and its batch is stored in the local spool', async () => {
-    expect(await runHook(A)).toBe(0);
-    const first = stateOf();
+    const port = stateOf(home)!.port;
+    expect(await sessionStart(A)).toBe(0);
+    const first = stateOf(home)!;
     expect(first.mode).toBe('local');
+    expect(first.port).toBe(port);
     process.kill(first.pid, 'SIGKILL');
     await expect.poll(() => alive(first.pid), { timeout: 10_000 }).toBe(false);
 
-    expect(await runHook(B)).toBe(0);
+    expect(await sessionStart(B)).toBe(0);
 
-    const second = stateOf();
+    const second = stateOf(home)!;
     expect(second.mode).toBe('local');
     expect(second.pid).not.toBe(first.pid);
     expect(alive(second.pid)).toBe(true);
     expect(readdirSync(join(home, 'analytics', 'spool'))).toContain(`${B}.hooks.ndjson`);
   }, 2 * 30_000 + 10_000);
+});
+
+// The scheduler stand-ins are POSIX shell scripts: on Windows `sync install` would reach the real `schtasks`.
+describe.skipIf(process.platform === 'win32' || !existsSync(DAEMON_DIST))('the local proxy through the CLI (a machine of the local folder)', () => {
+  let root: string;
+  const homes: string[] = [];
+
+  beforeAll(() => {
+    root = realDir(mkdtempSync(join(tmpdir(), 'proxy-local-cli-')));
+  });
+
+  afterAll(() => cleanUpHomes(root, homes), 30_000);
+
+  async function machine(name: string, clients: LocalClientName[] = []): Promise<LocalFolderHome> {
+    const h = localFolderHome(root, name, { clients, port: await freeLoopbackPort() });
+    homes.push(h.codemieHome);
+    return h;
+  }
+
+  /** The record and the sync settings of a local machine, written as an install leaves them; no daemon runs. */
+  function localRecord(h: LocalFolderHome): void {
+    writeFileSync(join(h.codemieHome, 'background-destination.json'), JSON.stringify({ version: 2, kind: 'local-folder', savedAt: 1 }));
+    writeFileSync(join(h.codemieHome, 'analytics-sync.json'), JSON.stringify({ webhookUrl: 'https://hooks.example.invalid/x', format: 'json', at: '03:00', includeExternal: 'always' }));
+  }
+
+  // `proxy doctor` reads the scheduler: the stand-ins answer, never the real one.
+  const cli = (h: LocalFolderHome, args: string[]) =>
+    runIsolatedCli(h, args, { cwd: h.cwd, env: h.env, pathPrefix: schedulerStandIns(join(h.root, 'scheduler')).dir, timeoutMs: 45_000 });
+
+  // @case local-folder_TC_014
+  it('the daemon killed, the next Copilot CLI hook starts a local one and its event is stored', async () => {
+    const SESSION = '55555555-2222-4333-8444-000000000040';
+    const h = await machine('l1-40', ['copilot-cli']);
+    const scheduler = schedulerStandIns(join(h.root, 'scheduler'));
+    expectExit(runIsolatedCli(h, ['analytics', 'sync', 'install', '--webhook', 'https://hooks.example.invalid/x', '--include-external', 'always'], {
+      cwd: h.cwd, env: h.env, pathPrefix: scheduler.dir, timeoutMs: 45_000,
+    }), 0);
+    const first = stateOf(h.codemieHome)!;
+    process.kill(first.pid, 'SIGKILL');
+    await expect.poll(() => alive(first.pid), { timeout: 10_000 }).toBe(false);
+
+    const hook = await playStep(h, 'copilot-cli', 'start', SESSION, h.cwd, h.env);
+
+    expect(hook.code, hook.stderr).toBe(0);
+    const second = stateOf(h.codemieHome)!;
+    expect(second.mode).toBe('local');
+    expect(second.pid).not.toBe(first.pid);
+    expect(alive(second.pid)).toBe(true);
+    expect(readdirSync(join(h.codemieHome, 'analytics', 'spool'))).toContain(`${SESSION}.hooks.ndjson`);
+  }, 60_000);
+
+  // @case local-folder_TC_015
+  it('proxy start: the local proxy and its URL; a second start says it runs; --port is honoured', async () => {
+    const h = await machine('l1-50');
+    localRecord(h);
+
+    const started = cli(h, ['proxy', 'start']);
+
+    expectExit(started, 0);
+    const state = stateOf(h.codemieHome)!;
+    expect(state).toMatchObject({ mode: 'local', port: h.port });
+    expect(started.stdout).toContain(`The local analytics proxy is running on ${state.url}.`);
+
+    const again = cli(h, ['proxy', 'start']);
+
+    expectExit(again, 0);
+    expect(again.stdout).toContain(`The local analytics proxy is running on ${state.url}.`);
+    expect(stateOf(h.codemieHome)!.pid).toBe(state.pid);
+
+    expectExit(cli(h, ['proxy', 'stop']), 0);
+    expect(alive(state.pid)).toBe(false);
+    const port = await freeLoopbackPort();
+    const onPort = cli(h, ['proxy', 'start', '--port', String(port)]);
+
+    expectExit(onPort, 0);
+    expect(stateOf(h.codemieHome)).toMatchObject({ mode: 'local', port });
+    expect(onPort.stdout).toContain(`The local analytics proxy is running on http://127.0.0.1:${port}.`);
+    await killDaemon(h.codemieHome);
+  }, 60_000);
+
+  // @case local-folder_TC_016
+  it('proxy doctor with the local daemon down: its row points at `sync install`, never at `proxy connect`', async () => {
+    const h = await machine('l3-02');
+    localRecord(h);
+
+    const doctor = cli(h, ['proxy', 'doctor']);
+
+    expect(doctor.error).toBeUndefined();
+    const text = `${doctor.stdout}${doctor.stderr}`;
+    expect(text).toContain('Proxy is not running');
+    expect(text).toContain('codemie analytics sync install');
+    expect(text).not.toContain('proxy connect');
+  }, 60_000);
 });

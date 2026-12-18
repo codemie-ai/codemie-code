@@ -54,26 +54,27 @@ export function runIsolatedCli(
   args: string[],
   options: IsolatedRunOptions & { cwd: string; timeoutMs?: number }
 ): IsolatedRunResult {
-  const baseEnv = isolatedEnv();
+  const env: Record<string, string | undefined> = {
+    ...isolatedEnv(),
+    NO_COLOR: '1',
+    FORCE_COLOR: '0',
+    CODEMIE_HOME: homes.codemieHome,
+    HOME: homes.userHome,
+    USERPROFILE: homes.userHome,
+    ...options.env,
+  };
   if (options.pathPrefix) {
-    // Windows spells the variable `Path`; setting a second `PATH` would be ambiguous.
-    const pathKey = Object.keys(baseEnv).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
-    baseEnv[pathKey] = `${options.pathPrefix}${delimiter}${baseEnv[pathKey] ?? ''}`;
+    // Last, so it also goes in front of a PATH the caller's env sets. Windows spells the variable `Path`; setting a
+    // second `PATH` would be ambiguous.
+    const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
+    env[pathKey] = `${options.pathPrefix}${delimiter}${env[pathKey] ?? ''}`;
   }
   const result = spawnSync(process.execPath, [resolve('./bin/codemie.js'), ...args], {
     cwd: options.cwd,
     input: options.input ?? '',
     encoding: 'utf-8',
     timeout: options.timeoutMs ?? DEFAULT_SPAWN_TIMEOUT_MS,
-    env: {
-      ...baseEnv,
-      NO_COLOR: '1',
-      FORCE_COLOR: '0',
-      CODEMIE_HOME: homes.codemieHome,
-      HOME: homes.userHome,
-      USERPROFILE: homes.userHome,
-      ...options.env,
-    },
+    env,
   });
   return {
     stdout: result.stdout ?? '',
