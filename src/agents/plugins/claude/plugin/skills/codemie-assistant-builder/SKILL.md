@@ -32,6 +32,8 @@ attaching platform skills. Do not guess field names.
 <ws>/prompt-next.json    transient improver output
 <ws>/iterations/v<N>/    config.json change.md run.json scenarios.json results/ raw/ checks.json grading.json report.html confirm/
 <ws>/history/run-<k>/    iterations of earlier runs (archived in Phase 6)
+<ws>/final-report/       data/builder-results.json assistant-report.src.html assistant-report.html (Phase 5)
+<ws>/hosted-app.json     { app_id, link, name, project } of the published results page
 ```
 
 **Version N.** `codemie sdk assistants versions <id> --current` prints the version currently in effect (correct after a
@@ -148,11 +150,31 @@ Repeat for round k = 1..max_rounds. Do not ask the user anything inside the loop
    broken state: roll back immediately to the version tested last (N), then continue.
    Run `report --json` once more. If `best_version` differs from the current N:
    `codemie sdk assistants rollback <id> <best_version>` (pre-authorized at the checkpoint), resolve N again, and say so.
-2. Report in chat: stop reason (`all_pass` | `max_rounds` | `plateau` | `blocked` | `test_failed` | `update_failed`),
+2. **Build the results page.** Delete `<ws>/final-report/assistant-report.src.html` and
+   `<ws>/final-report/assistant-report.html` if they exist, then run
+   `codemie sdk assistants report <ws> --name "<name>" --page-data <ws>/final-report/data`. It writes
+   `<ws>/final-report/data/builder-results.json`: results only (scenario titles, check text and verdicts, scores,
+   `## Changes` lines), never turns, answers, tool calls or grading reasons.
+
+   **Hand off to codemie-html-report.** Invoke the `codemie-html-report` skill. Pass:
+   1. **The schema**: `<ws>/final-report/data/builder-results.json` is the page's only data; its fields are the file.
+   2. **The intent**: a results page for assistant `<name>`: rounds and scores, the checks of `scenarios_version`
+      with their verdicts, and the change lines.
+   3. **The data folder**: `<ws>/final-report/data`.
+   4. **Output paths**: write the source fresh to `<ws>/final-report/assistant-report.src.html`, inject the data,
+      and build it once with `--hosted` into `<ws>/final-report/assistant-report.html`.
+   5. **Publishing**: the builder owns publishing, so html-report asks no publish question.
+
+   Ask it to build the page per codemie-html-report's `references/assistant-builder.md`. Build exit 2 ("Not ready
+   for hosting" or slop findings) is fixed in the source and rebuilt; only exit 1 is a failed build. Never read
+   results, grading files or the built page yourself.
+3. Report in chat: stop reason (`all_pass` | `max_rounds` | `plateau` | `blocked` | `test_failed` | `update_failed`),
    pass rate per round, final/best version, fixed / regressed / still failing, the latest round's grader observations,
    and **recommendations**: the `## Recommendations (not applied)` items from all `<ws>/iterations/*/change.md`,
-   deduplicated. End with the `report_path`.
-3. Offer next steps: give feedback (→ Phase 6), share with the project (`update` with `"shared": true`,
+   deduplicated. Name both pages: the results page `<ws>/final-report/assistant-report.html`, and the `report_path`
+   (`report.html`) as the "local diagnostic page with full transcripts, not for sharing". If the results page could
+   not be built, say so and why, keep `report.html`, and make no publish offer.
+4. Offer next steps: give feedback (→ Phase 6), share with the project (`update` with `"shared": true`,
    confirmed separately), or stop.
 
 ## Phase 6 — Feedback round
