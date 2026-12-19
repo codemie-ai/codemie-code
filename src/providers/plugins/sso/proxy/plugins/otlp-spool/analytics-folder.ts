@@ -30,7 +30,7 @@ import { withSessionLock } from './session-lock.js';
 import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
 import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
 import { readHookReduction } from './spool-files.js';
-import { holdOrSettleReductionLocked } from './spool-io.js';
+import { holdOrSettleReductionLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { deleteSession, isPastGrace } from './sweep.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
@@ -200,8 +200,10 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
     });
   });
   if ((await fileSize(folderPath(sessionId, 'hooks'))) === 0) return;
-  // A marker written before it carried the decision takes it from the session's status.
-  const reduced = marker.reduced ?? (await readStatus(sessionId))?.reduction === true;
+  // The marker's decision, or the session's now: a stamped hook that arrived after an `off` marker was written turns the move
+  // to reduction (the unforwarded tail is not rewritten while a marker exists), and reducing is idempotent. A marker written
+  // before it carried the decision takes it from the status alone.
+  const reduced = marker.reduced === true || (await readStatus(sessionId))?.reduction === true;
   for (const stream of ['logsJson', 'metricsJson', 'tracesJson'] as const) {
     await copyStream(sessionId, stream, marker, (line, lineId) => {
       if (!reduced) return addLineId(line, lineId);
@@ -219,7 +221,8 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
 async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
   await withSessionLock(sessionId, async () => {
     const status = (await readStatus(sessionId)) ?? createStatus();
-    for (const stream of MOVED_STREAMS) status.cursors[stream] = marker.upto[stream];
+    // Never past the file as it is now: a cursor beyond EOF would skip what is appended next.
+    for (const stream of MOVED_STREAMS) status.cursors[stream] = Math.min(marker.upto[stream], await fileSize(streamFile(sessionId, stream)));
     for (const stream of OTEL_STREAMS) status.cursors[stream] = await fileSize(streamFile(sessionId, stream));
     await writeStatus(sessionId, status);
     await unlink(markerPath(sessionId));
@@ -271,6 +274,21 @@ async function folderReductionLocked(
   return holdOrSettleReductionLocked(sessionId, status, now);
 }
 
+/**
+ * Persists a move's bound decision on the status the way a hook binds it: `on` as `reduction`, `off` as a scan that found
+ * no stamp (only when nothing bound it yet). Answers whether `status` changed.
+ */
+function bindFolderDecision(status: SessionStatus, decision: 'on' | 'off'): boolean {
+  if (decision === 'on') {
+    if (status.reduction) return false;
+    status.reduction = true;
+    return true;
+  }
+  if (status.reduction || status.reductionScanned || status.projectScanned || status.reductionSettled) return false;
+  status.reductionScanned = true;
+  return true;
+}
+
 /** A session found in the spool with no marker: dropped when excluded, else moved when past its grace. */
 async function startMove(sessionId: string): Promise<void> {
   const marker = await withSessionLock(sessionId, async (): Promise<MoveMarker | null> => {
@@ -280,13 +298,29 @@ async function startMove(sessionId: string): Promise<void> {
       return null;
     }
     const status = (await readStatus(sessionId)) ?? createStatus();
-    const spool = await readSpoolState(sessionId, status);
+    let spool = await readSpoolState(sessionId, status);
     const activityMs = await lastActivityMs(spool);
     if (activityMs === null || !isPastGrace(status, activityMs)) return null;
     const hooksInFolder = (await fileSize(folderPath(sessionId, 'hooks'))) > 0;
     if (spool.streams.hooks.size === 0 && !hooksInFolder) {
       // A session with no hook event is not kept.
       await deleteSession(sessionId);
+      return null;
+    }
+    const decision = await folderReductionLocked(sessionId, status, spool, Date.now());
+    if (decision === 'unbound') {
+      // EPMCDME-19108: no marker, the session stays in the spool until a hook decides or the hold settles.
+      logger.debug('[analytics-folder] move held: the reduction decision is unbound', ...sanitizeLogArgs({ sessionId }));
+      return null;
+    }
+    // The decision is bound on the status first, so held native telemetry is released under it at once (never raw before
+    // the move would reduce it) and becomes part of what is moved.
+    if (bindFolderDecision(status, decision)) await writeStatus(sessionId, status);
+    await settleHeldNativeSafelyLocked(sessionId, status);
+    spool = await readSpoolState(sessionId, status);
+    if (spool.heldBytes > 0) {
+      // A settle that failed: no move (and no marker) until the held data is released, so the stream keeps its order.
+      logger.debug('[analytics-folder] move held: held native telemetry not settled', ...sanitizeLogArgs({ sessionId }));
       return null;
     }
     const lengths: Record<string, number> = {};
@@ -298,12 +332,6 @@ async function startMove(sessionId: string): Promise<void> {
     for (const stream of MOVED_STREAMS) {
       upto[stream] = spool.streams[stream].size;
       from[stream] = Math.min(status.cursors[stream], upto[stream]);
-    }
-    const decision = await folderReductionLocked(sessionId, status, spool, Date.now());
-    if (decision === 'unbound') {
-      // EPMCDME-19108: no marker, the session stays in the spool until a hook decides or the hold settles.
-      logger.debug('[analytics-folder] move held: the reduction decision is unbound', ...sanitizeLogArgs({ sessionId }));
-      return null;
     }
     const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: decision === 'on' };
     await writeJsonFileAtomic(markerPath(sessionId), written, { directoryMode: 0o700 });
@@ -322,6 +350,12 @@ async function resumeMove(sessionId: string): Promise<void> {
   // A marker that does not parse throws here and the session stays where it is: without its lengths a repeated move
   // would write the telemetry streams' lines a second time.
   const marker = await readMarker(sessionId);
+  // A spool file shorter than the marker's range (cut since it was written) is copied up to its end, never past it.
+  for (const stream of MOVED_STREAMS) {
+    const size = await fileSize(streamFile(sessionId, stream));
+    marker.upto[stream] = Math.min(marker.upto[stream], size);
+    marker.from[stream] = Math.min(marker.from[stream], marker.upto[stream]);
+  }
   if (await isSessionExcluded(sessionId)) {
     await cutToLengths(sessionId, marker);
     await withSessionLock(sessionId, () => deleteSession(sessionId));

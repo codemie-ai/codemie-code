@@ -1,6 +1,7 @@
 import { readFile, stat } from 'node:fs/promises';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { OTEL_JSON_STREAMS, OTEL_STREAMS, SPOOL_STREAMS, statusFile, streamFile, type SpoolStream } from './spool-paths.js';
+import { applyReductionMarker, ensureReductionMarker } from './reduction-marker.js';
 import { withSessionLock } from './session-lock.js';
 import { STOP_REASONS, type StopReason } from '@/agents/core/evidence/stop-marker.js';
 import {
@@ -439,12 +440,14 @@ function normalizeStatus(raw: unknown): SessionStatus {
 
 /** Read and normalize a session status, or `null` when there is no status file. */
 export async function readStatus(sessionId: string): Promise<SessionStatus | null> {
+  let status: SessionStatus;
   try {
     const raw = await readFile(statusFile(sessionId), 'utf-8');
-    return normalizeStatus(JSON.parse(raw));
+    status = normalizeStatus(JSON.parse(raw));
   } catch {
     return null;
   }
+  return applyReductionMarker(sessionId, status);
 }
 
 /** Like `readStatus`, but keeps "no status file" apart from "a status file that could not be read or parsed". */
@@ -458,15 +461,19 @@ export async function readStatusState(
     return (err as NodeJS.ErrnoException).code === 'ENOENT' ? { kind: 'absent' } : { kind: 'unreadable' };
   }
   try {
-    return { kind: 'ok', status: normalizeStatus(JSON.parse(raw)) };
+    return { kind: 'ok', status: await applyReductionMarker(sessionId, normalizeStatus(JSON.parse(raw))) };
   } catch {
     return { kind: 'unreadable' };
   }
 }
 
 export async function writeStatus(sessionId: string, status: SessionStatus): Promise<void> {
+  // The marker goes first, so a crash between the two writes never leaves a reduced status without it; a failed first
+  // attempt (the spool root may not exist yet) is retried once the status write has created it.
+  const marked = !status.reduction || (await ensureReductionMarker(sessionId, true));
   // A failed update must retain the previous write-ahead checkpoint, not truncate it.
   await writeJsonFileAtomic(statusFile(sessionId), status, { directoryMode: 0o700 });
+  if (!marked) await ensureReductionMarker(sessionId);
 }
 
 /**

@@ -18,11 +18,12 @@ import {
   type StreamPolicy,
 } from './session-project.js';
 import { readOrCreateEpoch } from './epoch.js';
-import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readHookReduction, readRange } from './spool-files.js';
+import { appendNativeLocked, holdOrSettleReductionLocked, reduceUnforwardedNativeLocked, reductionDecided, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 
 export { forwarderIdentity, pendingHooksMarkedLocked } from './spool-evidence.js';
+export { appendNativeTelemetry, holdOrSettleReductionLocked, settleHeldNativeLocked } from './native-telemetry.js';
 
 const NEWLINE = 0x0a;
 
@@ -305,6 +306,7 @@ export async function appendSpool(
       // written BEFORE the bytes: a failed append leaves a conservative status and
       // the hook client retries the same batch.
       const status = (await readStatus(sessionId)) ?? createStatus();
+      const wasReduced = Boolean(status.reduction);
       // The exact end of everything written so far: the end of the sealed prefix if this batch conflicts.
       const sizeBefore = exists ? (await stat(path)).size : 0;
       // Age ranges describe offsets of the current incarnation, and only bytes that exist: a crashed append leaves a range
@@ -338,9 +340,13 @@ export async function appendSpool(
         status.cursors.hooks = 0;
         delete status.projectSeal;
       }
+      // Turned on now: what was stored raw under `off` and is not forwarded yet is reduced first (EPMCDME-19136).
+      if (!wasReduced && status.reduction) await reduceUnforwardedNativeLocked(sessionId, status);
       await writeStatus(sessionId, status);
       if (!hadConflict && status.projectConflict) warnConflictStarted(sessionId, status);
       await appendFile(path, data, { mode: 0o600 });
+      // The hook that binds the decision releases the native telemetry that waited for it.
+      await settleHeldNativeSafelyLocked(sessionId, status);
       return;
     }
 
@@ -349,6 +355,7 @@ export async function appendSpool(
       // Copilot usage enrichment. No project is bound, but the reduction decision is, in the same critical section and
       // with the status written before the bytes, as above.
       const status = (await readStatus(sessionId)) ?? createStatus();
+      const wasReduced = Boolean(status.reduction);
       // A hooks file left by a daemon that did not bind the decision here: its stamps are read once. A file that cannot
       // be read does not fail the append; it stays unscanned, so a later append (or the folder move) reads it again.
       let scanned = true;
@@ -363,24 +370,14 @@ export async function appendSpool(
       if (reduced) status.reduction = true;
       if (scanned) status.reductionScanned = true;
       if (recreated) status.cursors.hooks = 0;
+      if (!wasReduced && status.reduction) await reduceUnforwardedNativeLocked(sessionId, status);
       await writeStatus(sessionId, status);
       await appendFile(path, data, { mode: 0o600 });
+      await settleHeldNativeSafelyLocked(sessionId, status);
       return;
     }
 
-    await appendFile(path, data, { mode: 0o600 });
-
-    const status = await readStatus(sessionId);
-    if (!status) {
-      await writeStatus(sessionId, createStatus());
-      return;
-    }
-    // A recreated file restarts at offset 0, so a cursor left over from a swept
-    // (or partially deleted) session would otherwise skip these bytes forever.
-    if (recreated && status.cursors[stream] !== 0) {
-      status.cursors[stream] = 0;
-      await writeStatus(sessionId, status);
-    }
+    await appendNativeLocked(sessionId, stream, data);
   });
   return appended;
 }
@@ -403,37 +400,9 @@ export async function appendSpool(
  */
 async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
   if (status.reduction) return { reduction: 'on' };
-  if (status.projectScanned || status.reductionSettled) return {};
+  if (reductionDecided(status)) return {};
   const decision = await holdOrSettleReductionLocked(sessionId, status, now);
   return decision === 'off' ? {} : { reduction: decision };
-}
-
-/**
- * The bounded hold of a session whose reduction decision is still unbound, shared by the forwarder's snapshots and the
- * analytics folder move (EPMCDME-19108). The first call records `unboundSince` and answers `unbound`; past
- * `heldRetentionMs()` the decision is settled fail-closed (see `reductionFieldLocked`), persisted as `reductionSettled`
- * and answered `on` or `off`. Caller holds the session lock and has already found no bound decision.
- */
-export async function holdOrSettleReductionLocked(
-  sessionId: string,
-  status: SessionStatus,
-  now: number = Date.now()
-): Promise<'on' | 'off' | 'unbound'> {
-  if (status.unboundSince === undefined) {
-    status.unboundSince = now;
-    await writeStatus(sessionId, status);
-    return 'unbound';
-  }
-  if (now - status.unboundSince < heldRetentionMs()) return 'unbound';
-
-  const optedIn = await readOptedInProjects();
-  const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
-  status.reductionSettled = true;
-  if (reduce) status.reduction = true;
-  delete status.unboundSince;
-  await writeStatus(sessionId, status);
-  logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
-  return reduce ? 'on' : 'off';
 }
 
 export interface PendingBytes {
@@ -466,9 +435,18 @@ export async function snapshotPendingBytes(
     if (!status) return null; // session was swept
     const gate = await gateStreamLocked(sessionId, status, stream);
     if (!gate) return null;
-    const cursor = status.cursors[stream];
-    const bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
-    return bytes ? { ...(await reductionFieldLocked(sessionId, status)), project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit } : null;
+    const wasReduced = Boolean(status.reduction);
+    let cursor = status.cursors[stream];
+    let bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
+    if (!bytes) return null;
+    const decision = await reductionFieldLocked(sessionId, status);
+    if (!wasReduced && status.reduction) {
+      // The hold settled to `on` and rewrote the stream tail: read again, so the bytes and the cursor match the file.
+      cursor = status.cursors[stream];
+      bytes = await readRange(sessionId, stream, cursor, limit === undefined ? undefined : cursor + limit);
+      if (!bytes) return null;
+    }
+    return { ...decision, project: gate.project, cursor, bytes, more: limit !== undefined && bytes.length >= limit };
   });
 }
 
@@ -570,19 +548,27 @@ export async function snapshotPendingNdjsonRecords(
     const gate = await gateStreamLocked(sessionId, status, stream);
     if (!gate) return null;
 
-    const cursor = status.cursors[stream];
-    const pending = await readRange(sessionId, stream, cursor, gate.limit);
+    const wasReduced = Boolean(status.reduction);
+    let cursor = status.cursors[stream];
+    let pending = await readRange(sessionId, stream, cursor, gate.limit);
     if (!pending) return null;
 
     const lastNewline = pending.lastIndexOf(NEWLINE);
     if (lastNewline < 0) return null;
+    const decision = await reductionFieldLocked(sessionId, status);
+    if (!wasReduced && status.reduction) {
+      // The hold settled to `on` and rewrote the stream tail: read again, so the records and the cursor match the file.
+      cursor = status.cursors[stream];
+      pending = await readRange(sessionId, stream, cursor, gate.limit);
+      if (!pending || pending.lastIndexOf(NEWLINE) < 0) return null;
+    }
 
-    const complete = pending.subarray(0, lastNewline + 1);
+    const complete = pending.subarray(0, pending.lastIndexOf(NEWLINE) + 1);
     const records = complete
       .toString('utf-8')
       .split('\n')
       .filter((line) => line.trim().length > 0);
 
-    return { ...(await reductionFieldLocked(sessionId, status)), project: gate.project, cursor, records, byteLength: complete.length };
+    return { ...decision, project: gate.project, cursor, records, byteLength: complete.length };
   });
 }

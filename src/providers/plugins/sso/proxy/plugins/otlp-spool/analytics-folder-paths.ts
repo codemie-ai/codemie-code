@@ -2,7 +2,7 @@
  * Where the local mode keeps its analytics: the folder of moved sessions, the names of a session's files there, and
  * the local daemon's own spool. Read by the move into the folder and by the delivery of the folder.
  */
-import { mkdir, rmdir } from 'node:fs/promises';
+import { mkdir, rmdir, stat } from 'node:fs/promises';
 import { dirname, isAbsolute, relative, resolve } from 'node:path';
 import { getCodemiePath } from '@/utils/paths.js';
 
@@ -83,4 +83,14 @@ export function folderSessionIdOf(fileName: string): string | undefined {
     if (fileName.length > suffix.length && fileName.endsWith(suffix)) return fileName.slice(0, -suffix.length);
   }
   return undefined;
+}
+
+/** Whether a move of the session is in flight: its marker `<sessionId>.moving` is in the analytics folder. */
+export async function moveMarkerExists(sessionId: string): Promise<boolean> {
+  try {
+    await stat(resolve(analyticsFolderRoot(), sessionId + MOVING_SUFFIX));
+    return true;
+  } catch {
+    return false;
+  }
 }
