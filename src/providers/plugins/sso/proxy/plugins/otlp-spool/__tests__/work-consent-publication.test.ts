@@ -330,6 +330,10 @@ describe('a confirmed-subscription record cannot reach the old-backend or persis
   const legacyBackend = () => { h.be.policy = { status: 404, body: {} }; }; // authenticated 404 = genuinely old endpoint
   const persistLegacyMode = async (m: M, sid: string) =>
     m.st.writeStatus(sid, { ...m.st.createStatus(), sendMode: 'legacy' });
+  const expectHeldWithoutNotice = async (m: M, sid: string) => {
+    expect((await m.st.readStatus(sid))!.holds?.session?.reason).toBe('classification_unresolved');
+    expect(await m.stop.takeNotice(keyOf(m, sid))).toBeUndefined();
+  };
   const earlierImplementationRecord = async (m: M, sid: string, org?: string) =>
     m.rec.createOrRead(keyOf(m, sid), {
       session_id: sid, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', ...(org ? { organization: org } : {}),
@@ -348,6 +352,7 @@ describe('a confirmed-subscription record cannot reach the old-backend or persis
     await hook(m, 's1');
     await drain(m, 's1');
     expect(posts()).toEqual([]);
+    await expectHeldWithoutNotice(m, 's1');
   });
 
   it('a funding record from the earlier implementation (no negotiation marker) stays unsent on a legacy backend and under a persisted legacy sendMode', async () => {
@@ -359,6 +364,7 @@ describe('a confirmed-subscription record cannot reach the old-backend or persis
     await drain(m, 's1');
     await drain(m, 's1');
     expect(posts()).toEqual([]);
+    expect((await m.st.readStatus('s1'))!.holds?.session?.reason).toBe('publication_contract_unavailable');
   });
 });
 
@@ -392,6 +398,37 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(status.cursors.hooks).toBe(hooksSize('s1'));
     expect(status.holds?.session).toBeUndefined();
     expect(await release(m)).toEqual([]); // nothing is held any more: a rerun is a no-op
+  });
+
+  it('a session held for consent waits unresolved while the policy has expired and the endpoint fails; the consent releases it once the endpoint answers', async () => {
+    const m = await load();
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    const later = (minutes: number) => vi.setSystemTime(Date.now() + minutes * 60_000);
+    try {
+      await stamp(m, 'free', undefined, 'unknown'); // its tick reads the policy, two hours before the held session
+      await hook(m, 'free');
+      await drain(m, 'free');
+      const sent = posts().length;
+      later(2 * 60);
+      await heldForConsent(m, 's1');
+
+      h.be.policy = { status: 500, body: {} };
+      later(22 * 60 + 10); // the policy is past its 24 hours, the hold is not
+      await drain(m, 's1');
+      expect((await m.st.readStatus('s1'))!.holds?.session?.reason).toBe('classification_unresolved');
+      await connect(m);
+      expect(await release(m)).toEqual([]);
+
+      h.be.policy = { status: 200, body: { organizations: [], version: 'v1', publication_contracts: ['1'] } };
+      later(6); // past the policy refresh backoff
+      await drain(m, 's1');
+      expect(posts().length).toBe(sent);
+      expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
+      await drain(m, 's1');
+      expect(posts().length).toBeGreaterThan(sent);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('a session held inside the signed-in login\'s destination segment is released next to the root one (CR-018)', async () => {
