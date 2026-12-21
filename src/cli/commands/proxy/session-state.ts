@@ -88,6 +88,9 @@ const CONNECT_COMMAND = 'codemie proxy connect';
 const CONSENT_COMMAND = 'codemie proxy analytics consent grant';
 const RESEND_COMMAND = 'codemie proxy analytics resend';
 const RESTART_COMMAND = 'codemie proxy restart';
+// `proxy connect` with no target flag only lists the targets: a held batch whose destination is stored waits for a
+// running proxy, which `proxy start` starts on the stored destination.
+const START_COMMAND = 'codemie proxy start';
 
 /**
  * The work-consent fix, shared by the session lines, doctor's `On hold` row and `analytics health`. `text` carries the
@@ -130,6 +133,15 @@ const DEFAULT_HELD_RETENTION_MS = 24 * 3_600_000;
 export function ownerHoldMessage(owner: string, environmentUrl: string, retentionMs?: number): string {
   const retention = retentionText(retentionMs ?? DEFAULT_HELD_RETENTION_MS);
   return `no login for environment ${environmentUrl} is signed in as ${owner}, the destination's owner, so they wait for ${owner}'s sign-in and are dropped ${retention} after they were held`;
+}
+
+/**
+ * Sessions held under `owner`'s own login that started them, once no login of it is signed in: the binding is that
+ * login's fingerprint, so a new sign-in does not send them, and nothing else does.
+ */
+export function ownerLoginGoneMessage(count: number, owner: string, retentionMs?: number): string {
+  const retention = retentionText(retentionMs ?? DEFAULT_HELD_RETENTION_MS);
+  return `${count} background session(s) were held under ${owner}'s login that started them, which is no longer signed in: a new sign-in does not send them, and they are dropped ${retention} after they were held`;
 }
 
 /** The sign-in a batch held for `owner` needs. */
@@ -226,11 +238,11 @@ function storedSegmentVerdict(loginUrl: string, owner: string | undefined, reten
 
 /** A batch held before any destination was saved, while the stored destination's login is signed in (or unchecked). */
 function noDestinationVerdict(owner: string | undefined, retention: string): SessionVerdict {
-  if (!owner) return { state: 'waiting_login', command: CONNECT_COMMAND };
+  if (!owner) return { state: 'waiting_login', command: START_COMMAND };
   return {
     state: 'waiting_login',
-    command: CONNECT_COMMAND,
-    action: `held for ${owner}: the proxy sends it once it runs on ${owner}'s login, which the command starts; deleted ${retention} after it was held otherwise`,
+    command: START_COMMAND,
+    action: `held for ${owner}: the proxy sends it once it runs on ${owner}'s login; the command starts it, and it is deleted ${retention} after it was held otherwise`,
     owner,
   };
 }
@@ -306,8 +318,8 @@ function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVe
   }
   if (binding === 'no_destination' && facts.storedLoginUrl) {
     if (facts.storedLoginSignedIn === false) return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
-    // The owner is signed in (or it was not checked): what is missing is a proxy running on that login, which connect
-    // starts — the sign-in step would leave it stopped.
+    // The owner is signed in (or it was not checked): what is missing is a proxy running on that login, which
+    // `proxy start` starts — the sign-in step would leave it stopped.
     return noDestinationVerdict(facts.storedOwner, retention);
   }
   if (binding === 'other_destination' && facts.otherLoginUrl) {
@@ -325,14 +337,23 @@ function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVe
       owner,
     };
   }
-  // The destination owner's own login: connect starts the proxy that sends it, but only while that same login is
-  // signed in (the binding is the login's fingerprint, which a new sign-in replaces); said, with the drop time.
+  // The destination owner's own login: a proxy running on that very login sends it (the binding is the login's
+  // fingerprint, which a new sign-in replaces). With no usable login signed in it is gone, so no sign-in releases it and
+  // it is not counted as waiting for one; otherwise `proxy start` starts the proxy that sends it.
   if (binding === 'other' && facts.heldOwner && facts.storedOwner) {
     const owner = facts.heldOwner;
+    if (facts.storedLoginSignedIn === false) {
+      return {
+        state: 'not_sent',
+        reason: 'earlier_login',
+        action: `held for ${owner}'s login that started it, which is no longer signed in: a new sign-in does not send it; deleted ${retention} after it was held`,
+        owner,
+      };
+    }
     return {
       state: 'waiting_login',
-      command: CONNECT_COMMAND,
-      action: `held for ${owner}'s login that started it: the command sends it while that login is still signed in, a new sign-in does not; deleted ${retention} after it was held otherwise`,
+      command: START_COMMAND,
+      action: `held for ${owner}'s login that started it: the proxy sends it while that login is still signed in, a new sign-in does not; the command starts it, and it is deleted ${retention} after it was held otherwise`,
       owner,
     };
   }

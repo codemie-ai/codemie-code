@@ -172,14 +172,14 @@ describe('projectSessionLines', () => {
     expect(lines['seg-1'].environmentIsCurrent).toBeUndefined();
   });
 
-  it('gives a batch held with no destination connect, named for the owner, once the owner is already signed in', async () => {
+  it('gives a batch held with no destination proxy start, named for the owner, once the owner is already signed in', async () => {
     const { projectSessionLines, NO_DESTINATION_HOLD } = await mod();
     await storeDestination();
     m.signedIn = true;
     await pending('pend-1', NO_DESTINATION_HOLD);
     const [line] = (await projectSessionLines()).lines;
-    // The sign-in would leave a stopped proxy stopped: connect starts the one that sends it.
-    expect(line).toMatchObject({ state: 'waiting_login', command: 'codemie proxy connect', owner: STORED.owner });
+    // The sign-in would leave a stopped proxy stopped, and connect without a target starts nothing: start does.
+    expect(line).toMatchObject({ state: 'waiting_login', command: 'codemie proxy start', owner: STORED.owner });
     expect(line.action).toContain(`once it runs on ${STORED.owner}'s login`);
     expect(m.credentialCalls).toBe(1);
   });
@@ -359,6 +359,22 @@ describe('projectSessionLines', () => {
     const [line] = (await projectSessionLines()).lines;
     expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_login', owner: 'u1@example.test' });
     expect(line.command).toBeUndefined();
+  });
+
+  it("a batch held under the owner's own login: proxy start while a login is signed in, not waiting once none is (EPMCDME-18451)", async () => {
+    const { projectSessionLines, enqueuePendingOwner } = await mod();
+    await storeDestination();
+    expect(await enqueuePendingOwner({
+      fp: 'cd'.repeat(32), agentName: 'claude-code-otlp', api_identity: 'api', session_id: 'own-login', owner: STORED.owner,
+      fields: { project_source: 'profile' } as never, events: [{ n: 1 }], undelivered: true,
+    })).toBe(true);
+    m.signedIn = true;
+    expect((await projectSessionLines()).lines[0]).toMatchObject({ state: 'waiting_login', command: 'codemie proxy start', owner: STORED.owner });
+    m.signedIn = false;
+    const [gone] = (await projectSessionLines()).lines;
+    expect(gone).toMatchObject({ state: 'not_sent', reason: 'earlier_login', owner: STORED.owner });
+    expect(gone.command).toBeUndefined();
+    expect(m.credentialCalls).toBe(2);
   });
 
   it('an earlier-destination pending entry without a record names no environment, not the current one', async () => {

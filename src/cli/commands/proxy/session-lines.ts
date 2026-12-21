@@ -134,14 +134,24 @@ const BINDING_RANK: Record<PendingBinding, number> = {
 
 const recordsOwner = (entry: HeldEntry): boolean => named(entry.owner) !== undefined;
 
-/**
- * {@link BINDING_RANK}, except that a batch held under the login of an account other than the stored destination's
- * owner ranks last: nothing the user runs releases it, so a batch of the session that a command can release is shown.
- */
-function rankOf(entry: HeldEntry, binding: PendingBinding, storedOwner: string | undefined): number {
+const sameAccount = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** A batch held under the stored destination owner's own login (its fingerprint), not under a destination. */
+function heldUnderOwnerLogin(entry: HeldEntry, binding: PendingBinding, storedOwner: string | undefined): boolean {
   const owner = named(entry.owner);
-  const otherAccount = binding === 'other' && owner !== undefined && storedOwner !== undefined && owner.trim().toLowerCase() !== storedOwner.trim().toLowerCase();
-  return otherAccount ? BINDING_RANK.earlier_destination + 1 : BINDING_RANK[binding];
+  return binding === 'other' && owner !== undefined && storedOwner !== undefined && sameAccount(owner, storedOwner);
+}
+
+/**
+ * {@link BINDING_RANK}, except that a batch held under a login nothing the user runs can bring back ranks last — another
+ * account's than the stored destination's owner, or the owner's own once no login of it is signed in — so a batch of
+ * the session that a command can release is shown.
+ */
+function rankOf(entry: HeldEntry, binding: PendingBinding, storedOwner: string | undefined, storedLoginSignedIn: boolean | undefined): number {
+  const owner = named(entry.owner);
+  const otherAccount = binding === 'other' && owner !== undefined && storedOwner !== undefined && !sameAccount(owner, storedOwner);
+  const ownLoginGone = storedLoginSignedIn === false && heldUnderOwnerLogin(entry, binding, storedOwner);
+  return otherAccount || ownLoginGone ? BINDING_RANK.earlier_destination + 1 : BINDING_RANK[binding];
 }
 
 /**
@@ -152,12 +162,13 @@ function reportedHold(
   entries: readonly HeldEntry[] | undefined,
   storedSegment: string | undefined,
   record: SessionAnalyticsDestination | null,
-  storedOwner: string | undefined
+  storedOwner: string | undefined,
+  storedLoginSignedIn: boolean | undefined
 ): { entry: HeldEntry; binding: PendingBinding } | undefined {
   let best: { entry: HeldEntry; binding: PendingBinding; rank: number } | undefined;
   for (const entry of entries ?? []) {
     const binding = bindingOf(entry, storedSegment, record);
-    const rank = rankOf(entry, binding, storedOwner);
+    const rank = rankOf(entry, binding, storedOwner, storedLoginSignedIn);
     const better = !best || rank < best.rank || (rank === best.rank && !recordsOwner(best.entry) && recordsOwner(entry));
     if (better) best = { entry, binding, rank };
   }
@@ -280,7 +291,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const key = identity ? recordKey(identity.api_identity, identity.owner_hash, id) : undefined;
   const stopCode = facts?.holdReason === 'publication_stopped' && key ? await stopReason(key).catch(() => undefined) : undefined;
   const storedOwner = displayName(stored?.owner);
-  const hold = reportedHold(pending, storedSegment, record, storedOwner);
+  const hold = reportedHold(pending, storedSegment, record, storedOwner, input.storedLoginSignedIn);
   const project =
     named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(hold?.entry.fields.project) ?? null;
 
@@ -378,11 +389,15 @@ async function collect(only?: string): Promise<SessionReport> {
     if (all || entry.session_id === only) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
   }
 
-  // Whether the stored destination's login is signed in: only for a batch held with no destination, whose fix depends
-  // on it (sign in, or start the proxy that sends it). Not looked up for a single session: it may verify over the network.
+  // Whether the stored destination's login is signed in: only for a batch whose fix depends on it — one held with no
+  // destination (sign in, or start the proxy that sends it) or under the owner's own login (start the proxy, or nothing
+  // brings it back). Not looked up for a single session: it may verify over the network.
   const noDestination = fpDirName(NO_DESTINATION_HOLD);
+  const storedOwner = displayName(stored?.owner);
+  const needsLoginCheck = (entry: HeldEntry): boolean =>
+    entry.binding === noDestination || heldUnderOwnerLogin(entry, bindingOf(entry, storedSegment, null), storedOwner);
   const storedLoginSignedIn =
-    all && stored && [...pending.values()].some((held) => held.some((entry) => entry.binding === noDestination))
+    all && stored && [...pending.values()].some((held) => held.some(needsLoginCheck))
       ? (await resolveHookCredentials()) !== null
       : undefined;
 

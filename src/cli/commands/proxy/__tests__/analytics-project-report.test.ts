@@ -273,6 +273,23 @@ describe('analyticsProjectFindings: a stored destination', () => {
     });
   });
 
+  it("sessions held under the owner's own login that is gone are not counted as waiting for a sign-in: reported apart (EPMCDME-18451)", async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(
+      sessionLine('a', 'waiting_login', { owner: STORED.owner }),
+      sessionLine('b', 'not_sent', { reason: 'earlier_login', owner: STORED.owner }),
+      sessionLine('c', 'not_sent', { reason: 'earlier_login', owner: 'someone-else@example.test' }),
+    ));
+    const findings = await analyticsProjectFindings();
+    expect(findings.find((f) => /Background sessions are held/.test(f.message))?.message).toContain('(1 session(s) held)');
+    expect(findings.some((f) => /other background session/.test(f.message))).toBe(false);
+    expect(findings.find((f) => /no longer signed in/.test(f.message))).toEqual({
+      level: 'warn',
+      message: `1 background session(s) were held under ${STORED.owner}'s login that started them, which is no longer signed in: a new sign-in does not send them, and they are dropped 24h after they were held`,
+      fix: { reason: 'see each session', command: 'codemie proxy analytics status' },
+    });
+  });
+
   it('a stored destination with a blank owner keeps the generic held text (EPMCDME-18451)', async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: { ...STORED, owner: '  ' } });

@@ -9,6 +9,7 @@ import { shellArg } from '@/utils/hint.js';
 
 const base: SessionFacts = { hasUnsent: true, project: 'proj' };
 const CONNECT = 'codemie proxy connect';
+const START = 'codemie proxy start';
 
 describe('sessionState', () => {
   describe('owner of a held batch (EPMCDME-18451)', () => {
@@ -105,25 +106,38 @@ describe('sessionState', () => {
       });
     });
 
-    it('held with no destination while the owner is already signed in: connect starts the proxy that sends it, named for the owner', () => {
+    it('held with no destination while the owner is already signed in: proxy start starts the proxy that sends it, named for the owner', () => {
+      // Not `proxy connect`: without a target flag it only lists the targets and starts nothing.
       const expected = {
         state: 'waiting_login',
-        command: CONNECT,
-        action: `held for ${OWNER}: the proxy sends it once it runs on ${OWNER}'s login, which the command starts; deleted 24h after it was held otherwise`,
+        command: START,
+        action: `held for ${OWNER}: the proxy sends it once it runs on ${OWNER}'s login; the command starts it, and it is deleted 24h after it was held otherwise`,
         owner: OWNER,
       };
       const facts = { ...base, pending: { binding: 'no_destination' as const }, storedLoginUrl: 'https://x.example', storedOwner: OWNER };
       expect(sessionState({ ...facts, storedLoginSignedIn: true })).toEqual(expected);
-      // Not checked (a single session's line): connect, never a sign-in that would leave a stopped proxy stopped.
+      // Not checked (a single session's line): start, never a sign-in that would leave a stopped proxy stopped.
       expect(sessionState(facts)).toEqual(expected);
-      expect(sessionState({ ...facts, storedOwner: undefined, storedLoginSignedIn: true })).toEqual({ state: 'waiting_login', command: CONNECT });
+      expect(sessionState({ ...facts, storedOwner: undefined, storedLoginSignedIn: true })).toEqual({ state: 'waiting_login', command: START });
     });
 
-    it("held under the destination owner's own login: connect, named for the owner, while that login is still signed in", () => {
-      expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER, storedOwner: OWNER.toUpperCase() })).toEqual({
+    it("held under the destination owner's own login: proxy start, named for the owner, while that login is still signed in", () => {
+      const facts = { ...base, pending: { binding: 'other' as const }, heldOwner: OWNER, storedOwner: OWNER.toUpperCase() };
+      const expected = {
         state: 'waiting_login',
-        command: CONNECT,
-        action: `held for ${OWNER}'s login that started it: the command sends it while that login is still signed in, a new sign-in does not; deleted 24h after it was held otherwise`,
+        command: START,
+        action: `held for ${OWNER}'s login that started it: the proxy sends it while that login is still signed in, a new sign-in does not; the command starts it, and it is deleted 24h after it was held otherwise`,
+        owner: OWNER,
+      };
+      expect(sessionState(facts)).toEqual(expected);
+      expect(sessionState({ ...facts, storedLoginSignedIn: true })).toEqual(expected);
+    });
+
+    it("held under the destination owner's own login once no login of it is signed in: not waiting for a sign-in, which cannot release it", () => {
+      expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER, storedOwner: OWNER, storedLoginSignedIn: false })).toEqual({
+        state: 'not_sent',
+        reason: 'earlier_login',
+        action: `held for ${OWNER}'s login that started it, which is no longer signed in: a new sign-in does not send it; deleted 24h after it was held`,
         owner: OWNER,
       });
     });
