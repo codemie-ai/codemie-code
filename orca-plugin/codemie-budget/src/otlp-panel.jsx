@@ -308,6 +308,14 @@ function ProjectSection({ connector, data, busyNow, signal }) {
         <Text size="xs" muted>{entry.label}</Text>
         <Badge>{!client.enabled ? 'Paused' : entry.included ? 'Collected' : 'Excluded'}</Badge>
       </Row>)}
+      <Row gap="xs" wrap>
+        {[true, false].map(enabled => <Button key={String(enabled)} size="xs"
+          disabled={blocked || (enabled && client.rule.inherited) || client.rule.mode === (enabled ? 'included' : 'excluded')}
+          onPress={() => change({ action: 'project', connector: connector.name, clientId: client.id, enabled, projectKey: project.key }, signal)}>
+          {enabled ? 'Include project' : 'Exclude project'}
+        </Button>)}
+      </Row>
+      {client.rule.inherited && <Text size="xs" muted>Excluded by a parent folder in CodeMie settings.</Text>}
       {project.linked && client.scope === 'project' && <Switch label="Add new workspaces automatically"
         checked={project.follow?.[connector.name] === true} disabled={blocked}
         onChange={enabled => change({ action: 'follow', connector: connector.name, enabled, projectKey: project.key }, signal)} />}

@@ -91,8 +91,10 @@ try {
 // Non-blocking: failures don't prevent CLI from running
 // Skip in the relaunched child: the update was just installed
 const isTestEnvironment = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
+// Relaunching after an update would lose the private session identity channel.
+const isOrcaExport = typeof process.send === 'function' && process.env.CODEMIE_ORCA_SESSION_IPC === '1';
 let updated = false;
-if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput && !isCompletion && !isRelaunched) {
+if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput && !isCompletion && !isRelaunched && !isOrcaExport) {
   try {
     updated = await checkAndPromptForUpdate();
   } catch (error) {

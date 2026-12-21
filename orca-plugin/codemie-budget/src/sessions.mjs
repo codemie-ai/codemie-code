@@ -18,17 +18,19 @@ function run(program, args, cwd, timeout = 55_000, identities) {
       stdio: identities ? ['ignore', 'ignore', 'ignore', 'ipc'] : 'ignore',
       env: identities ? { ...process.env, CODEMIE_ORCA_SESSION_IPC: '1' } : process.env
     })
+    let received = false
     if (identities) child.on('message', message => {
-      if (message?.type !== 'orca.sessionIdentity') return
+      if (message?.type !== 'orca.sessionIdentity' || !Array.isArray(message.identities)) return
+      received = true
       for (const identity of message.identities) identities.set(identity.id, identity)
     })
     child.once('error', reject)
-    child.once('close', code => code === 0 ? resolve() : reject(new Error('Could not run ' + program)))
+    child.once('close', code => code === 0 ? resolve(received) : reject(new Error('Could not run ' + program)))
   })
 }
 
 async function analytics(args, cwd, identities) {
-  await run(process.execPath, [await codeMieExecutable(), 'analytics', ...args], cwd, undefined, identities)
+  return run(process.execPath, [await codeMieExecutable(), 'analytics', ...args], cwd, undefined, identities)
 }
 
 async function exportSessions(includeNative) {
@@ -36,7 +38,7 @@ async function exportSessions(includeNative) {
   const output = join(directory, 'sessions.json')
   try {
     const identities = new Map()
-    await analytics(['--include-external', includeNative ? 'always' : 'never', '--export', 'json', '--output', output], directory, identities)
+    const received = await analytics(['--include-external', includeNative ? 'always' : 'never', '--export', 'json', '--output', output], directory, identities)
     const json = await readFile(output, 'utf8').catch(error => {
       if (error.code === 'ENOENT') return null
       throw error
@@ -45,6 +47,7 @@ async function exportSessions(includeNative) {
     if (json === null) return { meta: {}, rows: [] }
     const { meta, sessions } = JSON.parse(json)
     if (!Array.isArray(sessions) || !meta) throw new Error('Invalid CodeMie analytics export')
+    if (sessions.length && !received) throw new Error('Update CodeMie CLI to load sessions with privacy metadata.')
     return { meta, identities, rows: sessions.map(session => projectSession(session, identities.get(session.sessionId))).sort((a, b) => b.start - a.start) }
   } finally {
     await rm(directory, { recursive: true, force: true })
@@ -154,9 +157,7 @@ async function hasTranscript({ record, cost }, identities) {
   return Boolean(info?.isFile() && info.size > 0)
 }
 
-export function registerSessions(orca) {
-  const snapshots = new Map()
-  const pending = new Map()
+export function registerSessions(orca, cache = new Map()) {
   let workspaceId
 
   async function getView(input) {
@@ -165,13 +166,14 @@ export function registerSessions(orca) {
       ? input.query.slice(0, 200).trim().toLowerCase().split(/\s+/).filter(Boolean)
       : []
     const includeNative = input?.includeNative === true
-    if (!pending.has(includeNative) && (input?.refresh || !snapshots.has(includeNative))) {
-      pending.set(includeNative, exportSessions(includeNative)
-        .then(snapshot => {
-          snapshots.set(includeNative, snapshot)
-          return snapshot
-        })
-        .finally(() => pending.delete(includeNative)))
+    // Cache the promise itself. Clearing the map also detaches in-flight exports.
+    let snapshot = cache.get(includeNative)
+    if (!snapshot || input?.refresh) {
+      snapshot = exportSessions(includeNative)
+      cache.set(includeNative, snapshot)
+      snapshot.catch(() => {
+        if (cache.get(includeNative) === snapshot) cache.delete(includeNative)
+      })
     }
     const scopeContext = currentScope(orca, scope)
     const history = Promise.all([
@@ -179,7 +181,7 @@ export function registerSessions(orca) {
       scopeContext.then(context => context.workspaceId ? sessionHistory(orca, context.workspaceId) : [])
     ])
     const [{ meta, rows, identities = new Map() }, context, historyRows] = await Promise.all([
-      pending.get(includeNative) ?? snapshots.get(includeNative),
+      snapshot,
       scopeContext, history
     ])
     const selected = rows.filter(context.matches).map(row => row.record)
@@ -197,6 +199,7 @@ export function registerSessions(orca) {
     }) : grouped
     const hasFile = await Promise.all(matching.map(row => hasTranscript(row, identities)))
     const filtered = matching.filter((_, index) => hasFile[index]).sort((a, b) => b.start - a.start)
+    if (cache.get(includeNative) !== snapshot) return getView({ ...input, refresh: false })
     return { meta, context, filtered }
   }
 

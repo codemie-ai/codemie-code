@@ -47,6 +47,7 @@ function fakeSdk({
       hooksInstalled: connected, enabled, scope, trackedProjects: tracked, excludedProjects: excluded, preferencesCorrupt: false
     }),
     collectCopilotAnalyticsStatus: async id => ({ ...idle(id), ...(copilot[id] ?? {}) }),
+    trackingRevision: async () => 'initial',
     canonicalizePath: async path => path,
     isPathInside: (path, root) => path === root || path.startsWith(root + sep),
     resolveProjectRoot: start => {
@@ -119,7 +120,7 @@ function setup({ open = 'w1', rows = defaultRows(), truncated = false, stored = 
     panels: { handle: (name, handler) => (handlers[name] = handler, { dispose() {} }) }
   }
   const sdk = fakeSdk(options)
-  registerOtlp(orca, async () => sdk, { sleep: async () => {} })
+  registerOtlp(orca, async () => sdk, { invalidateSessions: options.invalidateSessions, sleep: async () => {} })
   return {
     sdk, storage, view, logged, read: () => handlers['otlp.read'](), change: input => handlers['otlp.change'](input),
     emit: (name, payload) => events[name](payload)
@@ -429,7 +430,7 @@ test('a workspace outside any project cannot be followed', async () => {
 
 const followed = { follow: { p1: { claude: true } } }
 const managed = (id, path) => ({
-  ...followed, registry: { [id]: { projectId: 'p1', path, owned: ['claude'] } }
+  ...followed, registry: { [id]: { projectId: 'p1', path, owned: ['claude'], revisions: { claude: 'initial' } } }
 })
 const created = id => ({ workspaceId: id, workspaceListId: id, kind: 'worktree', path: join(base, id), branch: id })
 const addRow = (view, id, projectId = 'p1') => view.rows.push(worktree(id, join(base, id), projectId, projectId === 'p1' ? 'demo' : 'other'))
@@ -686,4 +687,29 @@ test('switching a project on goes on past a path that fails and says how many', 
   assert.match(result.error, /1 of 2 paths/)
   assert.ok(runs(sdk, 'analytics').length >= 1)
   assert.deepEqual((await storage.get('follow')).p1, { claude: true })
+})
+
+test('both privacy settings invalidate session exports', async () => {
+  let resets = 0
+  const { read, change } = setup({ invalidateSessions: () => resets++ })
+  const projectKey = (await read()).project.key
+  await change({ action: 'reduction-project', on: true, projectKey })
+  assert.equal(resets, 1)
+  await change({ action: 'reduction-global', on: true })
+  assert.equal(resets, 2)
+})
+
+test('mixed Copilot scopes target only the selected client and reject stale IDs', async () => {
+  const { sdk, read, change } = setup({ copilot: {
+    'copilot-chat-otlp': { connected: true, scope: 'user' },
+    'copilot-cli-otlp': { connected: true, scope: 'project', trackedProjects: [a] }
+  } })
+  const input = { action: 'project', connector: 'copilot', projectKey: (await read()).project.key }
+  assert.ok((await change({ ...input, enabled: true, clientId: 'unknown' })).error)
+  assert.equal((await change({ ...input, enabled: false, clientId: 'copilot-chat-otlp' })).error, null)
+  assert.equal((await change({ ...input, enabled: true, clientId: 'copilot-cli-otlp' })).error, null)
+  assert.deepEqual(runs(sdk, 'analytics'), [
+    ...[a, b].map(path => ['analytics', 'exclude', '--copilot-chat-otlp', path]),
+    ...[a, b].map(path => ['analytics', 'include', '--copilot-cli-otlp', path])
+  ])
 })

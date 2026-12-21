@@ -119,6 +119,7 @@ export default function activate(orca) {
     })
   }
 
+  const sessionCache = new Map()
   const handlers = [
     orca.commands.register('open-budget', async () => {
       try {
@@ -135,8 +136,8 @@ export default function activate(orca) {
     }),
     orca.panels.handle('budgets.read', async () => (await refresh()).snapshot),
     orca.panels.handle('budgets.refresh', refresh),
-    ...registerSessions(orca),
-    ...registerOtlp(orca),
+    ...registerSessions(orca, sessionCache),
+    ...registerOtlp(orca, undefined, { invalidateSessions: () => sessionCache.clear() }),
     ...registerProfiles(orca, () => {
       // A completed profile action can change the active scope while a poll is in flight.
       if (pending) void pending.then(poll, poll)

@@ -66,7 +66,7 @@ async function record(ctx, entry) {
 function workspace(previous, path, projectId) {
   const owned = previous?.path === path && previous.projectId === projectId && Array.isArray(previous.owned)
     ? previous.owned.filter(id => id === 'claude' || copilotConnectorIds.includes(id)) : []
-  return { path, projectId, owned }
+  return { path, projectId, owned, revisions: { ...plain(previous?.revisions) } }
 }
 
 async function readRegistry(storage) {
@@ -94,7 +94,19 @@ const covers = async (ctx, connector, path) =>
 
 const flagFor = id => copilotConnectorIds.includes(id) ? '--' + id : connectorFlag(id)
 
-async function addPath(ctx, name, connector, path, report) {
+// The CLI stores paths without entry IDs. A settings rewrite outside follow may
+// have replaced any of them, including a remove/re-add between two events.
+// Advance matching revisions together for our own writes to the shared file.
+async function trackingChange(ctx, registry, name, before, run) {
+  await run()
+  const after = await ctx.api.trackingRevision(name)
+  for (const row of Object.values(registry)) {
+    if (before && row.revisions?.[name] === before) row.revisions[name] = after
+  }
+  return after
+}
+
+async function addPath(ctx, registry, name, connector, path, report) {
   const entry = { connector: name, label: ctx.label(path) }
   if (!connector?.connected) {
     if (report) await record(ctx, { ...entry, kind: 'skipped', detail: 'not connected' })
@@ -111,9 +123,11 @@ async function addPath(ctx, name, connector, path, report) {
   }
   if (await covers(ctx, connector, path)) return
   try {
-    await ctx.api.run(['analytics', 'include', flagFor(connector.id ?? name), path], path)
+    const before = await ctx.api.trackingRevision(name)
+    const revision = await trackingChange(ctx, registry, name, before, () =>
+      ctx.api.run(['analytics', 'include', flagFor(connector.id ?? name), path], path))
     await record(ctx, { ...entry, kind: 'added' })
-    return true
+    return revision
   } catch {
     await record(ctx, { ...entry, kind: 'failed', detail: 'could not add' })
   }
@@ -126,7 +140,7 @@ async function addPath(ctx, name, connector, path, report) {
 // is read again straight before and after, because the command's own result does not say what it removed.
 // Returns false when the removal failed and should be tried again, true when it is settled (removed, not
 // tracked, or deliberately kept).
-async function dropPath(ctx, name, path) {
+async function dropPath(ctx, registry, name, path, revision) {
   const entry = { connector: name === 'claude' ? name : 'copilot', label: ctx.label(path) }
   const tracked = async () => {
     const all = await readConnectors(ctx.api)
@@ -146,7 +160,12 @@ async function dropPath(ctx, name, path) {
   const exists = await stat(path).then(() => true, () => false)
   try {
     if (!exists) await mkdir(path)
-    await ctx.api.run(['disconnect', flagFor(name), '--scope', 'project', '--yes'], path)
+    if (!revision || revision !== await ctx.api.trackingRevision(entry.connector)) {
+      await record(ctx, { ...entry, kind: 'kept', detail: 'tracking settings changed' })
+      return true
+    }
+    await trackingChange(ctx, registry, entry.connector, revision, () =>
+      ctx.api.run(['disconnect', flagFor(name), '--scope', 'project', '--yes'], path))
   } catch {
     await record(ctx, { ...entry, kind: 'failed', detail: 'could not remove' })
     return false
@@ -160,11 +179,13 @@ async function dropPath(ctx, name, path) {
 }
 
 // Drops the path for every followed connector; true only when none of them needs another attempt.
-async function dropEverywhere(ctx, names, entry) {
+async function dropEverywhere(ctx, registry, names, entry) {
   const retry = []
   for (const id of workspace(entry, entry.path, entry.projectId).owned) {
     if (!names.includes(id === 'claude' ? 'claude' : 'copilot')) continue
-    if (!await dropPath(ctx, id, entry.path)) retry.push(id)
+    const name = id === 'claude' ? 'claude' : 'copilot'
+    const revision = entry.revisions?.[name]
+    if (!await dropPath(ctx, registry, id, entry.path, revision)) retry.push(id)
   }
   entry.owned = retry
   return retry.length === 0
@@ -202,7 +223,14 @@ export async function reconcile(ctx, { projectId, reportId = null } = {}) {
         if (connector?.corrupt) continue
         for (const client of connector?.clients ?? [connector]) {
           const key = client?.id ?? name
-          if (await addPath(ctx, name, client, path, row.id === reportId) && !entry.owned.includes(key)) entry.owned.push(key)
+          const revision = await addPath(ctx, registry, name, client, path, row.id === reportId)
+          if (revision) {
+            if (entry.revisions[name] !== revision) {
+              entry.owned = entry.owned.filter(id => name === 'claude' ? id !== 'claude' : !copilotConnectorIds.includes(id))
+            }
+            entry.revisions[name] = revision
+            if (!entry.owned.includes(key)) entry.owned.push(key)
+          }
         }
       }
     }
@@ -214,7 +242,7 @@ export async function reconcile(ctx, { projectId, reportId = null } = {}) {
       // Still listed, perhaps under another project: not removed.
       if (listed.has(workspaceId)) continue
       // A failed removal stays remembered, so a later pass tries again.
-      if (await dropEverywhere(ctx, Object.keys(follow[id]), entry)) delete registry[workspaceId]
+      if (await dropEverywhere(ctx, registry, Object.keys(follow[id]), entry)) delete registry[workspaceId]
     }
   }
   await ctx.storage.set('registry', registry)
@@ -241,6 +269,6 @@ export async function onRemoved(ctx, event) {
   }
   const entry = registry[id]
   const followed = (await readFollow(ctx.storage))[entry.projectId]
-  if (await dropEverywhere(ctx, Object.keys(followed ?? {}), entry)) delete registry[id]
+  if (await dropEverywhere(ctx, registry, Object.keys(followed ?? {}), entry)) delete registry[id]
   await ctx.storage.set('registry', registry)
 }

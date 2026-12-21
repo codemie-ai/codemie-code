@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isAbsolute } from 'node:path'
 import { promisify } from 'node:util'
@@ -30,15 +31,23 @@ function loadAnalyticsApi() {
       importDist('cli/commands/proxy/connect-consent.js')
     ])
     const optional = path => importDist(path).catch(() => ({}))
-    const [reduction, connector, home] = await Promise.all([
+    const [reduction, connector, home, claude, copilot] = await Promise.all([
       optional('utils/analytics-reduction-setting.js'),
       optional('cli/commands/proxy/connectors/claude-code-otlp.js'),
-      optional('utils/paths.js')
+      optional('utils/paths.js'),
+      optional('agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js'),
+      optional('agents/core/copilot-connector-scope.js')
     ])
     return {
       ...paths, ...projectRoot, ...status, ...destination, ...choice, ...consent, ...consentCommand, ...consentSetup,
       ...reduction, isClaudeCodeOtlpOnProtobuf: connector.isClaudeCodeOtlpOnProtobuf, getCodemiePath: home.getCodemiePath,
       ConfigLoader: config.ConfigLoader, readConnectionRecord: daemon.readConnectionRecord, cliVersion: install.version,
+      trackingRevision: async name => {
+        const path = name === 'claude' ? claude.getClaudeSettingsPath?.() : copilot.getCopilotConnectorsConfigPath?.()
+        if (!path) return null
+        const info = await stat(path, { bigint: true }).catch(() => null)
+        return info ? [info.dev, info.ino, info.ctimeNs].join('/') : null
+      },
       run: (args, cwd = homedir()) => runFile(process.execPath, [install.executable, 'proxy', ...args], {
         cwd, timeout: 75_000, maxBuffer: 128 * 1024, windowsHide: true
       })
@@ -159,7 +168,7 @@ const reconcileEveryMs = 5 * 60_000
 // What `execFile` rejects with when a command fails: its text is the command's own output.
 const isCommandError = reason => Boolean(reason) && typeof reason === 'object' && ['stderr', 'cmd', 'killed', 'signal'].some(key => key in reason)
 
-export function registerOtlp(orca, sdk = analyticsApi, { sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+export function registerOtlp(orca, sdk = analyticsApi, { invalidateSessions = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   let chain = Promise.resolve()
   let changing = false
   let lastReconcile = 0
@@ -251,14 +260,22 @@ export function registerOtlp(orca, sdk = analyticsApi, { sleep = ms => new Promi
     }
     if (input?.action === 'reduction-global') {
       if (typeof input.on !== 'boolean') throw new Error('Choose whether to hide prompts.')
-      await setGlobalReduction(api, input.on, project?.paths)
+      try {
+        await setGlobalReduction(api, input.on, project?.paths)
+      } finally {
+        invalidateSessions()
+      }
       return
     }
     if (input?.action === 'reduction-project') {
       if (typeof input.on !== 'boolean' || !project || project.key !== input.projectKey || project.blocked) {
         throw new Error(project?.blocked ?? 'The selected project changed. Review it and try again.')
       }
-      await setProjectReduction(api, input.on, project.paths)
+      try {
+        await setProjectReduction(api, input.on, project.paths)
+      } finally {
+        invalidateSessions()
+      }
       return
     }
     if (input?.action === 'reconnect-json') {
@@ -301,7 +318,14 @@ export function registerOtlp(orca, sdk = analyticsApi, { sleep = ms => new Promi
       return
     }
     if (input.action === 'project' && project && project.key === input.projectKey) {
-      if (!rule || rule.clients) throw new Error('This connection has no project scope to change. Review its settings in CodeMie.')
+      if (rule?.clients || input.clientId !== undefined) {
+        const client = rule?.clients?.find(item => item.id === input.clientId)
+        if (!client) throw new Error('The Copilot scopes changed. Review the project and try again.')
+        if (input.enabled && client.rule.inherited) throw new Error('A parent folder excludes this project.')
+        await changeProject(api, project, input.enabled, name, '--' + client.id, Boolean(project.projectId) && client.scope === 'project')
+        return
+      }
+      if (!rule) throw new Error('This connection has no project scope to change. Review its settings in CodeMie.')
       if (input.enabled && rule.inherited) throw new Error('A parent folder already excludes this project. Remove that exclusion in CodeMie first.')
       // Switching a project on also follows it, so its next workspaces are collected; switching it off stops that.
       await changeProject(api, project, input.enabled, name, flag, Boolean(project.projectId) && (!input.enabled || connector.scope === 'project'))
