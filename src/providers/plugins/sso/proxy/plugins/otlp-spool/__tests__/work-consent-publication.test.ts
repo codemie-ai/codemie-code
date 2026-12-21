@@ -319,6 +319,7 @@ describe('subscription sessions need explicit work consent to publish', () => {
       vi.setSystemTime(Date.now() + 6 * 60_000); // past the policy refresh backoff
       await drain(m, 's1');
       expect((await m.st.readStatus('s1'))!.holds?.session?.reason).toBe('work_consent_required');
+      expect(await m.stop.takeNotice(key)).toBe('work_consent_required');
       expect(posts()).toEqual([]);
     } finally {
       vi.useRealTimers();

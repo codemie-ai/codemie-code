@@ -936,9 +936,11 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     it('a session an earlier CLI held for an organization name keeps its first-hold time when it is held again', async () => {
       const since = Date.now() - 23 * 3_600_000;
       await cachePolicy(CONTRACT);
-      await seedSubscription({ organization: 'Яндекс' }, { holds: { session: { reason: 'organization_encoding_unsupported', since } } });
+      const key = await seedSubscription({ organization: 'Яндекс' }, { holds: { session: { reason: 'organization_encoding_unsupported', since } } });
       await tick();
       expect((await current()).holds?.session).toEqual({ reason: 'work_consent_required', since });
+      const { takeNotice } = await import('@/agents/core/evidence/stop-marker.js');
+      expect(await takeNotice(key)).toBe('work_consent_required');
     });
 
     it('a hold of a reason an earlier CLI wrote for an organization name is cleared: sent at the first tick, no hold and no loss after the second', async () => {
