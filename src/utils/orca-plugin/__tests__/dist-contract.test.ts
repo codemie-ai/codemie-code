@@ -1,5 +1,5 @@
 /**
- * Dist contract of the codemie-budget Orca plugin: every `dist/` module and export it imports must exist.
+ * Dist contract of the codemie Orca plugin: every `dist/` module and export it imports must exist.
  * The module list is parsed from the plugin sources, never written by hand.
  * @group unit
  */
@@ -11,7 +11,7 @@ import { dirname, join, resolve } from 'path';
 import { fileURLToPath, pathToFileURL } from 'url';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-const pluginSrc = join(root, 'orca-plugin/codemie-budget/src');
+const pluginSrc = join(root, 'orca-plugin/codemie/src');
 const pluginFiles = ['otlp.mjs', 'profiles.mjs'];
 const spreadExports = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'plugin-exports.json'), 'utf8')) as Record<string, string[] | string>;
 

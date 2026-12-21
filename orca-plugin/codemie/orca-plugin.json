@@ -1,9 +1,9 @@
 {
   "manifestVersion": 2,
-  "id": "codemie-budget",
+  "id": "codemie",
   "name": "CodeMie",
   "version": "0.12.6",
-  "description": "Manage CodeMie profiles (SSO and Anthropic subscription) and view project budgets in Orca.",
+  "description": "View sessions and budgets, configure analytics and manage CodeMie profiles in Orca.",
   "execution": "trusted-worker",
   "engines": {
     "orca": ">=1.4.300"
@@ -15,11 +15,11 @@
     "commands": [
       {
         "id": "open-budget",
-        "title": "CodeMie Budget: Show limits"
+        "title": "CodeMie: Show budget limits"
       },
       {
         "id": "refresh-budget",
-        "title": "CodeMie Budget: Refresh"
+        "title": "CodeMie: Refresh budgets"
       }
     ],
     "panels": [

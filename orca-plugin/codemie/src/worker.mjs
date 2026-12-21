@@ -12,7 +12,7 @@ const runFile = promisify(execFile)
 const macOrcaCli = '/Applications/Orca.app/Contents/Resources/bin/orca'
 const orcaCli = process.env.ORCA_CLI_COMMAND || (existsSync(macOrcaCli) ? macOrcaCli : 'orca')
 // The id Orca gave this plugin when it was installed (a local-path install is `local.<manifest id>`).
-const pluginId = process.env.ORCA_PLUGIN_ID || 'local.codemie-budget'
+const pluginId = process.env.ORCA_PLUGIN_ID || 'local.codemie'
 const pollIntervalMs = 5 * 60_000
 let stop
 

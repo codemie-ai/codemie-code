@@ -620,7 +620,7 @@ The script is deployed to `~/.claude/codemie-budget-status.js` and registered as
 
 ## Orca Plugin
 
-The npm package bundles an [Orca](https://github.com/stablyai/orca) plugin, `codemie-budget`, that shows CodeMie budgets, analytics and profiles inside Orca. Install it from the CLI:
+The npm package bundles an [Orca](https://github.com/stablyai/orca) plugin, `codemie`, that shows CodeMie sessions, budgets, analytics and profiles inside Orca. Install it from the CLI:
 
 ```bash
 codemie orca-plugin install   # install the bundled plugin into Orca

@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Added
 
-- `codemie orca-plugin install | update | status`: installs and updates the `codemie-budget` Orca plugin that ships inside the npm package, so a plugin update comes with a CLI update (`status` is read-only; `--yes` confirms source replacement only). Orca asks for approval when it needs one; the CLI never approves for you: worker approval requires a terminal, and a plugin that is installed from another folder is replaced only after you confirm. The plugin finds the CLI package through `~/.codemie/orca-plugin.json`
+- `codemie orca-plugin install | update | status`: installs and updates the `codemie` Orca plugin that ships inside the npm package, so a plugin update comes with a CLI update (`status` is read-only; `--yes` confirms source replacement only). Orca asks for approval when it needs one; the CLI never approves for you: worker approval requires a terminal, and a plugin that is installed from another folder is replaced only after you confirm. The plugin finds the CLI package through `~/.codemie/orca-plugin.json`
 - When Orca is installed, an interactive `codemie` start offers to install or update the bundled plugin, within a 2-second budget; a declined version is not offered again until the plugin changes. Set `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1` to turn the offer off
 
 ### Fixed

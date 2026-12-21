@@ -12,8 +12,8 @@ import { canPromptUser } from '@/utils/interactive.js';
 export type InstallerDepsFactory = () => Promise<InstallerDeps>;
 
 const ACTIONS: Record<InstallerAction, string> = {
-  install: 'Install the bundled codemie-budget plugin into Orca',
-  update: 'Update the registered codemie-budget plugin to the bundled version',
+  install: 'Install the bundled codemie plugin into Orca',
+  update: 'Update the registered codemie plugin to the bundled version',
   status: 'Show whether the plugin is installed and up to date (read-only)',
 };
 
@@ -41,7 +41,7 @@ function buildCommand(
   onExitCode: (code: number) => void,
 ): Command {
   const root = new Command('orca-plugin')
-    .description('Install and update the bundled Orca plugin (codemie-budget)')
+    .description('Install and update the bundled Orca plugin (codemie)')
     .addHelpText('after', '\nSee also: codemie plugin (native CodeMie plugins, not Orca plugins)\n');
 
   for (const action of Object.keys(ACTIONS) as InstallerAction[]) {

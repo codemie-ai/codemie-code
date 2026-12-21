@@ -132,7 +132,7 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
 
     if (decision.action !== 'take-over') {
       const what = decision.action === 'install' ? 'Install' : 'Update';
-      const accepted = await deps.confirm(`${what} the bundled Orca plugin ${PLUGIN_KEY} (budget tracking inside Orca)?`);
+      const accepted = await deps.confirm(`${what} the bundled Orca plugin ${PLUGIN_KEY} (sessions, analytics, profiles and budgets)?`);
       if (!accepted) {
         await deps.writeDeclined(fingerprint);
         return;

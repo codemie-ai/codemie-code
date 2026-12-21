@@ -69,7 +69,7 @@ function pluginEntries(parsed: unknown): unknown[] {
   return [];
 }
 
-/** The `local.codemie-budget` entry of `list --json` output, or null when it is not installed. */
+/** The `local.codemie` entry of `list --json` output, or null when it is not installed. */
 export function parseInstalled(parsed: unknown): InstalledPlugin | null {
   const entry = pluginEntries(parsed).find(
     (e) => isRecord(e) && [e.pluginKey, e.key, e.id].includes(PLUGIN_KEY),

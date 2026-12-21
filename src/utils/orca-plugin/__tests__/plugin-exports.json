@@ -1,5 +1,5 @@
 {
-  "_comment": "Names the codemie-budget Orca plugin reads from dist modules it spreads into its analytics API object (`...paths`, `...status`, ...) and then passes on as `api`. Their uses cannot be found by a member scan, so they are listed here; dist-contract.test.ts fails when a module is missing from this file, an entry is stale, or a plugin `api.<name>` use is not listed.",
+  "_comment": "Names the codemie Orca plugin reads from dist modules it spreads into its analytics API object (`...paths`, `...status`, ...) and then passes on as `api`. Their uses cannot be found by a member scan, so they are listed here; dist-contract.test.ts fails when a module is missing from this file, an entry is stale, or a plugin `api.<name>` use is not listed.",
   "agents/core/project-allowlist.js": ["canonicalizePath", "isPathInside"],
   "utils/project-root.js": ["resolveProjectRoot"],
   "cli/commands/proxy/analytics-status.js": ["collectClaudeAnalyticsStatus", "collectCopilotAnalyticsStatus"],

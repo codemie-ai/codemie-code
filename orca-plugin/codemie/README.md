@@ -14,7 +14,7 @@ Without a CodeMie SSO profile the Budgets tab has nothing to show. The status in
 
 Requires `@codemieai/code` and its internal profile and SSO modules (verified with 0.17.8). The worker delegates SSO and atomic profile writes to CodeMie. It requests `/v1/analytics/budget_usage` from the active profile's CodeMie API using that environment's own session. Credentials stay in the CodeMie credential store. Opening the panel calls the local Orca CLI.
 
-To install the local folder, run `orca plugin install ./codemie-budget` from its parent directory and review Orca's approval prompt for the background Node worker.
+To install the local folder, run `orca plugin install ./codemie` from its parent directory and review Orca's approval prompt for the background Node worker.
 
 The **Sessions** tab opens first and lists sessions. The **Analytics** tab manages CodeMie analytics collection. A **Project | Global** switch chooses the level: Project is the Orca project of the workspace you have open, so it follows your workspace, and Global is the whole machine. The level and the open or closed state of each section are remembered; sections start collapsed. There is one section per connector, **Claude** (Claude Code, the VS Code Claude Code extension and Claude Desktop) and **Copilot** (Copilot Chat and Copilot CLI, shown as one connection).
 

@@ -49,7 +49,7 @@
     "dev": "tsc --watch",
     "test": "vitest run --project unit && vitest run --project cli && vitest run --project agent",
     "test:coverage": "vitest run --project unit --coverage",
-    "test:orca-plugin": "cd orca-plugin/codemie-budget && node --test",
+    "test:orca-plugin": "cd orca-plugin/codemie && node --test",
     "test:watch": "vitest --watch",
     "test:ui": "vitest --ui",
     "typecheck": "tsc --noEmit",

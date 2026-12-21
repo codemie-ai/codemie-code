@@ -7,7 +7,7 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { PACKAGE_ROOT } from './bundled.js';
 
-export const PLUGIN_KEY = 'local.codemie-budget';
+export const PLUGIN_KEY = 'local.codemie';
 
 const MARKER_FILE = 'orca-plugin.json';
 const DECLINED_FILE = 'orca-plugin-declined.json';

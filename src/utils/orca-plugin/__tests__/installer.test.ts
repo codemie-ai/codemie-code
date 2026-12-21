@@ -52,7 +52,7 @@ function build(setup: Setup) {
       const plugins =
         setup.installedRef === undefined
           ? []
-          : [{ pluginKey: 'local.codemie-budget', source: { reference: setup.installedRef, contentHash: setup.installedHash } }];
+          : [{ pluginKey: 'local.codemie', source: { reference: setup.installedRef, contentHash: setup.installedHash } }];
       return { code: 0, stdout: JSON.stringify({ ok: true, result: { plugins } }), stderr: '' };
     }
     if (args[1] === 'inspect') {
@@ -125,7 +125,7 @@ describe('runInstaller', () => {
   it('different hash, bundled source: update <key>', async () => {
     const t = build({ installedRef: bundled, installedHash: 'h0', bundledHash: 'h1' });
     const result = await runInstaller({ action: 'update', deps: t.deps });
-    expect(t.mutating()).toEqual([['plugin', 'update', 'local.codemie-budget']]);
+    expect(t.mutating()).toEqual([['plugin', 'update', 'local.codemie']]);
     expect(result.exitCode).toBe(0);
   });
 

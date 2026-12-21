@@ -135,7 +135,7 @@ if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput 
   }
 }
 
-// One-time offer to install/update the bundled Orca plugin (codemie-budget) when Orca is present.
+// One-time offer to install/update the bundled Orca plugin (codemie) when Orca is present.
 // The gate (shouldOfferOrcaPlugin) needs an interactive terminal and skips CI, hooks, --json, completion,
 // scheduled runs and `orca-plugin`; runOffer refreshes the package-root marker, spends at most ~2 s on Orca
 // calls, never throws and never fails the CLI. CODEMIE_ORCA_PLUGIN_OFFER=0 turns it off.

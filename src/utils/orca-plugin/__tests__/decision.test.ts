@@ -25,7 +25,7 @@ async function withDirs<T>(fn: (bundled: string, other: string, root: string) =>
 const listJson = (reference: string, contentHash: string) =>
   JSON.stringify({
     ok: true,
-    result: { plugins: [{ pluginKey: 'local.codemie-budget', source: { kind: 'local-path', reference, contentHash } }] },
+    result: { plugins: [{ pluginKey: 'local.codemie', source: { kind: 'local-path', reference, contentHash } }] },
   });
 const inspectJson = (hash?: string) => JSON.stringify({ ok: true, result: { contentHash: hash } });
 
@@ -100,12 +100,12 @@ describe('decide', () => {
 
 describe('parseInstalled', () => {
   it('accepts a bare array, {plugins} and {result:{plugins}}', () => {
-    const entry = { pluginKey: 'local.codemie-budget', source: { reference: '/x', contentHash: 'h' } };
+    const entry = { pluginKey: 'local.codemie', source: { reference: '/x', contentHash: 'h' } };
     const expected = { reference: '/x', contentHash: 'h' };
     expect(parseInstalled([entry])).toEqual(expected);
     expect(parseInstalled({ plugins: [entry] })).toEqual(expected);
     expect(parseInstalled({ result: { plugins: [entry] } })).toEqual(expected);
-    expect(parseInstalled({ result: [{ id: 'local.codemie-budget' }] })).toEqual({});
+    expect(parseInstalled({ result: [{ id: 'local.codemie' }] })).toEqual({});
   });
 
   it('returns null when absent or malformed', () => {

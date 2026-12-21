@@ -3,11 +3,12 @@
  * @group unit
  */
 import { afterEach, describe, expect, it } from 'vitest';
-import { existsSync } from 'fs';
+import { readFileSync } from 'fs';
 import { mkdtemp, mkdir, rm, writeFile, utimes } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { BUNDLED_PLUGIN_DIR, fingerprintBundled } from '../bundled.js';
+import { PLUGIN_KEY } from '../state.js';
 
 const dirs: string[] = [];
 async function tempDir(files: Record<string, string>): Promise<string> {
@@ -25,8 +26,10 @@ afterEach(async () => {
 });
 
 describe('BUNDLED_PLUGIN_DIR', () => {
-  it('points at the shipped codemie-budget plugin folder', () => {
-    expect(existsSync(join(BUNDLED_PLUGIN_DIR, 'orca-plugin.json'))).toBe(true);
+  it('points at the shipped codemie plugin folder', () => {
+    const manifest = JSON.parse(readFileSync(join(BUNDLED_PLUGIN_DIR, 'orca-plugin.json'), 'utf8'));
+    expect(manifest.id).toBe('codemie');
+    expect(PLUGIN_KEY).toBe(`local.${manifest.id}`);
   });
 });
 
