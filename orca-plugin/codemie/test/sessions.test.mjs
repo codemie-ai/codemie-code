@@ -51,7 +51,10 @@ test('nonempty exports require IPC and cached titles follow external privacy cha
   for (const flag of [join(core, 'global'), join(root, 'bin', 'local')]) {
     await writeFile(flag, 'on')
     assert.equal((await list({ query: 'Secret' })).count, 0)
-    assert.equal((await list({})).sessions[0].title, 'Hidden')
+    const response = await list({})
+    assert.equal(response.sessions[0].title, 'Hidden')
+    assert.equal(response.sessions[0].active, false)
+    assert.deepEqual(response, JSON.parse(JSON.stringify(response)))
     await rm(flag)
     assert.equal((await list({})).sessions[0].title, 'Secret')
   }

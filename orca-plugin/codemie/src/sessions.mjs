@@ -219,10 +219,14 @@ export function registerSessions(orca, cache = new Map()) {
     }
     const selected = rows.filter(context.matches).map(row => row.record)
     const lookup = sessionHistoryLookup(historyRows.flat())
-    // Never reintroduce a full Orca history title into a reduced session.
+    // Keep activity for reduced sessions, but never restore a full history title.
+    // Orca rejects the entire panel response if any field is undefined.
     const grouped = groupSessionRecords(
       selected,
-      records => records.some(record => identities.has(record.sessionId)) ? {} : lookup(records),
+      records => {
+        const details = lookup(records)
+        return records.some(record => identities.has(record.sessionId)) ? { active: details.active } : details
+      },
       record => identities.get(record.sessionId)?.transcript ?? record.agentSessionFile
     )
       .map(({ active, ...record }) => ({ ...projectSession(record), active }))
