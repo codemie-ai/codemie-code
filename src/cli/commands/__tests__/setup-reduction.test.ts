@@ -19,8 +19,8 @@ const isProtobuf = vi.fn();
 vi.mock('../proxy/connectors/claude-code-otlp.js', () => ({ isClaudeCodeOtlpOnProtobuf: isProtobuf }));
 const connectTargets = vi.fn();
 vi.mock('../proxy/connect-orchestrator.js', () => ({ connectTargets }));
-const resolveMainCheckoutRoot = vi.fn();
-vi.mock('../../../utils/git-main-checkout.js', () => ({ resolveMainCheckoutRoot }));
+const resolveMainCheckout = vi.fn();
+vi.mock('../../../utils/git-main-checkout.js', () => ({ resolveMainCheckout }));
 
 const { runAnalyticsReductionStep } = await import('../setup.js');
 
@@ -34,7 +34,7 @@ beforeEach(() => {
   isProtobuf.mockResolvedValue(false);
   addProjectConfigVersion.mockResolvedValue(false);
   removeProjectReductionFlag.mockResolvedValue(false);
-  resolveMainCheckoutRoot.mockResolvedValue(undefined);
+  resolveMainCheckout.mockResolvedValue({ kind: 'none' });
 });
 
 describe('runAnalyticsReductionStep', () => {
@@ -260,7 +260,7 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('shows that the main checkout is on, and that prompts are already hidden here', async () => {
-      resolveMainCheckoutRoot.mockResolvedValue('/main');
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
       readReductionFlag.mockImplementation(mainState('on'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
@@ -269,7 +269,7 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('says prompts stay hidden, not "Already off", when turning off here while the main checkout is on', async () => {
-      resolveMainCheckoutRoot.mockResolvedValue('/main');
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
       readReductionFlag.mockImplementation(mainState('on'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
@@ -278,7 +278,7 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('shows that the main checkout is off without a hint, and still says "Already off"', async () => {
-      resolveMainCheckoutRoot.mockResolvedValue('/main');
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
       readReductionFlag.mockImplementation(mainState('off'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
@@ -288,11 +288,47 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('counts an unreadable main checkout config as on', async () => {
-      resolveMainCheckoutRoot.mockResolvedValue('/main');
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
       readReductionFlag.mockImplementation(async (file: string) => (file.startsWith(mainConfigPrefix) ? 'unreadable' : 'off'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
       expect(out).toContain('main checkout on');
+    });
+
+    it('names the folder of a bare repository, not a main checkout', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'bare', dir: '/main' });
+      readReductionFlag.mockImplementation(mainState('on'));
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(out).toMatch(/Current: global off · this project \(.+\) off · repository folder on/);
+      expect(out).toContain('Prompts are already hidden here through the repository folder (/main)');
+      expect(out).toContain('Prompts stay hidden through the repository folder.');
+    });
+
+    it('warns when the main checkout cannot be found', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'unknown' });
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(out).toContain('· main checkout not found');
+      expect(out).toContain('its setting may not apply here');
+      expect(out).toContain('Already off');
+    });
+
+    it('says prompts stay hidden when the main checkout cannot be found and a project opted in', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'unknown' });
+      readOptedInProjects.mockResolvedValue(['/other']);
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(out).toContain('Prompts are hidden here for now');
+      expect(out).not.toContain('Already off');
+    });
+
+    it('does not warn about the main checkout when reduction is on for all projects', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'unknown' });
+      readReductionFlag.mockResolvedValueOnce('on');
+      prompt.mockResolvedValueOnce({ reduction: 'keep' });
+      await runAnalyticsReductionStep();
+      expect(out).not.toContain('may not apply here');
     });
   });
 });

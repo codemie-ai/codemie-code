@@ -21,7 +21,7 @@ import { basename, join, resolve as resolvePath } from 'path';
 import { ConfigurationError } from '../../utils/errors.js';
 import { getCodemiePath } from '../../utils/paths.js';
 import { resolveProjectRoot } from '../../utils/project-root.js';
-import { resolveMainCheckoutRoot } from '../../utils/git-main-checkout.js';
+import { resolveMainCheckout } from '../../utils/git-main-checkout.js';
 import {
   addOptedInProject,
   addProjectConfigVersion,
@@ -500,8 +500,16 @@ interface ReductionContext {
   projectState: Awaited<ReturnType<typeof readReductionFlag>>;
   /** The project root resolves to a directory whose config file is the global one (e.g. running setup from home). */
   projectIsGlobal: boolean;
-  /** Set when the project is a linked git worktree: its main checkout's own project setting, read in place. */
-  mainCheckout?: { dir: string; state: Awaited<ReturnType<typeof readReductionFlag>> };
+  /**
+   * Set when the project is a linked git worktree: the project setting of its main checkout, or of the folder that
+   * holds its bare repository, read in place. `label` names which of the two it is.
+   */
+  mainCheckout?: { label: 'main checkout' | 'repository folder'; dir: string; state: Awaited<ReturnType<typeof readReductionFlag>> };
+  /** Set when the project is a linked git worktree whose main checkout could not be found. */
+  mainCheckoutUnknown?: {
+    /** Hooks reduce here anyway, because some project on this machine opted in (or that list is unreadable). */
+    reduced: boolean;
+  };
 }
 
 /**
@@ -536,10 +544,15 @@ async function readReductionContext(): Promise<ReductionContext> {
   const globalConfig = getCodemiePath('codemie-cli.config.json');
   const globalOn = (await readReductionFlag(globalConfig)) !== 'off';
   const projectState = await readReductionFlag(projectConfig);
-  const mainDir = await resolveMainCheckoutRoot(projectDir);
-  const mainCheckout = mainDir && resolvePath(mainDir) !== resolvePath(projectDir)
-    ? { dir: mainDir, state: await readReductionFlag(join(mainDir, '.codemie', 'codemie-cli.config.json')) }
+  const main = await resolveMainCheckout(projectDir);
+  const mainCheckout: ReductionContext['mainCheckout'] = main.kind === 'checkout' || main.kind === 'bare'
+    ? {
+      label: main.kind === 'bare' ? 'repository folder' : 'main checkout',
+      dir: main.dir,
+      state: await readReductionFlag(join(main.dir, '.codemie', 'codemie-cli.config.json'))
+    }
     : undefined;
+  const optedIn = main.kind === 'unknown' ? await readOptedInProjects() : [];
   return {
     projectDir,
     projectName: basename(projectDir),
@@ -547,13 +560,16 @@ async function readReductionContext(): Promise<ReductionContext> {
     globalOn,
     projectState,
     projectIsGlobal: resolvePath(projectConfig) === resolvePath(globalConfig),
-    ...(mainCheckout ? { mainCheckout } : {})
+    ...(mainCheckout ? { mainCheckout } : {}),
+    ...(main.kind === 'unknown' ? { mainCheckoutUnknown: { reduced: optedIn === 'unreadable' || optedIn.length > 0 } } : {})
   };
 }
 
 function printCurrentReduction(ctx: ReductionContext): void {
   const mainOn = ctx.mainCheckout ? ctx.mainCheckout.state !== 'off' : false;
-  const mainPart = ctx.mainCheckout ? ` · main checkout ${mainOn ? 'on' : 'off'}` : '';
+  const mainPart = ctx.mainCheckout
+    ? ` · ${ctx.mainCheckout.label} ${mainOn ? 'on' : 'off'}`
+    : ctx.mainCheckoutUnknown ? ' · main checkout not found' : '';
   if (ctx.globalOn) {
     // The project's own flag outlives a later global switch-off, so it is still noted when set.
     const ownSetting = ctx.projectState === 'on'
@@ -567,7 +583,13 @@ function printCurrentReduction(ctx: ReductionContext): void {
     console.log(chalk.white(`\nCurrent: global off · this project (${ctx.projectName}) ${ctx.projectState === 'off' ? 'off' : 'on'}${mainPart}`));
   }
   if (ctx.mainCheckout && mainOn && ctx.projectState === 'off') {
-    console.log(chalk.dim(`  Prompts are already hidden here through the main checkout (${ctx.mainCheckout.dir}); choosing Off here does not change that. Run setup there to turn it off.`));
+    console.log(chalk.dim(`  Prompts are already hidden here through the ${ctx.mainCheckout.label} (${ctx.mainCheckout.dir}); choosing Off here does not change that. Run setup there to turn it off.`));
+  }
+  if (ctx.mainCheckoutUnknown && !ctx.globalOn && ctx.projectState === 'off') {
+    console.log(chalk.yellow('! This is a git worktree, but its main checkout could not be found, so its setting may not apply here.'));
+    console.log(chalk.yellow(ctx.mainCheckoutUnknown.reduced
+      ? '  Prompts are hidden here for now, because a project on this machine has them hidden. To be sure, turn it on here too.'
+      : '  To hide prompts in this worktree, turn it on here.'));
   }
   if (ctx.projectIsGlobal) {
     console.log(chalk.dim('  This directory has no project setting of its own (its config is the global one).'));
@@ -672,8 +694,10 @@ async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgre
     console.log(chalk.yellow('  Fix or move the file, then run this step again to turn reduction off.'));
   } else if (!ctx.globalOn) {
     console.log(chalk.dim(ctx.mainCheckout && ctx.mainCheckout.state !== 'off'
-      ? 'Prompts stay hidden through the main checkout.'
-      : 'Already off, nothing to change.'));
+      ? `Prompts stay hidden through the ${ctx.mainCheckout.label}.`
+      : ctx.mainCheckoutUnknown?.reduced
+        ? 'Prompts stay hidden while the main checkout cannot be found and another project has them hidden.'
+        : 'Already off, nothing to change.'));
   }
   if (ctx.globalOn) {
     await printProjectsStillOn();

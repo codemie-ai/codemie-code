@@ -4,11 +4,11 @@
  * ConfigLoader and the real reduction reader.
  * @group unit
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { chmod, mkdir, writeFile } from 'node:fs/promises';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { chmod, mkdir, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { findAllConfigDirs } from '../identity-fields.js';
-import { isReductionOn } from '@/utils/analytics-reduction-setting.js';
+import { findReductionScope } from '../identity-fields.js';
+import { addOptedInProject, isReductionOn } from '@/utils/analytics-reduction-setting.js';
 import {
   addWorktree,
   createRepo,
@@ -24,7 +24,7 @@ async function ignoredCodemieDir(repo: string): Promise<void> {
   git(repo, 'commit', '-m', 'ignore .codemie');
 }
 
-describe('findAllConfigDirs in a linked git worktree', () => {
+describe('findReductionScope in a linked git worktree', () => {
   let base = '';
   let main = '';
 
@@ -45,14 +45,14 @@ describe('findAllConfigDirs in a linked git worktree', () => {
 
     it('reduces a worktree nested in the main checkout', async () => {
       const nested = addWorktree(main, '.claude/worktrees/feat', 'feat');
-      const dirs = await findAllConfigDirs(nested);
+      const dirs = (await findReductionScope(nested)).configDirs;
       expect(dirs).toContain(main);
       expect(await isReductionOn({ configDirs: dirs })).toBe(true);
     });
 
     it('reduces a sibling worktree', async () => {
       const sibling = addWorktree(main, '../sibling', 'sib');
-      const dirs = await findAllConfigDirs(sibling);
+      const dirs = (await findReductionScope(sibling)).configDirs;
       expect(dirs).toContain(main);
       expect(await isReductionOn({ configDirs: dirs })).toBe(true);
     });
@@ -61,7 +61,7 @@ describe('findAllConfigDirs in a linked git worktree', () => {
       const sibling = addWorktree(main, '../sibling', 'sib');
       const deep = path.join(sibling, 'src', 'deep');
       await mkdir(deep, { recursive: true });
-      const dirs = await findAllConfigDirs(deep);
+      const dirs = (await findReductionScope(deep)).configDirs;
       expect(dirs).toContain(main);
       expect(await isReductionOn({ configDirs: dirs })).toBe(true);
     });
@@ -69,19 +69,19 @@ describe('findAllConfigDirs in a linked git worktree', () => {
     it('lists the main checkout once, after the worktree\'s own config', async () => {
       const sibling = addWorktree(main, '../sibling', 'sib');
       await writeReductionConfig(sibling, false);
-      expect(await findAllConfigDirs(sibling)).toEqual([sibling, main]);
+      expect((await findReductionScope(sibling)).configDirs).toEqual([sibling, main]);
     });
 
     it('is not changed for the main checkout itself', async () => {
       const sub = path.join(main, 'src');
       await mkdir(sub);
-      expect(await findAllConfigDirs(sub)).toEqual([main]);
+      expect((await findReductionScope(sub)).configDirs).toEqual([main]);
     });
   });
 
   it('adds nothing when the main checkout has no project config', async () => {
     const sibling = addWorktree(main, '../sibling', 'sib');
-    const dirs = await findAllConfigDirs(sibling);
+    const dirs = (await findReductionScope(sibling)).configDirs;
     expect(dirs).toEqual([sibling]);
     expect(await isReductionOn({ configDirs: dirs })).toBe(false);
   });
@@ -89,7 +89,7 @@ describe('findAllConfigDirs in a linked git worktree', () => {
   it('does not reduce when the main checkout has reduction off', async () => {
     await writeReductionConfig(main, false);
     const sibling = addWorktree(main, '../sibling', 'sib');
-    const dirs = await findAllConfigDirs(sibling);
+    const dirs = (await findReductionScope(sibling)).configDirs;
     expect(dirs).toContain(main);
     expect(await isReductionOn({ configDirs: dirs })).toBe(false);
   });
@@ -99,7 +99,7 @@ describe('findAllConfigDirs in a linked git worktree', () => {
     await writeReductionConfig(main, false);
     await chmod(path.join(main, '.codemie'), 0o000);
     const sibling = addWorktree(main, '../sibling', 'sib');
-    const dirs = await findAllConfigDirs(sibling);
+    const dirs = (await findReductionScope(sibling)).configDirs;
     expect(dirs).toContain(main);
     expect(await isReductionOn({ configDirs: dirs })).toBe(true);
   });
@@ -112,17 +112,71 @@ describe('findAllConfigDirs in a linked git worktree', () => {
     const worktreePkg = path.join(sibling, 'pkg');
     await mkdir(worktreePkg, { recursive: true });
 
-    const fromPkg = await findAllConfigDirs(worktreePkg);
+    const fromPkg = (await findReductionScope(worktreePkg)).configDirs;
     expect(fromPkg).toContain(pkg);
     expect(await isReductionOn({ configDirs: fromPkg })).toBe(true);
 
-    const fromRoot = await findAllConfigDirs(sibling);
+    const fromRoot = (await findReductionScope(sibling)).configDirs;
     expect(fromRoot).not.toContain(pkg);
     expect(await isReductionOn({ configDirs: fromRoot })).toBe(false);
   });
 
   it('leaves a repository without worktrees unchanged', async () => {
     await writeReductionConfig(main, true);
-    expect(await findAllConfigDirs(main)).toEqual([main]);
+    expect((await findReductionScope(main)).configDirs).toEqual([main]);
+  });
+
+  describe('of a bare clone in project/.git', () => {
+    let project = '';
+    let worktree = '';
+
+    beforeEach(async () => {
+      project = path.join(base, 'project');
+      await mkdir(project);
+      git(project, 'clone', '--bare', main, '.git');
+      worktree = addWorktree(path.join(project, '.git'), '../wt', 'bare-wt');
+    });
+
+    it('follows the setting saved in project/', async () => {
+      await writeReductionConfig(project, true);
+      const scope = await findReductionScope(worktree);
+      expect(scope).toEqual({ configDirs: [worktree, project], projectUnknown: false });
+      expect(await isReductionOn(scope)).toBe(true);
+    });
+
+    it('is not reduced without a setting in project/', async () => {
+      expect(await isReductionOn(await findReductionScope(worktree))).toBe(false);
+    });
+  });
+
+  describe('when the main checkout cannot be found', () => {
+    let worktree = '';
+
+    beforeEach(async () => {
+      vi.stubEnv('CODEMIE_HOME', path.join(base, 'home'));
+      await mkdir(path.join(base, 'home'));
+      worktree = addWorktree(main, '../sibling', 'sib');
+      await rm(path.join(main, '.git', 'config'));
+      await mkdir(path.join(main, '.git', 'config'));
+    });
+    afterEach(() => {
+      vi.unstubAllEnvs();
+    });
+
+    it('is reduced when a project on this machine opted in', async () => {
+      await addOptedInProject(main);
+      const scope = await findReductionScope(worktree);
+      expect(scope.projectUnknown).toBe(true);
+      expect(await isReductionOn(scope)).toBe(true);
+    });
+
+    it('is reduced when the opted-in list cannot be read', async () => {
+      await writeFile(path.join(base, 'home', 'analytics-reduction-projects.json'), 'not json');
+      expect(await isReductionOn(await findReductionScope(worktree))).toBe(true);
+    });
+
+    it('is not reduced when no project opted in', async () => {
+      expect(await isReductionOn(await findReductionScope(worktree))).toBe(false);
+    });
   });
 });
