@@ -12,13 +12,39 @@
  * It imports only `node:` built-ins and never anything under `dist/`.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import {
+  closeSync,
+  existsSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  realpathSync,
+  statSync,
+  unlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 /** Same key as INSTALL_IDENTITY_KEY in src/utils/install-identity.ts. */
 const IDENTITY_KEY = Symbol.for('codemie.install-identity');
+
+/** Same key as VERSION_CODE_STARTED_KEY in src/utils/install-identity.ts: set once version code evaluates. */
+const STARTED_KEY = Symbol.for('codemie.version-code-started');
+
+/**
+ * Errors of a version entry that could not be loaded at all: a module that cannot be found or
+ * resolved, or a file that does not parse (a quarantined or truncated file). Raised while the
+ * module graph links, before any of its code runs, unless the version code had already started.
+ */
+const LOAD_ERROR_CODES = new Set([
+  'ERR_MODULE_NOT_FOUND',
+  'ERR_UNSUPPORTED_DIR_IMPORT',
+  'ERR_INVALID_PACKAGE_CONFIG',
+  'ERR_PACKAGE_PATH_NOT_EXPORTED',
+  'ERR_UNKNOWN_FILE_EXTENSION',
+]);
 
 /** Same rule as isValidVersionSegment in src/utils/self-update/active-version.ts. */
 const VERSION_SEGMENT_RE =
@@ -34,6 +60,22 @@ function codemieHome() {
 
 function readJson(file) {
   return JSON.parse(readFileSync(file, 'utf-8'));
+}
+
+/**
+ * Same rule as isElevatedProcess() in src/utils/self-update/elevation.ts: root outside Windows, an
+ * elevated Administrator token on Windows (only it may open the raw disk device).
+ */
+function isElevated() {
+  if (process.platform === 'win32') {
+    try {
+      closeSync(openSync('\\\\.\\PHYSICALDRIVE0', 'r'));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+  return typeof process.geteuid === 'function' && process.geteuid() === 0;
 }
 
 function samePath(a, b) {
@@ -66,9 +108,9 @@ function resolveHandoff(name) {
   // Re-entry guard: the version code itself calls handoff, and so does a nested import.
   if (globalThis[IDENTITY_KEY] !== undefined) return null;
 
+  // Elevated: a root or Administrator process must not run code from a user-writable home folder.
+  if (isElevated()) return null;
   const geteuid = typeof process.geteuid === 'function' ? process.geteuid.bind(process) : null;
-  // Elevated: a root process must not run code from a user-writable home folder.
-  if (geteuid && geteuid() === 0) return null;
 
   const globalRoot = realpathSync(fileURLToPath(new URL('..', import.meta.url)));
   // CodeMie Connect bundles its own CLI and never self-updates.
@@ -109,19 +151,28 @@ function resolveHandoff(name) {
   };
 }
 
-/** Mark the folder as in use by this process until it exits, so pruning leaves it alone. */
+function removeFile(file) {
+  try {
+    unlinkSync(file);
+  } catch {
+    // Already gone; pruning ignores leases of dead PIDs anyway.
+  }
+}
+
+/** Mark the folder as in use by this process until it exits, so pruning leaves it alone. Returns the lease file. */
 function writeLease(folder) {
   const dir = join(folder, '.leases');
   mkdirSync(dir, { recursive: true });
   const lease = join(dir, String(process.pid));
   writeFileSync(lease, `${process.pid}\n`);
-  process.on('exit', () => {
-    try {
-      unlinkSync(lease);
-    } catch {
-      // Already gone; pruning ignores leases of dead PIDs anyway.
-    }
-  });
+  process.on('exit', () => removeFile(lease));
+  return lease;
+}
+
+/** True for an error of a version entry that could not load, raised before any version code ran. */
+function isLoadFailure(error) {
+  if (globalThis[STARTED_KEY]) return false;
+  return error instanceof SyntaxError || LOAD_ERROR_CODES.has(error && error.code);
 }
 
 /**
@@ -130,24 +181,34 @@ function writeLease(folder) {
  * Resolves true when the version folder's entry was imported and ran: the calling stub must stop.
  * Resolves false when the global copy should run, including on any error while deciding, so a
  * broken pointer or folder can never stop CodeMie from starting.
- * An error thrown by the version code itself (after the hand-off committed) is not swallowed:
- * the command has already started there, and running it again from the global copy could repeat
- * its side effects.
+ * A version entry that cannot load at all (a missing or unparsable module, found while its module
+ * graph links and before any version code ran) also resolves false, so a damaged version folder
+ * never stops CodeMie from starting.
+ * An error thrown by the version code itself (after it started) is not swallowed: the command has
+ * already started there, and running it again from the global copy could repeat its side effects.
  *
  * @param {string} name
  * @returns {Promise<boolean>}
  */
 export async function handoff(name) {
   let target;
+  let lease;
   try {
     target = resolveHandoff(name);
     if (!target) return false;
-    writeLease(target.folder);
+    lease = writeLease(target.folder);
   } catch {
     return false;
   }
 
   globalThis[IDENTITY_KEY] = target.identity;
-  await import(pathToFileURL(target.entry).href);
+  try {
+    await import(pathToFileURL(target.entry).href);
+  } catch (error) {
+    if (!isLoadFailure(error)) throw error;
+    delete globalThis[IDENTITY_KEY];
+    removeFile(lease);
+    return false;
+  }
   return true;
 }

@@ -5,7 +5,8 @@
 
 import { readFile, access } from 'node:fs/promises';
 import path from 'node:path';
-import { readUpdateState } from '@/utils/self-update/update-state.js';
+import { readUpdateState, failureReason } from '@/utils/self-update/update-state.js';
+import { readLockHolder, isLockLive } from '@/utils/self-update/update-lock.js';
 import { readActiveVersion, versionPackageRoot, CODEMIE_PACKAGE_NAME } from '@/utils/self-update/active-version.js';
 import { installIdentity } from '@/utils/install-identity.js';
 import { logger } from '@/utils/logger.js';
@@ -54,6 +55,11 @@ async function missingShims(activeVersion: string, globalRoot: string): Promise<
   return missing;
 }
 
+/**
+ * Doctor check of CodeMie's own updates. Warns about the latest background update that failed or was
+ * interrupted (target version and reason), and about commands the active version ships that have no
+ * PATH shim in the global package (a newer release added them; a global reinstall creates them).
+ */
 export class SelfUpdateCheck implements HealthCheck {
   name = 'Self-update';
 
@@ -62,10 +68,12 @@ export class SelfUpdateCheck implements HealthCheck {
 
     try {
       const state = await readUpdateState();
-      if (state?.lastReason) {
+      const holder = state ? await readLockHolder() : null;
+      const reason = failureReason(state, holder !== null && isLockLive(holder));
+      if (state && reason) {
         details.push({
           status: 'warn',
-          message: `Background update to ${state.target} failed: ${state.lastReason}`,
+          message: `Background update to ${state.target} failed: ${reason}`,
           hint: `Retry with: codemie update (or ${REINSTALL_HINT})`
         });
       }

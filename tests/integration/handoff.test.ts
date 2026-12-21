@@ -10,6 +10,8 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  closeSync,
+  openSync,
   copyFileSync,
   existsSync,
   mkdirSync,
@@ -21,6 +23,8 @@ import {
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
+import fs from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -30,6 +34,21 @@ const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const HANDOFF_SRC = join(REPO_ROOT, 'bin', 'handoff.js');
 const IDENTITY_KEY = Symbol.for('codemie.install-identity');
 const PROBE_KEY = '__codemieHandoffProbe';
+
+/**
+ * True in an elevated Windows process (GitHub's Windows runners are elevated): the hand-off then
+ * runs the global copy by design, so tests that need a real hand-off in a child process skip.
+ */
+function isWindowsElevated(): boolean {
+  if (process.platform !== 'win32') return false;
+  try {
+    closeSync(openSync('\\\\.\\PHYSICALDRIVE0', 'r'));
+    return true;
+  } catch {
+    return false;
+  }
+}
+const WINDOWS_ELEVATED = isWindowsElevated();
 
 const GLOBAL_VERSION = '1.0.0';
 const ACTIVE_VERSION = '2.0.0';
@@ -117,14 +136,29 @@ describe('bin/handoff.js', () => {
   let fx: Fixture;
   const savedHome = process.env.CODEMIE_HOME;
 
+  const realOpenSync = fs.openSync;
+
   beforeEach(() => {
     fx = createFixture();
     process.env.CODEMIE_HOME = fx.home;
+    if (WINDOWS_ELEVATED) {
+      // Let the in-process tests see a process that is not elevated
+      fs.openSync = ((p: fs.PathLike, ...rest: unknown[]) => {
+        if (String(p).toUpperCase().includes('PHYSICALDRIVE')) throw Object.assign(new Error('denied'), { code: 'EPERM' });
+        return (realOpenSync as (...a: unknown[]) => number)(p, ...rest);
+      }) as typeof fs.openSync;
+      syncBuiltinESMExports();
+    }
   });
 
   afterEach(() => {
+    if (fs.openSync !== realOpenSync) {
+      fs.openSync = realOpenSync;
+      syncBuiltinESMExports();
+    }
     vi.restoreAllMocks();
     delete (globalThis as Globals)[IDENTITY_KEY];
+    delete (globalThis as Globals)[Symbol.for('codemie.version-code-started')];
     delete (globalThis as Globals)[PROBE_KEY];
     if (savedHome === undefined) delete process.env.CODEMIE_HOME;
     else process.env.CODEMIE_HOME = savedHome;
@@ -187,7 +221,7 @@ describe('bin/handoff.js', () => {
       await expect(handoff('codemie-claude')).rejects.toThrow('boom from version');
     });
 
-    it('removes the lease when the process exits', () => {
+    it.skipIf(WINDOWS_ELEVATED)('removes the lease when the process exits', () => {
       const url = pathToFileURL(join(fx.globalDir, 'bin', 'handoff.js')).href;
       const res = spawnSync(
         process.execPath,
@@ -308,6 +342,63 @@ describe('bin/handoff.js', () => {
       expect((globalThis as Globals)[IDENTITY_KEY]).toBe(preset);
     });
   });
+
+  describe('in a separate node process', () => {
+    /** Runs `handoff(name)` in plain node after `prelude`; prints its result or the thrown error code. */
+    function runHandoff(name: string, prelude = ''): string {
+      const url = pathToFileURL(join(fx.globalDir, 'bin', 'handoff.js')).href;
+      const script =
+        `${prelude}\n` +
+        `const { handoff } = await import(${JSON.stringify(url)});\n` +
+        `try { console.log(String(await handoff(${JSON.stringify(name)}))); }\n` +
+        `catch (e) { console.log('threw:' + (e && e.code ? e.code : e)); }\n` +
+        `console.log('identity:' + (globalThis[Symbol.for('codemie.install-identity')] === undefined ? 'unset' : 'set'));`;
+      const res = spawnSync(process.execPath, ['--input-type=module', '-e', script], {
+        env: { ...process.env, CODEMIE_HOME: fx.home },
+        encoding: 'utf-8',
+      });
+      return res.stdout.trim();
+    }
+
+    it.skipIf(WINDOWS_ELEVATED)('runs the global copy when the version entry cannot link (a module is missing)', () => {
+      fx.writeEntry('codemie-claude', `import './missing-module.js';\n${PROBE_SOURCE}`);
+
+      expect(runHandoff('codemie-claude').split('\n')).toEqual(['false', 'identity:unset']);
+    });
+
+    it.skipIf(WINDOWS_ELEVATED)('lets a missing module raised after the version code started propagate', () => {
+      fx.writeEntry(
+        'codemie-claude',
+        `globalThis[Symbol.for('codemie.version-code-started')] = true;\nawait import('./missing-module.js');\n`,
+      );
+
+      expect(runHandoff('codemie-claude').split('\n')[0]).toBe('threw:ERR_MODULE_NOT_FOUND');
+    });
+
+    it('runs the global copy in an elevated Windows process', () => {
+      const prelude =
+        `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n` +
+        `Object.defineProperty(process, 'platform', { value: 'win32' });\n` +
+        `const realOpen = fs.openSync;\n` +
+        `fs.openSync = (p, ...rest) => (String(p).toUpperCase().includes('PHYSICALDRIVE') ? 99 : realOpen(p, ...rest));\n` +
+        `const realClose = fs.closeSync;\n` +
+        `fs.closeSync = (fd) => (fd === 99 ? undefined : realClose(fd));\n` +
+        `syncBuiltinESMExports();`;
+
+      expect(runHandoff('codemie-claude', prelude).split('\n')[0]).toBe('false');
+    });
+
+    it('hands off in a Windows process that is not elevated', () => {
+      const prelude =
+        `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n` +
+        `Object.defineProperty(process, 'platform', { value: 'win32' });\n` +
+        `const realOpen = fs.openSync;\n` +
+        `fs.openSync = (p, ...rest) => { if (String(p).toUpperCase().includes('PHYSICALDRIVE')) throw Object.assign(new Error('denied'), { code: 'EPERM' }); return realOpen(p, ...rest); };\n` +
+        `syncBuiltinESMExports();`;
+
+      expect(runHandoff('codemie-claude', prelude).split('\n')[0]).toBe('true');
+    });
+  });
 });
 
 describe('bin stubs', () => {
@@ -348,7 +439,7 @@ describe('bin stubs', () => {
   });
 });
 
-describe('end to end through the real stubs', () => {
+describe.skipIf(WINDOWS_ELEVATED)('end to end through the real stubs', () => {
   const hasDist = existsSync(join(REPO_ROOT, 'dist', 'cli', 'index.js'));
   const repoVersion = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
   const E2E_VERSION = '99.0.0';

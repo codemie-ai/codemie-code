@@ -1,7 +1,8 @@
 import { Command } from 'commander';
 import { AgentRegistry } from '../../agents/registry.js';
-import { getAgentInstallCommand, getAgentUpdateCommand, getUserFacingAgentName, resolveAgentAlias, resolveAgentUpgradeCommand } from '../../agents/core/agent-aliases.js';
+import { getAgentInstallCommand, getAgentUpdateCommand, getUserFacingAgentName, resolveAgentAlias } from '../../agents/core/agent-aliases.js';
 import { resolveAgentReplacement } from './shared/agent-replacement.js';
+import { selfUpdateHint, selfUpdateHintsOfInstalledAgents, printSelfUpdateHints } from './shared/agent-self-update-hints.js';
 import { deprecateRunningReplacement } from '../deprecation.js';
 import { AgentAdapter } from '../../agents/core/types.js';
 import { AgentNotFoundError, AgentInstallationError, getErrorMessage } from '../../utils/errors.js';
@@ -178,27 +179,6 @@ async function checkAllAgentsForUpdates(): Promise<UpdateCheckResult[]> {
   }
 
   return results;
-}
-
-/** An agent with its own updater (agy update) is not updated through CodeMie: the line that names it. */
-async function selfUpdateHint(agent: AgentAdapter): Promise<string> {
-  return `💡 ${agent.displayName} updates itself: run ${await resolveAgentUpgradeCommand(agent)}`;
-}
-
-/** The self-update line of each installed agent that has its own updater. */
-async function selfUpdateHintsOfInstalledAgents(): Promise<string[]> {
-  const selfUpdating = AgentRegistry.getManageableAgents().filter(
-    (agent) => agent.metadata.upgradeCommand && !agent.metadata.deprecation
-  );
-  const installed = await Promise.all(selfUpdating.map((agent) => agent.isInstalled()));
-  return Promise.all(selfUpdating.filter((_, i) => installed[i]).map(selfUpdateHint));
-}
-
-function printSelfUpdateHints(hints: string[]): void {
-  for (const hint of hints) {
-    console.log(chalk.cyan(hint));
-  }
-  if (hints.length > 0) console.log();
 }
 
 /**

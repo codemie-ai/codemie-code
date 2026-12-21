@@ -31,6 +31,7 @@ const h = vi.hoisted(() => ({
   readActiveVersionMock: vi.fn(),
   installIdentityMock: vi.fn(),
   versionPackageRootMock: vi.fn(),
+  readLockHolderMock: vi.fn(),
 }));
 
 // exec() drives AwsCliCheck and UvCheck.
@@ -113,6 +114,10 @@ vi.mock('@/utils/self-update/update-state.js', async (importOriginal) => {
 vi.mock('@/utils/self-update/active-version.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/self-update/active-version.js')>();
   return { ...actual, readActiveVersion: h.readActiveVersionMock, versionPackageRoot: h.versionPackageRootMock };
+});
+vi.mock('@/utils/self-update/update-lock.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/self-update/update-lock.js')>();
+  return { ...actual, readLockHolder: h.readLockHolderMock };
 });
 vi.mock('@/utils/install-identity.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/install-identity.js')>();
@@ -832,6 +837,7 @@ describe('SelfUpdateCheck', () => {
     globalRoot = path.join(root, 'global');
     versionRoot = path.join(root, 'version');
     h.readUpdateStateMock.mockResolvedValue(null);
+    h.readLockHolderMock.mockResolvedValue(null);
     h.readActiveVersionMock.mockResolvedValue(null);
     h.versionPackageRootMock.mockReturnValue(versionRoot);
     h.installIdentityMock.mockReturnValue({ globalRoot });
@@ -855,13 +861,26 @@ describe('SelfUpdateCheck', () => {
     expect(warn?.message).toContain('npm install exited with code 1');
   });
 
-  it('does not warn about a state without a failure reason', async () => {
+  it('does not warn about an attempt that is still running (live update lock)', async () => {
     h.readUpdateStateMock.mockResolvedValue({ target: '0.18.0', attempts: 1, startedAt: 1 });
+    h.readLockHolderMock.mockResolvedValue({ pid: process.pid, token: 't', heartbeatAt: Date.now() });
 
     const result = await new SelfUpdateCheck().run();
 
     expect(result.success).toBe(true);
     expect(result.details.some((d) => d.status === 'warn')).toBe(false);
+  });
+
+  it('warns with the target and attempt when an attempt was interrupted (no reason, no live lock)', async () => {
+    h.readUpdateStateMock.mockResolvedValue({ target: '0.18.0', attempts: 2, startedAt: 1 });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(false);
+    const warn = result.details.find((d) => d.status === 'warn');
+    expect(warn?.message).toContain('0.18.0');
+    expect(warn?.message).toContain('interrupted');
+    expect(warn?.message).toContain('attempt 2');
   });
 
   it('warns with the npm reinstall hint when the active version ships a command with no global shim', async () => {
