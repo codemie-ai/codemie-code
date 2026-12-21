@@ -9,14 +9,19 @@ import { reductionMarkerFile } from './spool-paths.js';
  * marker rewrites the status without `reduction`; the marker, which it never touches, keeps the decision a hook stamped.
  */
 
-/** Sets `reduction` on `status` when the marker exists and the status lacks it. */
+/**
+ * Sets `reduction` on `status` when the marker exists and the status lacks it. Only a missing file is no marker: one that
+ * cannot be checked counts as there (fail closed), so a stamped session is never stored or sent in full over a read error.
+ */
 export async function applyReductionMarker<T extends { reduction?: true }>(sessionId: string, status: T): Promise<T> {
   if (status.reduction) return status;
   try {
     await stat(reductionMarkerFile(sessionId));
     status.reduction = true;
-  } catch {
-    // no marker: the status says what it says
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return status; // no marker: the status says what it says
+    logger.warn('[otlp-spool] reduction marker not readable; the session is treated as reduced', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+    status.reduction = true;
   }
   return status;
 }

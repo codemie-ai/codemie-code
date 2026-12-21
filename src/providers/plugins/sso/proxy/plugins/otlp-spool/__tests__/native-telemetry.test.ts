@@ -187,6 +187,16 @@ describe('native telemetry under the reduction decision', () => {
       expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).not.toContain(SECRET);
     });
 
+    it('a reduction marker that cannot be checked counts as on', async () => {
+      const { appendNativeTelemetry, appendSpool } = await modules();
+      await appendSpool(SESSION, 'hooks', plainHook, ['A']);
+      state.unstatable = `${SESSION}.reduction`;
+
+      await appendNativeTelemetry(SESSION, 'logsJson', nativeLine());
+
+      expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).not.toContain(SECRET);
+    });
+
     it('holds a new piece behind held files a settle could not release, so the stream keeps its order', async () => {
       const { appendNativeTelemetry, appendSpool } = await modules();
       await appendSpool(SESSION, 'hooks', plainHook, ['A']);
