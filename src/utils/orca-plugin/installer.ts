@@ -22,6 +22,8 @@ export interface InstallerDeps {
   bundledDir?: string;
   /** Defaults to this package's root (what the marker records). */
   packageRoot?: string;
+  /** Background sync must never switch source or silently install after a concurrent change. */
+  automatic?: boolean;
   resolvePath?: (p: string) => Promise<string>;
 }
 
@@ -93,6 +95,10 @@ export async function runInstaller(options: {
   }
 
   const { decision, installed, bundledHash } = assessment;
+  if (deps.automatic && (decision.action === 'take-over' ||
+      (action === 'install' && (decision.action !== 'install' || !assessment.needsApproval)))) {
+    return { exitCode: 1, status: 'ok', decision };
+  }
   const version = await bundledVersion(dir);
   if (action === 'status') {
     write(describeState(assessment, dir, version));
@@ -173,7 +179,10 @@ async function execute(
     deps.write('Approval needed: run in a terminal to confirm.\n');
     return { exitCode: 3, status: 'ok', decision, declined: true };
   }
-  if (!(await deps.confirm(`Approve the access Orca listed above?\n${ctx.versionLine}`))) {
+  const question = deps.automatic
+    ? `Install CodeMie for Orca (sessions, analytics, profiles and budgets) and approve the access listed above?\n${ctx.versionLine}`
+    : `Approve the access Orca listed above?\n${ctx.versionLine}`;
+  if (!(await deps.confirm(question))) {
     deps.write('Not approved; nothing changed.\n');
     return { exitCode: 3, status: 'ok', decision, declined: true };
   }

@@ -45,6 +45,17 @@ function alreadyInRcFile(rcFile, dir) {
   return readFileSync(rcFile, 'utf8').includes(dir);
 }
 
+// Global installs include self-update. Local development installs must not
+// change the user's registered plugin. Missing Orca never fails npm.
+if (process.env.npm_config_global === 'true' || process.env.npm_config_location === 'global') {
+  try {
+    const { syncAfterInstall } = await import('../dist/utils/orca-plugin/offer.js');
+    await syncAfterInstall();
+  } catch {
+    // The CLI installation can still complete when Orca is unavailable.
+  }
+}
+
 const npmBin = getNpmBinDir();
 if (!npmBin) process.exit(0);
 

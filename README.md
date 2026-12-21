@@ -628,9 +628,9 @@ codemie orca-plugin update    # move an installed plugin to the bundled version
 codemie orca-plugin status    # read-only: installed, up to date or not
 ```
 
-The plugin updates together with the CLI: after `codemie self-update`, run `codemie orca-plugin update`. Orca asks for approval of the plugin's background worker when it needs to; the CLI shows Orca's message and never approves on its own. Worker access requires confirmation in a terminal even with `--yes`. If the plugin is already installed from another folder, the CLI asks before replacing it with the bundled copy.
+A global CLI install or upgrade, including `codemie self-update`, automatically updates the bundled plugin in Orca. If Orca requires new permissions, the current plugin stays in place. Run `codemie orca-plugin update` to review those permissions. For a plugin installed from a separate checkout, use `codemie orca-plugin install` once to switch to the bundled source.
 
-When Orca is installed, an interactive `codemie` start also offers to install or update the plugin. Declining is remembered until the bundled plugin changes. Turn the offer off with `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1`. Orca is found on `PATH` or through `ORCA_CLI_COMMAND`.
+If the plugin is missing, CodeMie asks once whether to install it and grant the access listed by Orca. When npm has no terminal, the question waits for the next interactive `codemie` launch. A refusal applies across versions. You can still install manually. Set `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1` to suppress the question.
 
 ## Commands
 

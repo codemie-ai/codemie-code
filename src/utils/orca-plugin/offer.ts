@@ -1,16 +1,14 @@
-/**
- * Start-up offer: once a new bundled plugin version (or a missing / foreign registration) is found in Orca,
- * ask the user in a terminal whether to install it. Best-effort: never throws, never fails the CLI.
- */
+/** Best-effort sync after a global CLI install or update. */
 import { getInvocationContext } from '@/utils/invocation-context.js';
 import { canPromptUser } from '@/utils/interactive.js';
 import { shouldRunUpgradeNotice } from '@/utils/whatsnew.js';
-import { fingerprintBundled } from './bundled.js';
 import { assess, type Assessment } from './decision.js';
 import { detectOrca } from './detect.js';
 import { runInstaller, type InstallerAction, type InstallerDeps, type InstallerResult } from './installer.js';
 import { createRunner, type OrcaRunner } from './runner.js';
-import { PLUGIN_KEY, readDeclinedFingerprint, writeDeclinedFingerprint, writePackageRootMarker } from './state.js';
+import {
+  claimInstallOffer, finishPluginSync, pluginSyncPending, queuePluginSync, releaseInstallOffer, writePackageRootMarker,
+} from './state.js';
 
 /** Total time all Orca calls that detect the need for an offer may take; the prompt itself is not counted. */
 export const OFFER_BUDGET_MS = 2000;
@@ -44,9 +42,9 @@ export function shouldOfferOrcaPlugin(
 
 export interface OfferDeps {
   writeMarker: () => Promise<void>;
-  fingerprint: () => Promise<string>;
-  readDeclined: () => Promise<string | undefined>;
-  writeDeclined: (fingerprint: string) => Promise<void>;
+  claim: () => Promise<boolean>;
+  release: () => Promise<void>;
+  finish: () => Promise<void>;
   /** The Orca command, or null when not found. */
   detect: () => Promise<string | null>;
   /** `timeoutMs` bounds one call; omitted = the runner default. */
@@ -62,9 +60,9 @@ export interface OfferDeps {
 export function defaultOfferDeps(): OfferDeps {
   return {
     writeMarker: () => writePackageRootMarker(),
-    fingerprint: () => fingerprintBundled(),
-    readDeclined: readDeclinedFingerprint,
-    writeDeclined: writeDeclinedFingerprint,
+    claim: claimInstallOffer,
+    release: releaseInstallOffer,
+    finish: finishPluginSync,
     detect: () => detectOrca(),
     makeRunner: createRunner,
     assess: (runner) => assess(runner),
@@ -115,36 +113,62 @@ async function probe(deps: OfferDeps): Promise<{ cmd: string; assessment: Extrac
 export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void> {
   try {
     const deps: OfferDeps = { ...defaultOfferDeps(), ...overrides };
-    // The plugin finds this CLI through the marker; refresh it before any Orca call.
-    try {
-      await deps.writeMarker();
-    } catch {
-      /* best-effort */
-    }
-    const fingerprint = await deps.fingerprint();
-    if (fingerprint === (await deps.readDeclined())) return;
-
     const probed = await probe(deps);
     if (!probed) return;
     const { cmd, assessment } = probed;
-    const { decision } = assessment;
-    if (decision.action === 'up-to-date' || !deps.isTTY) return;
+    const action = assessment.decision.action;
 
-    if (decision.action !== 'take-over') {
-      const what = decision.action === 'install' ? 'Install' : 'Update';
-      const accepted = await deps.confirm(`${what} the bundled Orca plugin ${PLUGIN_KEY} (sessions, analytics, profiles and budgets)?`);
-      if (!accepted) {
-        await deps.writeDeclined(fingerprint);
+    // A separate development checkout must keep its source and CLI marker.
+    if (action === 'take-over') {
+      await deps.finish();
+      return;
+    }
+    if (action === 'up-to-date') {
+      await deps.writeMarker();
+      await deps.finish();
+      return;
+    }
+    if (action === 'install') {
+      // For a trusted worker Orca prints the actual grants and exits 3 before
+      // writing anything. Use that confirmation as the only install question.
+      if (!deps.isTTY || !assessment.needsApproval) return;
+      if (!await deps.claim()) {
+        await deps.finish();
         return;
       }
     }
-    // Take-over keeps the installer's own confirmation; Orca's approval step is asked by the installer too.
-    const result = await deps.install({
-      action: decision.action === 'update' ? 'update' : 'install',
-      deps: { runner: deps.makeRunner(cmd), confirm: deps.confirm, isTTY: deps.isTTY, write: deps.write },
-    });
-    if (result.declined) await deps.writeDeclined(fingerprint);
+    let asked = false;
+    let completed = false;
+    try {
+      const result = await deps.install({
+        action,
+        deps: {
+          runner: deps.makeRunner(cmd),
+          automatic: true,
+          isTTY: action === 'install' && deps.isTTY,
+          confirm: question => {
+            asked = true;
+            return deps.confirm(question);
+          },
+          write: deps.write,
+        },
+      });
+      completed = result.exitCode === 0;
+      if (completed || result.declined || asked) await deps.finish();
+    } finally {
+      if (action === 'install' && !asked && !completed) await deps.release();
+    }
   } catch {
     /* never fail the CLI */
   }
+}
+
+export async function syncAfterInstall(): Promise<void> {
+  if (process.env.CI || process.env.NODE_ENV === 'test' || process.env.VITEST) return;
+  await queuePluginSync();
+  await runOffer({ isTTY: shouldOfferOrcaPlugin([], process.env, process) });
+}
+
+export async function resumePluginSync(): Promise<void> {
+  if (await pluginSyncPending()) await runOffer();
 }

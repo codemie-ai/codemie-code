@@ -1,5 +1,5 @@
 /**
- * Orca plugin state: package-root marker and declined fingerprints, under a temp CODEMIE_HOME.
+ * Orca plugin state: package-root marker and one-time offers, under a temp CODEMIE_HOME.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -8,8 +8,10 @@ import { tmpdir } from 'os';
 import { join } from 'path';
 import {
   PLUGIN_KEY,
-  readDeclinedFingerprint,
-  writeDeclinedFingerprint,
+  claimInstallOffer,
+  queuePluginSync,
+  pluginSyncPending,
+  finishPluginSync,
   writePackageRootMarker,
 } from '../state.js';
 
@@ -55,39 +57,24 @@ describe('writePackageRootMarker', () => {
   });
 });
 
-describe('declined fingerprint', () => {
-  it('is none when the file is missing', async () => {
-    expect(await readDeclinedFingerprint()).toBeUndefined();
+describe('first install', () => {
+  it('only one concurrent terminal can claim the offer, even after an upgrade', async () => {
+    const results = await Promise.all([claimInstallOffer(), claimInstallOffer()]);
+    expect(results.sort()).toEqual([false, true]);
+    await writePackageRootMarker('/another/version');
+    expect(await claimInstallOffer()).toBe(false);
   });
 
-  it('round-trips under the plugin key', async () => {
-    await writeDeclinedFingerprint('abc');
-    expect(await readDeclinedFingerprint()).toBe('abc');
-    const file = (await readdir(home)).find((f) => f !== 'orca-plugin.json')!;
-    expect(JSON.parse(await readFile(join(home, file), 'utf8'))).toEqual({ [PLUGIN_KEY]: 'abc' });
+  it.each([PLUGIN_KEY, 'local.codemie-budget'])('honors a legacy refusal for %s forever', async key => {
+    await writeFile(join(home, 'orca-plugin-declined.json'), JSON.stringify({ [key]: 'old-version' }));
+    expect(await claimInstallOffer()).toBe(false);
   });
 
-  it('replaces the previous fingerprint', async () => {
-    await writeDeclinedFingerprint('abc');
-    await writeDeclinedFingerprint('def');
-    expect(await readDeclinedFingerprint()).toBe('def');
-  });
-
-  it('tolerates a corrupt file and recovers on write', async () => {
-    await writeDeclinedFingerprint('abc');
-    const file = (await readdir(home)).find((f) => f !== 'orca-plugin.json')!;
-    await writeFile(join(home, file), '{not json');
-    expect(await readDeclinedFingerprint()).toBeUndefined();
-    await writeDeclinedFingerprint('x');
-    expect(await readDeclinedFingerprint()).toBe('x');
-  });
-
-  it('ignores a non-string entry and keeps other keys on write', async () => {
-    await writeDeclinedFingerprint('abc');
-    const file = (await readdir(home)).find((f) => f !== 'orca-plugin.json')!;
-    await writeFile(join(home, file), JSON.stringify({ [PLUGIN_KEY]: 5, other: 'keep' }));
-    expect(await readDeclinedFingerprint()).toBeUndefined();
-    await writeDeclinedFingerprint('z');
-    expect(JSON.parse(await readFile(join(home, file), 'utf8'))).toEqual({ [PLUGIN_KEY]: 'z', other: 'keep' });
+  it('resumes only a pending install and clears completed work', async () => {
+    expect(await pluginSyncPending()).toBe(false);
+    await queuePluginSync();
+    expect(await pluginSyncPending()).toBe(true);
+    await finishPluginSync();
+    expect(await pluginSyncPending()).toBe(false);
   });
 });

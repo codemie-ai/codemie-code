@@ -135,16 +135,13 @@ if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput 
   }
 }
 
-// One-time offer to install/update the bundled Orca plugin (codemie) when Orca is present.
-// The gate (shouldOfferOrcaPlugin) needs an interactive terminal and skips CI, hooks, --json, completion,
-// scheduled runs and `orca-plugin`; runOffer refreshes the package-root marker, spends at most ~2 s on Orca
-// calls, never throws and never fails the CLI. CODEMIE_ORCA_PLUGIN_OFFER=0 turns it off.
+// Finish a global install that had no terminal or could not reach Orca.
 if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput && !isCompletion) {
   try {
-    const { shouldOfferOrcaPlugin, runOffer } = await import('../dist/utils/orca-plugin/offer.js');
+    const { shouldOfferOrcaPlugin, resumePluginSync } = await import('../dist/utils/orca-plugin/offer.js');
 
     if (shouldOfferOrcaPlugin(process.argv.slice(2), process.env, { stdin: process.stdin, stdout: process.stdout })) {
-      await runOffer();
+      await resumePluginSync();
     }
   } catch (error) {
     // Silently fail - don't block CLI startup

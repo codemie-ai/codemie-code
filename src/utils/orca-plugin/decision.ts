@@ -24,7 +24,7 @@ export type Decision =
 export type Assessment =
   | { status: 'orca-missing' }
   | { status: 'failing'; detail: string }
-  | { status: 'ok'; installed: InstalledPlugin | null; bundledHash?: string; decision: Decision };
+  | { status: 'ok'; installed: InstalledPlugin | null; bundledHash?: string; needsApproval?: boolean; decision: Decision };
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   !!value && typeof value === 'object' && !Array.isArray(value);
@@ -121,5 +121,8 @@ export async function assess(
   if (!inspect.ok) return { status: 'failing', detail: inspect.detail };
   const installed = parseInstalled(list.value);
   const bundledHash = parseBundledHash(inspect.value);
-  return { status: 'ok', installed, bundledHash, decision: await decide(installed, bundledHash, bundledDir, resolver) };
+  const info = isRecord(inspect.value) ? inspect.value.result ?? inspect.value : undefined;
+  const needsApproval = isRecord(info) && isRecord(info.plugin) && info.plugin.pluginKey === PLUGIN_KEY
+    && info.plugin.needsApproval === true;
+  return { status: 'ok', installed, bundledHash, needsApproval, decision: await decide(installed, bundledHash, bundledDir, resolver) };
 }

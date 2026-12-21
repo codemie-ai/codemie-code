@@ -56,7 +56,7 @@ function build(setup: Setup) {
       return { code: 0, stdout: JSON.stringify({ ok: true, result: { plugins } }), stderr: '' };
     }
     if (args[1] === 'inspect') {
-      return { code: 0, stdout: JSON.stringify({ result: { contentHash: setup.bundledHash } }), stderr: '' };
+      return { code: 0, stdout: JSON.stringify({ result: { contentHash: setup.bundledHash, plugin: { pluginKey: 'local.codemie', needsApproval: true } } }), stderr: '' };
     }
     const next = mutate.shift() ?? { code: 0 };
     if (next instanceof Error) throw next;
@@ -265,5 +265,24 @@ describe('runInstaller', () => {
     t.deps.packageRoot = '/pkg/next';
     await runInstaller({ action: 'install', deps: t.deps });
     expect(JSON.parse(await readFile(marker, 'utf8'))).toEqual({ packageRoot: '/pkg/next' });
+  });
+});
+
+describe('automatic sync', () => {
+  it.each([true, false])('combines first install and worker consent into one question (accepted=%s)', async answer => {
+    const t = build({ answer, mutate: [{ code: 3, stdout: APPROVAL }, { code: 0 }] });
+    await runInstaller({ action: 'install', deps: { ...t.deps, automatic: true } });
+    expect(t.confirm).toHaveBeenCalledTimes(1);
+    expect(t.confirm).toHaveBeenCalledWith(expect.stringContaining('Install CodeMie'));
+    expect(t.mutating()).toHaveLength(answer ? 2 : 1);
+    expect(t.mutating().flat().includes('--approve')).toBe(answer);
+  });
+
+  it('never grants new permissions on a background update', async () => {
+    const t = build({ installedRef: bundled, isTTY: false, mutate: [{ code: 3, stdout: APPROVAL }] });
+    const result = await runInstaller({ action: 'update', deps: { ...t.deps, automatic: true } });
+    expect(result.exitCode).toBe(3);
+    expect(t.confirm).not.toHaveBeenCalled();
+    expect(t.mutating()).toEqual([['plugin', 'update', 'local.codemie']]);
   });
 });

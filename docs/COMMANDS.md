@@ -50,16 +50,15 @@ node scripts/orca-plugin.mjs <install|update|status> [--yes]   # Same logic from
 - **Package marker.** A successful install or update writes `~/.codemie/orca-plugin.json` (`$CODEMIE_HOME` is respected) with the package root, which the plugin reads to run this CLI version.
 - **Orca lookup.** `ORCA_CLI_COMMAND` overrides the `orca` command found on `PATH`.
 
-### Start-up offer
+### Automatic updates and first installation
 
-On an interactive start, when Orca is present, `codemie` offers to install a missing plugin, update an older one, or take over a plugin installed from another folder. It never installs without your answer. The check shares a 2-second budget; if Orca is slow or missing, the offer is skipped silently.
+Global npm installs and upgrades run an Orca check in `postinstall`. This includes `codemie self-update` and CLI auto-updates. Local dependency installs, CI and npm installs with `--ignore-scripts` skip this step.
 
-| Variable | Effect |
-|----------|--------|
-| `CODEMIE_ORCA_PLUGIN_OFFER=0` | Turn the start-up offer off |
-| `CODEMIE_NO_PROMPTS=1` | No prompts at all, including this offer |
+- If the bundled plugin is registered and its content changed, CodeMie updates it without a prompt. Orca retains existing approvals. If an update requires new permissions, use `codemie orca-plugin update` in a terminal to review them.
+- If the plugin is missing, one question covers installation and the worker access Orca lists. The CLI records the offer in `~/.codemie/orca-plugin-offered.json` and honors refusals from previous versions. Declining stops future offers across upgrades. Use `codemie orca-plugin install` to opt in later.
+- If the registered source is another folder, automatic updates leave it alone. Run `codemie orca-plugin install` to switch to the bundled source.
 
-The offer is also skipped without a terminal, in CI, in hooks and scheduled runs, for `--json`, `--help`, `--version`, `--task`, `completion` and `orca-plugin` itself. Declining stores a fingerprint of the bundled plugin in `~/.codemie/orca-plugin-declined.json`; the offer returns when the bundled plugin changes. A failed install stores nothing, so the offer retries on the next start.
+When npm has no terminal or Orca is unavailable, the next interactive launch of the same CLI can finish pending work. The initial Orca check has a two-second timeout. Set `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1` to suppress the first-install question. Hooks, scheduled runs, machine-readable output, help, task mode, completion and explicit `orca-plugin` commands skip the prompt.
 
 Shell completion lists `orca-plugin` and its actions automatically: it is generated from the command tree.
 
