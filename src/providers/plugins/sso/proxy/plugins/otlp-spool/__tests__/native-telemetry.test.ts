@@ -200,6 +200,16 @@ describe('native telemetry under the reduction decision', () => {
     });
   });
 
+  it('holds a new piece behind a held file whose stat fails', async () => {
+    const { appendNativeTelemetry, appendSpool } = await modules();
+    await appendSpool(SESSION, 'hooks', plainHook, ['A']);
+    state.unstatable = 'otel_metrics.ndjson.held';
+
+    expect(await appendNativeTelemetry(SESSION, 'logsJson', nativeLine())).toBe('held');
+
+    expect(await names()).not.toContain(`${SESSION}.otel_logs.ndjson`);
+  });
+
   describe('reduceUnforwardedNativeLocked', () => {
     /** A spool with one native stream file, `prefix` forwarded (the cursor at its end) and `tail` not. */
     async function spoolWith(extension: string, prefix: string | Buffer, tail: string | Buffer, stream: 'logsJson' | 'logs') {

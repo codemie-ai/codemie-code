@@ -21,7 +21,7 @@ import { createStatus, readStatus, writeStatus, type SessionStatus } from './ses
 import { ensureReductionMarker } from './reduction-marker.js';
 import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
-import { fileExists, readRange } from './spool-files.js';
+import { fileExists, fileMayExist, readRange } from './spool-files.js';
 import { acquireForwardLock } from './forward-lock.js';
 import { localSpoolRoot, moveMarkerExists } from './analytics-folder-paths.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
@@ -100,10 +100,10 @@ function reduceNdjson(text: string): string {
 
 const isJsonStream = (stream: OtelStream | OtelJsonStream): stream is OtelJsonStream => (OTEL_JSON_STREAMS as readonly string[]).includes(stream);
 
-/** The session has a held file of any native stream. */
+/** The session has a held file of any native stream; one that cannot be checked counts, as in `readSpoolState`. */
 async function hasHeldNative(sessionId: string): Promise<boolean> {
   for (const stream of OTEL_NATIVE_STREAMS) {
-    if (await fileExists(heldFile(sessionId, stream))) return true;
+    if (await fileMayExist(heldFile(sessionId, stream))) return true;
   }
   return false;
 }
@@ -215,7 +215,7 @@ async function removeSettledHeld(path: string): Promise<void> {
 export async function settleHeldNativeLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<void> {
   const held: (OtelStream | OtelJsonStream)[] = [];
   for (const stream of OTEL_NATIVE_STREAMS) {
-    if (await fileExists(heldFile(sessionId, stream))) held.push(stream);
+    if (await fileMayExist(heldFile(sessionId, stream))) held.push(stream);
   }
   if (held.length === 0) return;
 

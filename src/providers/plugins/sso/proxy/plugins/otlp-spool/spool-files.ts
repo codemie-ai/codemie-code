@@ -21,6 +21,16 @@ export async function fileExists(path: string): Promise<boolean> {
   }
 }
 
+/** Like `fileExists`, but only a missing file is absent: a file whose stat fails otherwise counts as there (fail closed). */
+export async function fileMayExist(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+}
+
 /** Range-read everything after `cursor`, up to `end` when given. Never touches the acknowledged prefix. */
 export async function readRange(
   sessionId: string,
