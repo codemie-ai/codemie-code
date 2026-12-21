@@ -8,6 +8,7 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
+import { resolveHookCredentials } from '@/agents/core/hook-credentials.js';
 import { fpDirName, listPendingOwnerEntries, type PendingOwnerEntry } from '@/agents/core/evidence/owner-pending.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { stopReason } from '@/agents/core/evidence/stop-marker.js';
@@ -269,6 +270,7 @@ interface LineInputs {
   identity: Identity | null;
   olderDaemon: boolean;
   heldRetentionMs: number;
+  storedLoginSignedIn?: boolean;
 }
 
 async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDetail?: string }> {
@@ -310,6 +312,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
     ...(storedOwner !== undefined && { storedOwner }),
+    ...(input.storedLoginSignedIn !== undefined && { storedLoginSignedIn: input.storedLoginSignedIn }),
     ...(pendingBinding === 'other_destination' && record && { otherLoginUrl: loginUrlOf(record.environmentUrl) }),
     ...(hold && hold.binding !== 'stored_segment' && hold.binding !== 'no_destination' && (await heldOwnerFacts(hold.entry, hold.binding, record))),
     heldRetentionMs: input.heldRetentionMs,
@@ -375,10 +378,18 @@ async function collect(only?: string): Promise<SessionReport> {
     if (all || entry.session_id === only) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
   }
 
+  // Whether the stored destination's login is signed in: only for a batch held with no destination, whose fix depends
+  // on it (sign in, or start the proxy that sends it). Not looked up for a single session: it may verify over the network.
+  const noDestination = fpDirName(NO_DESTINATION_HOLD);
+  const storedLoginSignedIn =
+    all && stored && [...pending.values()].some((held) => held.some((entry) => entry.binding === noDestination))
+      ? (await resolveHookCredentials()) !== null
+      : undefined;
+
   const lines: SessionLine[] = [];
   const doctorDetails: Record<string, string> = {};
   for (const id of new Set([...pending.keys(), ...spool.keys()])) {
-    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, ...daemon });
+    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, ...daemon, ...(storedLoginSignedIn !== undefined && { storedLoginSignedIn }) });
     lines.push(line);
     if (doctorDetail !== undefined) doctorDetails[id] = doctorDetail;
   }

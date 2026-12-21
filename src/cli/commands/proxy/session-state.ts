@@ -33,6 +33,7 @@ export interface SessionFacts {
   otherLoginUrl?: string; // the login address of an `other_destination` binding's environment
   heldRetentionMs?: number; // how long a held batch is kept before it is deleted
   storedOwner?: string; // the stored destination's owner (display text), for a `stored_segment` hold
+  storedLoginSignedIn?: boolean; // a login usable for the stored destination is signed in (undefined = not checked)
   heldOwner?: string; // the account a batch not held for the stored destination belongs to (its entry, else the record naming it)
   heldEnvironment?: string; // the environment an `earlier_destination` batch was held for (display text)
   heldProfile?: string; // a profile of this folder that connect can run on for that environment (SSO-backed, same login address)
@@ -223,6 +224,17 @@ function storedSegmentVerdict(loginUrl: string, owner: string | undefined, reten
   };
 }
 
+/** A batch held before any destination was saved, while the stored destination's login is signed in (or unchecked). */
+function noDestinationVerdict(owner: string | undefined, retention: string): SessionVerdict {
+  if (!owner) return { state: 'waiting_login', command: CONNECT_COMMAND };
+  return {
+    state: 'waiting_login',
+    command: CONNECT_COMMAND,
+    action: `held for ${owner}: the proxy sends it once it runs on ${owner}'s login, which the command starts; deleted ${retention} after it was held otherwise`,
+    owner,
+  };
+}
+
 // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
 // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
 // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
@@ -289,8 +301,14 @@ function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVe
   const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
   // A batch held with no destination is sent by the daemon that owns the stored destination, to its project, as soon
   // as it runs on the owner's login (`owner-pending-replay.ts`): released by the same sign-in as the stored segment's.
-  if ((binding === 'stored_segment' || binding === 'no_destination') && facts.storedLoginUrl) {
+  if (binding === 'stored_segment' && facts.storedLoginUrl) {
     return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
+  }
+  if (binding === 'no_destination' && facts.storedLoginUrl) {
+    if (facts.storedLoginSignedIn === false) return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
+    // The owner is signed in (or it was not checked): what is missing is a proxy running on that login, which connect
+    // starts — the sign-in step would leave it stopped.
+    return noDestinationVerdict(facts.storedOwner, retention);
   }
   if (binding === 'other_destination' && facts.otherLoginUrl) {
     return otherDestinationVerdict(facts.otherLoginUrl, facts, retention);

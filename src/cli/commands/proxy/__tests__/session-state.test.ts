@@ -94,13 +94,29 @@ describe('sessionState', () => {
       expect(v.action).toContain(`unless that destination is restored (sign in as ${OWNER} and run codemie proxy connect --claude-otlp --profile p1)`);
     });
 
-    it('held with no destination while one is stored: released by the owner\'s sign-in, like the stored segment', () => {
-      expect(sessionState({ ...base, pending: { binding: 'no_destination' }, storedLoginUrl: 'https://x.example', storedOwner: OWNER })).toEqual({
+    it('held with no destination while one is stored and its login is not signed in: the owner\'s sign-in, like the stored segment', () => {
+      expect(
+        sessionState({ ...base, pending: { binding: 'no_destination' }, storedLoginUrl: 'https://x.example', storedOwner: OWNER, storedLoginSignedIn: false })
+      ).toEqual({
         state: 'waiting_login',
         command: 'codemie profile login --url https://x.example',
         action: `held for ${OWNER}: sign in as ${OWNER}; dropped 24h after it was held otherwise`,
         owner: OWNER,
       });
+    });
+
+    it('held with no destination while the owner is already signed in: connect starts the proxy that sends it, named for the owner', () => {
+      const expected = {
+        state: 'waiting_login',
+        command: CONNECT,
+        action: `held for ${OWNER}: the proxy sends it once it runs on ${OWNER}'s login, which the command starts; deleted 24h after it was held otherwise`,
+        owner: OWNER,
+      };
+      const facts = { ...base, pending: { binding: 'no_destination' as const }, storedLoginUrl: 'https://x.example', storedOwner: OWNER };
+      expect(sessionState({ ...facts, storedLoginSignedIn: true })).toEqual(expected);
+      // Not checked (a single session's line): connect, never a sign-in that would leave a stopped proxy stopped.
+      expect(sessionState(facts)).toEqual(expected);
+      expect(sessionState({ ...facts, storedOwner: undefined, storedLoginSignedIn: true })).toEqual({ state: 'waiting_login', command: CONNECT });
     });
 
     it("held under the destination owner's own login: connect, named for the owner, while that login is still signed in", () => {

@@ -22,6 +22,16 @@ const m = vi.hoisted(() => ({
   /** The resolved configuration of a profile, as connect loads it; defaults to the raw profile record. */
   resolved: new Map<string, { provider?: string; baseUrl?: string; codeMieUrl?: string; codeMieProject?: string }>(),
   analyticsProject: 'P' as string | undefined,
+  /** Whether a login usable for the stored destination is signed in (the hook's own lookup). */
+  signedIn: false,
+  credentialCalls: 0,
+}));
+
+vi.mock('@/agents/core/hook-credentials.js', () => ({
+  resolveHookCredentials: async () => {
+    m.credentialCalls += 1;
+    return m.signedIn ? ({} as never) : null;
+  },
 }));
 
 // The profiles this folder sees and their resolved configuration, for the check of the profile a held batch names.
@@ -133,6 +143,8 @@ describe('projectSessionLines', () => {
     m.profiles = [];
     m.resolved.clear();
     m.analyticsProject = 'P';
+    m.signedIn = false;
+    m.credentialCalls = 0;
     const { useSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
     useSpoolRoot(base);
   });
@@ -158,6 +170,26 @@ describe('projectSessionLines', () => {
     expect(lines['root-1']).toMatchObject({ environment: STORED.environmentUrl, environmentIsCurrent: true, state: 'not_sent' });
     expect(lines['seg-1']).toMatchObject({ project: OTHER.project, environment: OTHER.environmentUrl, state: 'not_sent' });
     expect(lines['seg-1'].environmentIsCurrent).toBeUndefined();
+  });
+
+  it('gives a batch held with no destination connect, named for the owner, once the owner is already signed in', async () => {
+    const { projectSessionLines, NO_DESTINATION_HOLD } = await mod();
+    await storeDestination();
+    m.signedIn = true;
+    await pending('pend-1', NO_DESTINATION_HOLD);
+    const [line] = (await projectSessionLines()).lines;
+    // The sign-in would leave a stopped proxy stopped: connect starts the one that sends it.
+    expect(line).toMatchObject({ state: 'waiting_login', command: 'codemie proxy connect', owner: STORED.owner });
+    expect(line.action).toContain(`once it runs on ${STORED.owner}'s login`);
+    expect(m.credentialCalls).toBe(1);
+  });
+
+  it('does not look up the login when no batch is held with no destination', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('signin', spoolSegment(STORED));
+    await projectSessionLines();
+    expect(m.credentialCalls).toBe(0);
   });
 
   it('looks up the recorded profile\'s login, so a stopped proxy reads the account consent grant wrote for (EPMCDME-17925)', async () => {
@@ -569,6 +601,7 @@ describe('projectSessionLines', () => {
     expect(await projectSessionLine('pend-1')).toMatchObject({ id: 'pend-1', state: 'waiting_login' });
     expect(await projectSessionLine('absent')).toBeUndefined();
     expect(m.identityCalls).toEqual([]);
+    expect(m.credentialCalls).toBe(0);
     expect(dm.readDaemonStatus).not.toHaveBeenCalled();
   });
 
