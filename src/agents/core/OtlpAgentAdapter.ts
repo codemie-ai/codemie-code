@@ -457,6 +457,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         api_identity: pending.fields.api_identity,
         session_id: pending.fields.session_id,
         fields: pending.fields,
+        ...(pending.owner && { owner: pending.owner }),
         cwd: context.cwd,
         project_at_cwd: await this.projectAtCwdFor(pending.fields, context.cwd, await this.scopeProfile(pending.fields)),
         events: payload.map((hookEvent) => this.buildEvent(hookEvent, invocation)),

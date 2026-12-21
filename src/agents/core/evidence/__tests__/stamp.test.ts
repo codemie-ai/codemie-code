@@ -176,6 +176,14 @@ describe('stampEvidence — a background hook with no usable login holds its bat
     });
   });
 
+  it('the pending hold names the destination owner it is held for (EPMCDME-18451)', async () => {
+    const { stampEvidence: stamp } = await loadStamp();
+    const result = await stamp({ cwd: '/repo', sessionId: 's-bg-owner', destination: background } as never, inputs);
+    expect(result.ok).toBe(false);
+    if (result.ok) return;
+    expect(result.pending?.owner).toBe('dev@example.com');
+  });
+
   it('with neither a connection record nor a stored destination, the batch is held too (AC18)', async () => {
     readStored.mockResolvedValue({ kind: 'none' });
     readRecord.mockResolvedValue(null);
@@ -183,6 +191,7 @@ describe('stampEvidence — a background hook with no usable login holds its bat
     const { NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     const result = await stamp({ cwd: '/repo', sessionId: 's-none-hold', destination: null } as never, inputs);
     expect(result).toMatchObject({ ok: false, reason: 'no_credentials', pending: { fp: NO_DESTINATION_HOLD, fields: { session_id: 's-none-hold' } } });
+    if (!result.ok) expect(result.pending).not.toHaveProperty('owner');
   });
 
   it('with a connection record and none stored, a login-less hook is as before the upgrade: not held', async () => {
