@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Make CodeMie's self-update safe: install in the background without blocking the command, keep all Claude/Copilot hooks and the proxy working without lost events during and after an install, serialise automatic and manual installs, never leave CodeMie removed after an interrupted install, retry up to 3 times with a once-per-version notice and doctor reporting, across auto-update, the update prompt, `codemie self-update` and `codemie update`, while hooks registered by earlier versions keep working.",
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 25,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: four install entry points (startup auto-update in the launcher, the update prompt, self-update command, update command for the built-in agent) must share a new safe-install abstraction (side-by-side or staged install, background runner, cross-process lock shared by automatic and manual installs, retry/notice state), plus the relaunch relay, the npm/exec process utilities, the hook-command writers for Claude settings, Copilot CLI and Copilot Chat, the proxy daemon's continuity during an install, and doctor reporting. Bumped to XXL by red flags (affects multiple agents' hooks and the proxy; touches core shared process utilities)." },
+    { "dimension": "technical_risk", "reason": "No precedent in the codebase for a non-destructive global install of the running package; the closest pattern is the current in-place npm install -g --force with a lock and relaunch, which covers none of the recovery, background, or stable-entry-point aspects. npm reify/staging behaviour is unverified in-repo, Windows/VDI forced tree-kill and antivirus are environmental unknowns, and a mistake leaves users' machines without a working CLI and with every hook failing. Acceptance criteria enumerate failure variants (timeout, kill, antivirus, laptop sleep, concurrent manual install) with no existing test template for killed installs or hooks firing mid-install." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 11-15 modified files (launcher, relaunch relay, cli-updater, processes/exec, self-update and update commands, hook-runtime and the three hook connectors, doctor checks, docs for commands/configuration) and 4-6 new files (background updater/runner, install-state/retry record, possibly a stable hook entry shim and a hook-path migration, plus tests) across bin/, src/utils, src/cli/commands, connectors and doctor." },
+    { "dimension": "affected_layers", "reason": "Launcher/CLI surface (background start, notices, manual commands waiting on the lock), Service utilities (install orchestration, retry policy), Persistence (lock, last-check and per-version failure state files), Infrastructure (npm global prefix layout, detached background process, Windows shell/kill behaviour), and External (Claude Code, Copilot CLI and VS Code hook runners plus the proxy daemon that must keep running against the old install) — cross-cutting changes in several layers." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple workflows and agents (Claude and Copilot hooks, proxy daemon, four update entry points) and touches core shared process utilities (installGlobal/exec)."
+  ],
+  "split_recommendation": null
+}

@@ -1,0 +1,1063 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved: check round resolved all 15 blocking findings; advisories CR-016..023 fix-later, CR-024 accepted"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix recommended: 15 blocking fix-now (CR-001 add Windows elevation detection; CR-012 compare keytar against running tree), 8 advisory fix-later, CR-024 accepted"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved: check round resolved all 15 blocking findings; advisories CR-016..023 fix-later, CR-024 accepted"
+    }
+  ],
+  "reviewed_head": "428fd4f88b6c405c7ae326d20e8743cf5b4f1823",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted re-check: all 15 blocking findings in the fix set resolved (13 code findings confirmed in current source, CR-001 and CR-012 by recorded user decisions backed by matching source); no advisory ids were in the fix set. Business and standards rows carried forward from the final round; no new findings by design.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 13,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "bin/handoff.js",
+      "line": 71,
+      "title": "Windows elevated process still hands off",
+      "problem": "The spec's hand-off condition 'the process is not elevated' is implemented as geteuid() === 0 only. process.geteuid does not exist on Windows, so an elevated Administrator process imports code from the user-writable ~/.codemie/versions folder. installer.ts:67 likewise skips the root check on win32.",
+      "impact": "Spec requirement only partly met: an elevated Windows run executes code any medium-integrity process of the user could have planted in the versions folder. Whether the spec meant to cover Windows (where the npm global folder is often user-writable too) needs the author's intent.",
+      "recommendation": "Decide whether the spec's \"process is not elevated\" applies on Windows. If yes, detect an elevated Administrator token on win32 (e.g. a node:-only probe) and return null from resolveHandoff, and mirror it in canWriteGlobalPackage (installer.ts:67); if not, have the product owner narrow the spec clause to POSIX root.",
+      "status": "decided",
+      "check_notes": "Decision recorded (fix recommended); bin/handoff.js isElevated and elevation.ts isElevatedProcess probe PHYSICALDRIVE0 on win32; canWriteGlobalPackage uses it.",
+      "fix": {
+        "change": "Hand-off and canWriteGlobalPackage treat an elevated Windows Administrator (raw disk opens) as elevated, via isElevated()/isElevatedProcess()",
+        "test": "tests/integration/handoff.test.ts 'runs the global copy in an elevated Windows process'; src/utils/self-update/__tests__/elevation.test.ts; installer.test.ts 'is false when the process is elevated'"
+      },
+      "decision": {
+        "outcome": "Fix recommended: 'not elevated' also covers an elevated Windows Administrator process",
+        "rationale": "The user chose the recommended fix. bin/handoff.js isElevated() and src/utils/self-update/elevation.ts isElevatedProcess() treat a Windows process that can open the raw disk device (Administrator token) as elevated: the hand-off runs the global copy and canWriteGlobalPackage refuses to install."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "bin/handoff.js",
+      "line": 151,
+      "title": "Hand-off import failure crashes every command",
+      "problem": "handoff() imports the version entry outside its try block. resolveHandoff checks only package.json and that the bin entry file exists; a version folder that later loses a dist module (antivirus quarantine, partial delete) makes the dynamic import reject at link time, before any version code runs.",
+      "impact": "Every codemie command and hook crashes at startup with no fallback to the global copy until the pointer is removed by hand - the 'CodeMie never disappears' goal fails. Reachability unconfirmed: needs external corruption of a verified folder (narrow trigger), hence major not critical.",
+      "recommendation": "Catch a module-resolution/link failure (ERR_MODULE_NOT_FOUND and similar raised before the version code runs) from the dynamic import and return false so the global copy runs; keep rethrowing errors raised after the version code started.",
+      "status": "resolved",
+      "check_notes": "handoff.js wraps the dynamic import; load errors before VERSION_CODE_STARTED_KEY is set fall back to the global copy and drop lease/identity.",
+      "fix": {
+        "change": "handoff() catches a version entry that cannot load (module-not-found family or SyntaxError) before version code started (install-identity sets codemie.version-code-started), drops identity and lease, runs the global copy; later errors still propagate",
+        "test": "tests/integration/handoff.test.ts 'runs the global copy when the version entry cannot link' and 'lets a missing module raised after the version code started propagate'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/doctor/checks/SelfUpdateCheck.ts",
+      "line": 57,
+      "title": "SelfUpdateCheck lacks required JSDoc",
+      "problem": "code-quality.md Comments & Documentation requires JSDoc on all public APIs; the exported class SelfUpdateCheck has none.",
+      "impact": "A new public export misses a documented code-quality requirement that no automated gate enforces.",
+      "recommendation": "Add a JSDoc block above the class saying what the doctor check reports (failed updates, missing command shims).",
+      "status": "resolved",
+      "check_notes": "JSDoc block added above SelfUpdateCheck.",
+      "fix": {
+        "change": "JSDoc on SelfUpdateCheck describing the failed/interrupted update and missing-shim warnings",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/doctor/checks/SelfUpdateCheck.ts",
+      "line": 65,
+      "title": "Doctor hides interrupted update attempts",
+      "problem": "SelfUpdateCheck adds its failed-update row only when state.lastReason is set. lastReason is written only by recordFailure from the installer's catch; an attempt killed, or interrupted by sleep or shutdown, is counted by recordAttemptStart but never writes a reason. Same root cause as CR-015.",
+      "impact": "Required AC7 partially unmet: codemie doctor reports no failed update, target or reason for an interrupted attempt, which the spec counts as failed.",
+      "recommendation": "Report a failed update whenever the state shows a started attempt that is no longer running (no live update lock) even without lastReason, e.g. \"Background update to <target> was interrupted (attempt N)\", so an interrupted attempt shows target and a reason.",
+      "status": "resolved",
+      "check_notes": "SelfUpdateCheck uses failureReason(state, lockLive): a started attempt with no live lock reports as interrupted with attempt count.",
+      "fix": {
+        "change": "Doctor reports failureReason(state, lockLive): an attempt with no reason and no live update lock shows as interrupted with target and attempt number",
+        "test": "doctor-checks.test.ts 'warns with the target and attempt when an attempt was interrupted'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/update.ts",
+      "title": "update.ts exceeds the 500-line limit",
+      "problem": "code-quality.md Code Structure Guidelines require files under 500 lines; this change grows update.ts from 488 to 503 lines.",
+      "impact": "The change introduces a new breach of a documented code-quality rule in a file that conformed before.",
+      "recommendation": "Move the new self-update hint/foreground helper code out of update.ts into a small sibling module (for example under src/utils/self-update/) so the file is back under 500 lines.",
+      "status": "resolved",
+      "check_notes": "update.ts now 483 lines; self-update hint helpers moved to commands/shared/agent-self-update-hints.ts.",
+      "fix": {
+        "change": "Agent self-update hints moved from update.ts to src/cli/commands/shared/agent-self-update-hints.ts; update.ts is 483 lines",
+        "test": "src/cli/commands/__tests__/update.test.ts, update.retired-agent.test.ts (unchanged, green)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/__tests__/cli-updater.test.ts",
+      "title": "No test for a failed installer start",
+      "problem": "The only spawn-path test mocks spawnDetached to a positive pid and asserts .last-update-check is NOT written; no case covers spawnDetached returning <= 0 or an installer that dies before recordAttemptStart. Same root cause as CR-008.",
+      "impact": "The lost 24 h rate limit on a failed installer start (CR-008) passes every test, and its fix would have nothing pinning it.",
+      "recommendation": "With getLatestVersion -> '999.0.0' and spawnDetached returning -1 (and separately an installer that never writes state), call checkAndPromptForUpdate twice and assert the second call does not query the registry again (or that .last-update-check exists).",
+      "status": "resolved",
+      "check_notes": "cli-updater.test adds spawnDetached -1 case asserting check file written and registry queried once.",
+      "fix": {
+        "change": "Added a cli-updater test for an installer process that cannot start",
+        "test": "cli-updater.test.ts 'saves the check time when the installer process cannot start'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/utils/cli-updater.ts",
+      "line": 263,
+      "title": "Accepted prompt does not wait for running install",
+      "problem": "The accepted 'update available' prompt goes updateCli -> runInstall with no waitForLockRelease; when the lock is held, reportForegroundInstall (line 233) prints 'Another CodeMie update is in progress. Run the command again once it finishes.' checkAndPromptForUpdate checks the lock only once, before the prompt (line 398).",
+      "impact": "Required AC10 partially unmet: when a background install starts while the prompt is open, the manual path does not say it waits, wait, or report the result; the user is told to rerun.",
+      "recommendation": "In updateCli, go through the same wait as self-update/update (runForegroundInstall / waitForLockRelease): print that an install is in progress, wait for it, then report its result instead of asking the user to rerun.",
+      "status": "resolved",
+      "check_notes": "updateCli calls runForegroundInstall, which waits via waitForLockRelease and prints the in-progress notice before installing.",
+      "fix": {
+        "change": "updateCli (accepted prompt) goes through runForegroundInstall: prints the in-progress notice, waits for the running install, then installs",
+        "test": "cli-updater.test.ts 'waits for a running install, says so, then installs instead of asking to rerun'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/cli-updater.ts",
+      "line": 348,
+      "title": "Check time lost when installer fails to start",
+      "problem": "The auto path no longer records the check time before installing and relies on the installer. When spawnDetached returns pid <= 0, or the installer dies before recordAttemptStart (import error, versions mkdir or sweep failure), nothing is recorded; recordFailure (update-state.ts:84) is a no-op without prior state.",
+      "impact": "Every later interactive command queries the npm registry (up to 5 s) and spawns the installer again, with no notice and no limit; the 24 h rate limit is lost on any machine where the installer cannot start.",
+      "recommendation": "Record the check (await recordUpdateCheck()) when spawnDetached returns pid <= 0, and in installLocked call recordAttemptStart before mkdir/sweep so an installer that dies early still leaves state that pendingTarget counts.",
+      "status": "resolved",
+      "check_notes": "startBackgroundInstall records the check on pid<=0; recordAttemptStart moved before mkdir/sweep; installer-main counts an attempt on early throw.",
+      "fix": {
+        "change": "startBackgroundInstall records the check time when spawn returns pid <= 0; installLocked records the attempt before mkdir/sweep; installer-main counts an attempt for an unexpected throw when the installer had not",
+        "test": "cli-updater.test.ts spawn-failure case; installer.test.ts 'records the attempt before sweeping leftovers'; installer-main.test.ts 'counts an attempt for a throw before the installer recorded one'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/npm-prefix.ts",
+      "line": 45,
+      "title": "npm prefix lost when running from a version folder",
+      "problem": "getCodemieNpmPrefix defaults packageDir to the running file's package root. After hand-off that is versions/<v>/node_modules/@codemieai/code, which matches neither the POSIX lib/node_modules layout nor (lacking codemie.cmd) the win32 one, so it returns null.",
+      "impact": "For installs in a custom CodeMie prefix, agent npm installs, restoreCliBinLink and the manual-update hint fall back to npm's global prefix instead of CodeMie's. Reachability unconfirmed: how getNpmPrefixArgs handles null was not read.",
+      "recommendation": "Default packageDir to installIdentity().globalRoot instead of findPackageRoot(getDirname(import.meta.url)), so agent installs, restoreCliBinLink and the manual-update hint keep CodeMie's prefix after hand-off.",
+      "status": "resolved",
+      "check_notes": "getCodemieNpmPrefix defaults packageDir to installIdentity().globalRoot.",
+      "fix": {
+        "change": "getCodemieNpmPrefix defaults to installIdentity().globalRoot instead of the running file's package root",
+        "test": "npm-prefix.test.ts 'keeps the CodeMie prefix when the code runs from a version folder after a hand-off'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/self-update/__tests__/installer.test.ts",
+      "title": "No test pins the Orca sync plugin folder",
+      "problem": "installer.test.ts mocks syncAfterInstall entirely and asserts only call order; bundled.test.ts pins PACKAGE_ROOT === codeRoot(), the value that is wrong inside the installer process. Same root cause as CR-013.",
+      "impact": "The Orca regression in CR-013 passes every test, and its fix would have nothing pinning it.",
+      "recommendation": "In installer.test.ts, stop mocking syncAfterInstall for one case (or spy on queuePluginSync/runOffer) and assert the plugin dir and pending packageRoot are under versions/<TARGET>/node_modules/@codemieai/code.",
+      "status": "resolved",
+      "check_notes": "installer.test asserts syncAfterInstall is called with versions/<TARGET>/node_modules/@codemieai/code.",
+      "fix": {
+        "change": "installer.test asserts syncAfterInstall receives versions/<TARGET>/node_modules/@codemieai/code",
+        "test": "installer.test.ts 'runs the Orca sync for the installed version folder, not the running one'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/self-update/active-version.ts",
+      "line": 97,
+      "title": "New self-update code throws generic Error",
+      "problem": "git-workflow.md Code Review Checklist requires 'no generic Error'; new code throws plain new Error(...) at active-version.ts:97, installer.ts:222 and installer.ts:269.",
+      "impact": "New code goes against a review-checklist item the repository documents for every PR.",
+      "recommendation": "Throw a specific error class from src/utils/errors.ts (or add one for self-update failures) at active-version.ts:97, installer.ts:222 and installer.ts:269.",
+      "status": "resolved",
+      "check_notes": "SelfUpdateError added in errors.ts; active-version.ts and installer.ts throw it; no generic new Error left there.",
+      "fix": {
+        "change": "New SelfUpdateError in src/utils/errors.ts thrown at active-version writeActiveVersion and installer buildPointer/verify",
+        "test": "active-version.test.ts 'should refuse to write a pointer with an invalid version' (instance of SelfUpdateError)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/utils/self-update/installer.ts",
+      "line": 147,
+      "title": "keytar probe blocks updates where keytar cannot load",
+      "problem": "verifyTree fails the install whenever require('keytar') fails from the tree. On hosts where keytar installs but cannot load (Linux without libsecret, containers, WSL) the CLI runs today because getKeytar tolerates it, but every update now fails verification. The spec asks for this probe, so the fix needs intent.",
+      "impact": "Those machines burn the 3 retries on every new release and stay on their current version for good. Reachability unconfirmed: whether keytar is optional in the shipped dependencies was not read.",
+      "recommendation": "Decide whether a tree whose keytar cannot load on this host should block activation. If the app already tolerates a missing keytar (security.ts getKeytar), compare against whether keytar loads from the currently running tree and only fail when it loaded there; otherwise the product owner confirms the strict probe.",
+      "status": "decided",
+      "check_notes": "Decision recorded (fix recommended); verifyTree fails on keytar only when keytar loads from the running version (probed once).",
+      "fix": {
+        "change": "verifyTree blocks on keytar only when keytar loads from the running version",
+        "test": "installer.test.ts 'accepts a tree whose keytar does not load when it does not load in the running version either' and the keytar verify-failure case"
+      },
+      "decision": {
+        "outcome": "Fix recommended: a tree whose keytar cannot load still activates when keytar does not load in the running version either",
+        "rationale": "The user chose the recommended fix. verifyTree fails on keytar only when keytar loads from the running version (probed once per process), so hosts without a working keytar (no libsecret, containers, WSL) keep updating, while a tree that broke keytar where it worked before is still refused."
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/utils/self-update/installer.ts",
+      "line": 236,
+      "title": "Orca sync runs from the old version folder",
+      "problem": "afterActivation calls syncAfterInstall() in-process; BUNDLED_PLUGIN_DIR/PACKAGE_ROOT come from codeRoot() (orca-plugin/bundled.ts:6), which installer-main bindIdentity sets to ownRoot (the version that started the install) and foreground paths set to the running version. postinstall now exits early under CODEMIE_VERSIONED_INSTALL, so nothing syncs the new version's plugin.",
+      "impact": "Spec installer step 5 ('run the Orca sync from versions/<v>') fails: Orca registers the old version's plugin, the pending marker's packageRoot never matches the new version so its resume never syncs, and the registration dangles once prune removes the old folder.",
+      "recommendation": "Run the Orca sync for the installed version: spawn node <versionPackageRoot(target)>/dist/... to run its own sync, or pass bundledDir/packageRoot = versionPackageRoot(target) into syncAfterInstall.",
+      "status": "resolved",
+      "check_notes": "afterActivation passes versionPackageRoot(target) to syncAfterInstall, which threads it into queue, marker, assess and installer deps.",
+      "fix": {
+        "change": "syncAfterInstall(packageRoot) threads the root into queuePluginSync, the package-root marker, assess and the Orca installer; the installer passes versionPackageRoot(target)",
+        "test": "installer.test.ts 'runs the Orca sync for the installed version folder, not the running one'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/utils/self-update/update-lock.ts",
+      "line": 163,
+      "title": "Stale-lock takeover can delete a fresh lock",
+      "problem": "acquireUpdateLock re-reads the stale holder's token and then unlinks the shared lock path. Two contenders that both pass the re-check before either unlinks: A unlinks and creates its lock, then B's unlink deletes A's live lock and B creates its own.",
+      "impact": "Two installers hold the lock at once and race on placeVersion and the pointer write. Trigger: two commands starting after a crashed installer left a stale lock.",
+      "recommendation": "Take over atomically: rename the stale lock to a unique tmp name, verify the moved file's token matches the stale holder, then tryCreate; never unlink the shared path directly.",
+      "status": "resolved",
+      "check_notes": "Stale takeover renames the lock to a unique name, verifies the token, links it back on mismatch; shared path never unlinked directly.",
+      "fix": {
+        "change": "Stale-lock takeover renames the lock to a unique name, deletes it only when it still holds the stale token, otherwise links it back; never unlinks the shared path",
+        "test": "update-lock.test.ts 'never deletes a lock another process took over from the same stale holder'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/utils/self-update/update-state.ts",
+      "line": 108,
+      "title": "No failure notice for interrupted attempts",
+      "problem": "shouldShowNotice requires state.lastReason, which only recordFailure writes from the installer's catch; recordAttemptStart carries lastReason forward only when one existed. Attempts that are all killed or interrupted use up the 3 retries with no reason recorded. Same root cause as CR-004.",
+      "impact": "Required AC6 partially unmet: the once-per-target notice with the doctor hint never appears when the attempts were interrupted rather than failing in-process.",
+      "recommendation": "Treat a recorded attempt that is no longer running (no live lock, attempts > 0) as failed for the notice even without lastReason, e.g. have recordAttemptStart store an \"interrupted\" reason for the previous attempt when it starts a new one, or have shouldShowNotice accept a stale started attempt.",
+      "status": "resolved",
+      "check_notes": "shouldShowNotice uses failureReason: a no-reason attempt with no live lock triggers the notice once per target.",
+      "fix": {
+        "change": "shouldShowNotice(state, lockLive) uses failureReason, so an interrupted attempt (no reason, no live lock) gets the once-per-target notice; cli-updater reads the lock before the notice",
+        "test": "update-state.test.ts failureReason/shouldShowNotice cases; cli-updater.test.ts 'prints the failure notice for an interrupted attempt'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "bin/handoff.js",
+      "line": 118,
+      "title": "Lease removed only on process exit event",
+      "problem": "writeLease removes the lease on process.on('exit') only, which does not fire on SIGKILL or default signal termination. prune.ts:38 removes leases of dead PIDs, but a lease whose PID the OS reuses keeps the folder.",
+      "impact": "Narrow trigger: PID reuse by an unrelated live process keeps an old version folder from pruning; disk use only, no behaviour consequence.",
+      "recommendation": "Store the owner's start time in the lease and compare it (as isOwnerAlive does) when judging liveness, or also clean up on SIGINT/SIGTERM/SIGHUP.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "scripts/postinstall.mjs",
+      "line": 57,
+      "title": "One pointer shared by several global installs",
+      "problem": "versions/active.json is one per CODEMIE_HOME. A global install into any prefix or Node version drops it whatever its globalDir, and an update from install A rebinds it to A, so install B falls back to its own global copy.",
+      "impact": "Narrow trigger (several global installs, e.g. nvm, sharing one CODEMIE_HOME): the other install runs its older global copy and re-updates; it keeps working.",
+      "recommendation": "Drop the pointer in postinstall only when its globalDir is this install's root; consider keying the pointer by globalDir.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-manager.ts",
+      "line": 102,
+      "title": "Codebase UI daemon runs unleased from version folder",
+      "problem": "spawnCodebaseUi spawns bin/codebase-memory-ui-daemon.js relative to the running file, i.e. inside a version folder after hand-off. That stub's own hand-off sees a globalDir mismatch and runs in place without a lease.",
+      "impact": "Narrow trigger: a graph UI daemon left running across two updates can have its folder pruned; restarting the UI is the workaround. Reachability of a crash (lazy imports) unconfirmed.",
+      "recommendation": "Spawn join(installIdentity().globalRoot, 'bin', 'codebase-memory-ui-daemon.js'), or write a lease for the daemon pid in its version folder.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/doctor/checks/SelfUpdateCheck.ts",
+      "line": 75,
+      "title": "Missing-shim check ignores pointer's globalDir",
+      "problem": "missingShims compares the active version's bins with installIdentity().globalRoot without checking that the pointer's globalDir is this global install.",
+      "impact": "Narrow trigger (several global installs sharing CODEMIE_HOME): doctor can report wrong missing shims or miss real ones.",
+      "recommendation": "Skip or qualify the shim check when realpath(pointer.globalDir) differs from installIdentity().globalRoot.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/__tests__/cli-updater.test.ts",
+      "title": "Manual-fallback output has no test",
+      "problem": "The two tests pinning the manual fallback command with and without --prefix were deleted; the rewritten fallback and the new lock-held branch in reportForegroundInstall have no replacement assertion.",
+      "impact": "Dropping or mis-quoting the --prefix hint, or the lock-held message, would pass every test; the affected output is a help hint, no runtime behaviour.",
+      "recommendation": "Mock getNpmPrefixArgs to a prefix with a space, make runInstall fail, and assert the printed 'npm install -g @codemieai/code@<v> --prefix \"...\"' line (and none without a prefix); add a lock-held case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/cli-updater.ts",
+      "line": 254,
+      "title": "updateCli silent mode still prints on failure",
+      "problem": "updateCli documents silent as 'print no progress and report the outcome to the debug log only', but reportForegroundInstall prints failure, the manual npm command and the doctor hint regardless of silent.",
+      "impact": "No current caller in the reviewed code passes silent=true; a future silent caller would print to the user's terminal.",
+      "recommendation": "Pass silent into reportForegroundInstall and log to debug only when set, or correct the doc.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/install-identity.ts",
+      "line": 30,
+      "title": "fallbackIdentity throws at import time",
+      "problem": "fallbackIdentity reads package.json synchronously and throws when it is unreadable; orca-plugin/bundled.ts now calls codeRoot() at module load.",
+      "impact": "Narrow trigger: only an install whose own package.json is unreadable; any module graph pulling in bundled.ts then crashes at import instead of failing lazily.",
+      "recommendation": "Make bundled.ts compute its paths lazily, or have fallbackIdentity degrade (empty version) instead of throwing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/processes.ts",
+      "line": 410,
+      "title": "Unused windowsHide plumbing in installGlobal",
+      "problem": "installGlobal gained a windowsHide option, but cli-updater no longer calls installGlobal and the lens found no caller passing it.",
+      "impact": "Dead option with no behaviour consequence today; it can mislead future callers.",
+      "recommendation": "Drop the unused windowsHide plumbing from installGlobal/NpmOptions or use it from a real caller.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Who verifies --prefix installs on three OSes",
+      "problem": "The spec's open assumption - keytar and the @codemieai/codemie-opencode platform binary work from a --prefix install renamed into place on Windows, macOS and Linux - is a process step no change can settle.",
+      "impact": "If the assumption is wrong on one OS, every update there fails verification or the agent binary breaks after the rename.",
+      "recommendation": "Question: who installs with --prefix, renames the folder, loads keytar and runs the opencode platform binary on Windows, macOS and Linux, and before which release?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: a due check that finds a newer release starts the command at once; the update installs in the background",
+      "status": "pass",
+      "notes": "checkAndPromptForUpdate -> startBackgroundInstall spawns installer-main.js detached; no relaunch"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: after a background update finishes, the next command runs on the new version",
+      "status": "pass",
+      "notes": "installer writes versions/active.json; bin stubs call bin/handoff.js"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: hooks fired during an install complete and their events reach analytics",
+      "status": "pass",
+      "notes": "global package untouched; hook writers use stableEntry()"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: during an install doctor and proxy status do not report CodeMie missing or hooks broken",
+      "status": "pass",
+      "notes": "readers resolve the stable global package via installIdentity().globalRoot"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: after a failed or interrupted update CodeMie and every hook work on the previous version",
+      "status": "pass",
+      "notes": "failure before pointer write removes staging and leaves the pointer"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: failed update retried up to 3 times, then 24 h check; one notice with doctor hint per target",
+      "status": "partial",
+      "notes": "notice requires lastReason, never written for a killed/interrupted attempt (update-state.ts shouldShowNotice) - CR-015"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: codemie doctor shows the failed update, its target version and the reason",
+      "status": "partial",
+      "notes": "SelfUpdateCheck shows a row only when lastReason is set; interrupted attempts invisible - CR-004"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: an install longer than 60 s that is still progressing is not killed in a way that removes CodeMie",
+      "status": "pass",
+      "notes": "15 min install limit; heartbeat lock, no fixed-age takeover"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: self-update, update and the accepted prompt install in the foreground with progress",
+      "status": "pass",
+      "notes": "runForegroundInstall / runInstall({foreground:true,onProgress})"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10: one install at a time; automatic start skipped; manual command waits for a running install then reports",
+      "status": "partial",
+      "notes": "accepted prompt path (updateCli) does not wait and tells the user to rerun - CR-007"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: a machine broken by an earlier interrupted update follows AC1-AC10 after one manual reinstall",
+      "status": "pass",
+      "notes": "global install runs postinstall, which drops the pointer"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: hooks registered by earlier versions keep working without re-running setup or connect",
+      "status": "pass",
+      "notes": "global package no longer replaced by updates; hook files untouched"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC13: running commands and the proxy daemon keep working on their version; no wait-and-rerun",
+      "status": "pass",
+      "notes": "relaunch removed; leases per handed-off process; prune keeps active/previous/leased/daemon"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC14: after 3 failed retries no installs start until the next 24 h check; notice not repeated",
+      "status": "pass",
+      "notes": "pendingTarget null at attempts >= 4; check time recorded"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: CODEMIE_AUTO_UPDATE and the 24 h interval keep their meaning",
+      "status": "pass",
+      "notes": "unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG2: no automatic repair of machines broken by an earlier interrupted update",
+      "status": "pass",
+      "notes": "no repair logic added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG3: release-notes (What's new) display unchanged",
+      "status": "pass",
+      "notes": "whatsnew block only re-indented"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG4: third-party agent updates unchanged; CodeMie's own package via codemie update in scope",
+      "status": "pass",
+      "notes": "only the built-in agent branch changed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG5: no re-sending of hook events lost before this change",
+      "status": "pass",
+      "notes": "no replay logic"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG6: no update trigger other than the codemie launcher",
+      "status": "pass",
+      "notes": "only bin/codemie.js calls checkAndPromptForUpdate"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC1 (= story AC1)",
+      "status": "pass",
+      "notes": "see story AC1"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC2 (= story AC2)",
+      "status": "pass",
+      "notes": "see story AC2"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC3 (= story AC3)",
+      "status": "pass",
+      "notes": "see story AC3"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC4 (= story AC4)",
+      "status": "pass",
+      "notes": "see story AC4"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC5 (= story AC5)",
+      "status": "pass",
+      "notes": "see story AC5"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC6 (= story AC6)",
+      "status": "partial",
+      "notes": "no notice for an interrupted attempt - CR-015"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC7 (= story AC7)",
+      "status": "partial",
+      "notes": "interrupted attempt not shown by doctor - CR-004"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC8 (= story AC8)",
+      "status": "pass",
+      "notes": "see story AC8"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC9 (= story AC9)",
+      "status": "pass",
+      "notes": "see story AC9"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC10 (= story AC10)",
+      "status": "partial",
+      "notes": "prompt path does not wait - CR-007"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC11 (= story AC11)",
+      "status": "pass",
+      "notes": "see story AC11"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC12 (= story AC12)",
+      "status": "pass",
+      "notes": "see story AC12"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC13 (= story AC13)",
+      "status": "pass",
+      "notes": "see story AC13"
+    },
+    {
+      "kind": "spec",
+      "item": "Spec AC14 (= story AC14)",
+      "status": "pass",
+      "notes": "see story AC14"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: after a hand npm install -g of <v> commands and hooks run on <v> and later updates start from <v>",
+      "status": "pass",
+      "notes": "postinstall drops the pointer on global install; handoff installedOver check"
+    },
+    {
+      "kind": "spec",
+      "item": "Active-version pointer {schema:1, version, globalDir, installedOver, previous?}, atomic, semver folder segment",
+      "status": "pass",
+      "notes": "active-version.ts; handoff.js readPointer mirrors it"
+    },
+    {
+      "kind": "spec",
+      "item": "Hand-off: node:-only bin/handoff.js called by every bin entry before dist; dynamic dist imports",
+      "status": "pass",
+      "notes": "all bin stubs call handoff(<name>) first"
+    },
+    {
+      "kind": "spec",
+      "item": "Hand-off conditions: globalDir matches, no Connect marker, not elevated, folder owned by user, installedOver matches",
+      "status": "partial",
+      "notes": "elevation check is geteuid()===0 only; elevated Windows processes still hand off - CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "A name the active version does not ship runs the active codemie, which prints the replacement",
+      "status": "pass",
+      "notes": "binEntry fallback to codemie"
+    },
+    {
+      "kind": "spec",
+      "item": "Install identity set in-process by the hand-off, re-entry guard, direct run falls back to own file",
+      "status": "pass",
+      "notes": "install-identity.ts; handoff.js re-entry guard"
+    },
+    {
+      "kind": "spec",
+      "item": "Callers moved to install identity (cliEntryScript, ownInstallDir, getCurrentCliVersion, daemonEntry, Orca PACKAGE_ROOT, ...)",
+      "status": "pass",
+      "notes": "all changed in diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer step 1: take the update lock, sweep dead-owner staging folders, cwd ~/.codemie/versions",
+      "status": "pass",
+      "notes": "runInstall acquireUpdateLock; sweepLeftovers"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer step 2: npm install --prefix <staging> with lifecycle scripts and env flag; windowsHide",
+      "status": "pass",
+      "notes": "installToPrefix; CODEMIE_VERSIONED_INSTALL=1"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer step 3: verify version, entry points, keytar loads, opencode platform binary resolves",
+      "status": "pass",
+      "notes": "installer.ts verifyTree"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer step 4: rename staging to versions/<v> with backoff up to 60 s; reuse or move aside existing target",
+      "status": "pass",
+      "notes": "renameWithBackoff, placeVersion, removeIfUnheld"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer step 5: write the pointer, then run the Orca sync from versions/<v>; Orca failure does not roll back",
+      "status": "fail",
+      "notes": "afterActivation runs syncAfterInstall in-process with the old version's codeRoot - CR-013"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer step 6: best-effort prune; never active, previous, leased or running-daemon folder",
+      "status": "pass",
+      "notes": "prune.ts keep set; handoff.js writeLease"
+    },
+    {
+      "kind": "spec",
+      "item": "Any failure before the pointer write deletes staging and leaves the pointer; install limit 15 min",
+      "status": "pass",
+      "notes": "installLocked catch; INSTALL_TIMEOUT_MS"
+    },
+    {
+      "kind": "spec",
+      "item": "Automatic path starts a detached installer and goes on; wait-and-relaunch removed",
+      "status": "pass",
+      "notes": "bin/codemie.js, cli-updater.ts startBackgroundInstall"
+    },
+    {
+      "kind": "spec",
+      "item": "Lock: owner token and PID, heartbeat mtime, stale on dead PID or old heartbeat; manual waits polling liveness",
+      "status": "pass",
+      "notes": "update-lock.ts; prompt-path wait gap tracked under AC10"
+    },
+    {
+      "kind": "spec",
+      "item": "Failure state: target, attempts, startedAt, lastReason, noticeShownFor; check time saved after success or retries",
+      "status": "pass",
+      "notes": "update-state.ts; cli-updater.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Hand-installed wins: global postinstall deletes the pointer; --prefix run never triggers it; installedOver backstop",
+      "status": "pass",
+      "notes": "postinstall.mjs dropActiveVersionPointer; handoff installedOver"
+    },
+    {
+      "kind": "spec",
+      "item": "Installer starts only when the user could write the global package folder",
+      "status": "pass",
+      "notes": "canWriteGlobalPackage in startBackgroundInstall and runInstall"
+    },
+    {
+      "kind": "spec",
+      "item": "Hook writers and doctor/status readers always use stableEntry(); old hook files left as they are",
+      "status": "pass",
+      "notes": "hook-runtime.ts, hook-command.ts, generators.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Doctor shows the failed update and lists active-version commands with no PATH shim",
+      "status": "pass",
+      "notes": "SelfUpdateCheck.ts registered; interrupted-attempt gap tracked under AC7"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no hook-file migration, hand-off never changed by an auto update, no new PATH shims",
+      "status": "pass",
+      "notes": "none in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Assumption: keytar and opencode binary work from a renamed --prefix install on Windows, macOS and Linux",
+      "status": "na",
+      "notes": "process step: needs a manual cross-OS check - CR-024"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 13 subjects in the range follow <type>(<scope>): <subject> with allowed types (feat, fix, refactor) and allowed scopes (cli, utils), imperative mood, every subject under the 100-char commitlint limit"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new self-update modules meet the import (.js, no wildcard), naming, explicit-return-type and JSDoc rules; unmet: code-quality.md 'Files: under 500 lines' is newly broken by src/cli/commands/update.ts (488 lines at base, 503 now); code-quality.md 'JSDoc on all public APIs' unmet for exported class SelfUpdateCheck (src/cli/commands/doctor/checks/SelfUpdateCheck.ts:57); new code throws generic Error (active-version.ts:97, installer.ts:222 and :269), which the git-workflow.md Code Review Checklist ('no generic Error') rules out; console.log use in cli-updater.ts/self-update.ts is user-facing chalk output, not debug output, so it is not counted"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no secrets, credential handling or attribution headers touched; version strings are validated against a strict semver segment regex before any path join (active-version.ts isValidVersionSegment, runInstall, handoff.js readPointer); hand-off refuses root, foreign-owned version folders and bin entries that resolve outside the package root; installer rejects foreign-owned targets; no unsanitized secret logging seen"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff: lenses could not read every changed line, so coverage beyond the reviewed hunks is unverified; reachability unconfirmed for CR-002, CR-009, CR-012. 24 findings (15 blocking incl. decision_needed CR-001 Windows elevation and CR-012 keytar probe; 9 advisory), required criteria AC6/AC7/AC10 partial and spec installer step 5 failed, 0 deferred, 11 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Launcher and hand-off",
+        "level": "critical",
+        "why": "Every bin entry of the global package reads the pointer first and decides which code every command, hook and the proxy daemon runs.",
+        "files": 21
+      },
+      {
+        "name": "Updater and installer",
+        "level": "critical",
+        "why": "Each update installs into its own folder under ~/.codemie/versions and writes the pointer that selects the running code (registry-to-disk trust boundary, lock, failure state).",
+        "files": 3
+      },
+      {
+        "name": "Install script",
+        "level": "medium",
+        "why": "The installer runs the steps postinstall runs for global installs; the script also edits the user's shell rc and would drop the pointer on a hand install.",
+        "files": 1
+      },
+      {
+        "name": "Update commands",
+        "level": "medium",
+        "why": "codemie self-update and codemie update for the built-in agent run the same installer in the foreground with progress.",
+        "files": 2
+      },
+      {
+        "name": "Proxy connectors, status and daemon start",
+        "level": "medium",
+        "why": "Hook writers and the doctor/status readers use the stable global entry, never a version folder; the proxy daemon starts from the stable entry.",
+        "files": 8
+      },
+      {
+        "name": "Doctor",
+        "level": "medium",
+        "why": "codemie doctor shows the failed update, the target version and the reason, and must not report hooks as broken because of an install.",
+        "files": 4
+      },
+      {
+        "name": "Orca plugin sync",
+        "level": "medium",
+        "why": "Installer step 4 runs the Orca plugin sync that postinstall runs for global installs.",
+        "files": 4
+      },
+      {
+        "name": "CodeMie home paths",
+        "level": "medium",
+        "why": "The versions folder and the active-version pointer live under ~/.codemie/versions.",
+        "files": 0
+      },
+      {
+        "name": "Analytics collection doctor rows",
+        "level": "minor",
+        "why": "Doctor rows compare hooks with the stable global entry; behaviour unchanged.",
+        "files": 1
+      },
+      {
+        "name": "Claude hook command and scheduled sync job",
+        "level": "minor",
+        "why": "They keep pinning the stable global entry; behaviour unchanged.",
+        "files": 3
+      }
+    ],
+    "critical_hits": [
+      "Launcher and hand-off",
+      "Updater and installer"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "docs/COMMANDS.md",
+      "docs/CONFIGURATION.md",
+      "src/cli/commands/__tests__/self-update.test.ts",
+      "src/cli/commands/__tests__/update.test.ts",
+      "src/utils/__tests__/active-cli.test.ts",
+      "src/utils/__tests__/cli-updater.test.ts",
+      "src/utils/__tests__/hook-command.test.ts",
+      "src/utils/__tests__/install-identity.test.ts",
+      "src/utils/__tests__/npm-prefix.test.ts",
+      "src/utils/__tests__/utils-misc-coverage.test.ts",
+      "src/utils/errors.ts",
+      "src/utils/exec.ts",
+      "src/utils/install-identity.ts",
+      "src/utils/npm-prefix.ts",
+      "src/utils/self-update/__tests__/active-version.test.ts",
+      "src/utils/self-update/__tests__/installer-main.test.ts",
+      "src/utils/self-update/__tests__/installer.test.ts",
+      "src/utils/self-update/__tests__/prune.test.ts",
+      "src/utils/self-update/__tests__/update-lock.test.ts",
+      "src/utils/self-update/__tests__/update-state.test.ts",
+      "src/utils/self-update/active-version.ts",
+      "src/utils/self-update/foreground.ts",
+      "src/utils/self-update/installer-main.ts",
+      "src/utils/self-update/installer.ts",
+      "src/utils/self-update/prune.ts",
+      "src/utils/self-update/update-lock.ts",
+      "src/utils/self-update/update-state.ts",
+      "tests/helpers/fake-npm-update.ts",
+      "tests/integration/claude-profile-switch/dispatch.test.ts",
+      "tests/integration/cli-startup-update-relaunch.test.ts",
+      "tests/integration/codemie-bin-relaunch-contract.test.ts",
+      "tests/integration/handoff.test.ts",
+      "tests/integration/postinstall.test.ts",
+      "tests/integration/relaunch.test.ts"
+    ],
+    "outside_plan": [
+      "src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts",
+      "src/cli/commands/proxy/__tests__/analytics-delivery-lines.test.ts",
+      "src/cli/commands/proxy/__tests__/daemon-manager.test.ts",
+      "src/cli/commands/proxy/__tests__/daemon-process.test.ts",
+      "src/cli/commands/proxy/__tests__/index.test.ts",
+      "src/cli/commands/proxy/analytics-delivery-lines.ts",
+      "src/cli/commands/proxy/connectors/__tests__/hook-runtime.test.ts",
+      "src/cli/commands/shared/analytics-collection/__tests__/local-lines.test.ts",
+      "src/utils/__tests__/active-cli.test.ts",
+      "src/utils/__tests__/hook-command.test.ts",
+      "src/utils/__tests__/npm-prefix.test.ts",
+      "src/utils/__tests__/utils-misc-coverage.test.ts",
+      "src/utils/errors.ts",
+      "src/utils/exec.ts",
+      "src/utils/npm-prefix.ts",
+      "src/utils/orca-plugin/__tests__/bundled.test.ts",
+      "src/utils/orca-plugin/offer.ts",
+      "src/utils/orca-plugin/state.ts",
+      "src/utils/self-update/__tests__/installer-main.test.ts",
+      "src/utils/self-update/foreground.ts",
+      "tests/helpers/fake-npm-update.ts",
+      "tests/integration/claude-profile-switch/dispatch.test.ts"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area Launcher and hand-off, Updater and installer touched"
+  }
+}
