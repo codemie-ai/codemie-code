@@ -189,6 +189,8 @@ export interface NpmOptions {
   env?: Record<string, string>;
   /** Operation timeout in milliseconds */
   timeout?: number;
+  /** Hide the npm console window on Windows */
+  windowsHide?: boolean;
 }
 
 /**
@@ -404,7 +406,8 @@ export async function installGlobal(
       cwd: options.cwd,
       env: options.env,
       timeout,
-      shell: isWindows // npm is a .cmd file on Windows
+      shell: isWindows, // npm is a .cmd file on Windows
+      ...(options.windowsHide !== undefined ? { windowsHide: options.windowsHide } : {})
     };
 
     const args = ['install', '-g', ...(await getNpmPrefixArgs())];
@@ -422,6 +425,42 @@ export async function installGlobal(
     }
 
     logger.success(`${packageSpec} installed successfully`);
+  } catch (error: unknown) {
+    const { parseNpmError } = await import('./errors.js');
+    throw parseNpmError(error, `Failed to install ${packageSpec}`);
+  }
+}
+
+/**
+ * Install a package into `<prefix>/node_modules` with `npm install --prefix <prefix>` (not global:
+ * no `-g`, so npm's global prefix and the global package stay untouched). Lifecycle scripts run.
+ *
+ * @param packageName - Package name to install
+ * @param version - Exact version to install
+ * @param prefix - Folder npm installs into
+ * @param options - cwd, env, timeout (default 5 min) and windowsHide
+ * @throws {NpmError} If installation fails
+ */
+export async function installToPrefix(
+  packageName: string,
+  version: string,
+  prefix: string,
+  options: NpmOptions = {}
+): Promise<void> {
+  const packageSpec = `${packageName}@${version}`;
+  try {
+    const execOptions: ExecOptions = {
+      cwd: options.cwd,
+      env: options.env,
+      timeout: options.timeout ?? 300000,
+      shell: os.platform() === 'win32', // npm is a .cmd file on Windows
+      ...(options.windowsHide !== undefined ? { windowsHide: options.windowsHide } : {})
+    };
+    const args = ['install', '--prefix', prefix, '--no-audit', '--no-fund', packageSpec];
+    const result = await exec('npm', args, execOptions);
+    if (result.code !== 0) {
+      throw new Error(`npm install exited with code ${result.code}: ${result.stderr || result.stdout}`);
+    }
   } catch (error: unknown) {
     const { parseNpmError } = await import('./errors.js');
     throw parseNpmError(error, `Failed to install ${packageSpec}`);

@@ -26,6 +26,8 @@ export interface ExecOptions {
    * Only applies together with `timeout`; a no-op without it.
    */
   killGraceMs?: number;
+  /** Hide the child's console window on Windows; defaults to true there. */
+  windowsHide?: boolean;
 }
 
 /**
@@ -115,7 +117,7 @@ export async function exec(
       cwd: options.cwd || process.cwd(),
       env: childEnv,
       shell: useShell,
-      windowsHide: isWindows, // Hide console window on Windows
+      windowsHide: options.windowsHide ?? isWindows, // Hide console window on Windows
       stdio
     });
 
