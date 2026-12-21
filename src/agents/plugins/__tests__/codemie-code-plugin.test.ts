@@ -301,6 +301,39 @@ describe('CodeMieCodePlugin', () => {
   });
 });
 
+describe('CodeMieCodePluginMetadata enrichArgs --resume', () => {
+  const enrich = (args: string[]): string[] =>
+    CodeMieCodePluginMetadata.lifecycle!.enrichArgs!(args, {} as never);
+
+  it('emits the top-level -s form when only --resume is given', () => {
+    expect(enrich(['--resume', 'ses_abc'])).toEqual(['-s', 'ses_abc']);
+  });
+
+  it('keeps pure flags after -s', () => {
+    expect(enrich(['--resume', 'ses_abc', '--debug'])).toEqual(['-s', 'ses_abc', '--debug']);
+  });
+
+  it('wraps --resume with --task as run --session <id> <task>', () => {
+    expect(enrich(['--resume', 'ses_abc', '--task', 'fix it'])).toEqual(['run', '--session', 'ses_abc', 'fix it']);
+  });
+
+  it('wraps --resume with a bare message as run --session <id> <message>', () => {
+    expect(enrich(['hello', '--resume', 'ses_abc'])).toEqual(['run', '--session', 'ses_abc', 'hello']);
+  });
+
+  it('puts --session after an explicit run subcommand and never forwards --resume', () => {
+    expect(enrich(['run', 'hello', '--resume', 'ses_abc'])).toEqual(['run', '--session', 'ses_abc', 'hello']);
+  });
+
+  it('leaves other owned subcommands untouched', () => {
+    expect(enrich(['chat', '--resume', 'ses_abc'])).toEqual(['chat', '--resume', 'ses_abc']);
+  });
+
+  it('leaves a plain --session without --resume unchanged', () => {
+    expect(enrich(['--session', 'ses_abc'])).toEqual(['run', '--session', 'ses_abc']);
+  });
+});
+
 describe('CodeMieCodePlugin onSessionStart', () => {
   beforeEach(() => {
     vi.clearAllMocks();

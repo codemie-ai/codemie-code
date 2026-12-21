@@ -45,6 +45,56 @@ let capturedUserXdgConfigHome: { value: string | undefined } | undefined;
 const OPENCODE_SUBCOMMANDS = ['run', 'chat', 'config', 'init', 'help', 'version'];
 
 /**
+ * Wrap launch args for the OpenCode binary: `--task` or bare positional args become a `run` message
+ * (otherwise the binary reads the first arg as a directory to chdir into).
+ */
+function wrapAsRun(args: string[]): string[] {
+  const taskIndex = args.indexOf('--task');
+  if (taskIndex !== -1 && taskIndex < args.length - 1) {
+    const taskValue = args[taskIndex + 1];
+    const otherArgs = args.filter((arg, i, arr) => {
+      if (i === taskIndex || i === taskIndex + 1) return false;
+      if (arg === '-m' || arg === '--message') return false;
+      if (i > 0 && (arr[i - 1] === '-m' || arr[i - 1] === '--message')) return false;
+      return true;
+    });
+    return ['run', ...otherArgs, taskValue];
+  }
+
+  if (args.length > 0) {
+    return ['run', ...args];
+  }
+
+  return args;
+}
+
+/** Split `--resume <id>` (anywhere in the args) from the rest; undefined when absent or valueless. */
+function takeResumeId(args: string[]): { id: string; rest: string[] } | undefined {
+  const index = args.indexOf('--resume');
+  if (index === -1 || index === args.length - 1) return undefined;
+  return { id: args[index + 1], rest: args.filter((_, i) => i !== index && i !== index + 1) };
+}
+
+/**
+ * Final argv for `--resume <id>`: never forwarded as `--resume`. A task or message resumes through
+ * `run --session`; with neither, top-level `-s <id>` opens the TUI on that session.
+ */
+function enrichResumeArgs(id: string, rest: string[], original: string[]): string[] {
+  if (rest[0] === 'run') {
+    return ['run', '--session', id, ...rest.slice(1)];
+  }
+  if (rest.length > 0 && OPENCODE_SUBCOMMANDS.includes(rest[0])) {
+    return original;
+  }
+  const hasMessage = rest.includes('--task') || rest.some((arg) => !arg.startsWith('-'));
+  if (hasMessage) {
+    const [run, ...tail] = wrapAsRun(rest);
+    return [run, '--session', id, ...tail];
+  }
+  return ['-s', id, ...rest];
+}
+
+/**
  * Map user-facing provider name to OpenCode's internal provider identifier.
  */
 function determineActiveProvider(provider: string | undefined): string {
@@ -406,29 +456,16 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
         capturedUserXdgConfigHome = undefined;
       }
 
+      const resume = takeResumeId(args);
+      if (resume) {
+        return enrichResumeArgs(resume.id, resume.rest, args);
+      }
+
       if (args.length > 0 && OPENCODE_SUBCOMMANDS.includes(args[0])) {
         return args;
       }
 
-      const taskIndex = args.indexOf('--task');
-      if (taskIndex !== -1 && taskIndex < args.length - 1) {
-        const taskValue = args[taskIndex + 1];
-        const otherArgs = args.filter((arg, i, arr) => {
-          if (i === taskIndex || i === taskIndex + 1) return false;
-          if (arg === '-m' || arg === '--message') return false;
-          if (i > 0 && (arr[i - 1] === '-m' || arr[i - 1] === '--message')) return false;
-          return true;
-        });
-        return ['run', ...otherArgs, taskValue];
-      }
-
-      // Bare positional args without a subcommand or --task are treated as a direct message.
-      // Without this, the underlying binary interprets the first arg as a directory to chdir into.
-      if (args.length > 0) {
-        return ['run', ...args];
-      }
-
-      return args;
+      return wrapAsRun(args);
     },
 
     async onSessionEnd(exitCode: number, env: NodeJS.ProcessEnv) {
