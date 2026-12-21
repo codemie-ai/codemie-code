@@ -58,6 +58,21 @@ function parseJsonMessage(text: string): SafetyCheckParse {
   return fromMessage(parsed, typeof parsed['stop_reason'] === 'string' ? parsed['stop_reason'] : '', parsed['usage']);
 }
 
+/**
+ * `message_delta` usage over the `message_start` one. A translating gateway may send null or 0 for counts it does not
+ * repeat, also inside a nested object such as `cache_creation`: the earlier value is kept then.
+ */
+function mergeUsage(start: Record<string, unknown>, delta: Record<string, unknown>): Record<string, unknown> {
+  const merged = { ...start };
+  for (const [key, value] of Object.entries(delta)) {
+    const earlier = merged[key];
+    if (value === null || value === undefined) continue;
+    if (value === 0 && typeof earlier === 'number' && earlier !== 0) continue;
+    merged[key] = isRecord(value) && isRecord(earlier) ? mergeUsage(earlier, value) : value;
+  }
+  return merged;
+}
+
 function parseSse(text: string): SafetyCheckParse {
   let message: Record<string, unknown> | undefined;
   let usage: Record<string, unknown> = {};
@@ -81,12 +96,7 @@ function parseSse(text: string): SafetyCheckParse {
       if (isRecord(message['usage'])) usage = { ...message['usage'] };
     } else if (event['type'] === 'message_delta') {
       if (isRecord(event['delta']) && typeof event['delta']['stop_reason'] === 'string') stopReason = event['delta']['stop_reason'];
-      if (isRecord(event['usage'])) {
-        // A translating gateway may send null or 0 for counts it does not repeat; keep the message_start value then.
-        for (const [key, value] of Object.entries(event['usage'])) {
-          if (value !== null && value !== undefined && !(value === 0 && typeof usage[key] === 'number' && usage[key] !== 0)) usage[key] = value;
-        }
-      }
+      if (isRecord(event['usage'])) usage = mergeUsage(usage, event['usage']);
     } else if (event['type'] === 'message_stop') {
       stopped = true;
     }

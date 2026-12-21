@@ -100,6 +100,15 @@ describe('SSE usage merge', () => {
   });
 });
 
+describe('SSE usage merge of a nested object', () => {
+  it('keeps the cache-write tiers of message_start when message_delta sends them partial or zeroed', () => {
+    const events = streamed();
+    events[1] = ['message_delta', { type: 'message_delta', delta: { stop_reason: 'stop_sequence' }, usage: { output_tokens: 7, cache_creation: { ephemeral_1h_input_tokens: 0 } } }];
+    const parsed = parseSafetyCheckResponse(sse(events), 'text/event-stream') as { usage: Record<string, unknown> };
+    expect(parsed.usage['cache_creation']).toEqual({ ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 36783 });
+  });
+});
+
 describe('decodeBody', () => {
   const plain = Buffer.from('hello classifier');
   const cases: Array<[string, Buffer]> = [
