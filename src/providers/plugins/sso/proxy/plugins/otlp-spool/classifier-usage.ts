@@ -113,8 +113,9 @@ async function withoutStampedLine(
 }
 
 /**
- * The decision a hook makes for the same session: the setting now (for the folder the template names), or an earlier
- * reduction of the session (its lasting mark, the template's stamp, the spool status). A template kept in memory can
+ * The decision a hook makes for the same session: the setting now (for the launch folder), or an earlier reduction of
+ * the session (its lasting mark, the template's stamp, the spool status). The template's `cwd` is not used: a hook
+ * writes only the last two segments there, not a path. A template kept in memory can
  * predate a reduction turned on later, and the status goes with the swept session files, so none of them is enough.
  * Reduced now, the session is marked, as a hook does. An unreadable setting counts as on (fail closed).
  */
@@ -122,8 +123,9 @@ async function decideReduction(sessionId: string, template: Record<string, unkno
   if (template['analytics_reduction'] === true) return true;
   if ((await readStatus(sessionId).catch(() => undefined))?.reduction === true) return true;
   if (await isReducedSession(AGENT_NAME, sessionId)) return true;
-  const cwd = typeof template['cwd'] === 'string' ? template['cwd'] : '';
-  if (await isReductionOnForDirectory(cwd).catch(() => true)) {
+  // The session proxy runs in the launch process, so its directory is the folder Claude was started in.
+  const onNow = async (): Promise<boolean> => isReductionOnForDirectory(process.cwd());
+  if (await onNow().catch(() => true)) {
     await markReducedSession(AGENT_NAME, sessionId);
     return true;
   }

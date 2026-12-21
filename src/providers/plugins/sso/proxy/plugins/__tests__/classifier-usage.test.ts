@@ -8,8 +8,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const warn = vi.fn();
-const reductionNow = vi.fn(async (_cwd: string) => false);
-vi.mock('@/agents/core/reduction-decision.js', () => ({ isReductionOnForDirectory: (cwd: string) => reductionNow(cwd) }));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), warn, error: vi.fn() } }));
 
 const SEG = 'seg-own';
@@ -37,7 +35,7 @@ const stamped = (extra: Record<string, unknown> = {}): Record<string, unknown> =
   platform: 'claude-code',
   user_email: 'a@example.com',
   codemie_project_name: 'Proj',
-  cwd: '/work',
+  cwd: 'work/proj', // as a hook writes it: the last two segments, not a path
   timestamp: '2026-12-17T10:00:00.000Z',
   ...extra,
 });
@@ -69,17 +67,17 @@ describe('classifier usage store', () => {
   beforeEach(async () => {
     vi.resetModules();
     warn.mockClear();
-    reductionNow.mockReset();
-    reductionNow.mockResolvedValue(false);
     base = await mkdtemp(join(tmpdir(), 'cls-spool-'));
     home = await mkdtemp(join(tmpdir(), 'cls-home-'));
     vi.stubEnv('CODEMIE_HOME', home);
+    vi.spyOn(process, 'cwd').mockReturnValue(home); // the launch folder: no project config, so nothing is opted in
     const { useSpoolRoot } = await import('../otlp-spool/spool-paths.js');
     useSpoolRoot(base);
   });
 
   afterEach(async () => {
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
     await rm(base, { recursive: true, force: true });
     await rm(home, { recursive: true, force: true });
   });
@@ -113,7 +111,7 @@ describe('classifier usage store', () => {
       user_email: 'a@example.com',
       platform: 'claude-code',
       codemie_project_name: 'Proj',
-      cwd: '/work',
+      cwd: 'work/proj',
       schema_version: 3,
       model: 'claude-sonnet-4-6',
       model_raw: 'claude-sonnet-4-6',
@@ -169,16 +167,36 @@ describe('classifier usage store', () => {
     expect(String(row['user_email'])).toContain('REDACTED');
   });
 
-  it('reduces the row when the setting is on now, although the line it copies was written before', async () => {
+  /** A project folder with reduction on in its own config, as `git pull` can bring it. */
+  async function reducedProject(name: string): Promise<string> {
+    const { mkdir, writeFile } = await import('node:fs/promises');
+    const project = join(home, name);
+    await mkdir(join(project, '.codemie'), { recursive: true });
+    await writeFile(join(project, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ version: 2, analytics: { promptReduction: true } }));
+    return project;
+  }
+
+  it('reduces the row when the launch folder has the setting on, although the line it copies was written before', async () => {
+    vi.spyOn(process, 'cwd').mockReturnValue(await reducedProject('b'));
     const store = await makeStore();
     await seedHook('s1', stamped());
-    reductionNow.mockResolvedValueOnce(true);
     store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
     await store.flush(['s1']);
-    expect(reductionNow).toHaveBeenCalledWith('/work');
     const [row] = await rowsOf('s1');
     expect(row).toMatchObject({ analytics_reduction: true });
     expect(String(row['user_email'])).toContain('REDACTED');
+  });
+
+  it('neither reduces nor marks a session because another project on the machine opted in', async () => {
+    const { addOptedInProject } = await import('@/utils/analytics-reduction-setting.js');
+    const { isReducedSession } = await import('@/agents/core/reduced-session.js');
+    await addOptedInProject(await reducedProject('a'));
+    const store = await makeStore();
+    await seedHook('s1', stamped());
+    store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+    await store.flush(['s1']);
+    expect((await rowsOf('s1'))[0]).toMatchObject({ user_email: 'a@example.com' });
+    expect(await isReducedSession('claude-code-otlp', 's1')).toBe(false);
   });
 
   it('reduces the row of a session an earlier hook marked, with no status and only the copy kept in memory', async () => {
