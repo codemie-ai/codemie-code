@@ -21,7 +21,7 @@ import {
   HEALTH_CHECK_HEADER,
   signInOriginOfPath,
   type SignInOrigin,
-} from '../../../providers/plugins/sso/proxy/request-origin.js';
+} from '@/providers/plugins/sso/proxy/request-origin.js';
 
 export interface AwaitingLoginListener {
   port: number;

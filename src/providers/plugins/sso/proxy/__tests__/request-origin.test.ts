@@ -11,12 +11,17 @@ describe('signInOriginOfPath', () => {
     '/v1/responses/compact',
     '/v1beta/models/gemini-2.5-pro:generateContent',
     '/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse',
+    '/v1/messages/',
+    '/v1/chat/completions/?x=1',
+    '/v1/embeddings',
+    '/v1/embeddings/',
   ])('treats the model call %s as user-driven', (path) => {
     expect(signInOriginOfPath(path)).toBe('user');
   });
 
   it.each([
     '/v1/messages/count_tokens',
+    '/v1/messages/count_tokens/',
     '/v1/llm_models?include_all=true',
     '/v1/analytics/events',
     '/v1/responses/abc123',

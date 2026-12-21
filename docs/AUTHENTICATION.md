@@ -128,7 +128,10 @@ does not open another tab every few minutes: the proxy's own health check never 
 background requests wait 15 minutes after an unanswered sign-in, doubling with each further unanswered
 one up to 60 minutes, and after 5 unanswered sign-ins they open no more tabs at all. A prompt, a model
 request from your coding agent, or `codemie profile login` starts a sign-in at once, whatever the wait,
-and starts the count again. A completed sign-in, on any path, ends the wait.
+and starts the count again. A completed sign-in, on any path, ends the wait. The count covers every
+CodeMie URL together: it counts the tabs left unanswered on this machine, whichever URL they were for.
+A proxy daemon started by an earlier CLI version keeps its own behaviour and can still open a tab for
+its health checks until it is replaced; run `codemie proxy restart` after upgrading.
 
 ### Non-Interactive Environments (CI/Automation)
 

@@ -276,7 +276,9 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
 
   /**
    * The watcher's deep check met an expired session: record it for analytics and answer the synthetic
-   * 401, which the watcher reads as unauthorized. No sign-in, and the loop guard is not touched.
+   * 401, which the watcher reads as unauthorized. No sign-in, and the loop guard is not touched. A 401
+   * the loop guard holds back is not recorded: a fresh marker would make the prompt hook gate start a
+   * sign-in on every prompt, which the guard has just judged cannot help.
    */
   private async answerHealthCheck(
     response: IncomingMessage,
@@ -286,6 +288,10 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
   ): Promise<IncomingMessage> {
     try {
       if (body === undefined) await tools.readBody(response); // drain the rejected body; its content is discarded
+      if (!isRedirect && (await this.suppressedByLoopGuard())) {
+        logger.debug(`[${this.name}] health check met a 401 the loop guard holds back; not recording it`);
+        return syntheticUnauthorized(response, tools, sessionExpiredMessage(undefined));
+      }
       await markAnalyticsAuthInvalid(
         isRedirect
           ? `oauth2-proxy redirected to ${OAUTH2_START_MARKER} (expired SSO session)`

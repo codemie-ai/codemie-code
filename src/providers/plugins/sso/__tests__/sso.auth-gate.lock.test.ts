@@ -45,6 +45,8 @@ describe('ensureCodeMieSsoAuth with the real sign-in lock', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps implementations: restore the module mock's default, every sign-in process alive.
+    vi.mocked(isProcessAlive).mockImplementation(() => true);
     previousHome = process.env.CODEMIE_HOME;
     home = mkdtempSync(join(tmpdir(), 'codemie-auth-gate-lock-'));
     process.env.CODEMIE_HOME = home;
@@ -107,6 +109,10 @@ describe('ensureCodeMieSsoAuth with the real sign-in lock', () => {
 
     expect(result).toMatchObject({ ok: false, loginOutcome: 'started' });
     expect(spawnDetached).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the next test with every sign-in process alive again', () => {
+    expect(isProcessAlive(999_999)).toBe(true);
   });
 
   describe('a sign-in on another CodeMie URL', () => {

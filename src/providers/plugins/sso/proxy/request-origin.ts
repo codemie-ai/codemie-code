@@ -21,11 +21,12 @@ const MODEL_CALL_SUFFIXES = [
   '/responses/compact',
   ':generateContent',
   ':streamGenerateContent',
+  '/embeddings',
 ] as const;
 
-/** 'user' for model-call paths (query ignored), else 'background'. */
+/** 'user' for model-call paths (query and trailing slashes ignored), else 'background'. */
 export function signInOriginOfPath(path: string): SignInOrigin {
   const queryStart = path.indexOf('?');
-  const pathname = queryStart === -1 ? path : path.slice(0, queryStart);
+  const pathname = (queryStart === -1 ? path : path.slice(0, queryStart)).replace(/\/+$/, '');
   return MODEL_CALL_SUFFIXES.some((suffix) => pathname.endsWith(suffix)) ? 'user' : 'background';
 }

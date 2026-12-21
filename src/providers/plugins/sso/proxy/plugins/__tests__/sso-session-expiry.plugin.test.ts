@@ -867,6 +867,22 @@ describe('SSOSessionExpiryPlugin', () => {
     });
 
     describe('loop guard', () => {
+      it('answers a health check it holds back with the 401 but writes no marker, so the prompt gate stays quiet', async () => {
+        const interceptor = await interceptorWithStore({ cookies: { session: 'same' } });
+        await interceptor.onUpstreamResponse!(contextWith({ session: 'same' }), response(401, UNAUTHORIZED), createTools());
+        vi.clearAllMocks();
+        vi.mocked(getLastSignInAt).mockResolvedValue(Date.now() + 60_000);
+        const check = contextWith({ session: 'same' });
+        check.headers[HEALTH_CHECK_HEADER] = '1';
+        await interceptor.onRequest!(check);
+
+        const result = await interceptor.onUpstreamResponse!(check, response(401, UNAUTHORIZED), createTools());
+
+        expect(result.statusCode).toBe(401);
+        expect(markAnalyticsAuthInvalid).not.toHaveBeenCalled();
+        expect(startDetachedSsoLogin).not.toHaveBeenCalled();
+      });
+
       it('suppresses a 401 with identical cookies after a completed sign-in: original response, body untouched', async () => {
         const interceptor = await interceptorWithStore({ cookies: { session: 'same' } });
         await interceptor.onUpstreamResponse!(contextWith({ session: 'same' }), response(401, UNAUTHORIZED), createTools());
