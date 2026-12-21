@@ -6,7 +6,8 @@
 import { existsSync } from 'fs';
 import { readdir, readFile } from 'fs/promises';
 import { dirname, join } from 'path';
-import { queryDbStrict, SCHEMA_TABLES } from './opencode.sqlite-reader.js';
+import { SCHEMA_TABLES } from './opencode.sqlite-reader.js';
+import { queryDbStrict } from './opencode.sqlite-strict.js';
 
 export type StorageProbe =
   | { state: 'absent' }

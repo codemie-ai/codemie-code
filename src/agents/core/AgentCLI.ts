@@ -553,6 +553,7 @@ export class AgentCLI {
               resumeId,
               cwd: process.cwd(),
               env: process.env,
+              viaResumeFlag: Boolean(options.resume),
             });
           } catch (error) {
             logger.debug('[AgentCLI] Resume ownership resolver failed; proceeding without validation', {

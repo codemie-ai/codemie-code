@@ -116,18 +116,22 @@ async function resolveCodemieId(
   records: LoadedRecord[],
 ): Promise<ResumeOwnershipResult> {
   const { resumeId, agentName, storagePath } = input;
-  const match = matchCodemieRecords(records, resumeId);
-  if (!match) {
+  if (!matchCodemieRecords(records, resumeId)) {
     return failure(`No session found for id ${resumeId}`);
   }
 
-  const candidates = candidatesOf(match.loaded.record);
-  if (candidates.length === 0) {
+  // Several generation records can share one CodeMie id: rank only those that saw a ses_ id.
+  const match = matchCodemieRecords(
+    records.filter(({ record }) => candidatesOf(record).length > 0),
+    resumeId,
+  );
+  if (!match) {
     return failure(
       `Session ${resumeId} exists but has no recorded OpenCode session id (its conversation did not finish syncing), so it cannot be resumed by this id`,
     );
   }
 
+  const candidates = candidatesOf(match.loaded.record);
   let updated: Map<string, number> | undefined;
   if (candidates.length > 1) {
     const probe = await safeProbe(storagePath, candidates);

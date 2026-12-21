@@ -25,6 +25,7 @@ import type {
   OpenCodeAssistantMessage,
   OpenCodePart,
 } from './opencode-message-types.js';
+import { queryDbViaNativeStrict, inlineParams, type SqlParam } from './opencode.sqlite-strict.js';
 import { V2_CONVERSATION_TYPES, messageFromV2Row, partsFromV2Row, type V2MessageRow } from './opencode.storage-v2.js';
 
 /**
@@ -60,9 +61,6 @@ export function getDbPathFromStorage(storagePath: string): string | null {
   return existsSync(dbPath) ? dbPath : null;
 }
 
-/** Values accepted as bound SQL parameters. */
-type SqlParam = string | number;
-
 /**
  * Execute a read-only SQLite query using Node.js native node:sqlite (Node.js 22.5+).
  *
@@ -83,34 +81,6 @@ async function queryDbViaNative<T>(
   } catch {
     return null;
   }
-}
-
-/** {@link queryDbViaNative} that lets the failure (including a missing node:sqlite) propagate. */
-async function queryDbViaNativeStrict<T>(
-  dbPath: string,
-  sql: string,
-  params: SqlParam[]
-): Promise<T[]> {
-  const { DatabaseSync } = await import('node:sqlite');
-  const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
-  try {
-    const stmt = db.prepare(sql);
-    return stmt.all(...params) as unknown as T[];
-  } finally {
-    db.close();
-  }
-}
-
-/**
- * Inline bound parameters into a SQL string for the sqlite3 CLI fallback,
- * which has no parameter-binding interface.
- */
-function inlineParams(sql: string, params: SqlParam[]): string {
-  let index = 0;
-  return sql.replace(/\?/g, () => {
-    const value = params[index++];
-    return typeof value === 'number' ? String(value) : `'${escapeSqlString(String(value))}'`;
-  });
 }
 
 /**
@@ -152,40 +122,6 @@ async function queryDb<T>(dbPath: string, sql: string, params: SqlParam[] = []):
     const msg = error instanceof Error ? error.message : String(error);
     logger.debug(`[sqlite-reader] Query failed: ${msg}`);
     return [];
-  }
-}
-
-/** Outcome of {@link queryDbStrict}: rows, or the reason the database could not be queried. */
-export type StrictQueryResult<T> = { ok: true; rows: T[] } | { ok: false; reason: string };
-
-/**
- * Read-only query that, unlike {@link queryDb}, tells an unreadable database from an empty result.
- * Tries node:sqlite, then the sqlite3 CLI only when node:sqlite itself is unavailable.
- */
-export async function queryDbStrict<T>(
-  dbPath: string,
-  sql: string,
-  params: SqlParam[] = []
-): Promise<StrictQueryResult<T>> {
-  try {
-    return { ok: true, rows: await queryDbViaNativeStrict<T>(dbPath, sql, params) };
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ERR_UNKNOWN_BUILTIN_MODULE') {
-      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
-    }
-  }
-
-  try {
-    const result = await exec('sqlite3', ['-json', '-readonly', dbPath, inlineParams(sql, params)], {
-      timeout: 10_000,
-    });
-    if (result.code !== 0) {
-      return { ok: false, reason: result.stderr.trim() || `sqlite3 exited with code ${result.code}` };
-    }
-    const output = result.stdout.trim();
-    return { ok: true, rows: output ? (JSON.parse(output) as T[]) : [] };
-  } catch (error) {
-    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
   }
 }
 
@@ -334,14 +270,6 @@ export async function readSessionIdsWithMessages(
     [...sessionIds, window.since, ...(window.until === undefined ? [] : [window.until])]
   );
   return new Set(rows.map((row) => row.session_id));
-}
-
-/**
- * Escape a string for safe use in SQL single-quoted literals.
- * Only needed for the sqlite3 CLI fallback, which cannot bind parameters.
- */
-function escapeSqlString(value: string): string {
-  return value.replace(/'/g, "''");
 }
 
 /**

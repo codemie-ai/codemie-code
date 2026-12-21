@@ -174,6 +174,7 @@ describe('handleRun resume ownership flow', () => {
       resumeId: 'session-slug',
       cwd: process.cwd(),
       env: process.env,
+      viaResumeFlag: true,
     });
     expect(run).toHaveBeenCalledTimes(1);
   });

@@ -59,7 +59,13 @@ describe('opencode -s <session> pass-through', () => {
 });
 
 describe('opencode resolveResumeOwnership', () => {
-  const input = { resumeId: 'ses_abc', cwd: '/w', env: {} };
+  const input = { resumeId: 'ses_abc', cwd: '/w', env: {}, viaResumeFlag: true };
+
+  it('a plain native --session / -s launch passes through without the resolver', async () => {
+    resolveOpenCodeResume.mockClear();
+    expect(await new OpenCodePlugin().resolveResumeOwnership({ ...input, viaResumeFlag: false })).toEqual({ supported: false });
+    expect(resolveOpenCodeResume).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['ses_ id', 'ses_abc'],

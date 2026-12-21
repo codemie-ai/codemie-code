@@ -672,6 +672,8 @@ export class OpenCodePlugin extends BaseAgentAdapter {
 
   /** Map a banner CodeMie id or `ses_*` id to the OpenCode session to resume, or a failure. */
   async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    // A plain native `--session` / `-s` launch keeps passing through untouched
+    if (!input.viaResumeFlag) return { supported: false };
     return resolveOpenCodeResume({
       resumeId: input.resumeId,
       agentName: this.metadata.name,

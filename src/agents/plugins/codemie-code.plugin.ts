@@ -70,24 +70,43 @@ function wrapAsRun(args: string[]): string[] {
 
 /** Split `--resume <id>` (anywhere in the args) from the rest; undefined when absent or valueless. */
 function takeResumeId(args: string[]): { id: string; rest: string[] } | undefined {
+  const eqIndex = args.findIndex((arg) => arg.startsWith('--resume='));
+  if (eqIndex !== -1) {
+    const id = args[eqIndex].slice('--resume='.length);
+    return id ? { id, rest: args.filter((_, i) => i !== eqIndex) } : undefined;
+  }
   const index = args.indexOf('--resume');
-  if (index === -1 || index === args.length - 1) return undefined;
+  if (index === -1 || index === args.length - 1 || args[index + 1].startsWith('-')) return undefined;
   return { id: args[index + 1], rest: args.filter((_, i) => i !== index && i !== index + 1) };
+}
+
+/** True when `rest` carries a message: a `--task <value>` or a positional that is not a flag's value. */
+function hasMessageArg(rest: string[]): boolean {
+  const taskIndex = rest.indexOf('--task');
+  if (taskIndex !== -1 && taskIndex < rest.length - 1) return true;
+  return rest.some((arg, i) => {
+    if (arg.startsWith('-')) return false;
+    const previous = i > 0 ? rest[i - 1] : undefined;
+    return previous === undefined || !previous.startsWith('-') || previous.includes('=');
+  });
 }
 
 /**
  * Final argv for `--resume <id>`: never forwarded as `--resume`. A task or message resumes through
  * `run --session`; with neither, top-level `-s <id>` opens the TUI on that session.
  */
-function enrichResumeArgs(id: string, rest: string[], original: string[]): string[] {
+function enrichResumeArgs(id: string, restArgs: string[], original: string[]): string[] {
+  // The explicit --resume id wins: drop any `--session <v>` / `--session=<v>` so argv carries one --session
+  const rest = restArgs.filter(
+    (arg, i) => !(arg === '--session' || arg.startsWith('--session=') || (i > 0 && restArgs[i - 1] === '--session')),
+  );
   if (rest[0] === 'run') {
     return ['run', '--session', id, ...rest.slice(1)];
   }
   if (rest.length > 0 && OPENCODE_SUBCOMMANDS.includes(rest[0])) {
     return original;
   }
-  const hasMessage = rest.includes('--task') || rest.some((arg) => !arg.startsWith('-'));
-  if (hasMessage) {
+  if (hasMessageArg(rest)) {
     const [run, ...tail] = wrapAsRun(rest);
     return [run, '--session', id, ...tail];
   }
@@ -588,6 +607,8 @@ export class CodeMieCodePlugin extends BaseAgentAdapter {
 
   /** Map a banner CodeMie id or `ses_*` id to the OpenCode session to resume, or a failure. */
   async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    // A plain native `--session` launch keeps passing through untouched
+    if (!input.viaResumeFlag) return { supported: false };
     return resolveOpenCodeResume({
       resumeId: input.resumeId,
       agentName: this.metadata.name,

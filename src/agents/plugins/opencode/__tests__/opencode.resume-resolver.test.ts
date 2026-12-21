@@ -2,7 +2,7 @@
  * @group unit
  */
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -121,6 +121,14 @@ describe('resolveOpenCodeResume: CodeMie id', () => {
       failure:
         'Session cm-1 exists but has no recorded OpenCode session id (its conversation did not finish syncing), so it cannot be resumed by this id',
     });
+  });
+
+  it('resolves through the sibling generation that has a ses_ id when the newest record has none', async () => {
+    writeRecord({ sessionId: 'cm-1', conversationId: 'ses_sibling', fileName: 'cm-1-1.json' });
+    writeRecord({ sessionId: 'cm-1', conversationId: 'not-a-ses-id', fileName: 'cm-1-2.json' });
+    utimesSync(join(dir, 'cm-1-1.json'), new Date(1000), new Date(1000));
+    utimesSync(join(dir, 'cm-1-2.json'), new Date(2000), new Date(2000));
+    expect(await resolve('cm-1')).toMatchObject({ supported: true, nativeResumeId: 'ses_sibling' });
   });
 
   it('uses a single candidate with no storage read', async () => {
