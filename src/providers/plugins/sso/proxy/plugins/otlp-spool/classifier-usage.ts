@@ -90,6 +90,9 @@ function buildRow(
 /** The stop-time scans must not hold up shutdown: together they take at most this long. */
 const STOP_SCAN_MS = 2000;
 
+/** A stop-time scan's result, or `undefined` once the budget for them ran out. */
+type Within = <T>(scan: Promise<T>, failed: T) => Promise<T | undefined>;
+
 /**
  * Why a session has no stamped hook line in this proxy's segment: its first destination (kept when the session is
  * resumed under another environment or owner) names another segment, so its hook lines went there; else none arrived.
@@ -97,10 +100,11 @@ const STOP_SCAN_MS = 2000;
 async function withoutStampedLine(
   sessionId: string,
   segment: string | undefined,
-  within: <T>(scan: Promise<T>, fallback: T) => Promise<T>
+  within: Within
 ): Promise<string> {
   try {
     const destination = await within(readSessionDestination(sessionId), null);
+    if (destination === undefined) return 'stop_scan_timeout';
     if (destination && segment) {
       // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
       const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
@@ -267,8 +271,8 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       // One budget for the whole stop, not per session: the proxy's stop waits for this. A session reached after it is
       // logged without a scan.
       const deadline = Date.now() + STOP_SCAN_MS;
-      const within = <T>(scan: Promise<T>, fallback: T): Promise<T> =>
-        Promise.race([scan.catch(() => fallback), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), Math.max(0, deadline - Date.now())).unref())]);
+      const within: Within = <T>(scan: Promise<T>, failed: T) =>
+        Promise.race([scan.catch(() => failed), new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), Math.max(0, deadline - Date.now())).unref())]);
       // A response being read or a write under way finishes first, so that what it leaves behind is logged below.
       // Half the budget at most: a write stuck on a session lock must not leave the scans below no time.
       await Promise.race([Promise.allSettled([...work]), new Promise((resolve) => setTimeout(resolve, STOP_SCAN_MS / 2).unref())]);
@@ -282,7 +286,8 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
           } else {
             // Read without the session lock, which a send holds: this read only picks the reason, and a torn line is skipped.
             const records = segment ? await within(withSpoolSegment(segment, () => readHookRecordsLocked(sessionId)), [] as Record<string, unknown>[]) : [];
-            if (!records.some(isStamped)) reason = await withoutStampedLine(sessionId, segment, within);
+            if (!records) reason = 'stop_scan_timeout';
+            else if (!records.some(isStamped)) reason = await withoutStampedLine(sessionId, segment, within);
             else if (writeFailed.has(sessionId)) reason = 'write_failed';
             else if (loginSeen) reason = 'stop_cut_short';
           }

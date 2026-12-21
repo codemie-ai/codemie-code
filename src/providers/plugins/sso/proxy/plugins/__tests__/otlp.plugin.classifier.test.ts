@@ -310,6 +310,38 @@ describe('OtlpPlugin — safety-check usage', () => {
     expect(JSON.parse(await readFile(join(spool, `${SID}.destination.json`), 'utf-8'))).toEqual(DEST);
   });
 
+  it('writes a row whose hook line reaches the disk only in the final tick replay of held batches', async () => {
+    const hooks = await readFile(join(dir, `${SID}.hooks.ndjson`));
+    await rm(join(dir, `${SID}.hooks.ndjson`));
+    vi.doMock('../otlp-spool/owner-pending-replay.js', async (importOriginal) => ({
+      ...(await importOriginal<object>()),
+      processPendingOwner: vi.fn(async () => writeFile(join(dir, `${SID}.hooks.ndjson`), hooks)),
+    }));
+    vi.resetModules(); // seeding already loaded the plugin with the real replay
+    try {
+      const interceptor = await interceptorFor(sessionConfig());
+      await proxy(interceptor);
+      await interceptor.onProxyStop();
+      expect(await usageRows()).toHaveLength(1);
+    } finally {
+      vi.doUnmock('../otlp-spool/owner-pending-replay.js');
+    }
+  });
+
+  it('records the destination again for a swept session written only at stop', async () => {
+    const interceptor = await interceptorFor(sessionConfig());
+    await proxy(interceptor);
+    await interceptor.tick();
+    await rm(dir, { recursive: true, force: true });
+    await rm(join(spool, `${SID}.destination.json`));
+    await mkdir(dir, { recursive: true });
+
+    await proxy(interceptor, { chunks: [Buffer.from(JSON.stringify({ ...message, id: 'msg_2' }))] });
+    await interceptor.onProxyStop();
+    expect((await usageRows()).map((row) => row['message_id'])).toEqual(['msg_2']);
+    expect(JSON.parse(await readFile(join(spool, `${SID}.destination.json`), 'utf-8'))).toEqual(DEST);
+  });
+
   it('keeps the copilot lifecycle as it was: one argument to beforeSessionTicks, skipAppend unchanged', async () => {
     const skip = (): undefined => undefined;
     const lifecycle = {

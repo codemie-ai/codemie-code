@@ -451,6 +451,9 @@ class OtlpInterceptor implements ProxyInterceptor {
     // under this login, expire past retention (no hook needed). After the walk, so a replayed session is sent by the
     // next tick. A background daemon that owns the stored destination also takes the batches held with no destination.
     await processPendingOwner(creds, undefined, this.hookLifecycle, replaySegment, await noDestinationReplay(this.config), destination);
+
+    // No tick follows the final one: hook lines the replay just spooled get their safety-check usage written now.
+    if (options.final) await this.classifierUsage?.flushHeld().catch(() => undefined);
   }
 
   async handleRequest(

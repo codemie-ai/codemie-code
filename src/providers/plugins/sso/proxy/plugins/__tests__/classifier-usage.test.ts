@@ -311,6 +311,17 @@ describe('classifier usage store', () => {
       expect(JSON.stringify(warn.mock.calls)).toContain('stop_scan_timeout');
     }, 10_000);
 
+    it('logs stop_scan_timeout when the budget runs out while the hooks file is being read', async () => {
+      const spoolRecords = await import('../otlp-spool/copilot-usage-spool.js');
+      const store = await makeStore();
+      await seedHook('s1', stamped());
+      store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+      const spy = vi.spyOn(spoolRecords, 'readHookRecordsLocked').mockImplementation(() => new Promise(() => undefined));
+      await store.discard();
+      spy.mockRestore();
+      expect(reasonOf()).toContain('stop_scan_timeout');
+    }, 20_000);
+
     it('logs no_forwarding_login when the line is spooled but nothing was written', async () => {
       const store = await makeStore();
       await seedHook('s1', stamped());
