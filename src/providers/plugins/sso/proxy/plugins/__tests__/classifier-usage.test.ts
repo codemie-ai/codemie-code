@@ -185,6 +185,22 @@ describe('classifier usage store', () => {
     const [row] = await rowsOf('s1');
     expect(row).toMatchObject({ analytics_reduction: true });
     expect(String(row['user_email'])).toContain('REDACTED');
+    // Marked as a hook marks it: every later hook of the session reduces too.
+    const { isReducedSession } = await import('@/agents/core/reduced-session.js');
+    expect(await isReducedSession('claude-code-otlp', 's1')).toBe(true);
+  });
+
+  it('reduces the row when only the spool status of the session says it is reduced', async () => {
+    const { createStatus, writeStatus } = await import('../otlp-spool/session-status.js');
+    const { withSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    const store = await makeStore();
+    await seedHook('s1', stamped()); // no stamp, no mark, setting off
+    await withSpoolSegment(SEG, () => writeStatus('s1', { ...createStatus(), reduction: true }));
+    store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+    await store.flush(['s1']);
+    const [row] = await rowsOf('s1');
+    expect(row).toMatchObject({ analytics_reduction: true });
+    expect(String(row['user_email'])).toContain('REDACTED');
   });
 
   it('neither reduces nor marks a session because another project on the machine opted in', async () => {
