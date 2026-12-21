@@ -63,7 +63,7 @@ test('nonempty exports require IPC and cached titles follow external privacy cha
 test('a session read in progress discards the old export after a privacy change', async () => {
   let complete
   const old = new Promise(resolve => { complete = resolve })
-  const cache = new Map([['[false]', old]])
+  const cache = new Map([[false, old]])
   const handlers = {}
   registerSessions({
     panels: { handle: (name, handler) => { handlers[name] = handler } },
@@ -72,12 +72,12 @@ test('a session read in progress discards the old export after a privacy change'
   const pending = handlers['sessions.list']({})
   await Promise.resolve()
   cache.clear()
-  cache.set('[false]', Promise.resolve({ rows: [] }))
+  cache.set(false, Promise.resolve({ rows: [] }))
   complete({ rows: [{ record: { sessionId: 'old', title: 'Private', agentSessionFile: import.meta.filename, costUSD: 1 } }] })
   assert.deepEqual((await pending).sessions, [])
 })
 
-test('workspace and project requests export only their own folders and cache them separately', async t => {
+test('refresh replaces the shared unfiltered export for workspace, project and all sessions', async t => {
   const root = await mkdtemp(join(tmpdir(), 'orca-scopes-'))
   const previous = process.env.CODEMIE_PACKAGE_ROOT
   t.after(async () => {
@@ -111,6 +111,41 @@ test('workspace and project requests export only their own folders and cache the
   await list({ scope: 'worktree' })
   await list({ scope: 'project' })
   await list({ scope: 'all' })
-  const [a, b] = workspaces.map(row => row.path)
-  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse), [[a], [b], [a, b], []])
+  await list({ scope: 'all', includeNative: true })
+  await list({ scope: 'worktree', refresh: true })
+  await list({ scope: 'project' })
+  await list({ scope: 'all' })
+  await list({ scope: 'all', includeNative: true })
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse), [[], [], [], []])
+})
+
+test('private sessions keep their native running status without exposing the history title', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'orca-private-'))
+  const previous = process.env.CODEMIE_PACKAGE_ROOT
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CODEMIE_PACKAGE_ROOT
+    else process.env.CODEMIE_PACKAGE_ROOT = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  process.env.CODEMIE_PACKAGE_ROOT = root
+  const core = join(root, 'dist', 'agents', 'core')
+  await mkdir(core, { recursive: true })
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@codemieai/code' }))
+  await writeFile(join(core, 'reduction-decision.js'), 'exports.isReductionOnForDirectory = async () => true')
+  const sessionId = '11111111-2222-3333-4444-555555555555'
+  const transcript = join(root, sessionId + '.jsonl')
+  await writeFile(transcript, '{}')
+  const identities = new Map([['launch', { project: root, transcript }]])
+  const record = { sessionId: 'launch', agentName: 'claude', title: 'Hidden', costUSD: 1 }
+  const cache = new Map([[true, Promise.resolve({ identities, rows: [{ record }] })]])
+  const handlers = {}
+  registerSessions({
+    panels: { handle: (name, handler) => { handlers[name] = handler } },
+    events: { on: () => {} },
+    host: { call: async () => ({ sessions: [{ hostId: 'local', agent: 'claude', sessionId, title: 'Secret', running: true }] }) }
+  }, cache)
+  const data = await handlers['sessions.list']({ includeNative: true })
+  assert.equal(data.sessions[0].active, true)
+  assert.equal(data.sessions[0].title, 'Hidden')
+  assert.equal(JSON.stringify(data).includes(transcript), false)
 })

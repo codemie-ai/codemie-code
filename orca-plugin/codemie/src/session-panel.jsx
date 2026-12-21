@@ -41,7 +41,7 @@ export async function loadSessions({ page = 0, refresh = false, keepData = false
   try {
     const data = await plugin.request('sessions.list', {
       scope: read(scope), includeNative: read(includeNative), query: read(query), page, refresh
-    }, { signal, timeoutMs: 65_000 })
+    }, { signal, timeoutMs: 120_000 })
     if (request === latestRequest && !signal?.aborted) set(result, data)
   } catch {
     if (request === latestRequest && !signal?.aborted) {
@@ -152,7 +152,7 @@ export function Sessions({ signal }) {
     </Row>
     {notice && <Callout title={notice.title}><Text>{notice.text}</Text></Callout>}
     {failed && <Callout tone="warning" title="Could not load sessions">
-      <Text>Try refreshing a single workspace. Check that CodeMie CLI is installed and supports session privacy metadata.</Text>
+      <Text>Check that Node.js 20 or later and a CodeMie CLI with session privacy support are installed, then refresh.</Text>
     </Callout>}
     {data && !data.available && <EmptyState title="Open a local workspace" />}
     {data?.available && data.count === 0 && <EmptyState

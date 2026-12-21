@@ -1,3 +1,5 @@
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { access, constants, readFile, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -32,6 +34,23 @@ export async function findExecutable(name) {
     if (await access(path, constants.X_OK).then(() => true, () => false)) return path
   }
   return null
+}
+
+const runFile = promisify(execFile)
+const supportedNode = version => Number(/^v(\d+)\./.exec(version)?.[1]) >= 20
+
+// Desktop PATH can put an old system Node ahead of the user's version manager.
+export async function analyticsNode() {
+  const name = process.platform === 'win32' ? 'node.exe' : 'node'
+  for (const dir of await searchDirectories()) {
+    const path = join(dir, name)
+    const result = await runFile(path, ['--version'], {
+      timeout: 1500, windowsHide: true, maxBuffer: 1024
+    }).catch(() => null)
+    if (result && supportedNode(result.stdout)) return path
+  }
+  if (supportedNode(process.version)) return process.execPath
+  throw new ProfileError('CodeMie analytics requires Node.js 20 or later.')
 }
 
 async function install(root, executable) {

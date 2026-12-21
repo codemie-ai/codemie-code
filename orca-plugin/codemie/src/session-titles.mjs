@@ -25,7 +25,7 @@ function transcriptId(agent, path) {
   if (agent === 'opencode') return openCodeFile.exec(filename)?.[1]
 }
 
-export function sessionHistoryLookup(history) {
+export function sessionHistoryLookup(history, transcriptFor = row => row.agentSessionFile) {
   const sessions = new Map()
   for (const row of history) {
     const title = row.title?.trim()
@@ -42,9 +42,10 @@ export function sessionHistoryLookup(history) {
     let fallbackTitle
     let active = false
     // A native transcript ID ties all its CodeMie launch records to the same Orca chat.
-    for (const { agentName, agentSessionFile, sessionId } of records) {
+    for (const record of records) {
+      const { agentName, sessionId } = record
       const agent = agentId(agentName)
-      const id = transcriptId(agent, agentSessionFile)
+      const id = transcriptId(agent, transcriptFor(record))
       const byTranscript = id ? sessions.get(key(agent, id)) : undefined
       const byRecord = sessionId ? sessions.get(key(agent, sessionId)) : undefined
       if (byTranscript?.title && (!nativeTitle || byTranscript.updatedAt > nativeTitle.updatedAt)) nativeTitle = byTranscript

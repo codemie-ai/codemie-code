@@ -139,3 +139,13 @@ test('a bundled plugin can find its own CLI without a marker or PATH', async () 
   const bundled = await import(pathToFileURL(join(src, 'cli.mjs')).href)
   assert.equal(await bundled.codeMieExecutable(), join(root, 'bin', 'codemie.js'))
 })
+
+test('analytics skips an older Node on PATH', { skip: process.platform === 'win32' }, async () => {
+  await isolate()
+  const old = await tempDir('old-node')
+  const current = await tempDir('current-node')
+  await writeFile(join(old, 'node'), '#!/bin/sh\necho v18.20.0\n', { mode: 0o755 })
+  await writeFile(join(current, 'node'), '#!/bin/sh\necho v20.0.0\n', { mode: 0o755 })
+  process.env.PATH = old + ':' + current
+  assert.equal(await cli.analyticsNode(), join(current, 'node'))
+})
