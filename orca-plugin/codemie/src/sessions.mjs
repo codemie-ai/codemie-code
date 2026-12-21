@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { codeMieExecutable, sessionReductionDecision } from './cli.mjs'
+import { codeMieExecutable, findExecutable, sessionReductionDecision } from './cli.mjs'
 import { groupSessionRecords } from './session-groups.mjs'
 import { sessionHistoryLookup } from './session-titles.mjs'
 
@@ -30,15 +30,28 @@ function run(program, args, cwd, timeout = 55_000, identities) {
 }
 
 async function analytics(args, cwd, identities) {
-  return run(process.execPath, [await codeMieExecutable(), 'analytics', ...args], cwd, undefined, identities)
+  // Electron's embedded V8 can run out of memory on large histories. Run
+  // analytics under standalone Node and raise only the child process heap limit.
+  const node = await findExecutable(process.platform === 'win32' ? 'node.exe' : 'node') ?? process.execPath
+  return run(node, ['--max-old-space-size=12288', await codeMieExecutable(), 'analytics', ...args], cwd, undefined, identities)
 }
 
-async function exportSessions(includeNative) {
+// The CLI matches substrings, so keep the exact scope check after export.
+function exportFolders(roots = []) {
+  const unique = [...new Set(roots)].sort()
+  const outer = unique.filter(path => !unique.some(root => root !== path && contains(root, path)))
+  return outer.length <= 40 ? outer : []
+}
+
+async function exportSessions(includeNative, folders) {
   const directory = await mkdtemp(join(tmpdir(), 'orca-codemie-sessions-'))
   const output = join(directory, 'sessions.json')
   try {
     const identities = new Map()
-    const received = await analytics(['--include-external', includeNative ? 'always' : 'never', '--export', 'json', '--output', output], directory, identities)
+    const received = await analytics([
+      ...folders.flatMap(path => ['--project', path]),
+      '--include-external', includeNative ? 'always' : 'never', '--export', 'json', '--output', output
+    ], directory, identities)
     const json = await readFile(output, 'utf8').catch(error => {
       if (error.code === 'ENOENT') return null
       throw error
@@ -135,7 +148,7 @@ async function currentScope(orca, scope) {
     .map(row => row.path)
   return {
     available: true,
-    workspaceId: workspace.id,
+    roots, workspaceId: workspace.id,
     key: createHash('sha256').update(context.workspaceId).digest('hex'),
     matches: row => row.path && owns(row.path) && !foreignRoots.some(root => contains(root, row.path))
   }
@@ -182,27 +195,25 @@ export function registerSessions(orca, cache = new Map()) {
       ? input.query.slice(0, 200).trim().toLowerCase().split(/\s+/).filter(Boolean)
       : []
     const includeNative = input?.includeNative === true
-    // Cache the promise itself. Clearing the map also detaches in-flight exports.
-    let snapshot = cache.get(includeNative)
+    const context = await currentScope(orca, scope)
+    if (!context.available) return { context, filtered: [] }
+    const folders = exportFolders(context.roots)
+    const key = JSON.stringify([includeNative, ...folders])
+    // Clearing the map also detaches in-flight exports.
+    let snapshot = cache.get(key)
     if (!snapshot || input?.refresh) {
-      snapshot = exportSessions(includeNative)
-      cache.set(includeNative, snapshot)
+      snapshot = exportSessions(includeNative, folders)
+      cache.set(key, snapshot)
       snapshot.catch(() => {
-        if (cache.get(includeNative) === snapshot) cache.delete(includeNative)
+        if (cache.get(key) === snapshot) cache.delete(key)
       })
     }
-    const scopeContext = currentScope(orca, scope)
-    const history = Promise.all([
-      sessionHistory(orca),
-      scopeContext.then(context => context.workspaceId ? sessionHistory(orca, context.workspaceId) : [])
+    const [{ meta, rows, identities = new Map() }, ...historyRows] = await Promise.all([
+      snapshot, sessionHistory(orca), context.workspaceId ? sessionHistory(orca, context.workspaceId) : []
     ])
-    const [{ meta, rows, identities = new Map() }, context, historyRows] = await Promise.all([
-      snapshot,
-      scopeContext, history
-    ])
-    if (cache.get(includeNative) !== snapshot) return getView({ ...input, refresh: false }, retried)
+    if (cache.get(key) !== snapshot) return getView({ ...input, refresh: false }, retried)
     if (!await privacyMatches(rows, identities)) {
-      if (cache.get(includeNative) === snapshot) cache.delete(includeNative)
+      if (cache.get(key) === snapshot) cache.delete(key)
       if (retried) throw new Error('Session privacy changed during export. Refresh and try again.')
       return getView({ ...input, refresh: false }, true)
     }
@@ -221,7 +232,7 @@ export function registerSessions(orca, cache = new Map()) {
     }) : grouped
     const hasFile = await Promise.all(matching.map(row => hasTranscript(row, identities)))
     const filtered = matching.filter((_, index) => hasFile[index]).sort((a, b) => b.start - a.start)
-    if (cache.get(includeNative) !== snapshot) return getView({ ...input, refresh: false }, retried)
+    if (cache.get(key) !== snapshot) return getView({ ...input, refresh: false }, retried)
     return { meta, context, filtered }
   }
 

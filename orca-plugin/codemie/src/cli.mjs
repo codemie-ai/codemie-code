@@ -1,7 +1,7 @@
 import { access, constants, readFile, readdir, realpath } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ProfileError } from './errors.mjs'
 
@@ -49,12 +49,13 @@ async function markedRoot() {
   return typeof marker?.packageRoot === 'string' && marker.packageRoot ? marker.packageRoot : null
 }
 
-// The installed CodeMie CLIs, best first. `CODEMIE_PACKAGE_ROOT` names one explicitly, then the marker the
-// CLI's own installer wrote, then every `codemie` found on the usual paths. Each is checked to be this package
-// with a built dist/, so a stale marker falls through.
+// Explicit root and installer marker take precedence. When checking the bundled
+// plugin directly, use its own build before unrelated installations on PATH.
 export async function* codeMieInstalls() {
   const seen = new Set()
-  for (const root of [process.env.CODEMIE_PACKAGE_ROOT, await markedRoot()]) {
+  const bundled = dirname(fileURLToPath(new URL('../../../package.json', import.meta.url)))
+  const local = join(bundled, 'orca-plugin', 'codemie', 'src', 'cli.mjs') === fileURLToPath(import.meta.url)
+  for (const root of [process.env.CODEMIE_PACKAGE_ROOT, await markedRoot(), local && bundled]) {
     if (!root || seen.has(root)) continue
     const found = await install(root, join(root, 'bin', 'codemie.js'))
     if (found) {

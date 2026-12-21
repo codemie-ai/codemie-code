@@ -130,3 +130,12 @@ test('a stale marker (root without dist/) falls through', async () => {
   await writeMarker(codemieHome, { packageRoot: join(stale, 'gone') })
   assert.deepEqual(await found(), [])
 })
+
+test('a bundled plugin can find its own CLI without a marker or PATH', async () => {
+  await isolate()
+  const root = await fakePackage('bundled')
+  const src = join(root, 'orca-plugin', 'codemie', 'src')
+  await cp(join(pluginRoot, 'src'), src, { recursive: true })
+  const bundled = await import(pathToFileURL(join(src, 'cli.mjs')).href)
+  assert.equal(await bundled.codeMieExecutable(), join(root, 'bin', 'codemie.js'))
+})

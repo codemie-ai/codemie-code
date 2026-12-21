@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
@@ -60,15 +60,54 @@ test('nonempty exports require IPC and cached titles follow external privacy cha
 test('a session read in progress discards the old export after a privacy change', async () => {
   let complete
   const old = new Promise(resolve => { complete = resolve })
-  const cache = new Map([[false, old]])
+  const cache = new Map([['[false]', old]])
   const handlers = {}
   registerSessions({
     panels: { handle: (name, handler) => { handlers[name] = handler } },
     events: { on: () => {} }
   }, cache)
   const pending = handlers['sessions.list']({})
+  await Promise.resolve()
   cache.clear()
-  cache.set(false, Promise.resolve({ rows: [] }))
+  cache.set('[false]', Promise.resolve({ rows: [] }))
   complete({ rows: [{ record: { sessionId: 'old', title: 'Private', agentSessionFile: import.meta.filename, costUSD: 1 } }] })
   assert.deepEqual((await pending).sessions, [])
+})
+
+test('workspace and project requests export only their own folders and cache them separately', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'orca-scopes-'))
+  const previous = process.env.CODEMIE_PACKAGE_ROOT
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CODEMIE_PACKAGE_ROOT
+    else process.env.CODEMIE_PACKAGE_ROOT = previous
+    await rm(root, { recursive: true, force: true })
+  })
+  process.env.CODEMIE_PACKAGE_ROOT = root
+  await mkdir(join(root, 'dist'))
+  await mkdir(join(root, 'bin'))
+  await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@codemieai/code' }))
+  const log = join(root, 'calls')
+  await writeFile(join(root, 'bin', 'codemie.js'), `
+    const paths = process.argv.flatMap((arg, i) => arg === '--project' ? [process.argv[i + 1]] : [])
+    require('node:fs').appendFileSync(${JSON.stringify(log)}, JSON.stringify(paths) + '\\n')
+  `)
+  const handlers = {}
+  let workspaceId
+  const workspaces = ['a', 'b'].map(id => ({ id, projectId: 'p', path: join(root, id), hostId: 'local' }))
+  registerSessions({
+    panels: { handle: (name, handler) => { handlers[name] = handler } },
+    events: { on: () => {} },
+    host: { call: async () => ({ workspaceId, workspaces, projects: [], sessions: [] }) }
+  })
+  const list = handlers['sessions.list']
+  assert.equal((await list({ scope: 'worktree' })).available, false)
+  workspaceId = 'a'
+  await list({ scope: 'worktree' })
+  await list({ scope: 'worktree', query: 'search' })
+  workspaceId = 'b'
+  await list({ scope: 'worktree' })
+  await list({ scope: 'project' })
+  await list({ scope: 'all' })
+  const [a, b] = workspaces.map(row => row.path)
+  assert.deepEqual((await readFile(log, 'utf8')).trim().split('\n').map(JSON.parse), [[a], [b], [a, b], []])
 })

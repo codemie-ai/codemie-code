@@ -152,7 +152,7 @@ export function Sessions({ signal }) {
     </Row>
     {notice && <Callout title={notice.title}><Text>{notice.text}</Text></Callout>}
     {failed && <Callout tone="warning" title="Could not load sessions">
-      <Text>Install or update CodeMie CLI to a version that supports session privacy metadata, then refresh.</Text>
+      <Text>Try refreshing a single workspace. Check that CodeMie CLI is installed and supports session privacy metadata.</Text>
     </Callout>}
     {data && !data.available && <EmptyState title="Open a local workspace" />}
     {data?.available && data.count === 0 && <EmptyState
