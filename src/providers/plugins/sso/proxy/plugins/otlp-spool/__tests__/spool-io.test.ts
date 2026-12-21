@@ -1141,6 +1141,20 @@ describe('appendSpool — the reduction decision without a project (local mode, 
     expect(status?.reductionScanned).toBe(true);
   });
 
+  it('a stamped append with no project names reduces native data stored raw while the decision was off', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { appendNativeTelemetry } = await import('../native-telemetry.js');
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false });
+    expect(await appendNativeTelemetry(SESSION, 'logsJson', nativeLine)).toBe('stored');
+    expect(await readFile(file('otel_logs.ndjson'), 'utf-8')).toContain(COMMAND);
+
+    await appendSpool(SESSION, 'hooks', stampedLine(), undefined, { reduced: true });
+
+    const stored = await readFile(file('otel_logs.ndjson'), 'utf-8');
+    expect(stored).toContain('review');
+    expect(stored).not.toContain(COMMAND);
+  });
+
   it('a stamped hooks file left without a decision in the status is rescanned by the next local append', async () => {
     const { appendSpool } = await import('../spool-io.js');
     const { readStatus } = await import('../session-status.js');
