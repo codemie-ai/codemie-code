@@ -1,0 +1,306 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 fixed (sessionState split); rest fix-later/accept"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now; CR-002..007 fix-later; CR-008 accept"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 fixed (sessionState split); rest fix-later/accept"
+    }
+  ],
+  "reviewed_head": "f90af1b21d7e0e16c74a32ea77313ce8f3d92951",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; the one blocker is the code-quality standard (sessionState() grew to 58 lines against the guide's 50-line limit), and every acceptance criterion passes. 8 findings (1 blocking, 7 advisory minors incl. 1 question; the reachability of CR-004 and CR-005 was not confirmed), 0 deferred, 8 dismissed (see code-review-dismissed.local.md).",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 212,
+      "title": "sessionState exceeds 50-line function limit",
+      "problem": "code-quality.md Code Structure Guidelines (line 95) require functions under 50 lines; sessionState() is now 58 lines (40 at diff base) after the owner-aware stored_segment and earlier_destination branches were added inline. No automated lint rule enforces the limit (eslint.config.mjs has no max-lines rule).",
+      "impact": "The change pushes a function over a documented project limit that the standards audit treats as blocking, making the pending-binding logic harder to extend for further binding kinds.",
+      "recommendation": "Extract the pending-binding branches (stored_segment owner hold, other_destination, earlier_destination) into a small helper such as pendingVerdict(facts, retention) so sessionState stays under 50 lines, per .ai-run/guides/standards/code-quality.md:95.",
+      "status": "fixed",
+      "fix": {
+        "change": "Split sessionState's held-batch branch into pendingVerdict plus storedSegmentVerdict, otherDestinationVerdict and earlierDestinationVerdict (sessionState now 14 lines); output text and branch order unchanged, and the detached doc comment moved back onto sessionState",
+        "test": "npx vitest run src/cli/commands/proxy/__tests__/session-state.test.ts src/cli/commands/proxy/__tests__/session-lines.test.ts (existing tests, unchanged, pass)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/session-state.test.ts",
+      "line": 27,
+      "title": "Owner prose-branch test skips on POSIX",
+      "problem": "The test 'stored segment with a stored owner and an address the shell cannot take' returns early with no assertion whenever shellArg(url) is defined. On POSIX the URL with %USERNAME% is shell-safe, so the joined-prose branch at session-state.ts:222 is never asserted there.",
+      "impact": "Test gap only, no behaviour consequence today: a regression in the joined prose action for Windows-unsafe addresses would pass POSIX CI.",
+      "recommendation": "Mock shellArg (or pick an address no platform shell accepts) so the prose branch is asserted on every platform instead of returning early.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 128,
+      "title": "Held finding uses shell retention, not daemon's",
+      "problem": "storedFindings passes the CLI process's own heldRetentionMs() to ownerHoldMessage, while session lines use the window the running daemon reports (session-lines.ts:85-94 daemonFacts). No test pins the finding's source or any non-default value; analytics-project-report.test.ts:229-238 only asserts the 24h default.",
+      "impact": "Trigger: the daemon was started with a different OTLP_HELD_RETENTION_MINUTES than the user's shell (a debug override). Then doctor/status show one deadline in the Background sessions finding and another on the session lines. With defaults both read 24h.",
+      "recommendation": "Use the daemon-reported window, falling back to heldRetentionMs(), as in session-lines daemonFacts. Add an analytics-project-report test that stubs OTLP_HELD_RETENTION_MINUTES=30 and a daemon reporting 90m, and asserts the finding says 'dropped 90m' (and '30m' with no daemon).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 130,
+      "title": "Owner message may cover unrelated held sessions",
+      "problem": "The count in 'Background sessions are held (N session(s) held): they belong to <owner>' comes from held('waiting_login'). sessionState also returns waiting_login for no_destination and fingerprint ('other') holds (session-state.ts fallthrough; session-lines.ts:106-109), so N can include sessions not held for the stored owner.",
+      "impact": "Reachability unconfirmed. Trigger: no-destination or login-fingerprint holds sit next to stored-segment holds. The message then says they all belong to the stored owner. The sign-in fix stays the same, so the cost is a misleading count only.",
+      "recommendation": "Count only stored_segment holds for the owner message, or name the owner only when every waiting_login line has that owner.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-lines.ts",
+      "line": 164,
+      "title": "Held profile may not release the batch",
+      "problem": "The earlier-owner command uses the hook-time profile name (stamp.ts hookTimeFields: hookConfig?.config.name), but the hold is bound to spoolSegment(environment, owner) of the earlier destination. If that profile now points at another environment, or is a repo-local profile unknown outside that repo, connect --profile p1 saves a destination whose segment does not match.",
+      "impact": "Reachability unconfirmed. Trigger: the profile was repointed or is repo-local. Following the advice then leaves the batch held until retention deletes it. The usual case, where the profile is unchanged, works as the spec intends.",
+      "recommendation": "Offer --profile only when the profile still resolves to the held entry's api_identity environment; otherwise fall back to the prose action naming the environment to connect to.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 135,
+      "title": "Connect-flag lookup accepts prototype keys",
+      "problem": "heldConnectCommand indexes CONNECT_FLAG_OF (a plain object literal) with heldAgentName read from a pending entry file (session-lines.ts heldOwnerFacts, named() only checks it is a non-blank string). An agentName such as 'constructor' or 'toString' resolves to an inherited function, which filter(Boolean) keeps.",
+      "impact": "Trigger: a damaged or hand-edited held entry whose agentName matches an Object.prototype key, which is narrow. The printed connect command then contains a function's source text instead of a flag.",
+      "recommendation": "Look the flag up with Object.hasOwn(CONNECT_FLAG_OF, agentName) (or a Map) before indexing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 142,
+      "title": "Connect command silently drops unsafe --profile",
+      "problem": "heldConnectCommand leaves out --profile when shellArg(profile) returns undefined, for example a name the platform shell would alter, such as one containing % on Windows. The line still shows a single runnable command and says 'run the command'.",
+      "impact": "Trigger: a profile name the shell cannot take unchanged, which is uncommon. The bare 'codemie proxy connect' then runs under the default or current profile, which may be the wrong account or environment.",
+      "recommendation": "When a profile exists but is not shell-safe, return a prose action naming the profile (run codemie proxy connect with --profile <name>) instead of a command without it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/session-state.ts",
+      "line": 246,
+      "title": "Warn that connect switches the destination?",
+      "problem": "The earlier-owner action tells the user to sign in as the earlier owner and run proxy connect. That rewrites the stored background destination to that owner, so the current owner's sessions are then held as earlier-destination holds. The action text does not mention this side effect. connect itself asks before replacing (connect-destination.ts:378 confirmReplace).",
+      "impact": "Correct if the author intended the spec's remedy as is. Otherwise a user following it may start holding the other owner's sessions without realising they need to switch back.",
+      "recommendation": "Question for the author: should the action add that running it switches the background destination to <owner>, and that the user should run proxy connect again as the current owner afterwards?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: waiting_login finding + hint on restart/status/doctor name owner email, single login fix and drop window",
+      "status": "pass",
+      "notes": "storedFindings uses ownerHoldMessage + ownerSignInReason with loginRemedy (analytics-project-report.ts:122-137); exact-text test analytics-project-report.test.ts:231"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: doctor session line names the owner with the same fix command and drop window",
+      "status": "pass",
+      "notes": "sessionState stored_segment owner branch (session-state.ts:214-225); session-lines.test.ts:218"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: proxy analytics status --json session entries carry an owner field",
+      "status": "pass",
+      "notes": "SessionLine.owner set in lineOf (session-lines.ts:249); JSON prints lines as is"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: session held for earlier owner names them and gives proxy connect [--claude-otlp|--copilot-otlp] [--profile] or retention deletion",
+      "status": "pass",
+      "notes": "earlier_destination owner branch with heldConnectCommand (session-state.ts:240-249); tests session-state.test.ts:289-310"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: owner recorded on each new background held entry at hold time",
+      "status": "pass",
+      "notes": "holdBinding/pendingForDestination carry owner; OtlpAgentAdapter spreads pending.owner; owner-pending.test.ts:62, stamp.test.ts:88"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: emails never go into folder or file names",
+      "status": "pass",
+      "notes": "fp stays spoolSegment(destination); owner-pending.test.ts:75-76"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: held entries written before the upgrade keep the generic wording",
+      "status": "pass",
+      "notes": "earlier_destination without heldOwner falls through to prior text; session-state.test.ts:312"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: stored destinations without an owner keep the generic wording",
+      "status": "pass",
+      "notes": "blank owner keeps prior text (analytics-project-report.ts); analytics-project-report.test.ts:197"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: unit tests for same owner-naming fix text across status/restart/doctor",
+      "status": "pass",
+      "notes": "session-state.test.ts:323; analytics-project-report.test.ts:231"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: unit tests for earlier-owner state naming owner and drop window",
+      "status": "pass",
+      "notes": "session-state.test.ts:289; session-lines.test.ts:229"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: keep #977 unknown environment for earlier-owner holds",
+      "status": "pass",
+      "notes": "environment stays null (session-lines.test.ts:244)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: no new restart/status lines for earlier-owner holds",
+      "status": "pass",
+      "notes": "only existing waiting_login finding text changed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: doctor healthy / Unsent: none unchanged",
+      "status": "pass",
+      "notes": "no doctor health change in diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: hook wiring to PATH codemie unchanged",
+      "status": "pass",
+      "notes": "no connector/hook wiring change in diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects in the range all match <type>(<scope>): <subject> with allowed type fix and allowed scopes proxy/analytics, imperative, 72-85 chars (limit 100), no ticket key in subject"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "imports use .js and @/ alias, new exports ownerHoldMessage/ownerSignInReason have explicit return types and JSDoc, files stay under 500 lines; but code-quality.md Code Structure Guidelines require functions under 50 lines and sessionState() in src/cli/commands/proxy/session-state.ts:212 grew from 40 to 58 lines with the new stored_segment owner branch and earlier_destination owner branch"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no credentials logged or stored; the owner email added to held entries (owner-pending.ts PendingOwnerEntry.owner) is display-only, not in file names, and every read path sanitizes it (displayName/sanitizeDisplayText in session-lines.ts and analytics-project-report.ts) before terminal or --json output; profile is shell-quoted via shellArg before entering the connect command; no attribution headers touched"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; the one blocker is the code-quality standard (sessionState() grew to 58 lines against the guide's 50-line limit), and every acceptance criterion passes. 8 findings (1 blocking, 7 advisory minors incl. 1 question; the reachability of CR-004 and CR-005 was not confirmed), 0 deferred, 8 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

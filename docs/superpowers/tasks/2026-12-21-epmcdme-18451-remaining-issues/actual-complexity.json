@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 18,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 13,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Four components across two subsystems: the hook-side evidence stamp and owner-pending queue (stamp.ts, owner-pending.ts, OtlpAgentAdapter.ts) record the owner on held entries, and the CLI proxy reporting (session-state verdicts, session-lines facts and --json owner field, analytics-project-report storedFindings) displays it. The owner-pending entry is a shared on-disk contract that the daemon replay also reads." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 13 files (286+/50-), which maps to XL on the 11-15 band. Only 6 are source files; 5 are test files (owner-pending, stamp, analytics-project-report, session-lines, session-state) and 2 are docs (COMMANDS.md, PROXY-AND-ANALYTICS.md). They sit across src/agents/core, src/cli/commands/proxy and docs. The raw count overstates the scope." },
+    { "dimension": "technical_risk", "reason": "M. Existing patterns cover the work: an optional, additive field on PendingOwnerEntry that leaves older entries readable and falls back to the generic text; the sanitizeDisplayText/displayName and shellArg guards already in use; the verdict-row tables. The owner's email is local display data that is never sent. The CONNECT_FLAG_OF agent-to-flag mapping is a small new lookup. Bundled M example epmcdme-10203 (total 15) agrees with an M band." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
