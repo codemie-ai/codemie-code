@@ -82,4 +82,30 @@ describe('install-identity', () => {
       expect(mod.installIdentity().invokedAs).toBe('codemie');
     });
   });
+
+  describe('when the package.json or paths helpers are unavailable', () => {
+    afterEach(() => {
+      vi.doUnmock('node:fs');
+      vi.doUnmock('../paths.js');
+    });
+
+    it('should resolve codeRoot without the paths.js helpers', async () => {
+      vi.doMock('../paths.js', () => ({}));
+      const mod = await load();
+
+      expect(mod.codeRoot()).toBe(packageRoot);
+    });
+
+    it('should degrade to an empty version instead of throwing when package.json is unreadable', async () => {
+      vi.doMock('node:fs', async (importOriginal) => ({
+        ...(await importOriginal<typeof import('node:fs')>()),
+        readFileSync: vi.fn(() => undefined),
+      }));
+      const mod = await load();
+
+      expect(() => mod.codeRoot()).not.toThrow();
+      expect(mod.codeRoot()).toBe(packageRoot);
+      expect(mod.activeVersion()).toBe('');
+    });
+  });
 });

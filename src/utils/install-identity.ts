@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
-import { getDirname } from './paths.js';
+import { fileURLToPath } from 'node:url';
 
 /** Which CodeMie install is running: the stable global entry and the folder whose code executes. */
 export interface InstallIdentity {
@@ -32,15 +32,25 @@ export const VERSION_CODE_STARTED_KEY: unique symbol = Symbol.for('codemie.versi
 
 let cached: InstallIdentity | undefined;
 
+/** Version from `<root>/package.json`, or '' when it cannot be read: modules call this at import time. */
+function readPackageVersion(root: string): string {
+  try {
+    const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf-8')) as { version?: unknown };
+    return typeof pkg.version === 'string' ? pkg.version : '';
+  } catch {
+    return '';
+  }
+}
+
 function fallbackIdentity(): InstallIdentity {
   // dist/utils/install-identity.js and src/utils/install-identity.ts both sit two levels below the package root.
-  const root = path.resolve(getDirname(import.meta.url), '..', '..');
-  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf-8')) as { version: string };
+  // node:url directly rather than paths.js, so loading this module needs nothing beyond Node built-ins.
+  const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
   return {
     stableEntry: path.join(root, 'bin', 'codemie.js'),
     globalRoot: root,
     codeRoot: root,
-    version: pkg.version,
+    version: readPackageVersion(root),
     invokedAs: 'codemie',
   };
 }
