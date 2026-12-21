@@ -63,7 +63,8 @@ describe('startup auto-update relaunch', () => {
     });
 
     it('update exits 0 and installs once (AC4)', async () => {
-      const res = await fixture.run(['update']);
+      // --check: plain `update` prompts for the agents installed on the host, which has no TTY here
+      const res = await fixture.run(['update', '--check']);
 
       expectNoStaleModuleCrash(res);
       expect(res.code).toBe(0);
