@@ -81,6 +81,14 @@ interface DaemonFacts {
 const reportedWindow = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
 /**
+ * The held-retention window the running daemon enforces (it reports it), else this shell's own setting: the one every
+ * surface names, so a summary and a session line never give two drop times for the same hold.
+ */
+export async function effectiveHeldRetentionMs(): Promise<number> {
+  return (await daemonFacts(true)).heldRetentionMs;
+}
+
+/**
  * With `askDaemon` false the running daemon is not looked up at all (a single session's line reads local files only):
  * `olderDaemon` stays false and the window is this shell's own setting.
  */
@@ -126,24 +134,33 @@ const BINDING_RANK: Record<PendingBinding, number> = {
 const recordsOwner = (entry: HeldEntry): boolean => named(entry.owner) !== undefined;
 
 /**
+ * {@link BINDING_RANK}, except that a batch held under the login of an account other than the stored destination's
+ * owner ranks last: nothing the user runs releases it, so a batch of the session that a command can release is shown.
+ */
+function rankOf(entry: HeldEntry, binding: PendingBinding, storedOwner: string | undefined): number {
+  const owner = named(entry.owner);
+  const otherAccount = binding === 'other' && owner !== undefined && storedOwner !== undefined && owner.trim().toLowerCase() !== storedOwner.trim().toLowerCase();
+  return otherAccount ? BINDING_RANK.earlier_destination + 1 : BINDING_RANK[binding];
+}
+
+/**
  * The session's held entry to report, with its binding: the best-ranked of them; on a tie the first in queue order that
  * records its owner (a batch held before the owner was recorded does not hide a later one that names it), else the first.
  */
 function reportedHold(
   entries: readonly HeldEntry[] | undefined,
   storedSegment: string | undefined,
-  record: SessionAnalyticsDestination | null
+  record: SessionAnalyticsDestination | null,
+  storedOwner: string | undefined
 ): { entry: HeldEntry; binding: PendingBinding } | undefined {
-  let best: { entry: HeldEntry; binding: PendingBinding } | undefined;
+  let best: { entry: HeldEntry; binding: PendingBinding; rank: number } | undefined;
   for (const entry of entries ?? []) {
     const binding = bindingOf(entry, storedSegment, record);
-    const better =
-      !best ||
-      BINDING_RANK[binding] < BINDING_RANK[best.binding] ||
-      (BINDING_RANK[binding] === BINDING_RANK[best.binding] && !recordsOwner(best.entry) && recordsOwner(entry));
-    if (better) best = { entry, binding };
+    const rank = rankOf(entry, binding, storedOwner);
+    const better = !best || rank < best.rank || (rank === best.rank && !recordsOwner(best.entry) && recordsOwner(entry));
+    if (better) best = { entry, binding, rank };
   }
-  return best;
+  return best && { entry: best.entry, binding: best.binding };
 }
 
 /**
@@ -181,17 +198,22 @@ function loginIdentity(url: string): string | undefined {
 
 /**
  * The entry's hook-time profile when `proxy connect --profile` run from this folder would reach the environment the
- * batch was held for: a profile this folder sees, SSO-backed (connect refuses any other), whose login address is that
- * environment's. `undefined` otherwise (a native session's active profile may be any profile), so no command guesses it.
+ * batch was held for, checked on the configuration connect itself loads (`ConfigLoader.load`, so an inherited CodeMie
+ * address counts): a profile this folder sees, SSO-backed (connect refuses any other), with a CodeMie project (connect
+ * stops without one), whose login address is that environment's. `undefined` otherwise (a native session's active
+ * profile may be any profile), so no command guesses it.
  */
-async function releaseProfile(entry: HeldEntry): Promise<string | undefined> {
+async function releaseProfile(entry: HeldEntry, environmentUrl: string): Promise<string | undefined> {
   const name = named(entry.fields.profile);
-  const held = loginIdentity(entry.api_identity);
+  const held = loginIdentity(environmentUrl);
   if (name === undefined || held === undefined) return undefined;
   try {
-    const found = (await ConfigLoader.listProfiles(process.cwd())).find((p) => p.name === name)?.profile;
-    if (!found || ProviderRegistry.getProvider(found.provider ?? '')?.authType !== 'sso') return undefined;
-    const loginUrl = (found.codeMieUrl || found.baseUrl || '').trim();
+    if (!(await ConfigLoader.listProfiles(process.cwd())).some((p) => p.name === name)) return undefined;
+    const config = await ConfigLoader.load(process.cwd(), { name });
+    if (ProviderRegistry.getProvider(config.provider ?? '')?.authType !== 'sso') return undefined;
+    const project = (await ConfigLoader.analyticsProjectOf(name))?.trim() || config.codeMieProject?.trim();
+    if (!project) return undefined;
+    const loginUrl = (config.codeMieUrl || config.baseUrl || '').trim();
     return loginUrl && loginIdentity(loginUrl) === held ? name : undefined;
   } catch {
     return undefined;
@@ -201,8 +223,9 @@ async function releaseProfile(entry: HeldEntry): Promise<string | undefined> {
 /**
  * What a held entry not bound to the stored destination records about whose it is: absent fields stay absent (entries
  * from before they existed). For `other_destination` the record naming the segment gives the owner when the entry has
- * none (the binding is that record's segment, so it is that record's owner). An `earlier_destination` batch also names
- * its environment, the profile that releases it (when one is checked) and the agent that held it.
+ * none (the binding is that record's segment, so it is that record's owner). A batch of an earlier or another
+ * destination also names its environment, the profile that restores that destination (when one is checked) and the
+ * agent that held it.
  */
 async function heldOwnerFacts(
   entry: HeldEntry,
@@ -210,9 +233,12 @@ async function heldOwnerFacts(
   record: SessionAnalyticsDestination | null
 ): Promise<Pick<SessionFacts, 'heldOwner' | 'heldEnvironment' | 'heldProfile' | 'heldAgentName'>> {
   const heldOwner = displayName(entry.owner) ?? (binding === 'other_destination' ? displayName(record?.owner) : undefined);
-  if (binding !== 'earlier_destination' || heldOwner === undefined) return heldOwner !== undefined ? { heldOwner } : {};
-  const heldEnvironment = displayName(entry.api_identity);
-  const profile = await releaseProfile(entry);
+  const restorable = binding === 'earlier_destination' || binding === 'other_destination';
+  if (!restorable || heldOwner === undefined) return heldOwner !== undefined ? { heldOwner } : {};
+  // The environment the batch was held for: the record's when it names the segment, else the entry's own.
+  const environmentUrl = binding === 'other_destination' && record ? record.environmentUrl : entry.api_identity;
+  const heldEnvironment = displayName(environmentUrl);
+  const profile = await releaseProfile(entry, environmentUrl);
   // A profile whose display form differs from its name cannot be printed as a copyable argument: named in prose instead.
   const heldProfile = profile === undefined ? undefined : profile === sanitizeDisplayText(profile) ? profile : undefined;
   const heldAgentName = named(entry.agentName);
@@ -251,7 +277,8 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const record = await readSessionDestination(id);
   const key = identity ? recordKey(identity.api_identity, identity.owner_hash, id) : undefined;
   const stopCode = facts?.holdReason === 'publication_stopped' && key ? await stopReason(key).catch(() => undefined) : undefined;
-  const hold = reportedHold(pending, storedSegment, record);
+  const storedOwner = displayName(stored?.owner);
+  const hold = reportedHold(pending, storedSegment, record, storedOwner);
   const project =
     named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(hold?.entry.fields.project) ?? null;
 
@@ -273,7 +300,6 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     }
   }
 
-  const storedOwner = displayName(stored?.owner);
   const verdict = sessionState({
     ...(pendingBinding !== undefined && { pending: { binding: pendingBinding } }),
     ...(facts?.holdReason && { holdReason: facts.holdReason }),

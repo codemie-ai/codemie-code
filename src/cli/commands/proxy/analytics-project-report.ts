@@ -29,9 +29,8 @@ import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { projectSessionLines } from './session-lines.js';
+import { effectiveHeldRetentionMs, projectSessionLines } from './session-lines.js';
 import { loginRemedy, ownerHoldMessage, ownerSignInReason, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
-import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
@@ -127,10 +126,10 @@ async function storedFindings(stored: StoredDestination, held: HeldCount): Promi
     // The owner comes from a file too: named only when it is a non-blank string, with its control characters stripped.
     const owner = typeof stored.owner === 'string' && stored.owner.trim() ? sanitizeDisplayText(stored.owner) : undefined;
     const why = owner
-      ? ownerHoldMessage(owner, stored.environmentUrl, heldRetentionMs())
+      ? ownerHoldMessage(owner, stored.environmentUrl, await effectiveHeldRetentionMs())
       : `no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
-    // Named for the owner, the count is of the owner's sessions only (the lines held for the stored destination name it);
-    // sessions waiting for another login or for a destination are counted apart, with their own remedy.
+    // Named for the owner, the count is of the sessions whose line names that owner (held for the stored destination,
+    // with no destination, or under the owner's own login); a waiting line that records no account is counted apart.
     const ownerCount = owner === undefined ? undefined : await held('waiting_login', owner);
     const message = `Background sessions are held${heldCount(owner === undefined ? await held('waiting_login') : ownerCount)}: ${why}`;
     // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
@@ -148,7 +147,7 @@ async function storedFindings(stored: StoredDestination, held: HeldCount): Promi
       if (others !== undefined && others > 0) {
         findings.push({
           level: 'warn',
-          message: `${others} other background session(s) wait for a login or a destination that is not ${owner}'s`,
+          message: `${others} other background session(s) wait for a login whose account is not recorded`,
           fix: { reason: 'see each session and its fix', command: SESSIONS_COMMAND },
         });
       }

@@ -226,12 +226,15 @@ function storedSegmentVerdict(loginUrl: string, owner: string | undefined, reten
 // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
 // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
 // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
-function otherDestinationVerdict(loginUrl: string, owner: string | undefined, retention: string): SessionVerdict {
+function otherDestinationVerdict(loginUrl: string, facts: SessionFacts, retention: string): SessionVerdict {
+  const owner = facts.heldOwner;
   const signIn = loginRemedy(loginUrl);
   const whose = owner
     ? `held for ${owner}, another destination's owner: a running CodeMie launch of it sends it once signed in as ${owner}`
     : 'held for another destination: a running CodeMie launch of it sends it once signed in as its owner';
-  const how = `${whose}; the current background destination cannot, unless that destination is restored; deleted ${retention} after it was held otherwise`;
+  // Signing in alone does not restore an earlier background destination: the step that does is named too.
+  const restore = owner ? ` (${restoreStep(facts, owner).text})` : '';
+  const how = `${whose}; the current background destination cannot, unless that destination is restored${restore}; deleted ${retention} after it was held otherwise`;
   return {
     state: 'not_sent',
     reason: 'other_destination',
@@ -240,32 +243,39 @@ function otherDestinationVerdict(loginUrl: string, owner: string | undefined, re
   };
 }
 
+/**
+ * How `owner`'s earlier destination is restored: `proxy connect --profile` with a profile checked to reach it (without
+ * --profile connect keeps the stored destination, and a guessed profile — the hook's, of another environment or not
+ * SSO-backed — cannot), as a copyable `command` when the shell takes it; otherwise the same step in prose.
+ */
+function restoreStep(facts: SessionFacts, owner: string): { command?: string; text: string } {
+  const base = heldConnectBase(facts.heldAgentName);
+  const profileArg = facts.heldProfile === undefined ? undefined : shellArg(facts.heldProfile);
+  if (profileArg !== undefined) {
+    const command = `${base} --profile ${profileArg}`;
+    return { command, text: `${ownerSignInReason(owner)} and run ${command}` };
+  }
+  const which = facts.heldProfile !== undefined ? `profile ${facts.heldProfile}` : `a profile signed in to ${facts.heldEnvironment ?? 'that environment'}`;
+  return { text: `${ownerSignInReason(owner)} and run ${base} --profile with ${which}` };
+}
+
 // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
 function earlierDestinationVerdict(facts: SessionFacts, retention: string): SessionVerdict {
   const owner = facts.heldOwner;
   if (owner) {
-    const base = heldConnectBase(facts.heldAgentName);
-    const profileArg = facts.heldProfile === undefined ? undefined : shellArg(facts.heldProfile);
     const dropped = `or it is deleted ${retention} after it was held`;
-    // A command only with a profile checked to reach that environment: without --profile connect keeps the stored
-    // destination, and a guessed profile (the hook's, of another environment or not SSO-backed) cannot release it.
-    if (profileArg !== undefined) {
+    const step = restoreStep(facts, owner);
+    if (step.command !== undefined) {
       return {
         state: 'not_sent',
         reason: 'earlier_destination',
-        command: `${base} --profile ${profileArg}`,
+        command: step.command,
         action: `held for ${owner}: ${ownerSignInReason(owner)} and run the command, ${dropped}`,
         owner,
       };
     }
     const where = facts.heldEnvironment ? ` on ${facts.heldEnvironment}` : '';
-    const which = facts.heldProfile !== undefined ? `profile ${facts.heldProfile}` : `a profile signed in to ${facts.heldEnvironment ?? 'that environment'}`;
-    return {
-      state: 'not_sent',
-      reason: 'earlier_destination',
-      action: `held for ${owner}${where}: ${ownerSignInReason(owner)} and run ${base} --profile with ${which}, ${dropped}`,
-      owner,
-    };
+    return { state: 'not_sent', reason: 'earlier_destination', action: `held for ${owner}${where}: ${step.text}, ${dropped}`, owner };
   }
   return {
     state: 'not_sent',
@@ -277,11 +287,13 @@ function earlierDestinationVerdict(facts: SessionFacts, retention: string): Sess
 /** The verdict of a held batch, by its binding. */
 function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVerdict {
   const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
-  if (binding === 'stored_segment' && facts.storedLoginUrl) {
+  // A batch held with no destination is sent by the daemon that owns the stored destination, to its project, as soon
+  // as it runs on the owner's login (`owner-pending-replay.ts`): released by the same sign-in as the stored segment's.
+  if ((binding === 'stored_segment' || binding === 'no_destination') && facts.storedLoginUrl) {
     return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
   }
   if (binding === 'other_destination' && facts.otherLoginUrl) {
-    return otherDestinationVerdict(facts.otherLoginUrl, facts.heldOwner, retention);
+    return otherDestinationVerdict(facts.otherLoginUrl, facts, retention);
   }
   if (binding === 'earlier_destination' || binding === 'other_destination') return earlierDestinationVerdict(facts, retention);
   // A batch held under the login that stamped it is sent only by a proxy running on that very login: once the stored
@@ -292,6 +304,17 @@ function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVe
       state: 'not_sent',
       reason: 'earlier_login',
       action: `held for ${owner}'s login: only a proxy running on that login sends it, not the current destination's; deleted ${retention} after it was held otherwise`,
+      owner,
+    };
+  }
+  // The destination owner's own login: connect starts the proxy that sends it, but only while that same login is
+  // signed in (the binding is the login's fingerprint, which a new sign-in replaces); said, with the drop time.
+  if (binding === 'other' && facts.heldOwner && facts.storedOwner) {
+    const owner = facts.heldOwner;
+    return {
+      state: 'waiting_login',
+      command: CONNECT_COMMAND,
+      action: `held for ${owner}'s login that started it: the command sends it while that login is still signed in, a new sign-in does not; deleted ${retention} after it was held otherwise`,
       owner,
     };
   }

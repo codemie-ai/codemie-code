@@ -81,7 +81,33 @@ describe('sessionState', () => {
         state: 'not_sent',
         reason: 'other_destination',
         command: 'codemie profile login --url https://o.example',
-        action: `held for ${OWNER}, another destination's owner: a running CodeMie launch of it sends it once signed in as ${OWNER}; the current background destination cannot, unless that destination is restored; deleted 24h after it was held otherwise`,
+        action: `held for ${OWNER}, another destination's owner: a running CodeMie launch of it sends it once signed in as ${OWNER}; the current background destination cannot, unless that destination is restored (sign in as ${OWNER} and run codemie proxy connect --profile with a profile signed in to that environment); deleted 24h after it was held otherwise`,
+        owner: OWNER,
+      });
+    });
+
+    it('another destination with a checked profile: the restore step names the connect command for it', () => {
+      const v = sessionState({
+        ...base, pending: { binding: 'other_destination' }, otherLoginUrl: 'https://o.example', heldOwner: OWNER, heldAgentName: 'claude-code-otlp', heldProfile: 'p1',
+      });
+      expect(v.command).toBe('codemie profile login --url https://o.example');
+      expect(v.action).toContain(`unless that destination is restored (sign in as ${OWNER} and run codemie proxy connect --claude-otlp --profile p1)`);
+    });
+
+    it('held with no destination while one is stored: released by the owner\'s sign-in, like the stored segment', () => {
+      expect(sessionState({ ...base, pending: { binding: 'no_destination' }, storedLoginUrl: 'https://x.example', storedOwner: OWNER })).toEqual({
+        state: 'waiting_login',
+        command: 'codemie profile login --url https://x.example',
+        action: `held for ${OWNER}: sign in as ${OWNER}; dropped 24h after it was held otherwise`,
+        owner: OWNER,
+      });
+    });
+
+    it("held under the destination owner's own login: connect, named for the owner, while that login is still signed in", () => {
+      expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER, storedOwner: OWNER.toUpperCase() })).toEqual({
+        state: 'waiting_login',
+        command: CONNECT,
+        action: `held for ${OWNER}'s login that started it: the command sends it while that login is still signed in, a new sign-in does not; deleted 24h after it was held otherwise`,
         owner: OWNER,
       });
     });
@@ -94,8 +120,7 @@ describe('sessionState', () => {
         action: `held for ${OWNER}'s login: only a proxy running on that login sends it, not the current destination's; deleted 24h after it was held otherwise`,
         owner: OWNER,
       });
-      // The stored destination's own account (any case) or no stored destination: still waiting for connect.
-      expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER, storedOwner: OWNER.toUpperCase() })).toEqual({ state: 'waiting_login', command: CONNECT });
+      // No stored destination: still waiting for connect.
       expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER })).toEqual({ state: 'waiting_login', command: CONNECT });
     });
 

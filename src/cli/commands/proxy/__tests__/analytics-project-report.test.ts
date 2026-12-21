@@ -24,8 +24,9 @@ const mocks = vi.hoisted(() => ({
   readAnswer: vi.fn(),
   summarizeSpoolDelivery: vi.fn(),
   projectSessionLines: vi.fn(),
+  effectiveHeldRetentionMs: vi.fn(),
 }));
-vi.mock('../session-lines.js', () => ({ projectSessionLines: mocks.projectSessionLines }));
+vi.mock('../session-lines.js', () => ({ projectSessionLines: mocks.projectSessionLines, effectiveHeldRetentionMs: mocks.effectiveHeldRetentionMs }));
 vi.mock('@/agents/core/evidence/unresolved-start.js', () => ({ countUnresolvedStarts: mocks.countUnresolvedStarts }));
 vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
 vi.mock('../cold-start-target.js', () => ({ coldStartTarget: mocks.coldStartTarget }));
@@ -248,19 +249,15 @@ describe('analyticsProjectFindings: a stored destination', () => {
     expect(line).toContain(`wait for ${STORED.owner}'s sign-in`);
   });
 
-  it('the held text names the retention the environment sets, not the 24h default (EPMCDME-18451)', async () => {
+  it('the held text names the retention the session lines use (the running daemon\'s window), not the 24h default (EPMCDME-18451)', async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login', { owner: STORED.owner })));
-    vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '90');
-    try {
-      const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
-      expect(held?.message).toContain('dropped 90m after they were held');
-    } finally {
-      vi.unstubAllEnvs();
-    }
+    mocks.effectiveHeldRetentionMs.mockResolvedValueOnce(90 * 60_000);
+    const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
+    expect(held?.message).toContain('dropped 90m after they were held');
   });
 
-  it("sessions waiting for another login or no destination are not counted as the owner's: counted apart (EPMCDME-18451)", async () => {
+  it("waiting sessions whose line records no account are not counted as the owner's: counted apart (EPMCDME-18451)", async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
     mocks.projectSessionLines.mockResolvedValue(withLines(
       sessionLine('a', 'waiting_login', { owner: STORED.owner }),
@@ -271,7 +268,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
     expect(findings.find((f) => /Background sessions are held/.test(f.message))?.message).toContain('(1 session(s) held)');
     expect(findings.find((f) => /other background session/.test(f.message))).toEqual({
       level: 'warn',
-      message: `2 other background session(s) wait for a login or a destination that is not ${STORED.owner}'s`,
+      message: '2 other background session(s) wait for a login whose account is not recorded',
       fix: { reason: 'see each session and its fix', command: 'codemie proxy analytics status' },
     });
   });
