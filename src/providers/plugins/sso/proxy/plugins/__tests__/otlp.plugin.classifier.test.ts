@@ -275,6 +275,26 @@ describe('OtlpPlugin — safety-check usage', () => {
     });
   });
 
+  it('writes only in the walk call of its own segment, not in the spool root call', async () => {
+    const root = join(spool, `${SID}.hooks.ndjson`);
+    await writeFile(root, await readFile(join(dir, `${SID}.hooks.ndjson`)));
+    const rowsBeforeEachCall: number[] = [];
+    const lifecycle = {
+      beforeSessionTicks: vi.fn(async () => {
+        rowsBeforeEachCall.push((await usageRows()).length);
+      }),
+      skipAppend: vi.fn(() => undefined),
+      afterBatchAccepted: vi.fn(),
+      pendingWork: vi.fn(async () => undefined),
+    };
+    const interceptor = await interceptorFor(sessionConfig(), { get: () => credentials }, lifecycle);
+    await proxy(interceptor);
+    await interceptor.tick();
+    // Root call first, then the own segment's: nothing may be written before the second one starts.
+    expect(rowsBeforeEachCall).toEqual([0, 0]);
+    expect(await usageRows()).toHaveLength(1);
+  });
+
   it('keeps the copilot lifecycle as it was: one argument to beforeSessionTicks, skipAppend unchanged', async () => {
     const skip = (): undefined => undefined;
     const lifecycle = {

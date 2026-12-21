@@ -14,6 +14,7 @@ import {
   segmentDestination,
   walkSpool,
 } from './otlp-spool/spool-walk.js';
+import { currentSpoolSegment } from './otlp-spool/spool-paths.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
 import {
@@ -125,7 +126,8 @@ class OtlpInterceptor implements ProxyInterceptor {
           try {
             await baseLifecycle?.beforeSessionTicks(sessionIds);
           } finally {
-            await store.flush(sessionIds);
+            // The walk also visits the spool root: safety-check usage is written only in the own segment's visit.
+            if (currentSpoolSegment() === this.segment) await store.flush(sessionIds);
           }
         },
         skipAppend: (agentName, sessionId, events) => baseLifecycle?.skipAppend(agentName, sessionId, events),
