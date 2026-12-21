@@ -148,8 +148,15 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
     return [...rows.values()];
   };
 
+  /** Returns rows of a failed write. They were accepted once, so no cap applies to them again. */
   const putBack = (sessionId: string, rows: HeldUsage[]): void => {
-    for (const row of rows) store.hold(sessionId, row.usage, row.observedAt);
+    const kept = held.get(sessionId) ?? new Map<string, HeldUsage>();
+    for (const row of rows) {
+      if (kept.has(row.usage.messageId)) continue;
+      kept.set(row.usage.messageId, row);
+      total += 1;
+    }
+    held.set(sessionId, kept);
   };
 
   const writeSession = async (sessionId: string): Promise<void> => {

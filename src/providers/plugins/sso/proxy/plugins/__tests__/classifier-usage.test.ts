@@ -228,6 +228,22 @@ describe('classifier usage store', () => {
     expect(await rowsOf('s1')).toHaveLength(1);
   });
 
+  it('keeps accepted rows of a failed append, although the overall cap filled up meanwhile', async () => {
+    const { MAX_HELD_PER_SESSION, MAX_HELD_TOTAL } = await import('../otlp-spool/classifier-usage.js');
+    const spoolIo = await import('../otlp-spool/spool-io.js');
+    const store = await makeStore();
+    await seedHook('s1', stamped());
+    store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+    const spy = vi.spyOn(spoolIo, 'appendSpool').mockImplementationOnce(async () => {
+      for (let i = 0; i < MAX_HELD_TOTAL; i++) store.hold(`other-${Math.floor(i / MAX_HELD_PER_SESSION)}`, usage(`msg_o${i}`), '2026-12-17T10:00:05.000Z');
+      throw new Error('disk full');
+    });
+    await store.flush(['s1']);
+    spy.mockRestore();
+    await store.flush(['s1']);
+    expect(await rowsOf('s1')).toHaveLength(1);
+  });
+
   it('drops and logs past the per-session and overall caps', async () => {
     const { MAX_HELD_PER_SESSION, MAX_HELD_TOTAL } = await import('../otlp-spool/classifier-usage.js');
     const store = await makeStore();
