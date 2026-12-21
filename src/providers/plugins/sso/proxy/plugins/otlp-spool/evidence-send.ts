@@ -1,7 +1,7 @@
 import { rawProjectHeader } from '@/utils/header-value.js';
 import { logger } from '@/utils/logger.js';
 import { buildAttributionHeaders } from '../header-injection.plugin.js';
-import type { ClassResult } from '@/agents/core/evidence/classify.js';
+import type { SessionClass } from '@/agents/core/evidence/classify.js';
 import { readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 import type { SSOAuth } from '../../../auth/index.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
@@ -23,7 +23,7 @@ export interface EvidenceContext {
   ns: NamespaceId;
   baseUrl: string;
   credentials: SSOAuth;
-  result: ClassResult;
+  result: SessionClass;
   /** The session selected contract mode: contract and frozen funding go on every request. */
   newContract: boolean;
   wireMode?: PublicationMode;
@@ -61,7 +61,7 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
       const consent = await consentStatus(record.consent_ref, consentScope(record));
       if (consent === 'unknown') return false;
       if (consent === 'revoked') {
-        // An API-key session is not stopped: its classification holds it if it needs a consent (`consentInForce`).
+        // An API-key session needs no consent: not stopped, it goes on without one (`consentInForce`).
         if (!revocationStops(record)) return true;
         await writeStop(key, 'consent_revoked', record.session_id);
         return false;
@@ -75,9 +75,9 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
 
 /**
  * Evidence headers (spec item 6; backend `EVIDENCE_HEADERS`), from the record's frozen values and
- * the classification. Organization only if known; Project and Project-Source only with a project;
- * Repo-Remote carries the credential-free repo key, never a raw remote. Values that are not valid
- * Latin-1 header values are omitted rather than sent mangled.
+ * the class. Project and Project-Source only with a project; Repo-Remote carries the credential-free
+ * repo key, never a raw remote. Values that are not valid Latin-1 header values are omitted rather
+ * than sent mangled.
  */
 export function evidenceHeaders(sessionId: string, ctx: EvidenceContext): Record<string, string> {
   const { record, result } = ctx;
@@ -85,10 +85,7 @@ export function evidenceHeaders(sessionId: string, ctx: EvidenceContext): Record
     destination: 'analytics',
     sessionId,
     routedViaCodemie: record.routed_via_codemie,
-    subscriptionType: result.class,
-    routingUnproven: result.basis === 'routing_unproven',
-    organization: record.organization,
-    policyVersion: result.policy_version,
+    subscriptionType: result,
     repoKey: record.repo_key,
     project: record.project,
     projectSource: record.project_source,
@@ -110,7 +107,6 @@ export async function producerAttributionHeaders(sessionId: string, project: str
     sessionId,
     routedViaCodemie: attribution.routedViaCodemie,
     subscriptionType: 'codemie',
-    routingUnproven: false,
     project,
     projectSource: attribution.projectSource,
   });
@@ -119,15 +115,16 @@ export async function producerAttributionHeaders(sessionId: string, project: str
 
 /**
  * Build the evidence context; `null` = nothing may be sent (fail closed, I2). The tick normally
- * passes the classification it decided (consumer seam, sticky verdict, holds); a direct caller
- * without one gets the same decision here, and anything but `send` sends nothing.
+ * passes the class it decided to send; a direct caller without one gets the same decision here, and
+ * anything but `send` sends nothing. Only a record with a funding claim needs the policy: without one
+ * no consent is required and the publication mode is fixed.
  */
 export async function evidenceContext(
   sessionId: string,
   baseUrl: string,
   credentials: SSOAuth,
   endpoint: AnalyticsEndpoint,
-  decided: ClassResult | undefined
+  decided: SessionClass | undefined
 ): Promise<EvidenceContext | null> {
   const id = endpoint.identity;
   if (!id) return null;
@@ -137,35 +134,19 @@ export async function evidenceContext(
   if (found?.kind !== 'existing' && found?.kind !== 'created') return null;
   if (!(await sendGuard(key, found.record))) return null;
   const ns: NamespaceId = { ...id, ...(profile ? { profile } : {}) };
-  let state: PolicyState | undefined;
+  const state: PolicyState | undefined = found.record.funding_route === undefined ? undefined
+    : decided ? await getPolicyState(ns, { needContract: true })
+      : await sessionPolicyState(ns, baseUrl, credentials, undefined, true);
   let result = decided;
   if (!result) {
-    state = await sessionPolicyState(ns, baseUrl, credentials, undefined, undefined, found.record.funding_route !== undefined);
-    const cls = await classifySession(key, found.record, state);
+    const cls = await classifySession(found.record, !!state?.policy);
     if (cls.action !== 'send') return null;
     result = cls.result;
   }
-  const wireMode = found.record.funding_route === undefined ? 'evidence'
-    : await publicationMode(key, found.record, state ?? await getPolicyState(ns, { needContract: true }), result);
+  const wireMode = state ? await publicationMode(key, found.record, state, result) : 'evidence';
   if (!wireMode) return null;
   const newContract = wireMode === 'contract';
   // An API-key session whose consent was revoked is sent with no consent claim (`consentInForce`).
   const consent = newContract && (await consentInForce(found.record)) === true;
   return { key, record: found.record, ns, baseUrl, credentials, result, newContract, wireMode, consent };
-}
-
-/**
- * 409 stale_policy: force a refresh and re-decide through the same seam. True only when a fresher
- * policy than the one that was sent is now usable and the decision is still `send`; otherwise the
- * caller keeps the spool.
- */
-export async function reclassify(ctx: EvidenceContext): Promise<boolean> {
-  const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.credentials, true);
-  if (!state.policy || state.policy.version === ctx.result.policy_version) return false;
-  const cls = await classifySession(ctx.key, ctx.record, state);
-  if (cls.action !== 'send') return false;
-  if (ctx.record.funding_route !== undefined &&
-    !(await publicationMode(ctx.key, ctx.record, state, cls.result))) return false;
-  ctx.result = cls.result;
-  return true;
 }

@@ -22,8 +22,7 @@ import { CLAUDE_DESKTOP, VSCODE_CLAUDE_CODE } from '../proxy-clients.js';
 import { DESKTOP_ATTRIBUTION_KEY, type ResolvedDesktopAttribution } from './client-attribution.plugin.js';
 
 import { CONSENT_HEADER, CONSENT_VALUE, CONTRACT_HEADER, FUNDING_HEADER, PUBLICATION_CONTRACT, stripAnalyticsOnlyHeaders } from '../../../../../agents/core/evidence/publication-contract.js';
-import type { ClassResult } from '../../../../../agents/core/evidence/classify.js';
-import { ORG_ENCODED_HEADER, encodeOrganization, needsOrganizationEncoding } from '../../../../../agents/core/evidence/org-encoding.js';
+import type { SessionClass } from '@/agents/core/evidence/classify.js';
 
 export interface ModelAttribution {
   destination: 'model';
@@ -44,10 +43,7 @@ export interface AnalyticsAttribution {
   destination: 'analytics';
   sessionId: string;
   routedViaCodemie: boolean;
-  subscriptionType: ClassResult['class'];
-  routingUnproven: boolean;
-  organization?: string;
-  policyVersion?: string;
+  subscriptionType: SessionClass;
   repoKey?: string;
   project?: string;
   projectSource: 'linked_folder' | 'profile' | 'none';
@@ -97,17 +93,6 @@ function analyticsAttributionHeaders(input: AnalyticsAttribution): AttributionHe
     if (raw) headers[name] = raw;
     else if (value) omitted.push(name);
   };
-  // An unproven route cannot reveal an organization that the backend would classify Personal.
-  // Encoding capability is checked by the analytics caller before constructing this contract.
-  const org = input.organization;
-  if (!input.routingUnproven && org) {
-    if (!needsOrganizationEncoding(org)) put('X-CodeMie-Organization', org);
-    else if (!input.routedViaCodemie) {
-      const encoded = encodeOrganization(org);
-      if (encoded) headers[ORG_ENCODED_HEADER] = encoded;
-    }
-  }
-  put('X-CodeMie-Policy-Version', input.policyVersion);
   put('X-CodeMie-Repo-Remote', input.repoKey);
   const project = input.project ? rawProjectHeader(input.project) : undefined;
   if (project) {

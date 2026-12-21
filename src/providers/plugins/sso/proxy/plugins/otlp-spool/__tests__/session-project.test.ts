@@ -348,7 +348,6 @@ describe('evaluateSessionEvidence', () => {
     marked: false,
     record: undefined,
     capability: 'evidence',
-    stickyPersonal: false,
     preEpoch: false,
     now: 10_000,
     retentionMs: 1_000,
@@ -385,10 +384,9 @@ describe('evaluateSessionEvidence', () => {
     }
   });
 
-  it('legacy capability: legacy send, except a sticky Personal session, which is held personal_not_forwardable', () => {
+  it('legacy capability: legacy send', () => {
     expect(run({ capability: 'legacy', record: valid })).toEqual({ action: 'send_legacy', reason: 'unstamped_legacy' });
     expect(run({ capability: 'legacy' })).toEqual({ action: 'send_legacy', reason: 'unstamped_legacy' });
-    expect(run({ capability: 'legacy', record: valid, stickyPersonal: true })).toEqual({ action: 'hold', reason: 'personal_not_forwardable' });
   });
 
   it('a hold past the retention bound is a recorded loss: stamp_pending becomes no_evidence_timeout, others keep their reason', () => {
@@ -443,7 +441,7 @@ describe('hold and loss persistence', () => {
 });
 
 describe('evaluateSessionEvidence: publication stop and contract hold', () => {
-  const base = { hasHooks: true, marked: true, capability: 'evidence' as const, stickyPersonal: false, preEpoch: false, now: 1000, retentionMs: 500 };
+  const base = { hasHooks: true, marked: true, capability: 'evidence' as const, preEpoch: false, now: 1000, retentionMs: 500 };
   const record = (funding_route?: 'subscription') => ({
     kind: 'existing' as const,
     record: { schema: 1, session_id: 's', launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', project_source: 'none',

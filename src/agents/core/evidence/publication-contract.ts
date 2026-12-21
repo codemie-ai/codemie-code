@@ -1,5 +1,3 @@
-import { ORG_ENCODED_HEADER } from './org-encoding.js';
-
 /** The one negotiated publication contract: used by the capability check, the sender and echo verification. */
 export const PUBLICATION_CONTRACT = '1';
 
@@ -17,7 +15,7 @@ export const BOUND_PROJECT_HEADER = 'X-CodeMie-Bound-Project';
 const ANALYTICS_ONLY_HEADERS: ReadonlySet<string> = new Set(
   [
     CONTRACT_HEADER, FUNDING_HEADER, CONSENT_HEADER, DESTINATION_HEADER, BOUND_PROJECT_HEADER,
-    'X-CodeMie-Subscription-Type', 'X-CodeMie-Routed-Via-CodeMie', 'X-CodeMie-Organization', ORG_ENCODED_HEADER,
+    'X-CodeMie-Subscription-Type', 'X-CodeMie-Routed-Via-CodeMie', 'X-CodeMie-Organization', 'X-CodeMie-Organization-Encoded',
     'X-CodeMie-Policy-Version', 'X-CodeMie-Repo-Remote', 'X-CodeMie-Project-Source',
   ].map((h) => h.toLowerCase())
 );

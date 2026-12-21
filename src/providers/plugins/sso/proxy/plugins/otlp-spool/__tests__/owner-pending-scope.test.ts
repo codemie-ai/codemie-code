@@ -124,6 +124,20 @@ describe('owner-pending replay scope', () => {
     expect(await m.queued()).toBe(0);
   });
 
+  it('a held batch whose fields carry an organization makes a valid record and no organization header', async () => {
+    const m = await mods();
+    await m.hold(1, 'work', { organization: "a@b.c's Organization" });
+    await m.run();
+    expect(await m.hooksBytes()).toBeGreaterThan(0);
+    const { readRecord } = await import('@/agents/core/evidence/record-store.js');
+    const found = await readRecord(m.key);
+    expect(found).toMatchObject({ kind: 'existing', record: { session_id: SESSION, project: 'work' } });
+    const { evidenceHeaders } = await import('../evidence-send.js');
+    const headers = evidenceHeaders(SESSION, { record: (found as { record: object }).record, result: 'unknown', newContract: true, consent: false } as never);
+    expect(Object.keys(headers).filter((name) => /organization/i.test(name))).toEqual([]);
+    expect(JSON.stringify(headers)).not.toContain('a@b.c');
+  });
+
   it('content held for the recorded project is appended (case-insensitive)', async () => {
     const m = await mods();
     await m.existing();

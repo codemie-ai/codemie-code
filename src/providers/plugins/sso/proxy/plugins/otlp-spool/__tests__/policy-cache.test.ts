@@ -1,9 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
-import { mkdtempSync, rmSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, readdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
-  getPolicyState, refreshPolicy, namespaceKey, BACKOFF_MS, POLICY_USABLE_MS, LEGACY_REPROBE_MS, POLICY_PATH,
+  getPolicyState, refreshPolicy, namespaceKey, BACKOFF_MS, POLICY_USABLE_MS, POLICY_PATH,
   type NamespaceId,
 } from '../policy-cache.js';
 import { evidenceDir } from '@/agents/core/evidence/record-store.js';
@@ -26,6 +26,7 @@ vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => {
   };
 });
 
+const LEGACY_REPROBE_MS = 3_600_000;
 const ns: NamespaceId = { api_identity: 'https://a.example.com/api', owner_hash: 'b'.repeat(64) };
 const auth = { Cookie: 'x=fabricated' };
 const T0 = 1_800_000_000_000;
@@ -181,6 +182,12 @@ describe('policy-cache', () => {
   );
 
   describe('organization_encodings advertisement (CR-011)', () => {
+    it('the cache file keeps the organizations and their encodings as the backend answered them', async () => {
+      await run(json(200, { organizations: ['Acme'], version: 'v1', organization_encodings: ['utf8-b64u.v1'] }), T0);
+      const file = JSON.parse(readFileSync(join(evidenceDir(), `${namespaceKey(ns)}.policy.json`), 'utf-8')) as { policy: unknown };
+      expect(file.policy).toEqual({ organizations: ['Acme'], version: 'v1', organization_encodings: ['utf8-b64u.v1'] });
+    });
+
     it('is cached with the usable policy of the same namespace and dies with it at expiry', async () => {
       await run(json(200, { organizations: ['Org A'], version: 'v1', organization_encodings: ['utf8-b64u.v1'] }), T0);
       expect((await getPolicyState(ns, { now: T0 + 1 })).policy?.organization_encodings).toEqual(['utf8-b64u.v1']);
@@ -229,17 +236,6 @@ describe('policy-cache publication contracts', () => {
     await refreshPolicy(ns, opts(T0, withList));
     const old = await getPolicyState(ns, { now: T0 + POLICY_USABLE_MS + 1, needContract: true });
     expect(old).toMatchObject({ usable: false, policy: null, publicationContracts: ['1'] });
-  });
-
-  it('an expired policy still exposes its organization encodings, and a policy without any exposes none', async () => {
-    const withEncodings = json(200, { organizations: ['Org A'], version: 'v1', organization_encodings: ['utf8-b64u.v1'] });
-    await refreshPolicy(ns, opts(T0, withEncodings));
-    const old = await getPolicyState(ns, { now: T0 + POLICY_USABLE_MS + 1 });
-    expect(old).toMatchObject({ usable: false, policy: null, organizationEncodings: ['utf8-b64u.v1'] });
-
-    await refreshPolicy(ns, opts(T0 + POLICY_USABLE_MS + 2, okFetch));
-    const fresh = await getPolicyState(ns, { now: T0 + POLICY_USABLE_MS + 3 });
-    expect(fresh.organizationEncodings).toBeUndefined();
   });
 
   it('a malformed list is treated as none advertised', async () => {

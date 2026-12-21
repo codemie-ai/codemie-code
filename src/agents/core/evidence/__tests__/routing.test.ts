@@ -191,7 +191,7 @@ describe('routedViaCodemie - native', () => {
     );
 
     it.each(flags.flatMap((f) => ['banana', '2', 'enabled'].map((v) => [f, v])))(
-      '%s=%j (unfamiliar) is unproven and withholds the organization',
+      '%s=%j (unfamiliar) is unproven and not paid by the saved login',
       (flag, value) => {
         for (const [, build] of placements) {
           const input = { ...build(flag, value), ...viaGateway };

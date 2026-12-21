@@ -11,7 +11,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 const claude = vi.hoisted(() => ({
-  org: 'Gmail Personal' as string | undefined,
   env: {} as Record<string, unknown>,
   apiKeyHelper: false,
 }));
@@ -47,7 +46,6 @@ vi.mock('../../session-project-pin.js', () => ({
 vi.mock('@/agents/plugins/claude-code-otlp/event-fields/claude-settings-env.js', () => ({
   readClaudeSettingsEnv: async () => ({ env: claude.env, complete: true, ...(claude.apiKeyHelper ? { apiKeyHelper: true } : {}) }),
 }));
-vi.mock('@/agents/plugins/claude-code-otlp/event-fields/claude-org.js', () => ({ readClaudeOrganization: async () => claude.org }));
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: async () => '1.0.0' }));
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
@@ -60,7 +58,6 @@ const { evidenceHeaders } = await import('@/providers/plugins/sso/proxy/plugins/
 const WORK_GW = 'https://work-gw.example.com/code-assistant-api';
 const OTHER_GW = 'https://other-gw.example.com/code-assistant-api';
 const PROXY = 'http://127.0.0.1:5555';
-const POLICY = { organizations: ['corp'], version: 'v1' };
 const KEYS = [
   'CODEMIE_HOME', 'CODEMIE_SESSION_ID', 'CODEMIE_PROFILE_NAME', 'CODEMIE_PROJECT', 'CLAUDE_PROJECT_DIR',
   'CODEMIE_BASE_URL', 'CODEMIE_TARGET_API_URL', 'ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN',
@@ -96,7 +93,7 @@ async function frozen(sessionId: string) {
   const stamped = await stampEvidence(context, context.evidenceInputs as Parameters<typeof stampEvidence>[1]);
   if (!stamped.ok) throw new Error(`stamp failed: ${stamped.reason}`);
   const record = stamped.record;
-  const headers = evidenceHeaders(sessionId, { record, result: classify(record, POLICY) } as Parameters<typeof evidenceHeaders>[1]);
+  const headers = evidenceHeaders(sessionId, { record, result: classify(record.routed_via_codemie) } as Parameters<typeof evidenceHeaders>[1]);
   return { record, headers };
 }
 
@@ -113,7 +110,6 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), 'routing-contract-home-'));
   repo = mkdtempSync(join(tmpdir(), 'routing-contract-repo-'));
   process.env.CODEMIE_HOME = home;
-  claude.org = 'Gmail Personal';
   claude.env = {};
   claude.apiKeyHelper = false;
   pin.project = undefined;
@@ -267,34 +263,34 @@ describe('finding 3: the launched profile, not the active one', () => {
 });
 
 describe('finding 2: the saved OAuth login names the payer only when it pays', () => {
-  const org = async (id: string) => (await frozen(id)).record.organization;
+  const funding = async (id: string) => (await frozen(id)).record.funding_route;
 
-  it('direct first-party OAuth session: organization is evidence', async () => {
-    expect(await org('o1')).toBe('Gmail Personal');
+  it('direct first-party OAuth session: funding is claimed as subscription', async () => {
+    expect(await funding('o1')).toBe('subscription');
   });
 
   it.each([
-    ['API key in the process env', () => { process.env.ANTHROPIC_API_KEY = 'k'; }],
-    ['auth token in the process env', () => { process.env.ANTHROPIC_AUTH_TOKEN = 't'; }],
-    ['long-lived OAuth token', () => { process.env.CLAUDE_CODE_OAUTH_TOKEN = 't'; }],
-    ['Bedrock in the process env', () => { process.env.CLAUDE_CODE_USE_BEDROCK = '1'; }],
-    ['Vertex in the process env', () => { process.env.CLAUDE_CODE_USE_VERTEX = 'true'; }],
-    ['API key from settings.json env', () => { claude.env = { ANTHROPIC_API_KEY: 'k' }; }],
-    ['Bedrock from settings.json env', () => { claude.env = { CLAUDE_CODE_USE_BEDROCK: '1' }; }],
-    ['an apiKeyHelper', () => { claude.apiKeyHelper = true; }],
-    ['a non-CodeMie gateway', () => { process.env.ANTHROPIC_BASE_URL = 'https://litellm.corp.example.net'; }],
-  ])('%s: organization withheld, session is Unknown, never Personal', async (_name, arrange) => {
+    ['API key in the process env', () => { process.env.ANTHROPIC_API_KEY = 'k'; }, 'api_based'],
+    ['auth token in the process env', () => { process.env.ANTHROPIC_AUTH_TOKEN = 't'; }, 'unknown'],
+    ['long-lived OAuth token', () => { process.env.CLAUDE_CODE_OAUTH_TOKEN = 't'; }, 'unknown'],
+    ['Bedrock in the process env', () => { process.env.CLAUDE_CODE_USE_BEDROCK = '1'; }, 'unknown'],
+    ['Vertex in the process env', () => { process.env.CLAUDE_CODE_USE_VERTEX = 'true'; }, 'unknown'],
+    ['API key from settings.json env', () => { claude.env = { ANTHROPIC_API_KEY: 'k' }; }, 'api_based'],
+    ['Bedrock from settings.json env', () => { claude.env = { CLAUDE_CODE_USE_BEDROCK: '1' }; }, 'unknown'],
+    ['an apiKeyHelper', () => { claude.apiKeyHelper = true; }, 'unknown'],
+    ['a non-CodeMie gateway', () => { process.env.ANTHROPIC_BASE_URL = 'https://litellm.corp.example.net'; }, 'unknown'],
+  ])('%s: no subscription is claimed, session is Unknown', async (_name, arrange, claimed) => {
     arrange();
     const { record, headers } = await frozen('o2');
-    expect(record.organization).toBeUndefined();
+    expect(record.funding_route).toBe(claimed);
     expect(headers['X-CodeMie-Subscription-Type']).toBe('unknown');
     expect(JSON.stringify([record, headers])).not.toMatch(/"k"|"t"/);
   });
 
-  it('empty settings.json value overriding a process credential is ambiguous: withheld', async () => {
+  it('empty settings.json value overriding a process credential is ambiguous: funding unknown', async () => {
     process.env.ANTHROPIC_API_KEY = 'k';
     claude.env = { ANTHROPIC_API_KEY: '' };
-    expect(await org('o3')).toBeUndefined();
+    expect(await funding('o3')).toBe('unknown');
   });
 
   it('CodeMie-routed sessions are CodeMie regardless of the saved login', async () => {

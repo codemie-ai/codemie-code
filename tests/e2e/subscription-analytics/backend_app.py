@@ -40,7 +40,6 @@ from codemie.service.analytics import cli_analytics_project_gate as gate  # noqa
 
 PG_URL = os.environ["E2E_PG_URL"]
 WORK_PROJECT = "work-proj"
-ORGS = "Acme Corp"
 
 # ---- stubs: the application directory the project gate reads -------------------------------------------------
 _apps: dict[str, SimpleNamespace] = {
@@ -76,9 +75,7 @@ gate._registrations = lambda remote: []
 
 # ---- stubs: feature flags --------------------------------------------------------------------------------------
 type(customer_config).is_feature_enabled = lambda self, name, *a, **k: True
-type(customer_config).get_feature_setting = (
-    lambda self, feature, key, default=None: ORGS if key == "corporateOrganizations" else default
-)
+type(customer_config).get_feature_setting = lambda self, feature, key, default=None: default
 
 
 def _email_of(request: Request) -> str:

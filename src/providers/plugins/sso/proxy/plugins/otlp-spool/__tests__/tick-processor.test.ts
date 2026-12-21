@@ -577,7 +577,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     expect(policy.capability).toBe('evidence');
   }
 
-  async function stamp(project?: string, organization?: string): Promise<void> {
+  async function stamp(project?: string): Promise<void> {
     const { createOrRead } = await import('@/agents/core/evidence/record-store.js');
     const { key, api_identity, owner_hash } = await identity();
     const result = await createOrRead(key, {
@@ -585,7 +585,6 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       launch_mode: 'native',
       routed_via_codemie: false,
       routing_proof: 'proven',
-      organization,
       project,
       project_source: project ? 'profile' : 'none',
       api_identity,
@@ -627,7 +626,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
 
     await stamp('A');
     await tick();
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, 'unknown', expect.anything());
     const sent = await current();
     expect(sent).toMatchObject({ sendMode: 'evidence', project: 'A' });
     expect(sent.holds).toBeUndefined();
@@ -653,7 +652,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
 
       await stamp('A'); // the hold was the only thing in the way: the next tick sends without any wait
       await tick();
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, evidenceCreds, 'unknown', expect.anything());
     } finally {
       delete process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD;
     }
@@ -760,19 +759,18 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       await seedPending();
       await tick();
       expect(forwardSession).toHaveBeenCalledWith(SESSION, false, expect.anything(),
-        expect.objectContaining({ class: 'codemie' }), expect.anything());
+        'codemie', expect.anything());
       expect((await current()).sendMode).toBe('evidence'); // local guards retained even with legacy wire headers
       expect((await current()).holds?.session).toBeUndefined();
     });
 
     it.each([
-      [{ organization: 'Personal' }, 'work_consent_required'], // Personal without consent: nothing leaves, whatever the backend
       [{ consent_ref: 'abcdef0123456789', routed_via_codemie: true }, 'publication_contract_unavailable'],
       [{ routing_proof: 'unproven' as const, routed_via_codemie: true }, 'publication_contract_unavailable'],
       [{}, 'work_consent_required'], // Unknown + confirmed subscription, no consent
     ])('a new unsafe or unclassified session stays held on an old backend: %j', async (overrides, reason) => {
       const { forwardSession } = await import('../forwarder.js');
-      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ organizations: ['Acme'], version: 'v1' }), { status: 200 }));
+      vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ organizations: [], version: 'v1' }), { status: 200 }));
       await stampNewContract({ negotiate_publication: true, ...overrides });
       await seedPending();
       await tick();
@@ -843,15 +841,14 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     await writeStatus(SESSION, { ...createStatus(), projectScanned: true });
 
     await tick();
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, 'unknown', expect.anything());
     const status = await current();
     expect(status.sendMode).toBe('evidence');
     expect(status.project).toBeUndefined();
     expect(status.cursors).toEqual({ hooks: 0, logs: 0, metrics: 0, traces: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 });
   });
 
-  describe('classification consumer seam and sticky verdict (Task 14)', () => {
-    const OTHER = { organizations: ['Other'], version: 'v1' };
+  describe('classification, records of earlier CLI versions and the analytics endpoint (Task 14)', () => {
     const policyFetch = (body: unknown) =>
       (async () => new Response(JSON.stringify(body), { status: 200 })) as unknown as typeof fetch;
 
@@ -862,8 +859,6 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     }
 
     afterEach(async () => {
-      const { setClassificationConsumer } = await import('../classification.js');
-      setClassificationConsumer(undefined);
       vi.unstubAllGlobals();
       const { readState } = await import('@/cli/commands/proxy/daemon-manager.js');
       vi.mocked(readState).mockResolvedValue(null);
@@ -871,32 +866,43 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
 
     async function seedStamped(): Promise<void> {
       const { writeStatus, createStatus } = await import('../session-status.js');
-      await stamp('A', 'Acme');
+      await stamp('A');
       await seed({ [`${SESSION}.otel_logs.bin`]: 'abcde' });
       await writeStatus(SESSION, createStatus());
     }
 
-    it('AC3: no usable policy: an organization that may still turn out Personal is held unresolved, never forwarded as unknown', async () => {
-      const { forwardSession } = await import('../forwarder.js');
-      await seedStamped();
-      await tick();
-      expect((await current()).holds?.session?.reason).toBe('classification_unresolved');
-      expect(forwardSession).not.toHaveBeenCalled();
-    });
+    /** A subscription record, as a CLI version that still read the organization may have left it. */
+    async function seedSubscription(over: Record<string, unknown> = {}, statusOver: Record<string, unknown> = {}): Promise<string> {
+      const { createOrRead } = await import('@/agents/core/evidence/record-store.js');
+      const { writeStatus, createStatus } = await import('../session-status.js');
+      const { key, api_identity, owner_hash } = await identity();
+      const created = await createOrRead(key, {
+        session_id: SESSION, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', project: 'A', project_source: 'profile',
+        api_identity, owner_hash, funding_route: 'subscription', collection_generation: 0, ...over,
+      });
+      expect(created.kind).toBe('created');
+      await seed({ [`${SESSION}.otel_logs.bin`]: 'abcde' });
+      await writeStatus(SESSION, { ...createStatus(), ...statusOver } as never);
+      return key;
+    }
+    const CONSENTED = { consent_ref: 'abcdef0123456789' };
+    const CONTRACT = { organizations: [], version: 'v1', publication_contracts: ['1'] };
+    const writeVerdict = async (key: string, content: string): Promise<void> => {
+      const { writeFile } = await import('node:fs/promises');
+      const { evidenceDir } = await import('@/agents/core/evidence/record-store.js');
+      await writeFile(join(evidenceDir(), `${key}.verdict.json`), content);
+    };
 
-    it('AC3: an explicit withhold keeps the session unsent and unmoved; past retention it records classification_unresolved', async () => {
-      const { setClassificationConsumer } = await import('../classification.js');
+    it('AC3: an unresolved classification keeps the session unsent and unmoved; past retention it records classification_unresolved', async () => {
       const { writeStatus } = await import('../session-status.js');
       const { forwardSession } = await import('../forwarder.js');
-      setClassificationConsumer(() => 'withhold');
-      await cachePolicy({ organizations: ['Acme'], version: 'v1' }); // corporate: the consumer, not the consent rule, withholds
-      await seedStamped();
+      vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+      await seedSubscription({ negotiate_publication: true });
 
       await tick();
       const held = await current();
       expect(held.holds?.session?.reason).toBe('classification_unresolved');
       expect(held.cursors.logs).toBe(0);
-      expect(forwardSession).not.toHaveBeenCalled();
       const since = held.holds?.session?.since;
       await tick();
       expect((await current()).holds?.session?.since).toBe(since);
@@ -909,12 +915,10 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       expect(forwardSession).not.toHaveBeenCalled();
     });
 
-    it('AC3: a consumer withhold is re-decided after a refresh supplies a policy, then sent', async () => {
-      const { setClassificationConsumer } = await import('../classification.js');
+    it('AC3: a session held with no analytics endpoint is sent once the endpoint is known', async () => {
       const { readState } = await import('@/cli/commands/proxy/daemon-manager.js');
       const { forwardSession } = await import('../forwarder.js');
-      setClassificationConsumer((r) => (r.status === 'indeterminate' ? 'withhold' : 'forward'));
-      await seedStamped();
+      await seedSubscription(CONSENTED);
 
       vi.mocked(readState).mockResolvedValue(null); // no daemon endpoint: nothing is decided, fetched or sent
       await tick();
@@ -923,92 +927,48 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       expect(forwardSession).not.toHaveBeenCalled();
 
       vi.mocked(readState).mockResolvedValue({ targetUrl: API } as never);
-      vi.stubGlobal('fetch', policyFetch({ organizations: ['acme'], version: 'v7' }));
+      vi.stubGlobal('fetch', policyFetch(CONTRACT));
       await tick();
-      expect(forwardSession).toHaveBeenCalledWith(
-        SESSION, false, evidenceCreds, expect.objectContaining({ class: 'corporate', policy_version: 'v7' }), expect.anything()
-      );
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, 'unknown', expect.anything());
       expect((await current()).holds).toBeUndefined();
     });
 
-    it('CR-011: an unrepresentable known org is held organization_encoding_unsupported (bytes kept), sent once the policy advertises it', async () => {
-      const { writeStatus, createStatus } = await import('../session-status.js');
+    it('a hold of a reason an earlier CLI wrote for an organization name is dropped: sent at the first tick, no hold and no loss after the second', async () => {
       const { forwardSession } = await import('../forwarder.js');
-      const { readState } = await import('@/cli/commands/proxy/daemon-manager.js');
-      vi.mocked(readState).mockResolvedValue({ targetUrl: API } as never);
-      await stamp('A', 'Яндекс');
-      await seed({ [`${SESSION}.otel_logs.bin`]: 'abcde' });
-      await writeStatus(SESSION, createStatus());
+      await cachePolicy(CONTRACT);
+      await seedSubscription({ ...CONSENTED, organization: 'Яндекс' }, {
+        holds: { session: { reason: 'organization_encoding_unsupported', since: Date.now() - 25 * 3_600_000 } },
+      });
 
-      await cachePolicy({ organizations: ['Яндекс'], version: 'v1' });
       await tick();
-      expect((await current()).holds?.session?.reason).toBe('organization_encoding_unsupported');
-      expect(forwardSession).not.toHaveBeenCalled();
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, 'unknown', expect.anything());
+      expect((await current()).holds).toBeUndefined();
+
+      await tick();
+      expect((await current()).holds).toBeUndefined();
       expect((await current()).lastLoss).toBeUndefined();
+    });
 
-      await cachePolicy({ organizations: ['Яндекс'], version: 'v1', organization_encodings: ['utf8-b64u.v1'] });
+    it.each([
+      ['of the class personal', '{"schema":1,"class":"personal","policy_version":"v1","created":1}'],
+      ['that cannot be read', '{not json'],
+    ])('a verdict file %s beside a consented record is not read: sent as unknown, also while the policy has expired', async (_name, content) => {
+      const { forwardSession } = await import('../forwarder.js');
+      vi.stubGlobal('fetch', async () => new Response('', { status: 500 }));
+      await cachePolicy(CONTRACT, Date.now() - 25 * 3_600_000);
+      await writeVerdict(await seedSubscription(CONSENTED), content);
       await tick();
-      expect(forwardSession).toHaveBeenCalledWith(
-        SESSION, false, evidenceCreds, expect.objectContaining({ class: 'corporate' }), expect.anything()
-      );
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, 'unknown', expect.anything());
       expect((await current()).holds).toBeUndefined();
     });
 
-    it('AC16: a first determinate Personal is recorded, and neither it nor its policy expiry ever lets it out without work consent', async () => {
-      const { readVerdict } = await import('../verdict-store.js');
+    it('a personal verdict file beside a subscription record without consent changes nothing: held work_consent_required', async () => {
       const { forwardSession } = await import('../forwarder.js');
-      await cachePolicy(OTHER);
-      await seedStamped();
+      await cachePolicy(CONTRACT);
+      await writeVerdict(await seedSubscription(), '{"schema":1,"class":"personal","policy_version":"v1","created":1}');
       await tick();
-      expect(await readVerdict((await identity()).key)).toMatchObject({ class: 'personal', policy_version: 'v1' });
       expect((await current()).holds?.session?.reason).toBe('work_consent_required');
-
-      await cachePolicy(OTHER, Date.now() - 25 * 3_600_000); // evidence-capable, policy expired
-      await tick();
-      expect((await current()).holds?.session?.reason).toBe('work_consent_required'); // sticky verdict, same decision
       expect(forwardSession).not.toHaveBeenCalled();
-    });
-
-    it('AC16: a sticky Personal under unknown capability is held personal_not_forwardable, never stripped', async () => {
-      const { rm: remove, readdir } = await import('node:fs/promises');
-      const { evidenceDir } = await import('@/agents/core/evidence/record-store.js');
-      const { forwardSession } = await import('../forwarder.js');
-      await cachePolicy(OTHER);
-      await seedStamped();
-      await tick();
-      for (const f of (await readdir(evidenceDir())).filter((n) => n.endsWith('.policy.json'))) {
-        await remove(join(evidenceDir(), f)); // capability unknown, no policy
-      }
-      vi.mocked(forwardSession).mockClear();
-      await tick();
-      expect((await current()).holds?.session?.reason).toBe('personal_not_forwardable');
-      expect(forwardSession).not.toHaveBeenCalled();
-    });
-
-    it('IR-CLI002: a corrupt or unreadable sticky verdict plus a legacy downgrade never reaches a legacy (evidence-free) send', async () => {
-      const { writeFile, rm: remove, mkdir } = await import('node:fs/promises');
-      const { evidenceDir, verdictFileName } = await import('@/agents/core/evidence/record-store.js');
-      const { refreshPolicy } = await import('../policy-cache.js');
-      const { forwardSession } = await import('../forwarder.js');
-      await cachePolicy(OTHER);
-      await seedStamped();
-      await tick(); // Personal without consent: held, nothing sent; the verdict is persisted
-      expect(forwardSession).not.toHaveBeenCalled();
-
-      const { key, api_identity, owner_hash } = await identity();
-      const file = join(evidenceDir(), verdictFileName(key));
-      const legacy = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
-      for (const corrupt of ['file', 'dir'] as const) {
-        await remove(file, { recursive: true, force: true });
-        if (corrupt === 'file') await writeFile(file, '{not json');
-        else await mkdir(file); // read fails with EISDIR, not ENOENT
-        // Capability downgrade: an authenticated 404 makes the backend legacy; no policy is usable.
-        await refreshPolicy({ api_identity, owner_hash }, { baseUrl: API, headers: { Cookie: 'x' }, fetchImpl: legacy, force: true });
-        vi.mocked(forwardSession).mockClear();
-        await tick();
-        expect((await current()).holds?.session?.reason).toBe('personal_not_forwardable');
-        expect(forwardSession).not.toHaveBeenCalled();
-      }
     });
 
     it('IR-CLI003: the daemon endpoint must equal the credential identity (origin and base path) before any fetch or send', async () => {
@@ -1030,10 +990,10 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       }
       // A stale daemon whose model target differs but which records the matching CodeMie API URL is fine.
       vi.mocked(readState).mockResolvedValue({ targetUrl: 'https://llm-gateway.example.com', syncCodeMieUrl: API + '/' } as never);
-      vi.stubGlobal('fetch', policyFetch({ organizations: ['acme'], version: 'v9' }));
+      vi.stubGlobal('fetch', policyFetch({ organizations: [], version: 'v9' }));
       await tick();
       expect(forwardSession).toHaveBeenCalledWith(
-        SESSION, false, evidenceCreds, expect.objectContaining({ class: 'corporate' }), expect.objectContaining({ baseUrl: API })
+        SESSION, false, evidenceCreds, 'unknown', expect.objectContaining({ baseUrl: API })
       );
     });
 
@@ -1045,7 +1005,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       const sent = async (state: Record<string, unknown>): Promise<string | undefined> => {
         vi.mocked(forwardSession).mockClear();
         vi.mocked(readState).mockResolvedValue(state as never);
-        vi.stubGlobal('fetch', policyFetch({ organizations: ['acme'], version: 'v9' }));
+        vi.stubGlobal('fetch', policyFetch({ organizations: [], version: 'v9' }));
         await tick();
         return vi.mocked(forwardSession).mock.calls[0]?.[4]?.baseUrl;
       };

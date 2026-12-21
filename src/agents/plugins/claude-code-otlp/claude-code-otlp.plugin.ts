@@ -72,12 +72,10 @@ import type { EvidenceInputs } from '@/agents/core/evidence/stamp.js';
 import {
   fundingRoute,
   localProxyCandidate,
-  oauthAccountPays,
   routedViaCodemie,
   type RoutingInput,
 } from '@/agents/core/evidence/routing.js';
 import { loadHookConfig } from '@/agents/core/event-fields/identity-fields.js';
-import { readClaudeOrganization } from './event-fields/claude-org.js';
 import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
@@ -155,8 +153,6 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       const routing = routedViaCodemie(routingInput);
       const prefs = await readClaudeAnalyticsPreferences();
       return {
-        // The saved OAuth login names the payer only when the session really authenticates with it.
-        organization: oauthAccountPays({ ...routingInput, apiKeyHelper: settings.apiKeyHelper }) ? await readClaudeOrganization() : undefined,
         routing,
         funding_route: fundingRoute({ ...routingInput, apiKeyHelper: settings.apiKeyHelper }, routing),
         collection_generation: prefs.kind === 'ok' ? prefs.value.collectionGeneration : 0,

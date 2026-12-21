@@ -1,7 +1,7 @@
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { evidenceDir, publicationModeFileName, publish, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
-import type { ClassResult } from '@/agents/core/evidence/classify.js';
+import type { SessionClass } from '@/agents/core/evidence/classify.js';
 import { advertisesContract, type PolicyState } from './policy-cache.js';
 
 export type PublicationMode = 'contract' | 'evidence' | 'legacy';
@@ -17,11 +17,10 @@ async function readMode(path: string): Promise<PublicationMode | null | undefine
 
 /** Select once, before sending. Never upgrade a legacy binding or downgrade an existing contract binding. */
 export async function publicationMode(
-  key: string, record: EvidenceRecord, state: PolicyState, result: ClassResult
+  key: string, record: EvidenceRecord, state: PolicyState, cls: SessionClass
 ): Promise<PublicationMode | null> {
   if (record.funding_route === undefined) return 'evidence'; // original sessions retain their existing path
-  const safeFallback = !record.consent_ref && record.routing_proof === 'proven' && result.status === 'determinate' &&
-    (result.class === 'codemie' || result.class === 'corporate');
+  const safeFallback = !record.consent_ref && record.routing_proof === 'proven' && cls === 'codemie';
   const available = (mode: PublicationMode): boolean => mode === 'contract'
     ? advertisesContract(state)
     : safeFallback && (mode === 'legacy' ? state.capability === 'legacy' || !!state.policy : state.capability === 'evidence' && !!state.policy);

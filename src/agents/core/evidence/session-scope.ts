@@ -30,10 +30,9 @@ export async function currentGeneration(record: EvidenceRecord): Promise<number 
 }
 
 /**
- * Whether a revoked consent stops `record`. Consent covers personal Claude subscriptions only: a session paid with an
- * API key (`api_based`: routed through CodeMie, or a first-party key) needs none unless it is classified Personal. Its
- * revoked consent is therefore no stop: it goes on as a session that never had one, and the classification holds it
- * while it requires one (`consentInForce`, `workConsentNeed`).
+ * Whether a revoked consent stops `record`. Consent covers Claude subscriptions only: a session paid with an API key
+ * (`api_based`: routed through CodeMie, or a first-party key) needs none. Its revoked consent is therefore no stop: it
+ * goes on as a session that never had one (`consentInForce`, `workConsentRequired`).
  */
 export const revocationStops = (record: Pick<EvidenceRecord, 'funding_route'>): boolean => record.funding_route !== 'api_based';
 
@@ -46,9 +45,9 @@ export const consentScope = (record: EvidenceRecord) => ({
 });
 
 /**
- * Whether the consent `record` froze lets it skip the consent requirement of its classification: `false` with no
- * consent, or for an API-key session whose consent was revoked (`revocationStops`); `unknown` while the consent store
- * cannot tell. A revoked consent of any other session is left to the send guard, which stops it.
+ * Whether the consent `record` froze meets the consent requirement (`workConsentRequired`): `false` with no consent, or
+ * for an API-key session whose consent was revoked (`revocationStops`); `unknown` while the consent store cannot tell. A
+ * revoked consent of any other session is left to the send guard, which stops it.
  */
 export async function consentInForce(record: EvidenceRecord): Promise<boolean | 'unknown'> {
   if (!record.consent_ref) return false;
@@ -84,7 +83,7 @@ export async function scopeViolation(record: EvidenceRecord, facts: ScopeFacts):
     if (inFolder === 'revoked') {
       const anywhere = await consentStatus(record.consent_ref, scope);
       if (anywhere === 'unknown') return 'unknown';
-      // An API-key session goes on with no consent: its classification decides whether it may be sent.
+      // An API-key session needs no consent: it goes on without one.
       if (anywhere === 'revoked') return revocationStops(record) ? 'consent_revoked' : undefined;
       // The reads share no snapshot: a yes stored between them reads as "holds anywhere", so the folder is asked once more.
       const again = await consentStatus(record.consent_ref, scope, facts.cwd);

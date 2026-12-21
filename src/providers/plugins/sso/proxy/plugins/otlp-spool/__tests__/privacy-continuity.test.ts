@@ -55,7 +55,7 @@ vi.mock('../policy-cache.js', async (importOriginal) => {
   const current = (contracts: string[] | null | undefined = policyRef.contracts) => policyRef.capability === 'legacy'
     ? { policy: null, capability: 'legacy' as const, usable: false, refreshDue: false }
     : {
-      policy: { organizations: ['Acme'], version: 'v1' }, capability: 'evidence' as const, usable: true, refreshDue: false,
+      policy: { organizations: [], version: 'v1' }, capability: 'evidence' as const, usable: true, refreshDue: false,
       ...(contracts ? { publicationContracts: contracts } : {}),
     };
   return {
@@ -128,7 +128,7 @@ describe('privacy continuity and stop durability', () => {
 
   async function seed(d: Daemon, record: Record<string, unknown>, sendMode: 'evidence' | 'legacy' = 'evidence'): Promise<void> {
     await d.rs.createOrRead(d.key, {
-      session_id: SESSION, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', organization: 'Acme',
+      session_id: SESSION, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven',
       project: 'Proj A', project_source: 'none', api_identity: d.id.api_identity, owner_hash: d.id.owner_hash,
       ...record,
     } as never);
@@ -136,7 +136,7 @@ describe('privacy continuity and stop durability', () => {
     const status = (await d.status.readStatus(SESSION))!;
     await d.status.writeStatus(SESSION, { ...status, sendMode, evidenceMarked: true });
   }
-  const newContract = { funding_route: 'subscription', collection_generation: 0, negotiate_publication: true };
+  const newContract = { funding_route: 'api_based', collection_generation: 0, negotiate_publication: true };
   const send = (d: Daemon, hooksOnly = true) => d.forwardSession(SESSION, hooksOnly, credentials as never);
   const markerReason = async (d: Daemon): Promise<string | undefined> => {
     const { readFile } = await import('node:fs/promises');
@@ -176,6 +176,27 @@ describe('privacy continuity and stop durability', () => {
       await send(d);
       expect(fetchMock).not.toHaveBeenCalled();
       expect(await markerReason(d)).toBe('scope_unproven');
+    });
+
+    it('a record of an earlier CLI that carries an organization: stopped without a generation, sent as unknown with one', async () => {
+      const organization = "a@b.c's Organization";
+      const d = await daemon();
+      await seed(d, { organization });
+      fetchMock.mockImplementation(async () => json(200, {}));
+      await send(d);
+      expect(fetchMock).not.toHaveBeenCalled();
+      expect(await markerReason(d)).toBe('scope_unproven');
+
+      await rm(home, { recursive: true, force: true });
+      await rm(state.root, { recursive: true, force: true });
+      const other = await daemon();
+      await seed(other, { organization, collection_generation: 0 });
+      await send(other);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      const headers = fetchMock.mock.calls[0][1].headers as Record<string, string>;
+      expect(headers['X-CodeMie-Subscription-Type']).toBe('unknown');
+      expect(Object.keys(headers).filter((name) => /organization/i.test(name))).toEqual([]);
+      expect(JSON.stringify(headers)).not.toContain('a@b.c');
     });
 
     it('the tick on an old backend does not send it either', async () => {

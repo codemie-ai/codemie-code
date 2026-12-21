@@ -54,11 +54,10 @@ describe('restrictive modes on evidence and spool paths', () => {
     expect(names.some((p) => /status/.test(p))).toBe(true);
   });
 
-  it('verdict store: evidence dir 0700 and the verdict file 0600 (via atomicReplace)', async () => {
-    const { recordVerdict } = await import('../verdict-store.js');
-    await recordVerdict('k'.repeat(64), {
-      class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v1',
-    } as never);
+  it('policy cache: evidence dir 0700 and the cache file 0600 (via atomicReplace)', async () => {
+    const { refreshPolicy } = await import('../policy-cache.js');
+    const fetchImpl = (async () => new Response(JSON.stringify({ organizations: [], version: 'v1' }), { status: 200 })) as unknown as typeof fetch;
+    await refreshPolicy({ api_identity: 'https://api', owner_hash: 'k'.repeat(64) }, { baseUrl: 'https://api', headers: { Cookie: 'x' }, fetchImpl });
     expect(mkdirs().length).toBeGreaterThan(0);
     expect(mkdirs().every((c) => mode(c) === 0o700)).toBe(true);
     const files = created('writeFile');

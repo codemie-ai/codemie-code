@@ -18,9 +18,8 @@ import { readStoredDestination } from '@/cli/commands/shared/analytics-collectio
 import { readConnectionRecord } from '@/cli/commands/proxy/daemon-manager.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 
-/** Adapter-supplied facts the base cannot know (Claude organization, settings.json routing). */
+/** Adapter-supplied facts the base cannot know (settings.json routing, funding). */
 export interface EvidenceInputs {
-  organization?: string;
   routing: RoutingResult;
   /** New publication contract: supplied by the adapter, frozen at the first stamp. Absent = legacy recording. */
   funding_route?: FundingRoute;
@@ -76,7 +75,6 @@ async function hookTimeFields(
     launch_mode: launchMode(process.env),
     routed_via_codemie: inputs.routing.routed,
     routing_proof: inputs.routing.routing_proof,
-    organization: inputs.organization,
     project,
     project_source,
     repo_key: rawOrigin ? repoKeyFromRemote(rawOrigin) : undefined,

@@ -52,14 +52,6 @@ vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => ({
   readRecord: readRecordMock,
 }));
 vi.mock('../policy-cache.js', () => ({ getPolicyState: getPolicyStateMock, refreshPolicy: refreshPolicyMock }));
-// The forwarder must never touch the real verdict directory; the sticky rules are tested in the tick.
-vi.mock('../verdict-store.js', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  readVerdict: vi.fn().mockResolvedValue(null),
-  readVerdictState: vi.fn().mockResolvedValue({ state: 'none' }),
-  recordVerdict: vi.fn().mockResolvedValue({ schema: 1, class: 'personal', created: 0 }),
-  replaceVerdict: vi.fn().mockResolvedValue(false),
-}));
 vi.mock('../otlp-reader.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   proveRange: proveRangeMock,
@@ -725,11 +717,11 @@ describe('forwardSession (OTEL JSON streams)', () => {
 describe('send outcomes and evidence requests (Task 13)', () => {
   const record = {
     schema: 1, session_id: 's1', launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven',
-    organization: 'Acme', project: 'Proj A', project_source: 'linked_folder', repo_key: 'git.example.com/a/b',
+    project: 'Proj A', project_source: 'linked_folder', repo_key: 'git.example.com/a/b',
     api_identity: 'https://api', owner_hash: 'h', created: 0, last_used: 0,
     collection_generation: 0, // scope evidence without a funding claim: the legacy wire protocol with provable privacy continuity
   };
-  const policyV1 = { organizations: ['Acme'], version: 'v1' };
+  const policyV1 = { organizations: [], version: 'v1' };
   const usable = (policy: unknown) => ({ policy, capability: 'evidence', usable: !!policy, refreshDue: !policy });
   const line = (sessionId: string) => spoolLine({ type: 'agent.tool.end', session_id: sessionId, codemie_project_name: 'Proj A' });
   const hooksBatch = (lines: string[]) => ({
@@ -783,7 +775,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', false, credentials);
     expect(headersOf(0)['X-CodeMie-Session-Id']).toBe('s1');
-    expect(headersOf(0)['X-CodeMie-Subscription-Type']).toBe('corporate');
+    expect(headersOf(0)['X-CodeMie-Subscription-Type']).toBe('unknown');
     expect(fetchMock.mock.calls[0][1].body).toBe(recordJson);
     if (status === 200) expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logsJson', 4 + Buffer.byteLength(recordJson) + 1, undefined, expect.any(Number));
     else expect(advanceCursorMock).not.toHaveBeenCalled();
@@ -885,55 +877,25 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', true, credentials);
     expect(headersOf(0)).toMatchObject({
-      'X-CodeMie-Session-Id': 's1', 'X-CodeMie-Routed-Via-CodeMie': 'false', 'X-CodeMie-Organization': 'Acme',
-      'X-CodeMie-Subscription-Type': 'corporate', 'X-CodeMie-Policy-Version': 'v1',
+      'X-CodeMie-Session-Id': 's1', 'X-CodeMie-Routed-Via-CodeMie': 'false', 'X-CodeMie-Subscription-Type': 'unknown',
       'X-CodeMie-Project': 'Proj A', 'X-CodeMie-Project-Source': 'linked_folder', 'X-CodeMie-Repo-Remote': 'git.example.com/a/b',
     });
     expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength, undefined, expect.any(Number));
   });
 
-  it('no project: no Project headers; no organization: no Organization header, sent as unknown', async () => {
+  it('no project: no Project headers, sent as unknown', async () => {
     readRecordMock.mockResolvedValue({
-      kind: 'existing', record: { ...record, project: undefined, project_source: 'none', organization: undefined, repo_key: undefined },
+      kind: 'existing', record: { ...record, project: undefined, project_source: 'none', repo_key: undefined },
     });
     snapshotPendingHookRecordsMock.mockResolvedValue({ ...hooksBatch([spoolLine({ type: 'x', session_id: 's1' })]), project: '' });
     fetchMock.mockImplementation(async () => json({}));
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', true, credentials);
     const h = headersOf(0);
-    for (const k of ['X-CodeMie-Project', 'X-CodeMie-Project-Source', 'X-CodeMie-Organization', 'X-CodeMie-Repo-Remote', 'X-CodeMie-Policy-Version']) {
+    for (const k of ['X-CodeMie-Project', 'X-CodeMie-Project-Source', 'X-CodeMie-Repo-Remote']) {
       expect(h).not.toHaveProperty(k);
     }
     expect(h['X-CodeMie-Subscription-Type']).toBe('unknown');
-  });
-
-  /** The backend's D7 (cli-analytics-events.md): routed -> codemie; org blank or empty list -> unknown; match -> corporate; else personal. */
-  const backendClass = (h: Record<string, string>, list: string[]): string => {
-    if (h['X-CodeMie-Routed-Via-CodeMie'] === 'true') return 'codemie';
-    const org = (h['X-CodeMie-Organization'] ?? '').trim().toLowerCase();
-    if (!org || list.length === 0) return 'unknown';
-    return list.some((o) => o.trim().toLowerCase() === org) ? 'corporate' : 'personal';
-  };
-
-  it('CR002 wire: an unproven route with a known non-matching organization derives Unknown at the backend too, never Personal', async () => {
-    getPolicyStateMock.mockResolvedValue(usable({ organizations: ['Other'], version: 'v1' }));
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, routing_proof: 'unproven' } });
-    fetchMock.mockImplementation(async () => json({}));
-    const { forwardSession } = await import('../forwarder.js');
-    await forwardSession('s1', true, credentials);
-    const h = headersOf(0);
-    expect(h['X-CodeMie-Subscription-Type']).toBe('unknown');
-    expect(h).not.toHaveProperty('X-CodeMie-Organization');
-    expect(backendClass(h, ['Other'])).toBe('unknown');
-  });
-
-  it('CR002 wire: a proven direct route with a non-matching organization is Personal and, without work consent, sends nothing', async () => {
-    getPolicyStateMock.mockResolvedValue(usable({ organizations: ['Other'], version: 'v1' }));
-    fetchMock.mockImplementation(async () => json({}));
-    const { forwardSession } = await import('../forwarder.js');
-    await forwardSession('s1', true, credentials);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(advanceCursorMock).not.toHaveBeenCalled();
   });
 
   it.each([
@@ -995,17 +957,14 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(advanceCursorMock).not.toHaveBeenCalled();
   });
 
-  it('fetches the policy when none is usable (bounded, not forced)', async () => {
+  it('a record without a funding claim is sent with no usable policy and reads none', async () => {
     getPolicyStateMock.mockResolvedValue(usable(null));
-    refreshPolicyMock.mockResolvedValue(usable(policyV1));
     fetchMock.mockImplementation(async () => json({}));
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', true, credentials);
-    expect(refreshPolicyMock).toHaveBeenCalledWith(
-      { api_identity: 'https://api', owner_hash: 'h', profile: 'p' },
-      expect.objectContaining({ baseUrl: 'https://api', force: undefined })
-    );
-    expect(headersOf(0)['X-CodeMie-Policy-Version']).toBe('v1');
+    expect(headersOf(0)['X-CodeMie-Subscription-Type']).toBe('unknown');
+    expect(getPolicyStateMock).not.toHaveBeenCalled();
+    expect(refreshPolicyMock).not.toHaveBeenCalled();
   });
 
   it('AC5: a hooks discard advances exactly its range, records the real reason and acknowledges no OTLP stream', async () => {
@@ -1082,8 +1041,8 @@ describe('send outcomes and evidence requests (Task 13)', () => {
   it('uses the classification decided by the tick, without re-reading the policy', async () => {
     fetchMock.mockImplementation(async () => json({}));
     const { forwardSession } = await import('../forwarder.js');
-    await forwardSession('s1', true, credentials, { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v9' });
-    expect(headersOf(0)).toMatchObject({ 'X-CodeMie-Subscription-Type': 'personal', 'X-CodeMie-Policy-Version': 'v9' });
+    await forwardSession('s1', true, credentials, 'codemie');
+    expect(headersOf(0)['X-CodeMie-Subscription-Type']).toBe('codemie');
     expect(getPolicyStateMock).not.toHaveBeenCalled();
     expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'hooks', hooksBatch([line('s1')]).byteLength, undefined, expect.any(Number));
   });
@@ -1129,46 +1088,14 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     expect(advanceCursorMock).not.toHaveBeenCalled();
   });
 
-  it('AC4: 409 stale_policy refreshes, re-classifies and resends once', async () => {
-    refreshPolicyMock.mockResolvedValue(usable({ organizations: ['Acme', 'Other'], version: 'v2' }));
-    fetchMock
-      .mockResolvedValueOnce(json({ reason: 'stale_policy', policy_version: 'v2' }, 409))
-      .mockResolvedValueOnce(json({}));
-    const { forwardSession } = await import('../forwarder.js');
-    await forwardSession('s1', true, credentials);
-    expect(refreshPolicyMock).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ force: true }));
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(headersOf(0)['X-CodeMie-Subscription-Type']).toBe('corporate');
-    expect(headersOf(1)).toMatchObject({ 'X-CodeMie-Subscription-Type': 'corporate', 'X-CodeMie-Policy-Version': 'v2' });
-    expect(fetchMock.mock.calls[1][1].body).toBe(fetchMock.mock.calls[0][1].body);
-    expect(advanceCursorMock).toHaveBeenCalledTimes(1);
-  });
-
-  it('a 409 whose fresher policy turns the session Personal is not resent without work consent', async () => {
-    refreshPolicyMock.mockResolvedValue(usable({ organizations: ['Other'], version: 'v2' }));
-    fetchMock.mockResolvedValueOnce(json({ reason: 'stale_policy', policy_version: 'v2' }, 409));
-    const { forwardSession } = await import('../forwarder.js');
-    await forwardSession('s1', true, credentials);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(advanceCursorMock).not.toHaveBeenCalled();
-  });
-
-  it('AC4: a second 409 after the resend keeps the spool (once only)', async () => {
-    refreshPolicyMock.mockResolvedValue(usable({ organizations: ['Acme', 'Other'], version: 'v2' }));
-    fetchMock.mockImplementation(async () => json({ reason: 'stale_policy', policy_version: 'v3' }, 409));
-    const { forwardSession } = await import('../forwarder.js');
-    await forwardSession('s1', true, credentials);
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(advanceCursorMock).not.toHaveBeenCalled();
-  });
-
-  it('AC4: a failed policy refresh on 409 keeps the spool and does not resend', async () => {
-    refreshPolicyMock.mockResolvedValue(usable(policyV1)); // still the stale version: refresh failed
+  it('AC4: a 409 stale_policy is an ordinary failure: one request, no policy fetch, the range stays in the spool', async () => {
     fetchMock.mockImplementation(async () => json({ reason: 'stale_policy', policy_version: 'v2' }, 409));
     const { forwardSession } = await import('../forwarder.js');
     await forwardSession('s1', true, credentials);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(refreshPolicyMock).not.toHaveBeenCalled();
     expect(advanceCursorMock).not.toHaveBeenCalled();
+    expect(noteDeliveryFailureMock).toHaveBeenCalledWith('s1', 'hooks', { reason: 'delivery_failed', detail: 'http_409' }, expect.anything());
   });
 
   it('auth-expired is preserved in evidence mode', async () => {

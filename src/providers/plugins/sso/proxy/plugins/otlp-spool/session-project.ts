@@ -7,14 +7,11 @@ export const HOLD_REASONS = [
   'stamp_pending',
   'stamp_invalid',
   'evidence_capacity',
-  'personal_not_forwardable',
   'work_consent_required',
-  'verdict_unavailable',
   'classification_unresolved',
   'session_mismatch',
   'session_id_absent',
   'analytics_endpoint_mismatch',
-  'organization_encoding_unsupported',
   'project_conflict',
   'otlp_unparseable',
   'otlp_entry_too_large',
@@ -76,8 +73,6 @@ export interface SessionEvidenceInput {
   /** `readRecord` at the forwarder's own key; undefined = no record, or no key could be built. */
   record: RecordResult | undefined;
   capability: Capability;
-  /** A sticky Personal verdict exists for the session (I5). */
-  stickyPersonal: boolean;
   /** The session is known to predate this version's `epoch.json`. */
   preEpoch: boolean;
   heldSince?: number;
@@ -96,7 +91,7 @@ export type SessionEvidenceDecision =
   | { action: 'lose'; reason: LossReason };
 
 /**
- * Pure provenance decision for one session (spec items 7, 8; I2, I5, I6). Order matters:
+ * Pure provenance decision for one session (spec items 7, 8; I2, I6). Order matters:
  * a bad or missing record under the marker holds before any capability shortcut (I2: never an
  * evidence-free send); `unknown` capability is treated as possibly evidence-capable, so a new
  * OTLP-only session waits for its stamp instead of a legacy send (failures never become legacy).
@@ -115,7 +110,7 @@ export function evaluateSessionEvidence(input: SessionEvidenceInput): SessionEvi
   if (valid?.negotiate_publication) return { action: 'send_evidence', record: valid };
   // A new-contract session is never sent as legacy, whatever the capability: held until advertised.
   if (valid?.funding_route !== undefined && input.contractAdvertised === false) return hold('publication_contract_unavailable');
-  if (input.capability === 'legacy') return input.stickyPersonal ? hold('personal_not_forwardable') : legacy;
+  if (input.capability === 'legacy') return legacy;
   if (valid) return { action: 'send_evidence', record: valid };
   if (input.hasHooks || input.preEpoch) return legacy;
   return hold('stamp_pending');

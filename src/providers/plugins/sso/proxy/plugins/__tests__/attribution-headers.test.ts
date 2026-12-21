@@ -7,8 +7,7 @@ import { ProviderRegistry } from '@/providers/core/registry.js';
 
 const analytics: AnalyticsAttribution = {
   destination: 'analytics', sessionId: 's1', routedViaCodemie: false,
-  subscriptionType: 'personal', routingUnproven: false, organization: 'Яндекс',
-  policyVersion: 'p1', repoKey: 'host/org/repo', project: 'project', projectSource: 'profile',
+  subscriptionType: 'unknown', repoKey: 'host/org/repo', project: 'project', projectSource: 'profile',
 };
 const context = (): ProxyContext => ({
   requestId: 'r1', sessionId: 's1', agentName: 'claude', method: 'POST', url: '/v1/messages',
@@ -21,9 +20,7 @@ describe('central attribution header contract', () => {
   it('keeps the analytics wire representation and excludes model metadata', () => {
     expect(buildAttributionHeaders(analytics)).toEqual({ headers: {
       'X-CodeMie-Session-Id': 's1', 'X-CodeMie-Routed-Via-CodeMie': 'false',
-      'X-CodeMie-Subscription-Type': 'personal',
-      'X-CodeMie-Organization-Encoded': 'utf8-b64u.v1:0K_QvdC00LXQutGB',
-      'X-CodeMie-Policy-Version': 'p1', 'X-CodeMie-Repo-Remote': 'host/org/repo',
+      'X-CodeMie-Subscription-Type': 'unknown', 'X-CodeMie-Repo-Remote': 'host/org/repo',
       'X-CodeMie-Project': 'project', 'X-CodeMie-Project-Source': 'profile',
     }, omitted: [] });
   });
@@ -37,17 +34,9 @@ describe('central attribution header contract', () => {
   });
 
   it('reports omitted header names without retaining rejected values', () => {
-    const built = buildAttributionHeaders({ ...analytics, organization: 'Acme%20Corp', repoKey: 'host/секрет' });
-    expect(built.headers['X-CodeMie-Organization']).toBe('Acme%20Corp');
-    expect(built.headers).not.toHaveProperty('X-CodeMie-Organization-Encoded');
+    const built = buildAttributionHeaders({ ...analytics, repoKey: 'host/секрет' });
     expect(built.omitted).toEqual(['X-CodeMie-Repo-Remote']);
     expect(JSON.stringify(built)).not.toContain('секрет');
-  });
-
-  it('unproven routing omits both organization representations', () => {
-    const h = buildAttributionHeaders({ ...analytics, routingUnproven: true, subscriptionType: 'unknown' }).headers;
-    expect(h).not.toHaveProperty('X-CodeMie-Organization');
-    expect(h).not.toHaveProperty('X-CodeMie-Organization-Encoded');
   });
 
   it('preserves absent/sentinel session handling and raw-project validation in model mode', () => {
@@ -81,12 +70,18 @@ describe('central attribution header contract', () => {
     request.headers['X-CodeMie-Work-Consent'] = 'explicit-folder';
     request.headers['x-codemie-funding-route'] = 'api_based';
     request.headers['X-CODEMIE-PUBLICATION-CONTRACT'] = '1';
+    request.headers['X-CodeMie-Organization'] = 'Acme';
+    request.headers['x-codemie-organization-encoded'] = 'utf8-b64u.v1:QWNtZQ';
+    request.headers['X-Codemie-Policy-Version'] = 'p1';
     request.headers['custom-header'] = 'keep';
     await interceptor.onRequest!(request);
     const names = Object.keys(request.headers).map((k) => k.toLowerCase());
     expect(names).not.toContain('x-codemie-work-consent');
     expect(names).not.toContain('x-codemie-funding-route');
     expect(names).not.toContain('x-codemie-publication-contract');
+    expect(names).not.toContain('x-codemie-organization');
+    expect(names).not.toContain('x-codemie-organization-encoded');
+    expect(names).not.toContain('x-codemie-policy-version');
     expect(request.headers['custom-header']).toBe('keep');
   });
 

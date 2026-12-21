@@ -1,5 +1,5 @@
 /**
- * EPMCDME-17142: native Claude publishes a Personal session, or an Unknown one with confirmed subscription funding, only
+ * EPMCDME-17142: native Claude publishes a session outside CodeMie with confirmed subscription funding only
  * under explicit consent grant. Real stampEvidence, consent store, record store, tick and forwarder over a temp
  * CODEMIE_HOME; only the network (fetch), the daemon state, credentials and config/git lookups are faked. The assertion is
  * on the analytics POSTs the real forwarder makes (policy GETs are allowed), never on a UI.
@@ -17,7 +17,7 @@ const h = vi.hoisted(() => ({
   creds: undefined as unknown,
   cfg: { project: 'proj-orig' as string | undefined },
   be: {
-    policy: { status: 200, body: { organizations: ['corp'], version: 'v1', publication_contracts: ['1'] } as unknown },
+    policy: { status: 200, body: { organizations: [], version: 'v1', publication_contracts: ['1'] } as unknown },
   },
 }));
 
@@ -74,16 +74,22 @@ const identity = (m: M) => m.io.forwarderIdentity(credentials())!;
 const keyOf = (m: M, sid: string) => m.rec.recordKey(identity(m).api_identity, identity(m).owner_hash, sid);
 
 type Funding = 'subscription' | 'unknown' | undefined;
-const stamp = (m: M, sid: string, org: string | undefined, funding: Funding) =>
-  m.stamp.stampEvidence(
+/** Stamps a session; with `org` the record carries the organization name a CLI version that still read it recorded. */
+const stamp = async (m: M, sid: string, org: string | undefined, funding: Funding) => {
+  const stamped = await m.stamp.stampEvidence(
     { cwd: work, sessionId: sid },
     {
-      organization: org,
       routing: { routed: false, routing_proof: 'proven' },
       ...(funding ? { funding_route: funding } : {}),
       collection_generation: 0,
     }
   );
+  if (org) {
+    const file = join(m.rec.evidenceDir(), `${keyOf(m, sid)}.json`);
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, 'utf-8')), organization: org }));
+  }
+  return stamped;
+};
 const connect = (m: M, project = 'proj-orig') =>
   m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project }, work);
 const disconnect = (m: M) => m.consent.disconnectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity }, work);
@@ -121,7 +127,7 @@ beforeEach(() => {
   process.env.OTLP_SEND_MAX_ATTEMPTS = '0';
   h.creds = toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: jwt('dev@example.com') }, apiUrl: 'https://analytics.example.com', timestamp: 0 } }, 'https://analytics.example.com');
   h.cfg.project = 'proj-orig';
-  h.be.policy = { status: 200, body: { organizations: ['corp'], version: 'v1', publication_contracts: ['1'] } };
+  h.be.policy = { status: 200, body: { organizations: [], version: 'v1', publication_contracts: ['1'] } };
   h.fetch.mockReset();
   h.fetch.mockImplementation(async (url: string, init: RequestInit) =>
     init.method === 'GET' && String(url).endsWith('/classification-policy')
@@ -136,10 +142,10 @@ afterEach(() => {
   rmSync(home, { recursive: true, force: true });
 });
 
-describe('Personal and Unknown+subscription sessions need explicit work consent to publish', () => {
+describe('subscription sessions need explicit work consent to publish', () => {
   it.each([
-    ['Personal (organization not in the policy)', 'Gmail Personal'],
-    ['Unknown with confirmed subscription funding (no organization)', undefined],
+    ['a record with an organization', 'Gmail Personal'],
+    ['a record without one', undefined],
   ])('%s, no consent: every stream stays local, nothing is acknowledged', async (_n, org) => {
     const m = await load();
     await stamp(m, 's1', org, 'subscription');
@@ -165,9 +171,9 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
   });
 
   it.each([
-    ['Personal', 'Gmail Personal', 'personal'],
-    ['Unknown + subscription', undefined, 'unknown'],
-  ])('positive control, %s with the folder connected before the session: it reaches the consented project', async (_n, org, subscriptionType) => {
+    ['a record with an organization', 'Gmail Personal'],
+    ['a record without one', undefined],
+  ])('positive control, %s with the folder connected before the session: it reaches the consented project', async (_n, org) => {
     const m = await load();
     await connect(m);
     expect(await stamp(m, 's1', org, 'subscription')).toMatchObject({ ok: true, record: { consent_ref: expect.any(String) } });
@@ -178,7 +184,7 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     expect(posts()[0].headers).toMatchObject({
       'X-CodeMie-Work-Consent': 'explicit-folder',
       'X-CodeMie-Project': 'proj-orig',
-      'X-CodeMie-Subscription-Type': subscriptionType,
+      'X-CodeMie-Subscription-Type': 'unknown',
     });
     expect((await m.st.readStatus('s1'))!.cursors.hooks).toBe(hooksSize('s1'));
   });
@@ -191,7 +197,7 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     expect(
       await m.stamp.stampEvidence(
         { cwd: unrelated, sessionId: 's1' },
-        { organization: 'Gmail Personal', routing: { routed: false, routing_proof: 'proven' }, funding_route: 'subscription', collection_generation: 0 }
+        { routing: { routed: false, routing_proof: 'proven' }, funding_route: 'subscription', collection_generation: 0 }
       )
     ).toMatchObject({ ok: true, record: { consent_ref: expect.any(String) } });
     await hook(m, 's1');
@@ -201,7 +207,7 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     expect(posts()[0].headers).toMatchObject({
       'X-CodeMie-Work-Consent': 'explicit-folder',
       'X-CodeMie-Project': 'proj-orig',
-      'X-CodeMie-Subscription-Type': 'personal',
+      'X-CodeMie-Subscription-Type': 'unknown',
     });
 
     const sent = posts().length;
@@ -225,30 +231,15 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     if (consented.ok) expect(consented.record).not.toHaveProperty('session_folder');
   });
 
-  it('a corporate session, and an Unknown one without a subscription claim, are unchanged (no consent needed)', async () => {
+  it('a session without a subscription claim needs no consent', async () => {
     const m = await load();
-    await stamp(m, 'corp', 'Corp', 'subscription');
     await stamp(m, 'unk', undefined, 'unknown');
     await stamp(m, 'old', undefined, undefined); // evidence without a funding claim never confirms a subscription
-    for (const sid of ['corp', 'unk', 'old']) {
+    for (const sid of ['unk', 'old']) {
       await hook(m, sid);
       await drain(m, sid);
     }
-    expect(posts().length).toBe(3);
-  });
-
-  it('old queued boundary: a record without a funding claim that is Personal stays local, and a later consent grant never grants it', async () => {
-    const m = await load();
-    await stamp(m, 's1', 'Gmail Personal', undefined);
-    await hook(m, 's1'); // queued under the old record shape
-    await drain(m, 's1');
-    expect(posts()).toEqual([]);
-
-    await connect(m); // connect after the fact: consent is never granted retroactively
-    await hook(m, 's1');
-    await drain(m, 's1');
-    expect(posts()).toEqual([]);
-    expect((await m.st.readStatus('s1'))!.cursors.hooks).toBe(0);
+    expect(posts().length).toBe(2);
   });
 
   it('a session started before the folder was connected stays unconsented, new sessions are consented', async () => {
@@ -302,15 +293,36 @@ describe('Personal and Unknown+subscription sessions need explicit work consent 
     expect((await m.st.readStatus('s1'))!.holds?.session?.reason).toBe('classification_unresolved');
   });
 
-  it('a policy that lists the organization makes it corporate and publishes without consent', async () => {
+  it.each([
+    ['with an organization', 'Gmail Personal'],
+    ['without one', undefined],
+  ])('a record %s while the policy endpoint fails: no notice, a stored "no" deletes nothing, and it asks for the consent once the endpoint answers', async (_n, org) => {
     const m = await load();
-    h.be.policy = { status: 200, body: { organizations: ['gmail personal'], version: 'v1', publication_contracts: ['1'] } };
-    await stamp(m, 's1', 'Gmail Personal', 'subscription');
-    await hook(m, 's1');
-    await drain(m, 's1');
-    expect(posts().length).toBeGreaterThan(0);
-    expect(posts()[0].headers['X-CodeMie-Subscription-Type']).toBe('corporate');
-    expect(posts()[0].headers).not.toHaveProperty('X-CodeMie-Work-Consent');
+    const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() });
+    try {
+      h.be.policy = { status: 500, body: {} };
+      await stamp(m, 's1', org, 'subscription');
+      await hook(m, 's1');
+      await drain(m, 's1');
+      const key = keyOf(m, 's1');
+      expect((await m.st.readStatus('s1'))!.holds?.session?.reason).toBe('classification_unresolved');
+      expect(await m.stop.takeNotice(key)).toBeUndefined();
+
+      const size = hooksSize('s1');
+      await writeAnswer({ ...identity(m), project: 'proj-orig' }, 'no');
+      expect(await m.tick.applyConsentRefusals(credentials(), undefined)).toBe(0);
+      expect(hooksSize('s1')).toBe(size);
+      expect(await m.stop.isStopped(key)).toBe(false);
+
+      h.be.policy = { status: 200, body: { organizations: [], version: 'v1', publication_contracts: ['1'] } };
+      vi.setSystemTime(Date.now() + 6 * 60_000); // past the policy refresh backoff
+      await drain(m, 's1');
+      expect((await m.st.readStatus('s1'))!.holds?.session?.reason).toBe('work_consent_required');
+      expect(posts()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 
@@ -320,14 +332,14 @@ describe('a confirmed-subscription record cannot reach the old-backend or persis
     m.st.writeStatus(sid, { ...m.st.createStatus(), sendMode: 'legacy' });
   const earlierImplementationRecord = async (m: M, sid: string, org?: string) =>
     m.rec.createOrRead(keyOf(m, sid), {
-      session_id: sid, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', organization: org,
+      session_id: sid, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', ...(org ? { organization: org } : {}),
       project: 'proj-orig', project_source: 'profile', api_identity: identity(m).api_identity, owner_hash: identity(m).owner_hash,
       funding_route: 'subscription', collection_generation: 0, // funding claim but no `negotiate_publication` marker
     });
 
   it.each([
-    ['Personal', 'Gmail Personal'],
-    ['Unknown + subscription', undefined],
+    ['a record with an organization', 'Gmail Personal'],
+    ['a record without one', undefined],
   ])('%s on a legacy backend with a persisted legacy sendMode: nothing is sent', async (_n, org) => {
     legacyBackend();
     const m = await load();
@@ -352,10 +364,10 @@ describe('a confirmed-subscription record cannot reach the old-backend or persis
 
 describe('codemie proxy analytics resend: held sessions are released once what held them is resolved', () => {
   const HELD = 'work_consent_required';
-  const heldPersonal = async (m: M, sid: string, cwd = work) => {
+  const heldForConsent = async (m: M, sid: string, cwd = work) => {
     await m.stamp.stampEvidence(
       { cwd, sessionId: sid },
-      { organization: 'Gmail Personal', routing: { routed: false, routing_proof: 'proven' }, funding_route: 'subscription', collection_generation: 0 }
+      { routing: { routed: false, routing_proof: 'proven' }, funding_route: 'subscription', collection_generation: 0 }
     );
     await hook(m, sid);
     await drain(m, sid);
@@ -366,7 +378,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
 
   it('a folder consent releases a session held in that folder; the next pass publishes all of it under the consent', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     expect(posts()).toEqual([]);
 
     await connect(m);
@@ -389,10 +401,10 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     const { claimSessionDestination } = await import('../session-destination.js');
     const recorded = { project: 'proj-orig', environmentUrl: credentials().apiUrl, owner: 'dev@example.com' };
     const segment = spoolSegment(recorded);
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     // A segment session is delivered to its recorded destination: the session proxy recorded it when it spooled it.
     await claimSessionDestination('s2', recorded);
-    await withSpoolSegment(segment, () => heldPersonal(m, 's2'));
+    await withSpoolSegment(segment, () => heldForConsent(m, 's2'));
     expect(await withSpoolSegment(segment, async () => (await m.st.readStatus('s2'))!.holds?.session?.reason)).toBe(HELD);
     await connect(m);
 
@@ -407,14 +419,14 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     const m = await load();
     const sub = join(work, 'sub');
     mkdirSync(sub);
-    await heldPersonal(m, 's1', sub);
+    await heldForConsent(m, 's1', sub);
     await connect(m);
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);
   });
 
   it('a consent on another folder, for another project, or under another account releases nothing', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     const elsewhere = join(home, 'elsewhere');
     mkdirSync(elsewhere);
     await m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, elsewhere);
@@ -429,7 +441,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
 
   it('a session recorded by an older build is released by the consent granted for its project', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     const r = JSON.parse(readFileSync(recordFile(m, 's1'), 'utf-8'));
     delete r.session_folder;
     writeFileSync(recordFile(m, 's1'), JSON.stringify(r));
@@ -443,7 +455,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
 
   it('a session recorded by an older build is not covered by an earlier agreement narrower than the whole account', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     const r = JSON.parse(readFileSync(recordFile(m, 's1'), 'utf-8'));
     delete r.session_folder;
     writeFileSync(recordFile(m, 's1'), JSON.stringify(r));
@@ -456,29 +468,27 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(posts().length).toBeGreaterThan(0);
   });
 
-  it('a session that was never held (corporate) is not touched and gets no consent reference', async () => {
+  it('a session that was never held is not touched and gets no consent reference', async () => {
     const m = await load();
-    await stamp(m, 'corp', 'Corp', 'subscription');
-    await hook(m, 'corp');
+    await stamp(m, 'free', undefined, 'unknown');
+    await hook(m, 'free');
     await connect(m);
     expect(await release(m)).toEqual([]);
-    expect(await m.rec.readRecord(keyOf(m, 'corp'))).not.toMatchObject({ record: { consent_ref: expect.anything() } });
+    expect(await m.rec.readRecord(keyOf(m, 'free'))).not.toMatchObject({ record: { consent_ref: expect.anything() } });
   });
 
   it('an old record without a funding claim is never released', async () => {
     const m = await load();
     await stamp(m, 's1', 'Gmail Personal', undefined);
     await hook(m, 's1');
-    await drain(m, 's1');
+    await m.st.writeStatus('s1', { ...(await m.st.readStatus('s1'))!, holds: { session: { reason: HELD, since: Date.now() } } }); // held by an earlier CLI
     await connect(m);
-    expect((await release(m)).filter((r) => r.outcome === 'released')).toEqual([]);
-    await drain(m, 's1');
-    expect(posts()).toEqual([]);
+    expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'not_eligible' }]);
   });
 
   it('a stopped session is never released', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     await connect(m);
     await m.stop.writeStop(keyOf(m, 's1'), 'consent_revoked', 's1');
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'stopped' }]);
@@ -500,7 +510,7 @@ describe('codemie proxy analytics resend: held sessions are released once what h
 
   it('the reasons option narrows the run', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     await connect(m);
     expect(await release(m, { reasons: ['classification_unresolved'] })).toEqual([]);
     expect(await release(m, { reasons: [HELD] })).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'released' }]);

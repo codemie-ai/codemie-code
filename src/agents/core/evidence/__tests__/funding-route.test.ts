@@ -61,7 +61,7 @@ describe('record funding / generation / consent fields', () => {
   afterEach(() => { if (prev === undefined) delete process.env.CODEMIE_HOME; else process.env.CODEMIE_HOME = prev; rmSync(home, { recursive: true, force: true }); });
 
   const fields = (over: Partial<EvidenceFields> = {}): EvidenceFields => ({
-    session_id: 's-1', launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven', organization: 'o'.repeat(40),
+    session_id: 's-1', launch_mode: 'managed', routed_via_codemie: true, routing_proof: 'proven',
     project: 'proj-with-a-fairly-long-name', project_source: 'profile', repo_key: 'github.com/some-org/some-repo',
     api_identity: 'https://codemie.example.com/code-assistant-api', owner_hash: 'a'.repeat(64), profile: 'claude-personal',
     funding_route: 'subscription', collection_generation: 123, consent_ref: 'abcdef0123456789', ...over,

@@ -122,7 +122,7 @@ describe('CodeMie-proven managed Copilot session', () => {
     const headers = evidenceHeaders(sid, {
       key: 'k', record: record!, ns: { api_identity: record!.api_identity, owner_hash: record!.owner_hash },
       baseUrl: creds.apiUrl, credentials: creds, newContract: true, consent: false, wireMode: 'contract',
-      result: classify({ routed_via_codemie: true, routing_proof: 'proven' }, null),
+      result: classify(true),
     } as never);
     expect(headers).toMatchObject({
       'X-CodeMie-Subscription-Type': 'codemie', 'X-CodeMie-Funding-Route': 'api_based', 'X-CodeMie-Publication-Contract': '1',

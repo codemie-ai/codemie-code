@@ -21,14 +21,13 @@ import {
 
 const DAY_MS = 86_400_000;
 const RECORD_RE = /^[0-9a-f]{64}\.json$/;
-const MAX_LEN = { organization: 256, project: 256, profile: 128, repo_key: 512, session_id: 200, session_folder: 512 };
+const MAX_LEN = { project: 256, profile: 128, repo_key: 512, session_id: 200, session_folder: 512 };
 
 export interface EvidenceFields {
   session_id: string;
   launch_mode: 'managed' | 'native';
   routed_via_codemie: boolean;
   routing_proof: 'proven' | 'unproven';
-  organization?: string;
   project?: string;
   project_source: 'linked_folder' | 'profile' | 'none';
   repo_key?: string;
@@ -87,12 +86,12 @@ export function recordKey(apiIdentity: string, ownerHash: string, sessionId: str
   return h.digest('hex');
 }
 
-/** Lazy so tests / CODEMIE_HOME overrides apply. Shared with the verdict store. */
+/** Lazy so tests / CODEMIE_HOME overrides apply. Shared by the records and the state files kept beside them. */
 export function evidenceDir(): string {
   const legacy = getCodemiePath('evidence');
   try {
     lstatSync(legacy);
-    return legacy; // Preserve existing records, verdicts and policy state without re-stamping sessions.
+    return legacy; // Preserve existing records and policy state without re-stamping sessions.
   } catch (err) {
     // An inaccessible or broken legacy store must fail closed, never select a fresh namespace.
     if ((err as NodeJS.ErrnoException).code !== 'ENOENT') return legacy;
@@ -100,7 +99,7 @@ export function evidenceDir(): string {
   return getCodemiePath('analytics', 'state', 'evidence');
 }
 
-/** Sticky-verdict file name for a record key (never matches RECORD_RE). */
+/** File beside a record that the CLI versions that still read the organization wrote; never read, only swept (never matches RECORD_RE). */
 export function verdictFileName(key: string): string {
   return `${key}.verdict.json`;
 }
@@ -400,7 +399,7 @@ export async function sweepRecords(
       await unlink(join(dir, `${key}.json`));
       evicted++;
       evictedKeys.add(key);
-      // Sticky verdict shares the record's key and retention (and its pending protection).
+      // Written by the CLI versions that still read the organization: deleted with the record.
       await unlink(join(dir, verdictFileName(key))).catch(() => undefined);
       await unlink(join(dir, publicationModeFileName(key))).catch(() => undefined);
       // The ended marker goes only once every acceptance is gone: a lone acceptance would authorize a legacy send again

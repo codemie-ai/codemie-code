@@ -22,7 +22,7 @@ const rec = (over: Partial<EvidenceRecord> = {}): EvidenceRecord => ({
 });
 const ctx = (record: EvidenceRecord, over: Partial<EvidenceContext> = {}): EvidenceContext => ({
   key: recordKey(api, owner, record.session_id), record, ns: { api_identity: api, owner_hash: owner }, baseUrl: api,
-  credentials: {} as never, result: { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v1' },
+  credentials: {} as never, result: 'unknown',
   newContract: true, consent: false, ...over,
 });
 
@@ -39,8 +39,8 @@ describe('publication headers', () => {
     expect(c['X-CodeMie-Work-Consent']).toBe('explicit-folder');
     const names = Object.keys(c).map((n) => n.toLowerCase());
     expect(new Set(names).size).toBe(names.length);
-    const blank = buildAttributionHeaders({ destination: 'analytics', sessionId: 's', routedViaCodemie: false, subscriptionType: 'personal',
-      routingUnproven: false, projectSource: 'none', contract: { fundingRoute: 'unknown', consent: true } }).headers;
+    const blank = buildAttributionHeaders({ destination: 'analytics', sessionId: 's', routedViaCodemie: false, subscriptionType: 'unknown',
+      projectSource: 'none', contract: { fundingRoute: 'unknown', consent: true } }).headers;
     expect(blank['X-CodeMie-Work-Consent']).toBeUndefined();
   });
 

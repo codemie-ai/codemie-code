@@ -14,13 +14,7 @@ const SESSION_CONCURRENCY = 16;
  * excludes `publication_stopped`, which means the backend answered and declined, not that
  * classification stalled.
  */
-const CLASSIFICATION_STALL_REASONS = new Set(['publication_contract_unavailable', 'organization_encoding_unsupported']);
-
-/**
- * The stall reason that outlives the publication contract: it persists until the backend advertises the
- * organization encoding, so a backend that already advertises the contract does not clear it.
- */
-const ORGANIZATION_ENCODING_STALL_REASON = 'organization_encoding_unsupported';
+const CLASSIFICATION_STALL_REASONS = new Set(['publication_contract_unavailable']);
 
 /**
  * Session holds whose unsent bytes are not reported as "on hold": the status already names them on its own
@@ -67,12 +61,6 @@ export interface SpoolDeliverySummary {
   sendFailure?: SendFailure;
   /** A session with pending data is held on a reason that means its classification never completed (see spec AC1-AC3). */
   classificationStalled: boolean;
-  /**
-   * A session with pending data is held on `organization_encoding_unsupported` (implies `classificationStalled`). Unlike
-   * a contract stall it does not clear once the backend advertises the publication contract, so the caller reads it
-   * against the policy's advertised organization encodings instead.
-   */
-  organizationEncodingStalled: boolean;
   /**
    * The newest drop any session status records: a backend discard (`lastDiscard`, `local: false`) or a
    * local loss (`lastLoss`, `local: true`); `at` in epoch milliseconds. Absent when none records one.
@@ -124,13 +112,12 @@ async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary
     return sum + Math.max(0, size - cursor);
   }, 0);
   if (!status) {
-    return { pendingBytes, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false };
+    return { pendingBytes, mismatchHeld: false, classificationStalled: false };
   }
 
   const holdReason = status.holds?.session?.reason ?? '';
   const mismatchHeld = pendingBytes > 0 && holdReason === 'analytics_endpoint_mismatch';
   const classificationStalled = pendingBytes > 0 && CLASSIFICATION_STALL_REASONS.has(holdReason);
-  const organizationEncodingStalled = pendingBytes > 0 && holdReason === ORGANIZATION_ENCODING_STALL_REASON;
   // A session held as a whole sends nothing, so its failure record is frozen (its retry time passes and never recurs);
   // its bytes still count as pending above. A hold on a single stream keeps its record: that stream is still retried.
   const live = status.holds?.session
@@ -146,7 +133,6 @@ async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary
     pendingBytes,
     mismatchHeld,
     classificationStalled,
-    organizationEncodingStalled,
     ...(heldBytes > 0 ? { heldBytes, heldByReason: { [holdReason]: heldBytes }, heldSessions: { [holdReason]: 1 } } : {}),
     ...(sendFailure ? { sendFailure } : {}),
     ...(latestDrop ? { latestDrop } : {}),
@@ -213,7 +199,6 @@ export async function summarizeSpoolDelivery(): Promise<SpoolDeliverySummary> {
     pendingBytes: 0,
     mismatchHeld: false,
     classificationStalled: false,
-    organizationEncodingStalled: false,
   };
   try {
     const ids = await listSessionIdsStrict();
@@ -232,7 +217,6 @@ export async function summarizeSpoolDelivery(): Promise<SpoolDeliverySummary> {
         const sendFailure = earlier(summary.sendFailure, s.sendFailure);
         if (sendFailure) summary.sendFailure = sendFailure;
         summary.classificationStalled ||= s.classificationStalled;
-        summary.organizationEncodingStalled ||= s.organizationEncodingStalled;
         const latestDrop = newer(summary.latestDrop, s.latestDrop);
         if (latestDrop) summary.latestDrop = latestDrop;
       }

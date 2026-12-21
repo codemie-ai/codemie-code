@@ -67,10 +67,10 @@ const keyOf = (m: M, sid: string) => m.rec.recordKey(identity(m).api_identity, i
 const connect = (m: M) =>
   m.seed.connectFolder({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, work);
 
-const heldPersonal = async (m: M, sid: string) => {
+const heldForConsent = async (m: M, sid: string) => {
   await m.stamp.stampEvidence(
     { cwd: work, sessionId: sid },
-    { organization: 'Gmail Personal', routing: { routed: false, routing_proof: 'proven' }, funding_route: 'subscription', collection_generation: 0 }
+    { routing: { routed: false, routing_proof: 'proven' }, funding_route: 'subscription', collection_generation: 0 }
   );
   await m.io.appendSpool(
     sid,
@@ -118,7 +118,7 @@ beforeEach(() => {
   h.fetch.mockReset();
   h.fetch.mockImplementation(async (url: string, init: RequestInit) =>
     init.method === 'GET' && String(url).endsWith('/classification-policy')
-      ? json(200, { organizations: ['corp'], version: 'v1', publication_contracts: ['1'] })
+      ? json(200, { organizations: [], version: 'v1', publication_contracts: ['1'] })
       : json(200, {}, { 'X-CodeMie-Publication-Contract': '1', 'X-CodeMie-Destination': 'project', 'X-CodeMie-Bound-Project': 'proj-orig' })
   );
   vi.stubGlobal('fetch', h.fetch);
@@ -132,8 +132,8 @@ afterEach(() => {
 describe('releaseHeldSessions: dry run', () => {
   it('returns the releaser\'s verdicts with the project and folder of each record and writes nothing', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
-    await heldPersonal(m, 's2');
+    await heldForConsent(m, 's1');
+    await heldForConsent(m, 's2');
     await connect(m);
     const before = snapshot(home);
 
@@ -150,7 +150,7 @@ describe('releaseHeldSessions: dry run', () => {
 
   it('a session it cannot release yet: kept, with its project and folder', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     expect(await m.release.releaseHeldSessions(identity(m), { dryRun: true })).toEqual([
       { sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'no_consent', project: 'proj-orig', folder: realpathSync.native(work) },
     ]);
@@ -158,7 +158,7 @@ describe('releaseHeldSessions: dry run', () => {
 
   it('a record that cannot be read under this account: no project or folder', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     const other = { ...identity(m), owner_hash: 'f'.repeat(64) };
     expect(await m.release.releaseHeldSessions(other, { dryRun: true })).toEqual([
       { sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'not_eligible' },
@@ -169,8 +169,8 @@ describe('releaseHeldSessions: dry run', () => {
 describe('releaseHeldSessions: sessionIds', () => {
   it('limits the run to the sessions named; the others stay held', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
-    await heldPersonal(m, 's2');
+    await heldForConsent(m, 's1');
+    await heldForConsent(m, 's2');
     await connect(m);
 
     expect(await m.release.releaseHeldSessions(identity(m), { sessionIds: ['s2'] })).toEqual([
@@ -182,7 +182,7 @@ describe('releaseHeldSessions: sessionIds', () => {
 
   it('an empty list releases nothing', async () => {
     const m = await load();
-    await heldPersonal(m, 's1');
+    await heldForConsent(m, 's1');
     await connect(m);
     expect(await m.release.releaseHeldSessions(identity(m), { sessionIds: [] })).toEqual([]);
   });

@@ -1,8 +1,8 @@
 /**
  * EPMCDME-18447: a revoked consent does not stop a session paid with an API key (`api_based`: `codemie-claude` routed
- * through CodeMie, or plain `claude` with a work key). It goes on as a session with no consent and its classification
- * decides: CodeMie / corporate is sent, Personal is held `work_consent_required`. A subscription session is still stopped.
- * Seams: the consent store's status read, the stop marker, the verdict store and the evidence record read.
+ * through CodeMie, or plain `claude` with a work key). It needs no consent, so it is sent without a consent claim.
+ * A subscription session is still stopped.
+ * Seams: the consent store's status read, the stop marker and the evidence record read.
  * @group unit
  */
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -17,9 +17,6 @@ const mocks = vi.hoisted(() => ({
   writeStop: vi.fn(),
   stopIntentPending: vi.fn(),
   readPrefs: vi.fn(),
-  readVerdictState: vi.fn(),
-  recordVerdict: vi.fn(),
-  replaceVerdict: vi.fn(),
   readRecord: vi.fn(),
   lookupConsent: vi.fn(),
   publicationMode: vi.fn(),
@@ -41,12 +38,6 @@ vi.mock('../stop-intent.js', async (importOriginal) => ({
   stopIntentPending: mocks.stopIntentPending,
 }));
 vi.mock('@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js', () => ({ readClaudeAnalyticsPreferences: mocks.readPrefs }));
-vi.mock('../verdict-store.js', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  readVerdictState: mocks.readVerdictState,
-  recordVerdict: mocks.recordVerdict,
-  replaceVerdict: mocks.replaceVerdict,
-}));
 vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => ({
   ...(await importOriginal<object>()),
   readRecord: mocks.readRecord,
@@ -83,12 +74,9 @@ const KEY = 'k';
 const record = (over: Partial<EvidenceRecord> = {}): EvidenceRecord => ({
   schema: 1, created: 0, last_used: 0,
   session_id: 's1', launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven',
-  organization: 'Acme', project: 'Work', project_source: 'profile', api_identity: 'https://api', owner_hash: 'a'.repeat(64),
+  project: 'Work', project_source: 'profile', api_identity: 'https://api', owner_hash: 'a'.repeat(64),
   funding_route: 'api_based', collection_generation: 0, consent_ref: CONSENT_REF, ...over,
 });
-
-const corporate = { organizations: ['acme'], version: 'v1' };
-const other = { organizations: ['Other'], version: 'v1' };
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -97,9 +85,6 @@ beforeEach(() => {
   mocks.writeStop.mockResolvedValue(undefined);
   mocks.stopIntentPending.mockResolvedValue(false);
   mocks.readPrefs.mockResolvedValue({ kind: 'ok', value: { collectionGeneration: 0 } });
-  mocks.readVerdictState.mockResolvedValue({ state: 'none' });
-  mocks.recordVerdict.mockImplementation(async (_key: string, result: object) => ({ schema: 1, created: 0, ...result }));
-  mocks.replaceVerdict.mockResolvedValue(true);
   mocks.lookupConsent.mockRejectedValue(new Error('lookupConsent: a record with a consent must not look one up'));
 });
 
@@ -128,37 +113,23 @@ describe('classifySession — an API-key session whose consent was revoked', () 
     mocks.consentStatus.mockResolvedValue('revoked');
   });
 
-  it('a corporate session is sent', async () => {
-    expect(await classifySession(KEY, record(), { policy: corporate, capability: 'evidence' }))
-      .toMatchObject({ action: 'send', result: { class: 'corporate' } });
+  it.each([true, false])('a session outside CodeMie is sent as unknown (policy usable: %s)', async (policyUsable) => {
+    expect(await classifySession(record(), policyUsable)).toEqual({ action: 'send', result: 'unknown' });
   });
 
   it('a session routed through CodeMie is sent', async () => {
-    const routed = record({ routed_via_codemie: true, organization: undefined });
-    expect(await classifySession(KEY, routed, { policy: other, capability: 'evidence' }))
-      .toMatchObject({ action: 'send', result: { class: 'codemie' } });
-  });
-
-  it('a Personal session is held work_consent_required', async () => {
-    expect(await classifySession(KEY, record(), { policy: other, capability: 'evidence' }))
-      .toEqual({ action: 'hold', reason: 'work_consent_required' });
-  });
-
-  it('a Personal session whose consent still holds is sent', async () => {
-    mocks.consentStatus.mockResolvedValue('holds');
-    expect(await classifySession(KEY, record(), { policy: other, capability: 'evidence' }))
-      .toMatchObject({ action: 'send', result: { class: 'personal' } });
+    expect(await classifySession(record({ routed_via_codemie: true }), true)).toEqual({ action: 'send', result: 'codemie' });
   });
 
   it('is held classification_unresolved while the consent store cannot be read', async () => {
     mocks.consentStatus.mockResolvedValue('unknown');
-    expect(await classifySession(KEY, record(), { policy: corporate, capability: 'evidence' }))
+    expect(await classifySession(record(), true))
       .toEqual({ action: 'hold', reason: 'classification_unresolved' });
   });
 
   it("does not read a subscription session's consent (the send guard stops a revoked one)", async () => {
-    expect(await classifySession(KEY, record({ funding_route: 'subscription' }), { policy: other, capability: 'evidence' }))
-      .toMatchObject({ action: 'send', result: { class: 'personal' } });
+    expect(await classifySession(record({ funding_route: 'subscription' }), true))
+      .toEqual({ action: 'send', result: 'unknown' });
     expect(mocks.consentStatus).not.toHaveBeenCalled();
   });
 });
@@ -186,7 +157,7 @@ describe('consentHoldReleaser — a record that froze a consent', () => {
 
 describe('evidenceContext — the consent claim of a contract send', () => {
   const endpoint = { baseUrl: 'https://api', identity: { api_identity: 'https://api', owner_hash: 'a'.repeat(64) } } as never;
-  const decided = { class: 'corporate', status: 'determinate', basis: 'org_match', policy_version: 'v1' } as never;
+  const decided = 'unknown' as const;
 
   beforeEach(() => {
     mocks.publicationMode.mockResolvedValue('contract');

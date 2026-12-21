@@ -32,22 +32,14 @@ import {
   type SessionEvidenceDecision,
 } from './session-project.js';
 import type { PolicyState } from './policy-cache.js';
-import { readVerdictState } from './verdict-store.js';
 import { heldRetentionMs } from './spool-config.js';
 import { isPreEpoch, readOrCreateEpoch, sessionBirthMs } from './epoch.js';
 import { classifySession, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
-import type { ClassResult } from '@/agents/core/evidence/classify.js';
+import type { SessionClass } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
 import { applyRefusals } from './consent-refusal.js';
 import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
 import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-
-type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
-
-async function stickyPersonalOf(key: string): Promise<boolean> {
-  const v = await readVerdictState(key);
-  return v.state === 'unreadable' || (v.state === 'ok' && v.verdict.class === 'personal');
-}
 
 /**
  * Policy/capability for the forwarder's namespace, refreshed (bounded by the cache's backoff) before
@@ -56,7 +48,6 @@ async function stickyPersonalOf(key: string): Promise<boolean> {
 async function tickPolicyState(
   credentials: SSOAuth,
   endpoint: AnalyticsEndpoint,
-  reprobe: boolean,
   sessionId: string
 ): Promise<PolicyState | undefined> {
   const id = endpoint.identity;
@@ -65,15 +56,14 @@ async function tickPolicyState(
   // Only a new-contract session needs the backend to advertise the contract (bounded refresh when it does not).
   const found = await readRecord(recordKey(id.api_identity, id.owner_hash, sessionId));
   const needContract = (found?.kind === 'existing' || found?.kind === 'created') && found.record.funding_route !== undefined;
-  return sessionPolicyState(ns, endpoint.baseUrl, credentials, undefined, reprobe, needContract);
+  return sessionPolicyState(ns, endpoint.baseUrl, credentials, undefined, needContract);
 }
 
 /**
- * Gather the provenance inputs (marker, record at the forwarder's own key, capability, sticky
- * verdict, epoch), decide with `evaluateSessionEvidence`, classify an evidence send (consumer seam,
- * sticky verdict) and apply it to `status`: a hold keeps its first-hold time, a loss drops the
- * backlog with its named reason, a send clears the session hold and records the mode (an evidence
- * record also binds its project); `suppress` changes nothing. Caller holds the lock; writes the
+ * Gather the provenance inputs (marker, record at the forwarder's own key, capability, epoch), decide
+ * with `evaluateSessionEvidence`, classify an evidence send and apply it to `status`: a hold keeps its
+ * first-hold time, a loss drops the backlog with its named reason, a send clears the session hold and
+ * records the mode (an evidence record also binds its project). Caller holds the lock; writes the
  * status only when it changed.
  */
 async function applySessionEvidenceLocked(
@@ -83,7 +73,7 @@ async function applySessionEvidenceLocked(
   credentials: SSOAuth,
   policy: PolicyState | undefined,
   now: number = Date.now()
-): Promise<{ decision: TickEvidenceDecision; result?: ClassResult }> {
+): Promise<{ decision: SessionEvidenceDecision; result?: SessionClass }> {
   const before = JSON.stringify(status);
   await expireCarriedAgeLocked(sessionId, status, now); // handed-over bytes expire on their original clock, held or not
   if (!status.evidenceMarked && (await pendingHooksMarkedLocked(sessionId, status))) {
@@ -103,28 +93,22 @@ async function applySessionEvidenceLocked(
     delete status.stopIntent;
     if (!holdsCheckpoint(key)) delete status.sendCheckpoint; // a previous process's checkpoint is resolved by the marker
   }
-  let decision: TickEvidenceDecision = evaluateSessionEvidence({
+  let decision: SessionEvidenceDecision = evaluateSessionEvidence({
     hasHooks: hooksGroupPresent(spool),
     marked: status.evidenceMarked === true,
     record: found,
     capability: policy?.capability ?? 'unknown',
     stopped: unproven || (key ? (await isStopped(key)) || owed !== undefined : false),
     contractAdvertised: policy ? advertisesContract(policy) : false,
-    // An unreadable verdict may hide a sticky Personal: treated as Personal (fail closed, never legacy).
-    stickyPersonal: key ? await stickyPersonalOf(key) : false,
     preEpoch: isPreEpoch(await sessionBirthMs(sessionId), await readOrCreateEpoch()),
     heldSince,
     now,
     retentionMs: heldRetentionMs(),
   });
 
-  let result: ClassResult | undefined;
+  let result: SessionClass | undefined;
   if (decision.action === 'send_evidence' && key) {
-    const cls = await classifySession(key, decision.record, policy ?? { policy: null, capability: 'unknown' });
-    if (cls.action === 'suppress') {
-      if (JSON.stringify(status) !== before) await writeStatus(sessionId, status); // e.g. a carried range that just expired
-      return { decision: cls };
-    }
+    const cls = await classifySession(decision.record, !!policy?.policy);
     if (cls.action === 'hold') decision = holdOrLose(cls.reason, heldSince, now, heldRetentionMs());
     else if (decision.record.funding_route !== undefined &&
       !(await publicationMode(key, decision.record, policy ?? { policy: null, capability: 'unknown', usable: false, refreshDue: true }, cls.result))) {
@@ -280,14 +264,13 @@ async function processLockedTick(
 ): Promise<void> {
   let shouldForward = false;
   let hooksOnly = false;
-  let classification: ClassResult | undefined;
+  let classification: SessionClass | undefined;
   // Re-decided every tick: the policy is refreshed (when due) before the classification below.
   // One analytics endpoint per tick, validated against the credential identity before any network call.
   // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
   const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, credentials);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
-  const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';
-  const policyState = endpoint ? await tickPolicyState(credentials, endpoint, reprobe, sessionId) : undefined;
+  const policyState = endpoint ? await tickPolicyState(credentials, endpoint, sessionId) : undefined;
 
   await withSessionLock(sessionId, async () => {
     const status = await readStatus(sessionId);
@@ -307,7 +290,7 @@ async function processLockedTick(
     let evidenceSend = false;
     if (hasPendingData(spool)) {
       const { decision, result } = await applySessionEvidenceLocked(sessionId, status, spool, credentials, policyState);
-      if (decision.action === 'hold' || decision.action === 'lose' || decision.action === 'suppress') return;
+      if (decision.action === 'hold' || decision.action === 'lose') return;
       evidenceSend = decision.action === 'send_evidence';
       classification = result;
     }

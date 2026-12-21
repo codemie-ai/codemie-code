@@ -14,7 +14,6 @@ import { withSessionLock } from './session-lock.js';
 import { readStatusState } from './session-status.js';
 import { destinationRecordFile, listSessionIds, listSessionIdsStrict, withSpoolSegment } from './spool-paths.js';
 import { deleteSession } from './sweep.js';
-import { readVerdictState } from './verdict-store.js';
 
 /*
  * A stored consent "no" (`evidence/project-consent.ts`) stops and deletes the held governed background sessions of
@@ -56,10 +55,8 @@ async function hasDestinationRecord(sessionId: string): Promise<boolean> {
 }
 
 /**
- * A Claude Code session that needs consent (personal, or unknown with a subscription): recorded on the new contract
- * and known to rely on consent — it froze one, it is held for one, a refusal already stopped it, or its sticky verdict
- * is Personal. A session not classified yet is not known to need consent and is left for a later pass. Throws when the
- * verdict that would decide it cannot be read: it may hide a Personal one.
+ * A Claude Code session recorded on the new contract and known to rely on consent: it froze one, it is held for one, or
+ * a refusal already stopped it. A session not classified yet is not known to need consent and is left for a later pass.
  */
 async function isGoverned(
   key: string,
@@ -67,12 +64,9 @@ async function isGoverned(
   holdReason?: string
 ): Promise<boolean> {
   if (fields.funding_route === undefined || fields.agent !== undefined) return false;
-  // An API-key session's consent does not make it governed: only a Personal classification or a consent hold does.
+  // An API-key session's consent does not make it governed: only a consent hold does.
   if ((fields.consent_ref && revocationStops(fields)) || holdReason === 'work_consent_required') return true;
-  if ((await stopReason(key)) === 'consent_revoked') return true;
-  const verdict = await readVerdictState(key);
-  if (verdict.state === 'unreadable') throw new Error('The verdict cannot be read');
-  return verdict.state === 'ok' && verdict.verdict.class === 'personal';
+  return (await stopReason(key)) === 'consent_revoked';
 }
 
 /** One walk over the held governed sessions of the refused projects: how it lists, and what it does with each. */
@@ -90,7 +84,7 @@ interface RefusalWalk {
 
 /**
  * Refuses the governed sessions of the refused projects in the current spool scope (the root, or the segment). A
- * session whose record, hold or verdict cannot be read is left as it is and reported to `walk.unread`.
+ * session whose record or hold cannot be read is left as it is and reported to `walk.unread`.
  */
 async function refuseListed(identity: EvidenceIdentity, walk: RefusalWalk, inSegment: boolean): Promise<void> {
   for (const sessionId of await walk.listSessions()) {

@@ -1132,8 +1132,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
 
   describe('durable evidence stamping (EPMCDME-16440)', () => {
     class StampAdapter extends FakeAdapter {
-      inputs: { organization?: string; routing: { routed: boolean; routing_proof: 'proven' | 'unproven' } } | undefined = {
-        organization: 'Acme',
+      inputs: { routing: { routed: boolean; routing_proof: 'proven' | 'unproven' } } | undefined = {
         routing: { routed: true, routing_proof: 'proven' },
       };
       protected override extractHookContext(input: FakeInput): Context {
@@ -1174,10 +1173,10 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     it('awaits context enrichment before stamping and building the batch', async () => {
       vi.spyOn(adapter as any, 'extractHookContext').mockResolvedValue({
         cwd: '/repo', sessionId: 'async-session',
-        evidenceInputs: { organization: 'AsyncOrg', routing: { routed: true, routing_proof: 'proven' } },
+        evidenceInputs: { routing: { routed: false, routing_proof: 'proven' } },
       });
       await run({ sessionId: 'async-session', payload: [{ session_id: 'async-session' }] });
-      expect(readRecords()[0]).toMatchObject({ session_id: 'async-session', organization: 'AsyncOrg' });
+      expect(readRecords()[0]).toMatchObject({ session_id: 'async-session', routed_via_codemie: false });
       expect(forwardToSpool).toHaveBeenCalledWith(expect.any(Array), 'fake', { evidenceV: 1 });
     });
 
@@ -1216,7 +1215,6 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(rec).toMatchObject({
         routed_via_codemie: true,
         routing_proof: 'proven',
-        organization: 'Acme',
         project: 'proj-1',
         project_source: 'profile',
         repo_key: 'git.example.com/org/repo',

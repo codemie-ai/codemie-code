@@ -2,7 +2,7 @@
  * AC8: a stored "no" stops and deletes the held governed background sessions of that project, environment and owner.
  * Session-proxy sessions (AC13), other projects', other owners' and work-funded sessions stay byte-identical, and no
  * destination segment directory is removed.
- * Real: spool paths under CODEMIE_HOME, record store, stop marker, verdict store, consent answers, owner-pending queue.
+ * Real: spool paths under CODEMIE_HOME, record store, stop marker, consent answers, owner-pending queue.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -54,7 +54,6 @@ describe('consent refusal (applyRefusals)', () => {
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     const paths = await import('../spool-paths.js');
     const statusMod = await import('../session-status.js');
-    const verdicts = await import('../verdict-store.js');
     const { applyRefusals } = await import('../consent-refusal.js');
 
     const identity = { api_identity: apiIdentity(API), owner_hash: ownerHash(OWNER) };
@@ -69,13 +68,12 @@ describe('consent refusal (applyRefusals)', () => {
     /** A spooled session: evidence record, hooks bytes and a status (held for `hold` when given). */
     const session = async (
       sessionId: string,
-      opts: { over?: Record<string, unknown>; owner?: string; hold?: string; personal?: boolean; inSegment?: boolean; destinationRecord?: boolean } = {}
+      opts: { over?: Record<string, unknown>; owner?: string; hold?: string; inSegment?: boolean; destinationRecord?: boolean } = {}
     ): Promise<void> => {
       const owner = opts.owner ?? OWNER;
       const key = keyOf(sessionId, owner);
       const created = await rs.createOrRead(key, { ...fields(sessionId, opts.over), owner_hash: ownerHash(owner) } as never);
       expect(['created', 'existing']).toContain(created.kind);
-      if (opts.personal) await verdicts.recordVerdict(key, { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v1' });
       const write = async (): Promise<void> => {
         await mkdir(paths.spoolRoot(), { recursive: true });
         await writeFile(paths.streamFile(sessionId, 'hooks'), `{"session_id":"${sessionId}"}\n`);
@@ -124,19 +122,19 @@ describe('consent refusal (applyRefusals)', () => {
     const t = await setup();
     // Affected: a root session held for consent, one released into the destination segment (no destination record),
     // and an owner-pending batch of a session that froze a consent.
-    await t.session('held-root', { hold: 'work_consent_required', personal: true });
+    await t.session('held-root', { hold: 'work_consent_required' });
     await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
     await t.pending('held-pend', { consent_ref: '0123456789abcdef' });
     // Untouched: session-proxy session of the same project (segment + destination record) and its owner-pending batch,
     // another project's session, a work-funded session, another owner's session, a non-Claude record.
-    await t.session('proxy-seg', { hold: 'work_consent_required', personal: true, inSegment: true, destinationRecord: true });
+    await t.session('proxy-seg', { hold: 'work_consent_required', inSegment: true, destinationRecord: true });
     await t.session('proxy-pend', { destinationRecord: true });
     await t.pending('proxy-pend', { consent_ref: '0123456789abcdef' });
-    await t.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required', personal: true });
+    await t.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required' });
     await t.session('work-funded', { over: { funding_route: 'api_based' } });
     await t.session('unresolved', { hold: 'classification_unresolved' });
-    await t.session('foreign-owner', { owner: OTHER_OWNER, hold: 'work_consent_required', personal: true });
-    await t.session('legacy', { over: { funding_route: undefined, negotiate_publication: undefined }, personal: true });
+    await t.session('foreign-owner', { owner: OTHER_OWNER, hold: 'work_consent_required' });
+    await t.session('legacy', { over: { funding_route: undefined, negotiate_publication: undefined }, hold: 'work_consent_required' });
     await t.refuse('  WORK ');
 
     const spoolBase = t.paths.spoolBaseRoot();
@@ -161,7 +159,7 @@ describe('consent refusal (applyRefusals)', () => {
 
   it('deletes a later write of a stopped session on the next pass; a following yes neither releases nor restarts it', async () => {
     const t = await setup();
-    await t.session('held-root', { hold: 'work_consent_required', personal: false });
+    await t.session('held-root', { hold: 'work_consent_required' });
     await t.refuse();
     expect(await t.applyRefusals(t.identity, { segment: t.segment })).toBe(1);
     expect(await t.sm.isStopped(t.keyOf('held-root'))).toBe(true);
@@ -182,7 +180,7 @@ describe('consent refusal (applyRefusals)', () => {
 
   it('does nothing without a "no" for this identity, or when the answers file is unreadable', async () => {
     const t = await setup();
-    await t.session('held-root', { hold: 'work_consent_required', personal: true });
+    await t.session('held-root', { hold: 'work_consent_required' });
     expect(await t.applyRefusals(t.identity, { segment: t.segment })).toBe(0);
     await t.agree();
     expect(await t.applyRefusals(t.identity, { segment: t.segment })).toBe(0);
@@ -216,7 +214,7 @@ describe('consent refusal (applyRefusals)', () => {
       const pc = await import('@/agents/core/evidence/project-consent.js');
       const { applyConsentRefusals } = await import('../tick-processor.js');
       await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
-      await t.session('held-root', { hold: 'work_consent_required', personal: true });
+      await t.session('held-root', { hold: 'work_consent_required' });
       await pc.writeAnswer(pc.answerKeyOf({ project: 'Work', environmentUrl: `${API}/`, owner: ' A@example.com ' }), 'no');
 
       expect(await applyConsentRefusals(credentials(OWNER) as never, t.segment)).toBe(2);
@@ -245,7 +243,7 @@ describe('consent refusal (applyRefusals)', () => {
       const { applyStoredDestinationRefusals } = await import('../tick-processor.js');
       await t.session('held-seg', { hold: 'work_consent_required', inSegment: true });
       await t.pending('held-pend', { consent_ref: '0123456789abcdef' });
-      await t.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required', personal: true });
+      await t.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required' });
       await t.refuse();
 
       // Nothing stored: no identity, nothing deleted.
@@ -290,18 +288,20 @@ describe('consent refusal (applyRefusals)', () => {
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
       const { releaseHeldSessions } = await import('../hold-release.js');
-      await fixture.session('held-root', { hold: 'work_consent_required', personal: true });
+      await fixture.session('held-root', { hold: 'work_consent_required' });
       await fixture.sm.writeNotice(fixture.keyOf('held-root'), 'work_consent_required', 'held-root');
       await fixture.session('held-seg', { hold: 'work_consent_required', inSegment: true });
       await fixture.pending('held-pend', { consent_ref: CONSENT_REF });
-      await fixture.session('proxy-seg', { hold: 'work_consent_required', personal: true, inSegment: true, destinationRecord: true });
+      await fixture.session('proxy-seg', { hold: 'work_consent_required', inSegment: true, destinationRecord: true });
       await fixture.session('proxy-pend', { destinationRecord: true });
       await fixture.pending('proxy-pend', { consent_ref: CONSENT_REF });
-      await fixture.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required', personal: true });
+      await fixture.session('other-project', { over: { project: 'other' }, hold: 'work_consent_required' });
       await fixture.session('work-funded', { over: { funding_route: 'api_based' } });
       await fixture.session('unresolved', { hold: 'classification_unresolved' });
-      await fixture.session('foreign-owner', { owner: OTHER_OWNER, hold: 'work_consent_required', personal: true });
-      await fixture.session('legacy', { over: { funding_route: undefined, negotiate_publication: undefined }, personal: true });
+      // Left by a CLI version that still read the organization: never read, so an unreadable one leaves nothing uncertain.
+      await writeFile(join(fixture.rs.evidenceDir(), `${fixture.keyOf('unresolved')}.verdict.json`), '{not json');
+      await fixture.session('foreign-owner', { owner: OTHER_OWNER, hold: 'work_consent_required' });
+      await fixture.session('legacy', { over: { funding_route: undefined, negotiate_publication: undefined }, hold: 'work_consent_required' });
       await fixture.agree();
 
       const held = ['held-pend', 'held-root', 'held-seg'];
@@ -332,7 +332,7 @@ describe('consent refusal (applyRefusals)', () => {
       const { acquireForwardLock } = await import('../forward-lock.js');
       const { releaseHeldSessions } = await import('../hold-release.js');
       const { readRecord } = await import('@/agents/core/evidence/record-store.js');
-      await fixture.session('held-root', { hold: 'work_consent_required', personal: true });
+      await fixture.session('held-root', { hold: 'work_consent_required' });
       await fixture.session('held-seg', { hold: 'work_consent_required', inSegment: true });
       const held = ['held-root', 'held-seg'];
 
@@ -365,7 +365,7 @@ describe('consent refusal (applyRefusals)', () => {
       const attempts = busyForwardLock();
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
-      await fixture.session('held-root', { hold: 'work_consent_required', personal: true });
+      await fixture.session('held-root', { hold: 'work_consent_required' });
       await fixture.session('held-seg', { hold: 'work_consent_required', inSegment: true });
 
       const results = await refuseProject(fixture.identity, 'Work', { segment: fixture.segment });
@@ -385,7 +385,7 @@ describe('consent refusal (applyRefusals)', () => {
       }));
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
-      await fixture.session('held-root', { hold: 'work_consent_required', personal: true });
+      await fixture.session('held-root', { hold: 'work_consent_required' });
 
       expect(await refuseProject(fixture.identity, 'Work', { segment: fixture.segment })).toEqual([{ sessionId: 'held-root', outcome: 'not_stopped' }]);
 
@@ -398,7 +398,6 @@ describe('consent refusal (applyRefusals)', () => {
     it.each([
       ['status', { hold: 'work_consent_required' }, (fixture: Fixture) => fixture.paths.statusFile('held-unread')],
       ['evidence record', { hold: 'work_consent_required' }, (fixture: Fixture) => join(fixture.rs.evidenceDir(), `${fixture.keyOf('held-unread')}.json`)],
-      ['verdict', {}, (fixture: Fixture) => join(fixture.rs.evidenceDir(), fixture.rs.verdictFileName(fixture.keyOf('held-unread')))],
     ])('reports a session whose %s cannot be read as not stopped and changes nothing of it', async (_label, sessionOptions, unreadable) => {
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
@@ -449,7 +448,7 @@ describe('consent refusal (applyRefusals)', () => {
     it('reports a session one of whose files cannot be removed as stopped with its files left', async () => {
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
-      await fixture.session('held-root', { hold: 'work_consent_required', personal: true });
+      await fixture.session('held-root', { hold: 'work_consent_required' });
       // A directory where a stream file belongs: it cannot be unlinked on any platform.
       await mkdir(fixture.paths.streamFile('held-root', 'logs'));
 
@@ -477,7 +476,7 @@ describe('consent refusal (applyRefusals)', () => {
     it('gives one result for a session held both at the root and in owner-pending', async () => {
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
-      await fixture.session('both', { hold: 'work_consent_required', personal: true });
+      await fixture.session('both', { hold: 'work_consent_required' });
       await fixture.pending('both', { consent_ref: CONSENT_REF });
 
       expect(await refuseProject(fixture.identity, 'Work', { segment: fixture.segment })).toEqual([{ sessionId: 'both', outcome: 'deleted' }]);
@@ -490,7 +489,7 @@ describe('consent refusal (applyRefusals)', () => {
       busyForwardLock();
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
-      await fixture.session('both', { hold: 'work_consent_required', personal: true });
+      await fixture.session('both', { hold: 'work_consent_required' });
       await fixture.pending('both', { consent_ref: CONSENT_REF });
 
       expect(await refuseProject(fixture.identity, 'Work', { segment: fixture.segment })).toEqual([{ sessionId: 'both', outcome: 'files_left' }]);
@@ -504,12 +503,11 @@ describe('consent refusal (applyRefusals)', () => {
     const CONSENT_REF = '0123456789abcdef';
     const apiKey = { funding_route: 'api_based', consent_ref: CONSENT_REF };
 
-    /** Work sessions of project Work: API-key ones (one Personal) and a subscription one, all with a frozen consent. */
+    /** Work sessions of project Work: API-key ones and a subscription one, all with a frozen consent. */
     async function seed(fixture: Awaited<ReturnType<typeof setup>>): Promise<void> {
       await fixture.session('api-work', { over: apiKey });
       await fixture.session('api-work-seg', { over: apiKey, inSegment: true });
       await fixture.pending('api-work-pend', apiKey);
-      await fixture.session('api-personal', { over: apiKey, personal: true });
       await fixture.session('subscription', { over: { consent_ref: CONSENT_REF } });
     }
 
@@ -525,7 +523,7 @@ describe('consent refusal (applyRefusals)', () => {
       for (const [path, bytes] of files) expect(after.get(path), path).toBe(bytes);
     }
 
-    it('refuseProject keeps an API-key work session and stops the subscription and Personal ones', async () => {
+    it('refuseProject keeps an API-key work session and stops the subscription one', async () => {
       const fixture = await setup();
       const { refuseProject } = await import('../consent-refusal.js');
       await seed(fixture);
@@ -533,26 +531,22 @@ describe('consent refusal (applyRefusals)', () => {
 
       const results = await refuseProject(fixture.identity, 'Work', { segment: fixture.segment });
 
-      expect(results?.map((r) => `${r.sessionId}:${r.outcome}`).sort()).toEqual(['api-personal:deleted', 'subscription:deleted']);
+      expect(results?.map((r) => `${r.sessionId}:${r.outcome}`).sort()).toEqual(['subscription:deleted']);
       expect(await fixture.stopReasonOf('subscription')).toBe('consent_revoked');
-      expect(await fixture.stopReasonOf('api-personal')).toBe('consent_revoked');
       expect(await fixture.spoolFiles('subscription')).toEqual([]);
-      expect(await fixture.spoolFiles('api-personal')).toEqual([]);
       await expectWorkSessionsKept(fixture, before);
     });
 
-    it('applyRefusals under a stored "no" keeps an API-key work session and stops the subscription and Personal ones', async () => {
+    it('applyRefusals under a stored "no" keeps an API-key work session and stops the subscription one', async () => {
       const fixture = await setup();
       await seed(fixture);
       await fixture.refuse();
       const before = await tree(home);
 
-      expect(await fixture.applyRefusals(fixture.identity, { segment: fixture.segment })).toBe(2);
+      expect(await fixture.applyRefusals(fixture.identity, { segment: fixture.segment })).toBe(1);
 
       expect(await fixture.stopReasonOf('subscription')).toBe('consent_revoked');
-      expect(await fixture.stopReasonOf('api-personal')).toBe('consent_revoked');
       expect(await fixture.spoolFiles('subscription')).toEqual([]);
-      expect(await fixture.spoolFiles('api-personal')).toEqual([]);
       await expectWorkSessionsKept(fixture, before);
     });
 

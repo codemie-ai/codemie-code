@@ -16,11 +16,11 @@ loopback Postgres 17 container -> the backend's analytics reader. The CLI runs w
 | REPLAY | hook inputs shaped like real Claude Code captures; a real Claude-written transcript with a per-session id |
 | SYNTHETIC | JWT/credentials, config files, backend authentication and application directory stubs, the two canned backend responses (`SYNTHETIC` in `drive.mjs`: 422 requires-session, 200 without contract echo) |
 
-Covered: consent connect/disconnect, consented work visible to super/project admins only, unconsented personal
-(owner-only) storage, disabled and excluded, `/clear`, resume of an unrecorded session, folder change, disable then
+Covered: consent connect/disconnect, consented work visible to super/project admins only, an unconsented
+subscription session held with nothing stored, disabled and excluded, `/clear`, resume of an unrecorded session, folder change, disable then
 re-enable, consent revoked, no duplicate consumption, old backend (setting off: held, never published, user notified
-once, delivered after the backend advertises the contract), header injection on the analytics wire (request log), 422
-requires-session, accepted answer without echo, profile-sourced project without consent (private), derived corporate N0 (project routing kept, SYNTHETIC organization name), a 503 hold produced by the real backend gate (project analytics disabled, then delivered), a SYNTHETIC final 200 discard (not a stop), `/clear` pair plus repeated resume of the known session (REPLAY hook sequence; no duplicated usage rows), notification (hook `systemMessage` on stdout).
+once, delivered after the backend advertises the contract), header injection on the analytics wire (request log; no organization header), 422
+requires-session, accepted answer without echo, a 503 hold produced by the real backend gate (project analytics disabled, then delivered), a SYNTHETIC final 200 discard (not a stop), `/clear` pair plus repeated resume of the known session (REPLAY hook sequence; no duplicated usage rows), notification (hook `systemMessage` on stdout).
 
 Not covered (gaps):
 - A live Claude Code session: hooks are replayed, so the interactive `/clear`-after-`cd` TUI case remains a manual check.

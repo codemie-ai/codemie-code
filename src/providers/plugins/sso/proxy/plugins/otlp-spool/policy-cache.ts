@@ -10,7 +10,7 @@ import { PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contrac
 /*
  * Per-namespace classification policy + backend capability cache. One file per namespace
  * sha256(api_identity, owner_hash, profile?) under the evidence dir; the name never matches the
- * record or verdict patterns, so session sweeps never touch it. Never throws to callers, never logs
+ * record patterns, so session sweeps never touch it. Never throws to callers, never logs
  * credentials or organization names.
  * Backend contract (read-only peek, ingest-routing worktree): GET /v1/analytics/cli-analytics/classification-policy
  * -> 200 {"organizations": string[], "version": string}.
@@ -19,7 +19,7 @@ import { PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contrac
 export const POLICY_PATH = '/v1/analytics/cli-analytics/classification-policy';
 export const POLICY_USABLE_MS = 24 * 3_600_000;
 export const BACKOFF_MS = 5 * 60_000;
-export const LEGACY_REPROBE_MS = 3_600_000;
+const LEGACY_REPROBE_MS = 3_600_000;
 const MAX_BODY = 256 * 1024;
 const TIMEOUT_MS = 10_000;
 
@@ -44,13 +44,9 @@ export interface PolicyState {
   policy: Policy | null; // only when usable
   capability: Capability;
   usable: boolean;
-  /** When the usable policy was fetched. */
-  fetchedAt?: number;
   backoffUntil?: number;
   /** The advertised contracts of the cached policy, even when it has expired; never used for classification. */
   publicationContracts?: string[];
-  /** The advertised organization encodings of the cached policy, even when it has expired; never used for classification. */
-  organizationEncodings?: string[];
   /** Caller should call refreshPolicy now (no usable policy, backoff over, legacy re-probe due). */
   refreshDue: boolean;
 }
@@ -74,7 +70,7 @@ export interface RefreshInput extends PolicyOpts {
   baseUrl: string;
   /** Auth headers (as forwarder.buildAuthHeadersFromCreds); empty/null = unauthenticated. */
   headers: Record<string, string> | null;
-  /** Bypass the 5 min backoff (e.g. 409 stale_policy). */
+  /** Bypass the 5 min backoff (the refresh after a 422 for the publication contract). */
   force?: boolean;
 }
 
@@ -129,16 +125,13 @@ export async function getPolicyState(id: NamespaceId, opts: PolicyOpts = {}): Pr
   const inBackoff = c.backoffUntil !== undefined && now < c.backoffUntil;
   const legacyWait = c.capability === 'legacy' && c.probedAt !== undefined && now - c.probedAt < LEGACY_REPROBE_MS;
   const publicationContracts = c.capability === 'evidence' ? c.policy?.publication_contracts : undefined;
-  const organizationEncodings = c.capability === 'evidence' ? c.policy?.organization_encodings : undefined;
   const contractMissing = !!opts.needContract && !publicationContracts?.includes(PUBLICATION_CONTRACT);
   return {
     policy: usable ? c.policy! : null,
     capability: c.capability,
     usable,
-    fetchedAt: usable ? c.fetchedAt : undefined,
     backoffUntil: inBackoff ? c.backoffUntil : undefined,
     ...(publicationContracts ? { publicationContracts } : {}),
-    ...(organizationEncodings ? { organizationEncodings } : {}),
     refreshDue: (!usable || contractMissing) && !inBackoff && !legacyWait,
   };
 }

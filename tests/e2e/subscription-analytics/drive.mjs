@@ -57,7 +57,7 @@ function check(name, ok, detail) {
 
 // ---------------------------------------------------------------- fixtures (SYNTHETIC creds/config, REAL files)
 rmSync(WORK, { recursive: true, force: true });
-const dirs = Object.fromEntries(['consented', 'unconsented', 'excluded', 'other', 'derived'].map((n) => [n, join(WORK, 'ws', n)]));
+const dirs = Object.fromEntries(['consented', 'unconsented', 'excluded', 'other'].map((n) => [n, join(WORK, 'ws', n)]));
 for (const d of Object.values(dirs)) mkdirSync(d, { recursive: true });
 w(join(CH, 'codemie-cli.config.json'), {
   version: 2,
@@ -66,13 +66,6 @@ w(join(CH, 'codemie-cli.config.json'), {
 });
 // the consented folder resolves to the work project through its workspace config (as a real work checkout does)
 w(join(dirs.consented, '.codemie', 'codemie-cli.config.json'), {
-  version: 2,
-  activeProfile: PROFILE,
-  profiles: { [PROFILE]: { provider: 'anthropic-subscription', model: 'x' } },
-  workspace: { codeMieProject: 'work-proj', codeMieUrl: URL_ },
-});
-// the derived folder resolves to the work project like a work checkout but is NEVER connected (no consent)
-w(join(dirs.derived, '.codemie', 'codemie-cli.config.json'), {
   version: 2,
   activeProfile: PROFILE,
   profiles: { [PROFILE]: { provider: 'anthropic-subscription', model: 'x' } },
@@ -190,18 +183,14 @@ const c1w = await wire(c1);
 const c1h = c1w[0]?.headers || {};
 check('wire: contract, funding and consent headers sent from the frozen record',
   c1h['x-codemie-publication-contract'] === '1' && !!c1h['x-codemie-funding-route'] && c1h['x-codemie-work-consent'] === 'explicit-folder', c1h);
+const orgHeaders = c1w.flatMap((r) => Object.keys(r.headers)).filter((name) => name.startsWith('x-codemie-organization'));
+check('wire: no request carries an organization header, though the Claude login names an organization', c1w.length > 0 && orgHeaders.length === 0, orgHeaders);
 
-// 1. no consent -> personal, owner-only storage
+// 1. an unconsented subscription login: held, nothing stored
 const u1 = await session('unconsented u1', dirs.unconsented);
-await tick('u1', u1, true);
-const u1s = await stored(u1);
-check('unconsented session is stored as personal', u1s.dims[0]?.project_origin === 'personal', u1s);
-check('reader: the owner reads the personal session', await visible(u1, USER, 'owner'));
-check('reader: a super admin does not read the personal session', !(await visible(u1, 'admin@example.invalid', 'super')));
-const u1h = (await wire(u1))[0]?.headers || {};
-check('wire: no consent header without consent', u1h['x-codemie-work-consent'] === undefined, u1h);
-// profile/global-only project (global-proj from the profile, no workspace entry, no consent): private, never work-visible
-check('profile-sourced project without consent: no project admin reads it', !(await visible(u1, 'pa@example.invalid', 'project_admin')), u1s);
+await tick('u1', u1);
+check('unconsented subscription session: nothing sent, nothing stored', (await wire(u1)).length === 0 && (await stored(u1)).dims.length === 0, await stored(u1));
+check('unconsented subscription session: held for the consent, not stopped', markerOf(u1)?.reason === 'work_consent_required' && markerOf(u1)?.stop !== true, markerOf(u1));
 
 // 2. disabled and excluded
 w(join(CH, 'claude-analytics.json'), { enabled: false });
@@ -295,19 +284,6 @@ const e1 = await session('no-echo e1', dirs.consented);
 await post('/_e2e/fault', { sid: e1, status: 200, body: { accepted: 5, dropped: 0 } });
 await tick('e1', e1);
 check('SYNTHETIC 200 without contract echo: never acknowledged, the session is stopped', markerOf(e1)?.reason === 'response_unverified', markerOf(e1));
-
-// 11. (CR-014a/b) derived corporate N0: an unconnected work checkout whose Claude login names a corporate organization keeps the
-// backend's derived project routing (no consent header; not stored as personal). SYNTHETIC: the organization name in ~/.claude.json.
-const claudeJson = join(HOME, '.claude.json');
-w(claudeJson, { oauthAccount: { organizationName: 'Acme Corp' } });
-const n0 = await session('derived corporate n0', dirs.derived);
-await tick('n0', n0, true);
-const n0s = await stored(n0);
-const n0h = (await wire(n0))[0]?.headers || {};
-check('derived corporate N0: no consent header, project routing kept (not personal)',
-  n0h['x-codemie-work-consent'] === undefined && n0s.dims[0]?.project_name === 'work-proj' && n0s.dims[0]?.project_origin !== 'personal', { n0h, dims: n0s.dims });
-check('derived corporate N0: not stopped by the echo check', markerOf(n0)?.stop !== true, markerOf(n0));
-w(claudeJson, { oauthAccount: { organizationName: 'Personal Org (synthetic)' } });
 
 // 12. (CR-014c) 503 hold produced by the REAL backend gate (project analytics disabled): held, notice-only marker, nothing
 // acknowledged or stored; delivered once the project is enabled again (no stop, no loss).

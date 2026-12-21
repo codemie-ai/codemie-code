@@ -1,7 +1,7 @@
 import { rawProjectHeader } from '@/utils/header-value.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import type { ClassResult } from '@/agents/core/evidence/classify.js';
+import type { SessionClass } from '@/agents/core/evidence/classify.js';
 import type { SSOAuth } from '../../../auth/index.js';
 import { CODEMIE_ENDPOINTS } from '../../../sso.http-client.js';
 import {
@@ -38,7 +38,7 @@ import { proveJsonRecord } from './otlp-json-reader.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 import { noteProtobufDropped } from './protobuf-drop.js';
 import { countOtlpRecords } from './otlp-record-count.js';
-import { PROJECT_HEADER, producerAttributionHeaders, evidenceContext, evidenceHeaders, reclassify, sendGuard, type EvidenceContext } from './evidence-send.js';
+import { PROJECT_HEADER, producerAttributionHeaders, evidenceContext, evidenceHeaders, sendGuard, type EvidenceContext } from './evidence-send.js';
 import { BOUND_PROJECT_HEADER, CONTRACT_HEADER, DESTINATION_HEADER, PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contract.js';
 import { writeNotice, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { recordDestinationMarker } from './destination-intent.js';
@@ -190,7 +190,7 @@ async function requestHeaders(req: SendRequest): Promise<Record<string, string>>
 /**
  * POST a batch, retrying once on auth failures or login redirects, and decode the one response body.
  * Only `ok` and `discarded` acknowledge the range; every other kind leaves the bytes and cursor alone.
- * A 409 stale_policy refreshes the policy, re-classifies and resends once.
+ * A 422 for the publication contract refreshes the policy and resends once.
  */
 async function send(req: SendRequest): Promise<SendOutcome> {
   if (areCredentialsStale()) {
@@ -228,7 +228,7 @@ async function send(req: SendRequest): Promise<SendOutcome> {
       const ctx = req.evidence;
       if (outcome.final && outcome.reason === 'publication_contract_unsupported' && !contractRefreshed) {
         contractRefreshed = true;
-        const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.credentials, true, undefined, true);
+        const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.credentials, true, true);
         // Still advertised after the refresh: resend once (a second refusal is final). No longer advertised: hold, not stop.
         if (advertisesContract(state)) return exchange();
         outcome = { kind: 'retry', reason: 'http_422', detail: 'publication_contract_unavailable', hold: true };
@@ -260,9 +260,6 @@ async function send(req: SendRequest): Promise<SendOutcome> {
   let outcome: SendOutcome;
   try {
     outcome = await exchange();
-    if (outcome.kind === 'stale' && req.evidence && (await reclassify(req.evidence))) {
-      outcome = await exchange();
-    }
     if (outcome.kind === 'discarded' || (outcome.kind === 'ok' && outcome.reason)) {
       // Final backend answer (discard / rejected records): acknowledged, recorded with the real reason.
       logger.warn(
@@ -630,7 +627,7 @@ export async function forwardSession(
   sessionId: string,
   hooksOnly: boolean,
   credentials: SSOAuth,
-  classification?: ClassResult,
+  classification?: SessionClass,
   resolved?: AnalyticsEndpoint
 ): Promise<void> {
   // Resolved once per pass (the tick passes its own); a mismatching destination sends nothing.

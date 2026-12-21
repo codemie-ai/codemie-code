@@ -2,9 +2,9 @@ import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { evidenceDir } from '../record-store.js';
 const backendPolicy = new BackendPolicy();
 /**
- * AC1/AC11 matrix: all four classifications (routed, corporate, personal, unknown) and their bases x managed/native x
+ * AC1/AC11 matrix: both session classes (codemie, unknown) x managed/native x
  * user / project-in-allowlist / project-outside, plus the analytics opt-out (disabled, excluded project), through the
- * real Claude analytics gate (#711), routing, stampEvidence, record-store and classify. Organization and policy are per row.
+ * real Claude analytics gate (#711), routing, stampEvidence, record-store and classify.
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -71,31 +71,19 @@ type Routing = import('../routing.js').RoutingInput;
 const GATEWAY = 'https://llm-gateway.example.com'; // model gateway; analytics is analytics.example.com
 const PROXY = 'http://127.0.0.1:5555'; // local proxy
 const DIRECT = 'https://api.anthropic.com';
-const POLICY = { organizations: ['corp'], version: 'v1' };
-const EMPTY_POLICY = { organizations: [] as string[], version: 'v1' };
-const PERSONAL = 'Gmail Personal';
 
 const managedEnv = { CODEMIE_SESSION_ID: 'x', CODEMIE_BASE_URL: PROXY, CODEMIE_TARGET_API_URL: GATEWAY };
 interface Row {
   name: string; env: Record<string, string>; settings?: string; provider: boolean; routed: boolean; proof: 'proven' | 'unproven';
-  cls: string; basis: string; org?: string; policy?: { organizations: string[]; version: string };
+  cls: string;
 }
 const rows: Row[] = [
-  { name: 'managed routed', env: { ...managedEnv, ANTHROPIC_BASE_URL: PROXY }, provider: true, routed: true, proof: 'proven', cls: 'codemie', basis: 'routed' },
-  { name: 'managed direct subscription', env: { CODEMIE_SESSION_ID: 'x', ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'personal', basis: 'org_no_match' },
-  { name: 'managed, settings.json override away from the proxy', env: { ...managedEnv, ANTHROPIC_BASE_URL: PROXY }, settings: DIRECT, provider: true, routed: false, proof: 'unproven', cls: 'unknown', basis: 'routing_unproven' },
-  { name: 'native with the configured gateway', env: { ANTHROPIC_BASE_URL: GATEWAY }, provider: true, routed: true, proof: 'proven', cls: 'codemie', basis: 'routed' },
-  { name: 'native positively direct', env: { ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'personal', basis: 'org_no_match' },
-  { name: 'native with an unmatched endpoint', env: { ANTHROPIC_BASE_URL: 'https://other.example.net' }, provider: true, routed: false, proof: 'unproven', cls: 'unknown', basis: 'routing_unproven' },
-  // Corporate: a proven direct route whose stamped organization is in the policy list.
-  { name: 'managed corporate', env: { CODEMIE_SESSION_ID: 'x', ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'corporate', basis: 'org_match', org: 'corp' },
-  { name: 'native corporate', env: { ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'corporate', basis: 'org_match', org: 'corp' },
-  // Unknown without an organization: determinate, never Personal.
-  { name: 'managed no organization', env: { CODEMIE_SESSION_ID: 'x', ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'unknown', basis: 'no_org', org: undefined },
-  { name: 'native no organization', env: { ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'unknown', basis: 'no_org', org: undefined },
-  // Unknown with an empty corporate list: the organization can be neither matched nor excluded.
-  { name: 'managed empty policy list', env: { CODEMIE_SESSION_ID: 'x', ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'unknown', basis: 'org_list_empty', policy: EMPTY_POLICY },
-  { name: 'native empty policy list', env: { ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'unknown', basis: 'org_list_empty', policy: EMPTY_POLICY },
+  { name: 'managed routed', env: { ...managedEnv, ANTHROPIC_BASE_URL: PROXY }, provider: true, routed: true, proof: 'proven', cls: 'codemie' },
+  { name: 'managed direct subscription', env: { CODEMIE_SESSION_ID: 'x', ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'unknown' },
+  { name: 'managed, settings.json override away from the proxy', env: { ...managedEnv, ANTHROPIC_BASE_URL: PROXY }, settings: DIRECT, provider: true, routed: false, proof: 'unproven', cls: 'unknown' },
+  { name: 'native with the configured gateway', env: { ANTHROPIC_BASE_URL: GATEWAY }, provider: true, routed: true, proof: 'proven', cls: 'codemie' },
+  { name: 'native positively direct', env: { ANTHROPIC_BASE_URL: DIRECT }, provider: false, routed: false, proof: 'proven', cls: 'unknown' },
+  { name: 'native with an unmatched endpoint', env: { ANTHROPIC_BASE_URL: 'https://other.example.net' }, provider: true, routed: false, proof: 'unproven', cls: 'unknown' },
 ];
 const scopes = [
   { scope: 'user', project: undefined, allowlist: undefined, prefs: {}, tracked: true, source: 'none' },
@@ -121,7 +109,7 @@ class Adapter extends OtlpAgentAdapter<{ cwd: string; sessionId: string }> {
   protected extractHookContext(i: { cwd: string; sessionId: string }) {
     const { row } = current!;
     const input: Routing = { env: row.env, codemieProvider: row.provider, profileBaseUrl: GATEWAY, ...(row.settings ? { settingsEnv: { ANTHROPIC_BASE_URL: row.settings } } : {}) };
-    return { cwd: i.cwd, sessionId: i.sessionId, evidenceInputs: { organization: 'org' in row ? row.org : PERSONAL, routing: routedViaCodemie(input) } };
+    return { cwd: i.cwd, sessionId: i.sessionId, evidenceInputs: { routing: routedViaCodemie(input) } };
   }
 }
 
@@ -183,14 +171,10 @@ describe('AC1 routing x launch mode x scope matrix', () => {
           project_source: sc.source,
           repo_key: 'git.example.com/org/repo',
         });
-        expect(record.organization).toBe('org' in row ? row.org : PERSONAL);
         expect(record.project).toBe(sc.project);
         expect(JSON.stringify(record)).not.toContain('secret');
 
-        // Classification from the stored evidence: an unproven route is never Personal.
-        const result = classify(record, row.policy ?? POLICY);
-        expect(result).toMatchObject({ class: row.cls, basis: row.basis });
-        expect(result.status).toBe(row.proof === 'unproven' ? 'indeterminate' : 'determinate');
+        expect(classify(record.routed_via_codemie)).toBe(row.cls);
       });
     }
   }

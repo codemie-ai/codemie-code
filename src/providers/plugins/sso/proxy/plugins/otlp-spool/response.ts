@@ -2,11 +2,10 @@
  * The single response consumer of a forward (spec item 9): one bounded body read, decoded into a
  * typed outcome. Backend contract (cli-analytics-events.md, ingestor.py): hooks answer `{}` or
  * `{"accepted":0,"dropped":N,"reason":...}`; OTLP answers an Export*ServiceResponse whose
- * `partial_success` {rejected_* = 1, error_message = 2} names rejected records; a stale policy is
- * 409 `{"reason":"stale_policy","policy_version":...}`.
+ * `partial_success` {rejected_* = 1, error_message = 2} names rejected records.
  */
 
-export type SendKind = 'ok' | 'discarded' | 'stale' | 'retry' | 'failed' | 'auth-expired';
+export type SendKind = 'ok' | 'discarded' | 'retry' | 'failed' | 'auth-expired';
 
 export interface SendOutcome {
   kind: SendKind;
@@ -16,8 +15,6 @@ export interface SendOutcome {
   accepted?: number;
   /** OTLP: records the backend rejected (final; the range is still acknowledged). */
   rejected?: number;
-  /** 409 stale_policy: the backend's current policy version. */
-  policyVersion?: string;
   /** 422 final refusal of the publication contract: the range is dropped and the session stops with a notice. */
   final?: true;
   /** 503 hold status: not retried as an ordinary failure; the first one raises a notice. */
@@ -167,12 +164,6 @@ function reasonToken(body: BodyRead): string | undefined {
  * non-JSON body is not re-sent every tick); a body that DOES parse still yields its discard/partial reason.
  */
 export function decodeResponse(status: number, contentType: string, body: BodyRead, hooks: boolean, strict: boolean = true): SendOutcome {
-  if (status === 409) {
-    const json = parseJson(body.bytes);
-    return json?.['reason'] === 'stale_policy'
-      ? { kind: 'stale', reason: 'stale_policy', policyVersion: reasonOf(json['policy_version']) }
-      : { kind: 'failed', reason: 'http_409' };
-  }
   if (status === 422) {
     const reason = reasonToken(body);
     // A recognised final refusal is terminal and never a retry; anything else keeps the existing 4xx handling.

@@ -42,7 +42,7 @@ export interface RoutingInput {
 
 export interface RoutingResult {
   routed: boolean;
-  /** 'unproven' => classify never yields Personal; 'proven' => routed value is certain. */
+  /** 'unproven' => the funding stays unknown (`fundingRoute`); 'proven' => routed value is certain. */
   routing_proof: 'proven' | 'unproven';
 }
 
@@ -157,8 +157,8 @@ const CREDENTIAL_KEYS = [
  * True only when the saved Claude OAuth login (`.claude.json` `oauthAccount`) is what the session pays with:
  * the effective env (settings.json over process env) selects no cloud provider, carries no API key / auth
  * token / OAuth token, no `apiKeyHelper` exists, and the endpoint is the first-party default. Anything
- * ambiguous or unreadable is false, so the organization is withheld and the session is Unknown. Values are
- * only tested for presence and never returned.
+ * ambiguous or unreadable is false, so no subscription is claimed. Values are only tested for presence and never
+ * returned.
  */
 export function oauthAccountPays(input: RoutingInput & { apiKeyHelper?: boolean }): boolean {
   if (input.settingsUnknown || input.apiKeyHelper) return false;
@@ -172,7 +172,7 @@ export function oauthAccountPays(input: RoutingInput & { apiKeyHelper?: boolean 
 export type FundingRoute = 'api_based' | 'subscription' | 'unknown';
 
 /**
- * Who pays, claimed once at the first stamp from the same routing evidence as `classify()` (first-wins, frozen in the record).
+ * Who pays, claimed once at the first stamp from the same routing evidence the session's class rests on (first-wins, frozen in the record).
  * A client claim for the backend's funding breakdown only: never access, billing proof or a comparison key.
  * - api_based: only on positive proof: the CodeMie route is proven, or a first-party API key is positively in
  *   use on the first-party endpoint with no contradicting source.

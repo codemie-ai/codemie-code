@@ -56,12 +56,6 @@ vi.mock('../session-status.js', async (importOriginal) => ({
 vi.mock('../session-lock.js', () => ({ withSessionLock: (_s: string, fn: () => unknown) => fn() }));
 vi.mock('@/agents/core/evidence/record-store.js', async (importOriginal) => ({ ...(await importOriginal<object>()), readRecord: readRecordMock }));
 vi.mock('../policy-cache.js', async (importOriginal) => ({ ...(await importOriginal<object>()), getPolicyState: getPolicyStateMock, refreshPolicy: refreshPolicyMock }));
-vi.mock('../verdict-store.js', async (importOriginal) => ({
-  ...(await importOriginal<object>()),
-  readVerdictState: vi.fn().mockResolvedValue({ state: 'none' }),
-  recordVerdict: vi.fn().mockResolvedValue({ schema: 1, class: 'personal', created: 0 }),
-  replaceVerdict: vi.fn().mockResolvedValue(false),
-}));
 vi.mock('@/agents/core/evidence/stop-marker.js', () => ({
   isStopped: isStoppedMock, writeStop: writeStopMock, writeNotice: writeNoticeMock, markerState: vi.fn(async () => 'absent'),
 }));
@@ -87,14 +81,14 @@ vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), er
 
 const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: 'tok' }, apiUrl: 'https://api', timestamp: 0 } }, 'https://api');
 const record = {
-  schema: 1, session_id: 's1', launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven', organization: 'Acme',
+  schema: 1, session_id: 's1', launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven',
   project: 'Proj A', project_source: 'none', api_identity: 'https://api', owner_hash: 'h', created: 0, last_used: 0,
-  funding_route: 'subscription', collection_generation: 0,
+  funding_route: 'api_based', collection_generation: 0,
 };
 const line = JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify({ type: 'agent.tool.end', session_id: 's1', codemie_project_name: 'Proj A' }) });
 const batch = { project: 'Proj A', records: [line], cursor: 0, byteLength: Buffer.byteLength(line) + 1, dropped: 0, filtered: false };
 const policy = (contracts?: string[]) => ({
-  policy: { organizations: ['Acme'], version: 'v1' }, capability: 'evidence', usable: true, refreshDue: false,
+  policy: { organizations: [], version: 'v1' }, capability: 'evidence', usable: true, refreshDue: false,
   ...(contracts ? { publicationContracts: contracts } : {}),
 });
 const respond = (status: number, body: unknown, headers: Record<string, string> = {}) =>
@@ -159,14 +153,14 @@ describe('new-contract forwarding', () => {
   it('N0 acceptance with the echo is acknowledged; contract and funding are sent, consent is not', async () => {
     fetchMock.mockImplementation(async () => respond(200, {}, echo('personal')));
     await run();
-    expect(sentHeaders()).toMatchObject({ 'X-CodeMie-Publication-Contract': '1', 'X-CodeMie-Funding-Route': 'subscription' });
+    expect(sentHeaders()).toMatchObject({ 'X-CodeMie-Publication-Contract': '1', 'X-CodeMie-Funding-Route': 'api_based' });
     expect(sentHeaders()).not.toHaveProperty('X-CodeMie-Work-Consent');
     expect(advanceCursorMock).toHaveBeenCalled();
     expect(writeStopMock).not.toHaveBeenCalled();
   });
 
   it('N1 acceptance needs destination=project and the bound project equal (case-insensitive)', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 'proj a')));
     await run();
     expect(sentHeaders()['X-CodeMie-Work-Consent']).toBe('explicit-folder');
@@ -178,7 +172,7 @@ describe('new-contract forwarding', () => {
   });
 
   it('a final discard that ends the session is written as the ended marker under the forwarder key before the cursor advances', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     const order: string[] = [];
     writeEndedMock.mockImplementationOnce(async () => { order.push('ended'); });
     advanceCursorMock.mockImplementationOnce(async () => { order.push('cursor'); });
@@ -190,7 +184,7 @@ describe('new-contract forwarding', () => {
   });
 
   it('an ended marker that is neither written nor recorded as an intent keeps the batch unacknowledged', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     writeEndedMock.mockRejectedValueOnce(new Error('EACCES'));
     statusFaults.intentWriteFails = true;
     fetchMock.mockImplementation(async () => respond(200, { accepted: 0, dropped: 1, reason: 'session_contract_conflict' }, echo('project', 'Proj A')));
@@ -201,7 +195,7 @@ describe('new-contract forwarding', () => {
   });
 
   it('an ended marker kept as an intent lets the batch be acknowledged', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     writeEndedMock.mockRejectedValueOnce(new Error('EACCES'));
     fetchMock.mockImplementation(async () => respond(200, { accepted: 0, dropped: 1, reason: 'session_contract_conflict' }, echo('project', 'Proj A')));
     await run();
@@ -209,7 +203,7 @@ describe('new-contract forwarding', () => {
   });
 
   it('the legacy gate reads the acceptance the forwarder wrote: same key, same project; another project stays unconfirmed', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 'proj a')));
     const { legacyMetricsVerdict } = await import('@/agents/core/session/legacy-metrics-gate.js');
     // The identity frozen at SessionStart is the one the daemon sends with; the native session id is the spool's
@@ -224,7 +218,7 @@ describe('new-contract forwarding', () => {
   });
 
   it('an N1 acceptance whose marker cannot be written is still acknowledged (the legacy path just stays withheld)', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     writeAcceptedMock.mockRejectedValueOnce(new Error('EACCES'));
     fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 'Proj A')));
     await run();
@@ -251,7 +245,7 @@ describe('new-contract forwarding', () => {
     ['N1 other bound project', echo('project', 'other')],
     ['N1 missing bound project', echo('project')],
   ])('response_unverified (%s) is never acknowledged and persists a stop', async (_n, headers) => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     fetchMock.mockImplementation(async () => respond(200, {}, headers as Record<string, string>));
     await run();
     expect(advanceCursorMock).not.toHaveBeenCalled();
@@ -325,7 +319,7 @@ describe('new-contract forwarding', () => {
   });
 
   it('revoked consent stops the bound session and never sends a downgraded request', async () => {
-    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, consent_ref: 'abcdef0123456789' } });
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789' } });
     consentStatusMock.mockResolvedValue('revoked');
     await run();
     expect(fetchMock).not.toHaveBeenCalled();
@@ -347,10 +341,10 @@ describe('new-contract forwarding', () => {
     fetchMock.mockImplementation(async () => respond(200, {}, echo('personal')));
     await run();
     expect(Object.keys(sentHeaders()).map((k) => k.toLowerCase())).not.toContain('x-codemie-work-consent');
-    expect(sentHeaders()['X-CodeMie-Funding-Route']).toBe('subscription');
+    expect(sentHeaders()['X-CodeMie-Funding-Route']).toBe('api_based');
   });
 
-  it('N0 (no consent) accepted with destination=project (derived corporate/codemie routing) is acknowledged', async () => {
+  it('N0 (no consent) accepted with destination=project (project routing of the backend) is acknowledged', async () => {
     fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 'Proj A')));
     await run();
     expect(sentHeaders()).not.toHaveProperty('X-CodeMie-Work-Consent');
@@ -386,6 +380,62 @@ describe('new-contract forwarding', () => {
       expect(advanceCursorMock).toHaveBeenCalledTimes(1);
       expect(writeStopMock).not.toHaveBeenCalled();
     });
+  });
+
+  it('a subscription record without a consent is refused by the forwarder itself, with no decision of the tick', async () => {
+    readRecordMock.mockResolvedValue({ kind: 'existing', record: { ...record, funding_route: 'subscription' } });
+    fetchMock.mockImplementation(async () => respond(200, {}, echo('personal')));
+    await run();
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(advanceCursorMock).not.toHaveBeenCalled();
+  });
+
+  describe('a consented subscription record of an earlier CLI that carries an organization', () => {
+    const withOrg = (organization: string) =>
+      ({ kind: 'existing', record: { ...record, funding_route: 'subscription', consent_ref: 'abcdef0123456789', organization } });
+    const attributes = [{ key: 'session.id', value: { stringValue: 's1' } }];
+    const otlp: Record<string, string> = {
+      logsJson: JSON.stringify({ resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes }] }] }] }),
+      metricsJson: JSON.stringify({ resourceMetrics: [{ scopeMetrics: [{ metrics: [{ name: 'm', sum: { dataPoints: [{ attributes }] } }] }] }] }),
+      tracesJson: JSON.stringify({ resourceSpans: [{ scopeSpans: [{ spans: [{ name: 's', attributes }] }] }] }),
+    };
+
+    it.each(['on', 'off'] as const)('no request names the organization or a policy version on any stream (reduction %s)', async (reduction) => {
+      readRecordMock.mockResolvedValue(withOrg("a@b.c's Organization"));
+      snapshotNdjsonMock.mockImplementation(async (_s: string, stream: string) =>
+        ({ project: 'Proj A', records: [otlp[stream]], cursor: 0, byteLength: otlp[stream].length + 1, reduction }));
+      fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 'Proj A')));
+      await (await import('../forwarder.js')).forwardSession('s1', false, credentials);
+
+      const sent = fetchMock.mock.calls.map(([url, init]) => ({ route: String(url).split('/').at(-1), headers: init.headers as Record<string, string> }));
+      expect(sent.map((s) => s.route).sort()).toEqual(['event-hooks', 'logs', 'metrics', 'traces']);
+      for (const { headers } of sent) {
+        expect(Object.keys(headers).filter((name) => /^x-codemie-(organization|policy-version)/i.test(name))).toEqual([]);
+        expect(Object.values(headers).join(' ')).not.toContain('a@b.c');
+        expect(headers['X-CodeMie-Subscription-Type']).toBe('unknown');
+        expect(headers['X-CodeMie-Work-Consent']).toBe('explicit-folder');
+      }
+    });
+
+    it('a name outside Latin-1 is no reason to hold when the policy advertises no organization encoding', async () => {
+      readRecordMock.mockResolvedValue(withOrg('Яндекс'));
+      fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 'Proj A')));
+      await run();
+      expect(advanceCursorMock).toHaveBeenCalled();
+      expect(sentHeaders()['X-CodeMie-Subscription-Type']).toBe('unknown');
+    });
+  });
+
+  it('fetches the policy when none is usable (bounded, not forced)', async () => {
+    getPolicyStateMock.mockResolvedValue({ policy: null, capability: 'unknown', usable: false, refreshDue: true });
+    refreshPolicyMock.mockResolvedValue(policy(['1']));
+    fetchMock.mockImplementation(async () => respond(200, {}, echo('personal')));
+    await run();
+    expect(refreshPolicyMock).toHaveBeenCalledWith(
+      { api_identity: 'https://api', owner_hash: 'h', profile: 'p' },
+      expect.objectContaining({ baseUrl: 'https://api', force: undefined })
+    );
+    expect(sentHeaders()['X-CodeMie-Publication-Contract']).toBe('1');
   });
 
   it('a stopped session sends on no stream: hooks, OTLP and masked-JSON are all gated by the same stop', async () => {

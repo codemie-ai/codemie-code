@@ -15,7 +15,7 @@ const saved: Record<string, string | undefined> = {};
 function fields(sessionId: string, over: Partial<EvidenceFields> = {}): EvidenceFields {
   return {
     session_id: sessionId, launch_mode: 'native', routed_via_codemie: false, routing_proof: 'proven',
-    organization: 'Org', project: 'proj', project_source: 'profile', repo_key: 'h/a/b',
+    project: 'proj', project_source: 'profile', repo_key: 'h/a/b',
     api_identity: 'https://api.example.com', owner_hash: 'a'.repeat(64), profile: 'p', ...over,
   };
 }
@@ -178,13 +178,13 @@ describe('record-store', () => {
 
   describe('creation and read validation agree (CR-002)', () => {
     const LIMITS: Array<[keyof EvidenceFields, number]> = [
-      ['project', 256], ['organization', 256], ['profile', 128], ['repo_key', 512], ['session_id', 200],
+      ['project', 256], ['profile', 128], ['repo_key', 512], ['session_id', 200],
     ];
     const published = () => (existsSync(evidenceDir()) ? readdirSync(evidenceDir()).filter((n) => n.endsWith('.json')) : []);
 
     it.each(LIMITS)('%s: exactly the maximum is created AND reads back; one over is a named refusal, nothing published', async (name, max) => {
       // Keep the whole record under the total bound so only this field's limit is under test.
-      const at = fields('s', { project: 'p', organization: 'o', repo_key: 'r', profile: 'p' });
+      const at = fields('s', { project: 'p', repo_key: 'r', profile: 'p' });
       const okFields = { ...at, [name]: 'x'.repeat(max) } as EvidenceFields;
       const ok = await createOrRead(keyOf(okFields), okFields);
       expect(ok.kind === 'created' || (name === 'repo_key' && ok.kind === 'stamp_invalid')).toBe(true);
@@ -199,7 +199,7 @@ describe('record-store', () => {
     });
 
     it('per-field maxima that sum past the total bound are refused as record_too_large and never published', async () => {
-      const big = fields('s2', { project: 'p'.repeat(256), organization: 'o'.repeat(256), repo_key: 'r'.repeat(512), profile: 'q'.repeat(128) });
+      const big = fields('s2', { project: 'p'.repeat(256), repo_key: 'r'.repeat(512), profile: 'q'.repeat(128), session_id: 's'.repeat(200) });
       expect(await createOrRead(keyOf(big), big)).toEqual({ kind: 'stamp_invalid', reason: 'record_too_large' });
       expect(published()).toHaveLength(0);
     });
@@ -218,6 +218,25 @@ describe('record-store', () => {
       writeFileSync(file(keyOf(f)), JSON.stringify({ ...r, pad: 'z'.repeat(1100) }));
       expect((await readRecord(keyOf(f)))?.kind).toBe('stamp_invalid');
     });
+  });
+
+  it('the sweep deletes the verdict file an earlier CLI left beside a record, with that record', async () => {
+    const [idle, fresh] = ['idle', 'fresh'].map((s) => fields(s));
+    for (const f of [idle, fresh]) {
+      await createOrRead(keyOf(f), f);
+      writeFileSync(join(evidenceDir(), `${keyOf(f)}.verdict.json`), '{"schema":1,"class":"personal","created":1}');
+    }
+    setLastUsed(keyOf(idle), Date.now() - 400 * DAY);
+    await sweepRecords({ pendingKeys: new Set() });
+    expect(readdirSync(evidenceDir()).sort()).toEqual([`${keyOf(fresh)}.json`, `${keyOf(fresh)}.verdict.json`].sort());
+  });
+
+  it('a record that carries an organization from an earlier CLI stays valid', async () => {
+    const f = fields('with-org');
+    await createOrRead(keyOf(f), f);
+    const stored = JSON.parse(readFileSync(file(keyOf(f)), 'utf-8'));
+    writeFileSync(file(keyOf(f)), JSON.stringify({ ...stored, organization: "a@b.c's Organization" }));
+    expect(await readRecord(keyOf(f))).toMatchObject({ kind: 'existing', record: { session_id: 'with-org' } });
   });
 
   it('creates the evidence directory 0700 (POSIX; Windows modes are not ACL guarantees)', async () => {
@@ -292,7 +311,7 @@ describe('session_folder', () => {
 describe('recordFits', () => {
   it('is false only when the record would break the size limit', () => {
     expect(recordFits(contract('s1', { session_folder: '/work/repo' }))).toBe(true);
-    expect(recordFits(contract('s1', { organization: 'o'.repeat(256), project: 'p'.repeat(256), repo_key: 'r'.repeat(512) }))).toBe(false);
+    expect(recordFits(contract('s1', { project: 'p'.repeat(256), repo_key: 'r'.repeat(512), session_folder: 'x'.repeat(256) }))).toBe(false);
   });
 });
 
@@ -358,7 +377,7 @@ describe('po (local-only proxy-profile marker)', () => {
   it('at project 256 / profile 128 the marker costs at most 9 folder characters and a realistic long folder still fits', () => {
     const at = (over: Partial<EvidenceFields>) => contract('9b2f3c1e-4d5a-4b6c-8d7e-0f1a2b3c4d5e', {
       project: 'p'.repeat(256), profile: 'q'.repeat(128), project_source: 'profile',
-      organization: 'EPAM Systems', repo_key: 'github.com/epam/codemie-code', ...over,
+      repo_key: 'github.com/epam/codemie-code', ...over,
     });
     const longestFolder = (over: Partial<EvidenceFields>): number => {
       let n = 0;
@@ -374,7 +393,7 @@ describe('po (local-only proxy-profile marker)', () => {
   it('evidenceHeaders output is unchanged by the marker', async () => {
     const { evidenceHeaders } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/evidence-send.js');
     const base = { schema: 1 as const, created: 0, last_used: 0, ...contract('s3') };
-    const result = { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v1' };
+    const result = 'unknown';
     const without = evidenceHeaders('s3', { record: base, result } as never);
     const withMarker = evidenceHeaders('s3', { record: { ...base, po: 'p' as const }, result } as never);
     expect(withMarker).toEqual(without);

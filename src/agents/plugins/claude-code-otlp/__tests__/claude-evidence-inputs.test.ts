@@ -1,14 +1,15 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const readSettingsMock = vi.fn();
-const readOrgMock = vi.fn();
 const loadHookConfigMock = vi.fn();
 const getProviderMock = vi.fn();
 const readStateMock = vi.fn();
 const isDaemonAliveMock = vi.fn();
 
 vi.mock('../event-fields/claude-settings-env.js', () => ({ readClaudeSettingsEnv: readSettingsMock }));
-vi.mock('../event-fields/claude-org.js', () => ({ readClaudeOrganization: readOrgMock }));
 vi.mock('@/agents/core/event-fields/identity-fields.js', () => ({ loadHookConfig: loadHookConfigMock }));
 vi.mock('@/providers/index.js', () => ({ ProviderRegistry: { getProvider: getProviderMock } }));
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readState: readStateMock, isDaemonAlive: isDaemonAliveMock }));
@@ -29,7 +30,7 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
   Object.assign(plugin, { activePolicy: new BackendPolicy() });
   const call = async () => {
     const context = await (plugin as unknown as {
-      extractHookContext: (input: { cwd: string; session_id: string }) => Promise<{ evidenceInputs: { organization?: string; routing: unknown } }>;
+      extractHookContext: (input: { cwd: string; session_id: string }) => Promise<{ evidenceInputs: { funding_route?: string; routing: unknown } }>;
     }).extractHookContext({ cwd: '/x', session_id: 's1' });
     return context.evidenceInputs;
   };
@@ -43,7 +44,6 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
     vi.clearAllMocks();
     delete process.env['CODEMIE_SESSION_ID'];
     for (const k of ['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) delete process.env[k];
-    readOrgMock.mockResolvedValue('Acme');
     settings({});
     profile('ai-run-sso', 'sso');
     readStateMock.mockResolvedValue(null);
@@ -52,7 +52,7 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
 
   it('reads settings for the hook cwd; native with the settings.json endpoint on the gateway is routed and proven; a gateway session is not paid by the saved login', async () => {
     settings({ ANTHROPIC_BASE_URL: GATEWAY });
-    expect(await call()).toEqual({ organization: undefined, routing: PROVEN_ROUTED, funding_route: 'api_based', collection_generation: 0 });
+    expect(await call()).toEqual({ routing: PROVEN_ROUTED, funding_route: 'api_based', collection_generation: 0 });
     expect(readSettingsMock).toHaveBeenCalledWith('/x');
   });
 
@@ -66,15 +66,26 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
     }
   });
 
-  describe('organization only when the saved OAuth login is what pays (review finding 2)', () => {
+  describe('subscription funding only when the saved OAuth login is what pays (review finding 2)', () => {
     afterEach(() => {
       for (const k of ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_USE_BEDROCK', 'CLAUDE_CODE_USE_VERTEX', 'CLAUDE_CODE_USE_FOUNDRY']) delete process.env[k];
     });
 
-    it('a direct first-party session passes the organization through', async () => {
-      expect((await call()).organization).toBe('Acme');
-      settings({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com' });
-      expect((await call()).organization).toBe('Acme');
+    it('a direct first-party session is paid by the subscription, and the organization of the login is not read', async () => {
+      const configDir = mkdtempSync(join(tmpdir(), 'claude-config-'));
+      vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
+      try {
+        writeFileSync(join(configDir, '.claude.json'), JSON.stringify({ oauthAccount: { organizationName: "a@b.c's Organization" } }));
+        for (const env of [{}, { ANTHROPIC_BASE_URL: 'https://api.anthropic.com' }]) {
+          settings(env);
+          const inputs = await call();
+          expect(inputs).not.toHaveProperty('organization');
+          expect(inputs.funding_route).toBe('subscription');
+        }
+      } finally {
+        vi.unstubAllEnvs();
+        rmSync(configDir, { recursive: true, force: true });
+      }
     });
 
     it.each([
@@ -93,9 +104,9 @@ describe('ClaudeCodeOtlpPlugin.extractHookContext', () => {
       ['a non-CodeMie gateway', () => settings({ ANTHROPIC_BASE_URL: 'https://litellm.corp.example.net' })],
       ['an unreadable settings layer (ambiguous)', () => settings({}, false)],
       ['an empty settings value over a process key (ambiguous)', () => { process.env.ANTHROPIC_API_KEY = 'k'; settings({ ANTHROPIC_API_KEY: '' }); }],
-    ])('%s: organization withheld', async (_name, arrange) => {
+    ])('%s: no subscription is claimed', async (_name, arrange) => {
       arrange();
-      expect((await call()).organization).toBeUndefined();
+      expect((await call()).funding_route).not.toBe('subscription');
     });
 
     it('a Foundry session is never proven direct', async () => {
