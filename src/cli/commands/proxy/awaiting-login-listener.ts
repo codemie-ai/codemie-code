@@ -11,10 +11,17 @@
  * without `Authorization: Bearer <gatewayKey>`, alone or with a known client name appended,
  * gets 401 "Invalid API key". Only a request that carries an accepted key triggers
  * `onSignInRequest`, so a local process or web page that does not know the key cannot make
- * the CLI open a browser sign-in.
+ * the CLI open a browser sign-in. The hook is told the request's origin (`signInOriginOfPath`): a
+ * model call is the user waiting, anything else is background traffic subject to the sign-in
+ * backoff. A request marked as the proxy watcher's health check never starts one.
  */
 import { createServer, type Server } from 'node:http';
 import { clientOfGatewayKey, INVALID_GATEWAY_KEY_MESSAGE } from '../../../providers/plugins/sso/proxy/proxy-clients.js';
+import {
+  HEALTH_CHECK_HEADER,
+  signInOriginOfPath,
+  type SignInOrigin,
+} from '../../../providers/plugins/sso/proxy/request-origin.js';
 
 export interface AwaitingLoginListener {
   port: number;
@@ -34,10 +41,11 @@ export interface AwaitingLoginOptions {
   /** Gateway key clients must present as `Authorization: Bearer <key>` or `Bearer <key>.<client>`; unset leaves requests unchecked. */
   gatewayKey?: string;
   /**
-   * Called for an authenticated API request (the key matched). Starts the browser sign-in and
-   * returns the text for the 401, in place of `message`. Must not throw; if it does, `message` is used.
+   * Called for an authenticated API request (the key matched) with the request's sign-in origin.
+   * Starts the browser sign-in and returns the text for the 401, in place of `message`. Must not
+   * throw; if it does, `message` is used.
    */
-  onSignInRequest?: () => Promise<string>;
+  onSignInRequest?: (origin: SignInOrigin) => Promise<string>;
 }
 
 const ANALYTICS_PATH_PREFIX = '/v1/analytics/';
@@ -99,11 +107,13 @@ export async function startAwaitingLoginListener(opts: AwaitingLoginOptions): Pr
     }
     // Background analytics ingestion (hooks, OTLP) is not a user prompt: the full proxy takes it
     // locally without ever reaching the upstream, so it must not open a browser sign-in here either.
-    if (!opts.onSignInRequest || req.url?.split('?')[0].startsWith(ANALYTICS_PATH_PREFIX)) {
+    // Nor does the watcher's health check, which runs on a timer with nobody at the screen.
+    const path = req.url ?? '';
+    if (!opts.onSignInRequest || path.split('?')[0].startsWith(ANALYTICS_PATH_PREFIX) || req.headers[HEALTH_CHECK_HEADER] !== undefined) {
       sendError(opts.message);
       return;
     }
-    opts.onSignInRequest().then(sendError, () => sendError(opts.message));
+    opts.onSignInRequest(signInOriginOfPath(path)).then(sendError, () => sendError(opts.message));
   });
 
   await bind(server, opts);

@@ -359,6 +359,14 @@ describe('proxy-daemon entry point', () => {
     expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com', 'user');
     expect(markAuthInvalid).toHaveBeenCalledTimes(1);
 
+    // Model discovery is background traffic: it asks for the sign-in subject to the backoff.
+    startSignIn.mockClear();
+    await fetch(`${state.url}/v1/llm_models`, {
+      headers: { Authorization: `Bearer ${state.gatewayKey}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com', 'background');
+
     // Once the real proxy is back the watcher goes back to deep checks.
     proxyStart.mockResolvedValueOnce({ port: state.port, url: state.url });
     await watcherCallbacks.onUnauthorized!();

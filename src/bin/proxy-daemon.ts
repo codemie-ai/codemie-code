@@ -28,6 +28,7 @@ import { heldRetentionMs } from '../providers/plugins/sso/proxy/plugins/otlp-spo
 import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors.js';
 import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
 import { startDetachedSsoLogin, type DetachedLoginOutcome } from '../providers/plugins/sso/sso.detached-login.js';
+import type { SignInOrigin } from '../providers/plugins/sso/proxy/request-origin.js';
 import { sessionExpiredMessage } from '../providers/plugins/sso/proxy/plugins/sso-session-expiry.plugin.js';
 import { markAnalyticsAuthInvalid } from '../utils/analytics-auth-status.js';
 import { CLAUDE_DESKTOP, defaultClientOf } from '../providers/plugins/sso/proxy/proxy-clients.js';
@@ -204,14 +205,15 @@ async function markRestartFailed(error: unknown, listenerError?: unknown): Promi
 
 /**
  * Called by the awaiting-login listener for a request that carried the gateway key: records the
- * rejected login for analytics, starts the (locked, throttled) browser sign-in and returns the 401 text.
- * The full proxy does the same when the gateway answers an expired-session redirect.
+ * rejected login for analytics, starts the (locked, throttled) browser sign-in for the request's
+ * origin and returns the 401 text. The full proxy does the same when the gateway answers an
+ * expired-session redirect.
  */
-async function promptSignIn(): Promise<string> {
+async function promptSignIn(origin: SignInOrigin): Promise<string> {
   let outcome: DetachedLoginOutcome | undefined;
   try {
     await markAnalyticsAuthInvalid('proxy daemon holds the port without SSO credentials', config.targetApiUrl);
-    outcome = await startDetachedSsoLogin(config.targetApiUrl, 'user');
+    outcome = await startDetachedSsoLogin(config.targetApiUrl, origin);
   } catch (error) {
     logger.warn(`[proxy-daemon] Starting the browser sign-in failed: ${getErrorMessage(error)}`);
   }
