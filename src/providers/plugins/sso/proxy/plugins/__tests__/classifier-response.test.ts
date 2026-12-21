@@ -109,6 +109,14 @@ describe('SSE usage merge of a nested object', () => {
   });
 });
 
+describe('SSE recognised by its body', () => {
+  it.each(['', 'application/octet-stream', 'application/json'])('parses a stream sent with content type "%s"', (contentType) => {
+    expect(parseSafetyCheckResponse(sse(streamed()), contentType)).toMatchObject({ messageId: 'msg_abc' });
+    const dataOnly = Buffer.from(streamed().map(([, data]) => `data: ${JSON.stringify(data)}\n\n`).join(''));
+    expect(parseSafetyCheckResponse(dataOnly, contentType)).toMatchObject({ messageId: 'msg_abc' });
+  });
+});
+
 describe('decodeBody', () => {
   const plain = Buffer.from('hello classifier');
   const cases: Array<[string, Buffer]> = [

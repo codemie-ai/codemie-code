@@ -108,5 +108,7 @@ function parseSse(text: string): SafetyCheckParse {
 /** Reads the usage of a finished, decoded safety-check response; a body that is not a whole message is `failed`. */
 export function parseSafetyCheckResponse(body: Buffer, contentType: string): SafetyCheckParse {
   const text = body.toString('utf-8');
-  return contentType.toLowerCase().includes('text/event-stream') ? parseSse(text) : parseJsonMessage(text);
+  // A gateway may label a stream wrongly or not at all; a JSON message never starts like one.
+  const isStream = contentType.toLowerCase().includes('text/event-stream') || /^\s*(event|data):/.test(text);
+  return isStream ? parseSse(text) : parseJsonMessage(text);
 }
