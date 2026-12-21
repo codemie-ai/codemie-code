@@ -172,6 +172,38 @@ describe('projectSessionLines', () => {
     expect(text).toContain('Not sent yet — held for an earlier account or destination');
   });
 
+  it('a pending entry under the stored segment names the stored owner, on the line and in the doctor text (EPMCDME-18451)', async () => {
+    const { projectSessionLines, renderSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('owned', spoolSegment(STORED));
+    const report = await projectSessionLines();
+    const [line] = report.lines;
+    expect(line).toMatchObject({ state: 'waiting_login', command: `codemie profile login --url ${STORED.loginUrl}`, owner: STORED.owner });
+    const [text] = renderSessionLines(report, { doctor: true });
+    expect(text).toContain(`Waiting for login — run: codemie profile login --url ${STORED.loginUrl} (held for ${STORED.owner}: sign in as ${STORED.owner}; dropped 24h after it was held otherwise)`);
+  });
+
+  it('a pending entry held for an earlier owner names that owner and the connect command for its agent and profile (EPMCDME-18451)', async () => {
+    const { projectSessionLines, renderSessionLines, spoolSegment, enqueuePendingOwner } = await mod();
+    await storeDestination();
+    const earlier = { environmentUrl: STORED.environmentUrl, owner: 'u1@example.test' };
+    expect(await enqueuePendingOwner({
+      fp: spoolSegment(earlier), agentName: 'claude-code-otlp', api_identity: 'api', session_id: 'earlier-owner', owner: earlier.owner,
+      fields: { project: 'P', project_source: 'profile', profile: 'p1' } as never, events: [{ n: 1 }],
+    })).toBe(true);
+    const report = await projectSessionLines();
+    const [line] = report.lines;
+    expect(line).toMatchObject({
+      state: 'not_sent',
+      reason: 'earlier_destination',
+      command: 'codemie proxy connect --claude-otlp --profile p1',
+      owner: 'u1@example.test',
+      environment: null,
+    });
+    const [text] = renderSessionLines(report, { doctor: true });
+    expect(text).toContain('Not sent yet — run: codemie proxy connect --claude-otlp --profile p1 (held for u1@example.test: sign in as u1@example.test and run the command, or it is deleted 24h after it was held)');
+  });
+
   it('an earlier-destination pending entry without a record names no environment, not the current one', async () => {
     const { projectSessionLines, spoolSegment } = await mod();
     await storeDestination();

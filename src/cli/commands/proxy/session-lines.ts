@@ -152,6 +152,24 @@ function loginUrlOf(environmentUrl: string): string | undefined {
 /** A name read from a file: a non-blank string, else nothing (a damaged file may carry any JSON value). */
 const named = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value : undefined);
 
+/** {@link named}, made safe to print: an account or profile read from a file reaches the terminal and `--json`. */
+const displayName = (value: unknown): string | undefined => {
+  const name = named(value);
+  return name === undefined ? undefined : sanitizeDisplayText(name);
+};
+
+/** What an earlier owner's held entry records about who can send it: absent fields stay absent (entries from before they existed). */
+function heldOwnerFacts(entry: HeldEntry): { heldOwner?: string; heldProfile?: string; heldAgentName?: string } {
+  const heldOwner = displayName(entry.owner);
+  const heldProfile = displayName(entry.fields.profile);
+  const heldAgentName = named(entry.agentName);
+  return {
+    ...(heldOwner !== undefined && { heldOwner }),
+    ...(heldProfile !== undefined && { heldProfile }),
+    ...(heldAgentName !== undefined && { heldAgentName }),
+  };
+}
+
 async function evidenceProject(key: string | undefined): Promise<string | undefined> {
   if (!key) return undefined;
   try {
@@ -201,6 +219,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     }
   }
 
+  const storedOwner = displayName(stored?.owner);
   const verdict = sessionState({
     ...(pendingBinding !== undefined && { pending: { binding: pendingBinding } }),
     ...(facts?.holdReason && { holdReason: facts.holdReason }),
@@ -210,7 +229,9 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     hasUnsent: (facts?.unsentBytes ?? 0) > 0,
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
+    ...(storedOwner !== undefined && { storedOwner }),
     ...(pendingBinding === 'other_destination' && record && { otherLoginUrl: loginUrlOf(record.environmentUrl) }),
+    ...(pendingBinding === 'earlier_destination' && hold && heldOwnerFacts(hold.entry)),
     heldRetentionMs: input.heldRetentionMs,
   });
   const lastDeliveryAt = (!input.olderDaemon && facts?.lastDeliveryAt !== undefined ? isoTime(facts.lastDeliveryAt) : undefined) ?? null;
@@ -225,6 +246,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     ...(verdict.reason !== undefined && { reason: verdict.reason }),
     ...(verdict.command !== undefined && { command: verdict.command }),
     ...(verdict.action !== undefined && { action: verdict.action }),
+    ...(verdict.owner !== undefined && { owner: verdict.owner }),
   };
   return { line, ...(verdict.doctorDetail !== undefined && { doctorDetail: verdict.doctorDetail }) };
 }
