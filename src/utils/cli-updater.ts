@@ -22,6 +22,7 @@ import { compareVersions, isValidSemanticVersion } from './version-utils.js';
 import { getCodemiePath } from './paths.js';
 import { activeVersion, installIdentity } from './install-identity.js';
 import { parseBooleanEnv } from './env.js';
+import { acquireUpdateLock, type UpdateLock } from './self-update/update-lock.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
 
 export const CLI_PACKAGE_NAME = '@codemieai/code';
@@ -35,11 +36,6 @@ const UPDATE_CHECK_INTERVAL = parseInt(
   10
 );
 const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
-const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
-
-// A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Generous vs. the 60s update install timeout.
-const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
 
 /**
  * Get the version of the CLI that is running (the active version, which can be newer than the global package
@@ -112,61 +108,6 @@ async function recordUpdateCheck(): Promise<void> {
     logger.debug('Recorded update check timestamp');
   } catch (error) {
     logger.debug('Failed to record update check time:', error);
-  }
-}
-
-/**
- * Acquire lock file to prevent concurrent updates
- * Reclaims the lock when it is stale (holder died before releasing it)
- * @returns true if lock acquired, false if another process is updating
- */
-async function acquireUpdateLock(): Promise<boolean> {
-  const tryAcquire = async (): Promise<boolean> => {
-    try {
-      // Try to create lock file with exclusive flag (fails if exists)
-      const fd = await fs.open(UPDATE_LOCK_FILE, 'wx');
-      await fd.close();
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  if (await tryAcquire()) {
-    logger.debug('Acquired update lock');
-    return true;
-  }
-
-  // Lock file exists - either another process is updating, or a previous
-  // process died before releasing it. Reclaim only when provably stale.
-  try {
-    const { mtimeMs } = await fs.stat(UPDATE_LOCK_FILE);
-    const ageMs = Date.now() - mtimeMs;
-    if (ageMs < UPDATE_LOCK_STALE_MS) {
-      logger.debug('Update lock already held by another process');
-      return false;
-    }
-    logger.debug(`Removing stale update lock (${Math.floor(ageMs / 60000)} min old)`);
-    await fs.unlink(UPDATE_LOCK_FILE);
-  } catch {
-    // Lock vanished between attempts (holder released it) - retry below
-  }
-
-  const acquired = await tryAcquire();
-  logger.debug(acquired ? 'Acquired update lock after clearing stale lock' : 'Update lock already held by another process');
-  return acquired;
-}
-
-/**
- * Release update lock file
- */
-async function releaseUpdateLock(): Promise<void> {
-  try {
-    await fs.unlink(UPDATE_LOCK_FILE);
-    logger.debug('Released update lock');
-  } catch {
-    // Lock file already deleted or never created
-    logger.debug('Lock file not found (already released)');
   }
 }
 
@@ -399,6 +340,10 @@ export async function checkAndPromptForUpdate(): Promise<boolean> {
     return false;
   }
 
+  // The update lock, once taken; released on every exit path with its own token
+  let lock: UpdateLock | null = null;
+  let stopHeartbeat: () => void = () => undefined;
+
   try {
     // PERFORMANCE FIX: Rate limiting - only check once per interval (default: 24h)
     if (!(await shouldCheckForUpdate())) {
@@ -419,11 +364,12 @@ export async function checkAndPromptForUpdate(): Promise<boolean> {
 
     if (autoUpdate) {
       // CONCURRENCY FIX: Try to acquire lock before updating
-      const hasLock = await acquireUpdateLock();
-      if (!hasLock) {
+      lock = await acquireUpdateLock();
+      if (!lock) {
         logger.debug('Another process is updating CLI, skipping');
         return false;
       }
+      stopHeartbeat = lock.startHeartbeat();
 
       try {
         // Another starter may have installed this version between our version check and
@@ -443,7 +389,8 @@ export async function checkAndPromptForUpdate(): Promise<boolean> {
         // The caller relaunches the command so it runs entirely on the updated files
         return true;
       } finally {
-        await releaseUpdateLock();
+        stopHeartbeat();
+        await lock.release();
       }
     }
 
@@ -460,13 +407,14 @@ export async function checkAndPromptForUpdate(): Promise<boolean> {
     }
 
     // CONCURRENCY FIX: Try to acquire lock before updating
-    const hasLock = await acquireUpdateLock();
-    if (!hasLock) {
+    lock = await acquireUpdateLock();
+    if (!lock) {
       console.log();
       console.log(chalk.yellow('⚠ Another process is updating CLI. Please wait and try again.'));
       console.log();
       return false;
     }
+    stopHeartbeat = lock.startHeartbeat();
 
     try {
       // Perform update (verbose)
@@ -475,11 +423,13 @@ export async function checkAndPromptForUpdate(): Promise<boolean> {
       // Exit after update so user can run the new version
       process.exit(0);
     } finally {
-      await releaseUpdateLock();
+      stopHeartbeat();
+      await lock.release();
     }
   } catch (error) {
-    // Clean up lock on error
-    await releaseUpdateLock();
+    // Clean up lock on error (a no-op when it was never taken or is already released)
+    stopHeartbeat();
+    await lock?.release();
 
     // Log error with context for troubleshooting
     logger.error('CLI update check/installation failed', {
