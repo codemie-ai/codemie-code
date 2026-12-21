@@ -22,7 +22,7 @@ import { applyReductionMarker, ensureReductionMarker } from './reduction-marker.
 import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
 import { fileExists, fileMayExist, readExactRange } from './spool-files.js';
-import { acquireForwardLock } from './forward-lock.js';
+import { acquireForwardLock, withHeldLock } from './forward-lock.js';
 import { localSpoolRoot, moveMarkerExists } from './analytics-folder-paths.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 import { noteProtobufDropped } from './protobuf-drop.js';
@@ -190,7 +190,7 @@ async function holdNativeLocked(
     status.unboundSince = Date.now();
     await writeStatus(sessionId, status);
   }
-  await appendFile(heldFile(sessionId, stream), data, { mode: 0o600 });
+  await withHeldLock(sessionId, () => appendFile(heldFile(sessionId, stream), data, { mode: 0o600 }));
   return 'held';
 }
 
@@ -252,28 +252,28 @@ async function removeSettledHeld(path: string): Promise<void> {
  * Caller holds the session lock.
  */
 export async function settleHeldNativeLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<void> {
-  const held: (OtelStream | OtelJsonStream)[] = [];
-  for (const stream of OTEL_NATIVE_STREAMS) {
-    if (await fileMayExist(heldFile(sessionId, stream))) held.push(stream);
-  }
-  if (held.length === 0) return;
+  if (!(await hasHeldNative(sessionId))) return;
 
   let decision = nativeDecision(status);
   if (decision === 'unbound') decision = await holdOrSettleReductionLocked(sessionId, status, now);
   if (decision === 'unbound') return;
 
-  for (const stream of held) {
-    const path = heldFile(sessionId, stream);
-    if (decision === 'on' && !isJsonStream(stream)) {
-      await unlink(path);
-      noteProtobufDropped();
-      continue;
+  // From the read to the removal no other process appends to a held file or settles it too.
+  await withHeldLock(sessionId, async () => {
+    for (const stream of OTEL_NATIVE_STREAMS) {
+      const path = heldFile(sessionId, stream);
+      if (!(await fileMayExist(path))) continue;
+      if (decision === 'on' && !isJsonStream(stream)) {
+        await unlink(path);
+        noteProtobufDropped();
+        continue;
+      }
+      const data = await readFile(path);
+      const out = decision === 'on' ? reduceNdjson(data.toString('utf8')) : data;
+      if (out.length > 0) await appendNativeLocked(sessionId, stream, out, status);
+      await removeSettledHeld(path);
     }
-    const data = await readFile(path);
-    const out = decision === 'on' ? reduceNdjson(data.toString('utf8')) : data;
-    if (out.length > 0) await appendNativeLocked(sessionId, stream, out, status);
-    await removeSettledHeld(path);
-  }
+  });
   capWarned.delete(sessionId);
 }
 

@@ -16,6 +16,8 @@ const state = vi.hoisted(() => ({
   /** `stat` of a path that ends with this rejects with EACCES. */
   unstatable: '',
   failOpen: false,
+  /** Runs once right after the next `readFile` of a held file (another process at work during a settle). */
+  afterHeldRead: undefined as undefined | (() => Promise<void>),
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -34,6 +36,15 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.stat(...args);
     }) as typeof actual.stat,
+    readFile: (async (...args: Parameters<typeof actual.readFile>) => {
+      const data = await actual.readFile(...args);
+      if (state.afterHeldRead && String(args[0]).endsWith('.held')) {
+        const hook = state.afterHeldRead;
+        state.afterHeldRead = undefined;
+        await hook();
+      }
+      return data;
+    }) as typeof actual.readFile,
     open: ((...args: Parameters<typeof actual.open>) => {
       if (state.failOpen) return Promise.reject(Object.assign(new Error('EMFILE: simulated open failure'), { code: 'EMFILE' }));
       return actual.open(...args);
@@ -92,6 +103,7 @@ describe('native telemetry under the reduction decision', () => {
     state.failRename = false;
     state.unstatable = '';
     state.failOpen = false;
+    state.afterHeldRead = undefined;
     loggerMock.warn.mockClear();
     loggerMock.debug.mockClear();
   });
@@ -214,6 +226,27 @@ describe('native telemetry under the reduction decision', () => {
       expect(await readFile(at('otel_logs.ndjson.held'), 'utf-8')).toBe(nativeLine());
       expect(await names()).not.toContain(`${SESSION}.otel_logs.ndjson`);
     });
+  });
+
+  it('keeps what another process holds while this one settles the held file', async () => {
+    // Two module instances: two in-process session locks, as in two proxies.
+    const other = await modules();
+    const own = await modules();
+    await own.appendNativeTelemetry(SESSION, 'logsJson', nativeLine('first'));
+    const status = (await own.readStatus(SESSION))!;
+    status.reduction = true; // decided here, not on disk yet: the other process still holds what it gets
+    let appended: Promise<unknown> = Promise.resolve();
+    state.afterHeldRead = async () => {
+      appended = other.appendNativeTelemetry(SESSION, 'logsJson', nativeLine('second'));
+      await Promise.race([appended, new Promise((resolve) => setTimeout(resolve, 200))]);
+    };
+
+    await own.settleHeldNativeLocked(SESSION, status);
+    await appended;
+
+    expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).toContain('first');
+    expect(await readFile(at('otel_logs.ndjson.held'), 'utf-8')).toBe(nativeLine('second'));
+    expect((await names()).filter((name) => name.endsWith('.lock'))).toEqual([]);
   });
 
   it('holds a new piece behind a held file whose stat fails', async () => {
