@@ -8,7 +8,7 @@ import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promise
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resolveMainCheckout } from '../git-main-checkout.js';
-import { addWorktree, createRepo, git, makeTempBase, removeTempBase } from './git-fixture.js';
+import { addWorktree, createRepo, git, makeTempBase, removeTempBase, replaceGitFile } from './git-fixture.js';
 
 describe('resolveMainCheckout', () => {
   let base = '';
@@ -115,7 +115,7 @@ describe('resolveMainCheckout', () => {
         const superRepo = await superWithSubmodule();
         const worktree = addWorktree(superRepo, '../wt', 'wt');
         git(worktree, 'submodule', 'update', '--init');
-        await writeFile(path.join(worktree, '.git'), `gitdir: ${path.join(base, 'missing')}\n`);
+        await replaceGitFile(worktree, `gitdir: ${path.join(base, 'missing')}\n`);
         expect(await resolveMainCheckout(path.join(worktree, sub))).toEqual({ kind: 'unknown' });
       });
     });
@@ -264,12 +264,11 @@ describe('resolveMainCheckout', () => {
       vi.useFakeTimers({ toFake: ['Date'] });
       const main = await createRepo(base, 'main');
       const sibling = addWorktree(main, '../sibling', 'sib');
-      const pointer = path.join(sibling, '.git');
-      const original = await readFile(pointer, 'utf8');
-      await writeFile(pointer, 'garbage\n');
+      const original = await readFile(path.join(sibling, '.git'), 'utf8');
+      await replaceGitFile(sibling, 'garbage\n');
 
       expect(await resolveMainCheckout(sibling)).toEqual({ kind: 'unknown' });
-      await writeFile(pointer, original);
+      await replaceGitFile(sibling, original);
       expect(await resolveMainCheckout(sibling)).toEqual({ kind: 'unknown' });
 
       vi.setSystemTime(Date.now() + 31_000);

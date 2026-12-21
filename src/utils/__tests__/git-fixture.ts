@@ -59,6 +59,16 @@ export function addWorktree(repo: string, worktreePath: string, branch: string):
   return path.resolve(repo, worktreePath);
 }
 
+/**
+ * Replaces the `.git` file of a linked worktree. Git for Windows marks that file hidden, and opening an existing hidden
+ * file for writing fails there with EPERM, so the file is removed and written anew.
+ */
+export async function replaceGitFile(worktree: string, content: string): Promise<void> {
+  const file = path.join(worktree, '.git');
+  await rm(file);
+  await writeFile(file, content);
+}
+
 /** Writes a project reduction config at `<dir>/.codemie/codemie-cli.config.json`. */
 export async function writeReductionConfig(dir: string, promptReduction: boolean): Promise<void> {
   await mkdir(path.join(dir, '.codemie'), { recursive: true });
