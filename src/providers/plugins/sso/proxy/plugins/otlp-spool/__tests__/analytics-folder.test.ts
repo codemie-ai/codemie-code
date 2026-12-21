@@ -203,6 +203,33 @@ describe('sweepToFolder', () => {
     expect(folderText('off.otel_logs.jsonl')).toContain('psql acme_bank_prod');
   });
 
+  it('a move written down as off copies reduced once a stamped hook arrived before the copy', async () => {
+    const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
+      { key: 'event.name', value: { stringValue: 'tool_result' } },
+      { key: 'tool_parameters', value: { stringValue: '{"bash_command":"psql acme_bank_prod"}' } },
+    ] }] }] }] });
+    const m = await modules();
+    await m.appendSpool('s1', 'hooks', hookLine(EVENTS('s1')[0]) + '\n', undefined, { reduced: false });
+    await m.appendSpool('s1', 'logsJson', native + '\n');
+    const size = (name: string): number => statSync(join(spoolDir(), name)).size;
+    mkdirSync(folderDir(), { recursive: true });
+    writeFileSync(join(folderDir(), 's1.moving'), JSON.stringify({
+      lengths: { 's1.hooks.jsonl': 0, 's1.otel_logs.jsonl': 0, 's1.otel_metrics.jsonl': 0, 's1.otel_traces.jsonl': 0 },
+      from: { hooks: 0, logsJson: 0, metricsJson: 0, tracesJson: 0 },
+      upto: { hooks: size('s1.hooks.ndjson'), logsJson: size('s1.otel_logs.ndjson'), metricsJson: 0, tracesJson: 0 },
+      nowMs: start,
+      reduced: false,
+    }));
+    await m.appendSpool('s1', 'hooks', hookLine({ ...EVENTS('s1')[1], analytics_reduction: true }) + '\n', undefined, { reduced: true });
+    // The marker keeps the spool file as it was: only the copy can reduce it.
+    expect(readFileSync(join(spoolDir(), 's1.otel_logs.ndjson'), 'utf-8')).toContain('acme');
+
+    await m.sweepToFolder();
+
+    expect(folderText('s1.otel_logs.jsonl')).toContain('tool_result');
+    expect(folderText('s1.otel_logs.jsonl')).not.toContain('acme');
+  });
+
   describe('native telemetry that arrives after its stamped session was moved (EPMCDME-19108)', () => {
     const native = JSON.stringify({ resourceLogs: [{ resource: { attributes: [] }, scopeLogs: [{ logRecords: [{ attributes: [
       { key: 'event.name', value: { stringValue: 'tool_result' } },
