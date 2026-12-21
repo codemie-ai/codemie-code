@@ -1170,7 +1170,9 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
             this.renderSessionEnd();
 
-            if (code === 0) {
+            // Claude handles the launcher's intentional SIGTERM and exits with 128 + 15.
+            const switched = this.metadata.name === 'claude' && code === 143 && process.env.CODEMIE_CLAUDE_SWITCHING === '1';
+            if (code === 0 || switched) {
               resolve();
             } else {
               reject(new Error(`${this.displayName} exited with code ${code}`));

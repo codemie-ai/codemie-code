@@ -24,6 +24,7 @@ codemie completion <shell>       # Print a bash, zsh or fish completion script (
 codemie plugin <command>         # Manage native plugins
 codemie mcp <command>            # Manage MCP servers registered with Claude Code
 codemie mcp-proxy <url>          # Stdio-to-HTTP MCP proxy with OAuth support
+codemie mcp-auth [callback-url]  # Finish an MCP login by pasting the browser's callback URL
 codemie codebase <command>       # Manage Codebase Memory graph UI
 codemie docs <command>           # Manage documentation & knowledge tools
 codemie version                  # Show version information
@@ -648,6 +649,131 @@ codemie-opencode --model claude-sonnet-4-6 --reasoning-effort high --task "Refac
 
 If you pass an agent's native flag yourself (e.g. Claude's `--effort`), CodeMie leaves it untouched and does not inject `--reasoning-effort`.
 
+### Switching Profiles in an Active Claude Session
+
+On macOS and Linux, profile switching is enabled by default in interactive
+terminal sessions. Start with your default profile or select one by name:
+
+```bash
+codemie-claude
+codemie-claude --profile personal
+```
+
+The launcher does not pass the plugin to Claude. The installer copies the
+`codemie` plugin into `~/.codemie/claude-plugin` (it ignores `CODEMIE_HOME`) on
+first install or when the version changes, and Claude loads it from there; the
+launcher does not rewrite it per launch. The plugin provides the `/codemie:switch-profile` slash command and carries
+the `UserPromptSubmit` hook that performs the switch. Without a launcher socket the
+hook does nothing, so the plugin stays harmless in a plain `claude` session. The
+control socket stays in a per-launch private directory that is removed on exit.
+Plain `claude` sessions and one-shot tasks stay unchanged.
+
+Switching is available only for profiles whose provider is SSO, JWT or Anthropic
+subscription. For other providers the launcher opens no socket and shows no hint,
+and a switch to such a profile is refused.
+
+The first launch after upgrading CodeMie may not have the plugin installed yet, so
+switching appears from the next launch.
+
+Verified with Claude Code 2.1.351.
+
+After a completed reply, enter the following in the session:
+
+```text
+/codemie:switch-profile codemie
+```
+
+The launcher validates the profile and restarts Claude in the same terminal
+with `--resume --fork-session`. Every switch creates a new Claude session UUID that carries the
+conversation, and the original session stays untouched with its previous
+profile. CodeMie analytics count only what happens after the switch, not the
+inherited history. The next switch forks from the current copy, including
+messages sent since the last switch. If you exit instead, you can resume the
+original with its previous profile and UUID.
+
+The launcher forwards SIGTERM to a running Claude but not SIGINT, because the terminal's foreground process group already receives Ctrl+C. A SIGINT sent only to the launcher process (for example `kill -INT <pid>`) is ignored while Claude runs; use SIGTERM or the terminal's Ctrl+C.
+
+A switch removes the launch's `--profile`, `--provider`, `--base-url`,
+`--api-key`, `--jwt-token` and `--model` (`-m`) options from the restarted
+session, so the new profile supplies them. A stream-JSON switch also removes the
+launch's `--fallback-model`, and filters its `--settings` (inline JSON or file)
+as described under Stream-JSON sessions. A settings file is left untouched; the
+restarted Claude gets a private filtered copy. A switch is refused when a
+`--settings` value cannot be read as JSON.
+
+**Privacy:** The selected provider receives earlier conversation context,
+which can include file contents. Switching does not change the default
+CodeMie profile or other active sessions.
+
+A chat that CodeMie has no record of cannot be switched; the session keeps
+running with its current profile. CodeMie records a chat through session hooks,
+so this covers chats on providers without them (LiteLLM, Bedrock, Ollama and
+Moonshot subscription) and external resumes you confirmed. A switch into one of
+those providers therefore cannot be switched back.
+
+#### Stream-JSON sessions
+
+`/codemie:switch-profile <profile>` works in stream-JSON sessions too. The
+launcher itself handles the message (no plugin is involved) before Claude sees it.
+It works for initialized sessions with stream-JSON input and output and an
+explicit UUID (`--session-id` or `--resume`). With `--disable-slash-commands` the launcher neither lists nor handles the command, and the message goes to Claude as plain text; use `codemie-claude switch-profile` below instead. The stream keeps reporting the original UUID after a switch, so
+the client needs no change. Flag settings the client applied during the session
+are replayed to the restarted Claude, except what binds a model, endpoint or
+credential to the previous profile: the settings `model`, `fallbackModel`,
+`modelOverrides`, `availableModels`, `apiKeyHelper`, `awsAuthRefresh` and
+`awsCredentialExport`, and the matching `env` keys (`ANTHROPIC_*`, provider
+selection, and Bedrock, AWS and Google credentials). `AWS_REGION` is kept.
+
+To switch one of these sessions from another terminal, run:
+
+```bash
+codemie-claude switch-profile <claude-session-uuid> <profile>
+```
+
+The UUID-based command applies only to stream-JSON sessions.
+
+#### Reopening a switched stream-JSON session
+
+After a switch, restarting the launcher with the original UUID always resumes
+the saved fork. What the new launch names decides the profile:
+
+| New launch has | Launch options | Saved profile |
+|----------------|----------------|---------------|
+| `--profile` | passed as given | ignored |
+| `--provider`, `--base-url`, `--api-key` or `--jwt-token`, no `--profile` | passed as given | not prepended |
+| model override only (`--model`, `-m`) | passed as given | prepended; the model applies on top |
+| none of these | passed as given | prepended |
+
+An explicit choice lasts for that launch only, because only a switch writes the
+saved selection. A later plain reopen therefore sends the turns made under an
+explicit profile to the last switched one. A client that passes a key or token
+on every launch must pass `--profile` with it.
+
+The fork counts as a CodeMie session once CodeMie has recorded its session
+start. If there is no such record (for example, the CodeMie hooks did not run),
+reopening is treated like resuming an external session. A stream-JSON launch is
+non-interactive, so it exits with code 1 and reports
+`Session <fork-uuid> was not created through CodeMie` and
+`Non-interactive mode: resume blocked`. To continue the conversation, run
+`codemie-claude --profile <profile> --resume <fork-uuid>` in a terminal and
+answer `y`, or use `claude --resume <fork-uuid>` without CodeMie. A session
+confirmed this way is not tracked by CodeMie, and non-interactive reopens of it
+stay blocked.
+
+#### Rolling back to a version without profile switching
+
+A version without switching does not know about the fork, so reopening the
+original UUID continues the original session. Before rolling back:
+
+1. Read `$CODEMIE_HOME/claude-profile-switch/<original-uuid>.profile`
+   (`CODEMIE_HOME` defaults to `~/.codemie`) and note `profile` and `sessionId`.
+2. After rolling back, run `codemie-claude --profile <profile> --resume <sessionId>`
+   with the usual stream options.
+
+The file survives a rollback and is the only pointer to the fork. Deleting it,
+for example to clear an `Invalid saved profile selection` error, loses the fork
+id.
+
 ### Resuming a Session (`--resume`)
 
 `--resume <session-id>` continues a previous agent session instead of starting a new one, preserving the earlier conversation context. Combine it with `--task` to send the next instruction headlessly:
@@ -807,6 +933,7 @@ codemie analytics                # Show all analytics with aggregated metrics
 
 # Filter by criteria
 codemie analytics --project codemie-code        # Filter by project
+codemie analytics --project /a --project /b     # Sessions from any of several projects
 codemie analytics --agent claude                # Filter by agent
 codemie analytics --branch main                 # Filter by branch
 codemie analytics --from 2025-12-01             # Date range filter
@@ -1423,6 +1550,7 @@ Proxy logs are written to `~/.codemie/logs/mcp-proxy.log`. Enable verbose loggin
 |-------|-------|----------|
 | `Invalid MCP server URL` | URL argument is malformed | Verify the URL is a valid HTTP/HTTPS URL |
 | Browser doesn't open | System `open`/`xdg-open` not available | Open the URL printed in logs manually |
+| Browser shows a connection error after sign-in | The CLI runs over SSH or in a container | Run `codemie mcp-auth` and paste the URL; see [Authorizing over SSH or from a Container](./AUTHENTICATION.md#authorizing-over-ssh-or-from-a-container) |
 | OAuth timeout | User didn't complete browser auth in 2 minutes | Re-run the command and complete auth faster |
 | `ECONNREFUSED` | Remote MCP server is unreachable | Check the URL and network connectivity |
 | No tools appearing | OAuth flow not completed | Check `~/.codemie/logs/mcp-proxy.log` for errors |
@@ -1768,7 +1896,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
