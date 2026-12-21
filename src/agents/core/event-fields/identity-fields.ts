@@ -1,10 +1,11 @@
 import path from 'node:path';
-import { access, lstat, readFile } from 'node:fs/promises';
+import { lstat, readFile } from 'node:fs/promises';
 import type { ProjectBindingState } from '@/utils/project-binding.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { getCodemiePath } from '@/utils/paths.js';
 import { resolveMainCheckout } from '@/utils/git-main-checkout.js';
+import { findMainCheckoutConfigDirs, isGlobalConfigFile } from '@/utils/main-checkout-config.js';
 import { getCurrentCliVersion } from '@/utils/cli-updater.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
@@ -290,11 +291,6 @@ async function configFileIsReadable(file: string): Promise<boolean> {
   }
 }
 
-function isGlobalConfigFile(dir: string): boolean {
-  const norm = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return norm(path.join(dir, '.codemie', 'codemie-cli.config.json')) === norm(getCodemiePath('codemie-cli.config.json'));
-}
-
 /** The profile config the hook resolves for `cwd` (same walk as the project lookup); undefined on failure. */
 export async function loadHookConfig(
   cwd: string,
@@ -400,10 +396,8 @@ export interface ReductionScope {
 export async function findReductionScope(startDir: string): Promise<ReductionScope> {
   const root = await gitWorktreeRoot(startDir);
   const dirs: string[] = [];
-  const walked: string[] = [];
   let dir = startDir;
   for (;;) {
-    walked.push(dir);
     if (await ConfigLoader.hasLocalConfig(dir) && (dir === startDir || !isGlobalConfigFile(dir))) {
       dirs.push(dir);
     }
@@ -415,25 +409,10 @@ export async function findReductionScope(startDir: string): Promise<ReductionSco
   const result = dirs.length > 0 ? dirs : [startDir];
   if (!root) return { configDirs: result, projectUnknown: false };
   const main = await resolveMainCheckout(root);
-  const counterparts = main.kind === 'checkout'
-    ? walked.map((walkedDir) => path.join(main.dir, path.relative(root, walkedDir)))
-    : main.kind === 'bare' ? [main.dir] : [];
-  for (const counterpart of counterparts) {
-    if (result.includes(counterpart) || isGlobalConfigFile(counterpart)) continue;
-    if (await mayHaveProjectConfig(counterpart)) result.push(counterpart);
+  for (const dir of await findMainCheckoutConfigDirs(main, root, startDir)) {
+    if (!result.includes(dir)) result.push(dir);
   }
   return { configDirs: result, projectUnknown: main.kind === 'unknown' };
-}
-
-/** A project config that exists, or whose presence cannot be told (anything but ENOENT/ENOTDIR): the reader decides. */
-async function mayHaveProjectConfig(dir: string): Promise<boolean> {
-  try {
-    await access(path.join(dir, '.codemie', 'codemie-cli.config.json'));
-    return true;
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    return code !== 'ENOENT' && code !== 'ENOTDIR';
-  }
 }
 
 /**

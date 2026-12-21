@@ -1,4 +1,6 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import path from 'path';
 
 const prompt = vi.fn();
@@ -249,9 +251,27 @@ describe('runAnalyticsReductionStep', () => {
   });
 
   describe('in a linked git worktree', () => {
-    const mainConfigPrefix = path.join('/main', '.codemie');
-    const mainState = (state: 'on' | 'off') => async (file: string): Promise<string> =>
-      file.startsWith(mainConfigPrefix) ? state : 'off';
+    let base = '';
+    let mainDir = '';
+    let cwdSpy: { mockRestore(): void } | undefined;
+    const configOf = (dir: string): string => path.join(dir, '.codemie', 'codemie-cli.config.json');
+    const addConfig = async (dir: string): Promise<void> => {
+      await mkdir(path.join(dir, '.codemie'), { recursive: true });
+      await writeFile(configOf(dir), '{}');
+    };
+    const mainState = (state: 'on' | 'off' | 'unreadable') => async (file: string): Promise<string> =>
+      file === configOf(mainDir) ? state : 'off';
+
+    beforeEach(async () => {
+      base = await mkdtemp(path.join(tmpdir(), 'codemie-setup-'));
+      mainDir = path.join(base, 'main');
+      await addConfig(mainDir);
+    });
+    afterEach(async () => {
+      cwdSpy?.mockRestore();
+      cwdSpy = undefined;
+      await rm(base, { recursive: true, force: true });
+    });
 
     it('shows no main checkout outside a worktree', async () => {
       prompt.mockResolvedValueOnce({ reduction: 'off' });
@@ -260,16 +280,16 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('shows that the main checkout is on, and that prompts are already hidden here', async () => {
-      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
       readReductionFlag.mockImplementation(mainState('on'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
       expect(out).toMatch(/Current: global off · this project \(.+\) off · main checkout on/);
-      expect(out).toContain('Prompts are already hidden here through the main checkout (/main)');
+      expect(out).toContain(`Prompts are already hidden here through the main checkout (${mainDir})`);
     });
 
     it('says prompts stay hidden, not "Already off", when turning off here while the main checkout is on', async () => {
-      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
       readReductionFlag.mockImplementation(mainState('on'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
@@ -278,7 +298,7 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('shows that the main checkout is off without a hint, and still says "Already off"', async () => {
-      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
       readReductionFlag.mockImplementation(mainState('off'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
@@ -288,20 +308,20 @@ describe('runAnalyticsReductionStep', () => {
     });
 
     it('counts an unreadable main checkout config as on', async () => {
-      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: '/main' });
-      readReductionFlag.mockImplementation(async (file: string) => (file.startsWith(mainConfigPrefix) ? 'unreadable' : 'off'));
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
+      readReductionFlag.mockImplementation(mainState('unreadable'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
       expect(out).toContain('main checkout on');
     });
 
     it('names the folder of a bare repository, not a main checkout', async () => {
-      resolveMainCheckout.mockResolvedValue({ kind: 'bare', dir: '/main' });
+      resolveMainCheckout.mockResolvedValue({ kind: 'bare', dir: mainDir });
       readReductionFlag.mockImplementation(mainState('on'));
       prompt.mockResolvedValueOnce({ reduction: 'off' });
       await runAnalyticsReductionStep();
       expect(out).toMatch(/Current: global off · this project \(.+\) off · repository folder on/);
-      expect(out).toContain('Prompts are already hidden here through the repository folder (/main)');
+      expect(out).toContain(`Prompts are already hidden here through the repository folder (${mainDir})`);
       expect(out).toContain('Prompts stay hidden through the repository folder.');
     });
 
@@ -329,6 +349,52 @@ describe('runAnalyticsReductionStep', () => {
       prompt.mockResolvedValueOnce({ reduction: 'keep' });
       await runAnalyticsReductionStep();
       expect(out).not.toContain('may not apply here');
+    });
+
+    it('says prompts stay hidden after turning the worktree\'s own setting off while the main checkout is on', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
+      readReductionFlag.mockResolvedValueOnce('off').mockResolvedValue('on');
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(removeProjectReductionFlag).toHaveBeenCalled();
+      expect(out).toContain('Turned off for');
+      expect(out).toContain('Prompts stay hidden through the main checkout.');
+    });
+
+    it('says prompts stay hidden after turning global off while the main checkout is on', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
+      readReductionFlag.mockResolvedValueOnce('on').mockImplementation(mainState('on'));
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(out).toContain('Turned off for all projects');
+      expect(out).toContain('Prompts stay hidden through the main checkout.');
+    });
+
+    it('does not count this project once it is turned off and the main checkout cannot be found', async () => {
+      resolveMainCheckout.mockResolvedValue({ kind: 'unknown' });
+      readReductionFlag.mockResolvedValueOnce('off').mockResolvedValue('on');
+      readOptedInProjects.mockResolvedValueOnce(['/this']).mockResolvedValue([]);
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(out).toContain('Turned off for');
+      expect(out).not.toContain('Prompts stay hidden');
+    });
+
+    it('sees a nested main-checkout setting from the same folder of the worktree', async () => {
+      const worktree = path.join(base, 'wt');
+      await mkdir(path.join(worktree, 'pkg'), { recursive: true });
+      await writeFile(path.join(worktree, '.git'), 'gitdir: x\n');
+      const mainPkg = path.join(mainDir, 'pkg');
+      await addConfig(mainPkg);
+      cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(path.join(worktree, 'pkg'));
+      resolveMainCheckout.mockResolvedValue({ kind: 'checkout', dir: mainDir });
+      readReductionFlag.mockImplementation(async (file: string) => (file === configOf(mainPkg) ? 'on' : 'off'));
+      prompt.mockResolvedValueOnce({ reduction: 'off' });
+      await runAnalyticsReductionStep();
+      expect(out).toMatch(/this project \(wt\) off · main checkout on/);
+      expect(out).toContain(`through the main checkout (${mainPkg})`);
+      expect(out).toContain(`remove "promptReduction" from ${configOf(mainPkg)}`);
+      expect(out).not.toContain('Run setup there');
     });
   });
 });

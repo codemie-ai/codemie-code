@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { resolveMainCheckout } from '../git-main-checkout.js';
@@ -229,6 +229,19 @@ describe('resolveMainCheckout', () => {
       await writeFile(pointer, original);
       expect(await resolveMainCheckout(sibling)).toEqual({ kind: 'unknown' });
 
+      vi.setSystemTime(Date.now() + 31_000);
+      expect(await resolveMainCheckout(sibling)).toEqual({ kind: 'checkout', dir: main });
+    });
+
+    it('finds the main checkout soon after a missing git dir is back', async () => {
+      vi.useFakeTimers({ toFake: ['Date'] });
+      const main = await createRepo(base, 'main');
+      const sibling = addWorktree(main, '../sibling', 'sib');
+      const away = path.join(base, 'away');
+      await rename(main, away);
+      expect(await resolveMainCheckout(sibling)).toEqual({ kind: 'unknown' });
+
+      await rename(away, main);
       vi.setSystemTime(Date.now() + 31_000);
       expect(await resolveMainCheckout(sibling)).toEqual({ kind: 'checkout', dir: main });
     });

@@ -104,6 +104,25 @@ describe('findReductionScope in a linked git worktree', () => {
     expect(await isReductionOn({ configDirs: dirs })).toBe(true);
   });
 
+  it('fails closed when the main checkout\'s .codemie is a file, not a folder', async (ctx) => {
+    if (process.platform === 'win32') ctx.skip(); // Windows reports ENOENT here, so the reader sees a missing config too
+    await writeFile(path.join(main, '.codemie'), 'x');
+    const sibling = addWorktree(main, '../sibling', 'sib');
+    const scope = await findReductionScope(sibling);
+    expect(scope.configDirs).toContain(main);
+    expect(await isReductionOn(scope)).toBe(true);
+  });
+
+  it('adds nothing when the main checkout has a file where the worktree has a folder', async () => {
+    await writeFile(path.join(main, 'pkg'), 'x');
+    const sibling = addWorktree(main, '../sibling', 'sib');
+    const worktreePkg = path.join(sibling, 'pkg');
+    await mkdir(worktreePkg);
+    const scope = await findReductionScope(worktreePkg);
+    expect(scope.configDirs).toEqual([worktreePkg]);
+    expect(await isReductionOn(scope)).toBe(false);
+  });
+
   it('sees a nested main-checkout config from the same folder of the worktree', async () => {
     const pkg = path.join(main, 'pkg');
     await mkdir(pkg);
