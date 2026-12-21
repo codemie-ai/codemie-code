@@ -85,12 +85,15 @@ export function folderSessionIdOf(fileName: string): string | undefined {
   return undefined;
 }
 
-/** Whether a move of the session is in flight: its marker `<sessionId>.moving` is in the analytics folder. */
+/**
+ * Whether a move of the session is in flight: its marker `<sessionId>.moving` is in the analytics folder. Only a missing
+ * file is no marker; any other error answers true, so a file a move may be reading is never rewritten.
+ */
 export async function moveMarkerExists(sessionId: string): Promise<boolean> {
   try {
     await stat(resolve(analyticsFolderRoot(), sessionId + MOVING_SUFFIX));
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
   }
 }

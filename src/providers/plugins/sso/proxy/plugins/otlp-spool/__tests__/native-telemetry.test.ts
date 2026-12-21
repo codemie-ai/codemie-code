@@ -13,6 +13,8 @@ const state = vi.hoisted(() => ({
   /** Runs once right after the next `copyFile` (a producer appending while a rewrite is in progress). */
   afterCopy: undefined as undefined | (() => Promise<void>),
   failRename: false,
+  /** `stat` of a path that ends with this rejects with EACCES. */
+  unstatable: '',
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -25,6 +27,12 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       state.afterCopy = undefined;
       if (hook) await hook();
     }) as typeof actual.copyFile,
+    stat: ((...args: Parameters<typeof actual.stat>) => {
+      if (state.unstatable && String(args[0]).endsWith(state.unstatable)) {
+        return Promise.reject(Object.assign(new Error('EACCES: simulated stat failure'), { code: 'EACCES' }));
+      }
+      return actual.stat(...args);
+    }) as typeof actual.stat,
     rename: ((...args: Parameters<typeof actual.rename>) => {
       if (state.failRename) return Promise.reject(Object.assign(new Error('EIO: simulated rename failure'), { code: 'EIO' }));
       return actual.rename(...args);
@@ -77,6 +85,7 @@ describe('native telemetry under the reduction decision', () => {
     vi.stubEnv('CODEMIE_HOME', home);
     state.afterCopy = undefined;
     state.failRename = false;
+    state.unstatable = '';
     loggerMock.warn.mockClear();
     loggerMock.debug.mockClear();
   });
@@ -254,6 +263,16 @@ describe('native telemetry under the reduction decision', () => {
 
       expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).toBe(nativeLine());
       expect(await names()).not.toContain(`${SESSION}.otel_logs.ndjson.reducing`);
+    });
+
+    it('does nothing when the move marker cannot be checked', async () => {
+      const { reduceUnforwardedNativeLocked } = await modules();
+      const status = await spoolWith('otel_logs.ndjson', '', nativeLine(), 'logsJson');
+      state.unstatable = '.moving';
+
+      await reduceUnforwardedNativeLocked(SESSION, status);
+
+      expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).toBe(nativeLine());
     });
 
     it('carries over, reduced, bytes appended between the copy and the rename', async () => {
