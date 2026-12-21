@@ -8,13 +8,19 @@ import { isProcessAlive, spawnDetached } from '@/utils/processes.js';
 import { logger } from '@/utils/logger.js';
 import { normalizeUrlForKey } from '@/utils/credential-crypto.js';
 import {
+  backoffMs,
   carriedFields,
   getLockPath,
+  lastAttemptAt,
   lastSignInOf,
+  MAX_UNANSWERED_BACKGROUND,
   readLock,
+  streakField,
+  unansweredStreak,
   type CompletedSignIn,
   type LoginLock,
 } from '@/providers/plugins/sso/sso.login-lock.js';
+import type { SignInOrigin } from '@/providers/plugins/sso/proxy/request-origin.js';
 
 export { getLastSignInAt } from '@/providers/plugins/sso/sso.login-lock.js';
 
@@ -97,12 +103,16 @@ async function sweepOrphanedTmpFiles(lockPath: string): Promise<void> {
  * already treats an unreadable-but-just-written lock as "in-progress" rather than corrupt, which
  * is the only consequence this race can have. Simplified back to `wx` rather than keep machinery
  * guarding a race that grace period already covers.
+ *
+ * A background attempt carries the replaced lock's unanswered streak; a user-driven one starts a new
+ * count, since the user is there to answer it.
  */
-async function tryCreateLock(lockPath: string, replacedSignIn?: CompletedSignIn): Promise<boolean> {
+async function tryCreateLock(lockPath: string, origin: SignInOrigin, replaced: LoginLock | null = null): Promise<boolean> {
   const lock: LoginLock = {
     pid: process.pid,
     startedAt: Date.now(),
-    ...carriedFields(replacedSignIn),
+    ...carriedFields(lastSignInOf(replaced)),
+    ...(origin === 'background' && streakField(unansweredStreak(replaced))),
   };
   try {
     await writeFile(lockPath, JSON.stringify(lock), { flag: 'wx' });
@@ -161,11 +171,18 @@ async function removeLockIfUnchanged(lockPath: string, judged: LoginLock | null)
   return true;
 }
 
+/** Whether a background sign-in must not replace this unresolved attempt: backoff still running, or the cap reached. */
+function backgroundHeldBack(existing: LoginLock): boolean {
+  const streak = unansweredStreak(existing);
+  return streak >= MAX_UNANSWERED_BACKGROUND || Date.now() - lastAttemptAt(existing) < backoffMs(streak);
+}
+
 /** The outcome that blocks a new login given the lock found, or null when the lock may be replaced. */
 async function blockingOutcome(
   lockPath: string,
   existing: LoginLock | null,
-  url: string
+  url: string,
+  origin: SignInOrigin
 ): Promise<DetachedLoginOutcome | null> {
   if (existing?.succeededAt !== undefined) {
     // This attempt already resolved (succeeded) — never fall into the isProcessAlive/
@@ -185,7 +202,13 @@ async function blockingOutcome(
     if (age < LOCK_MAX_AGE_MS && isProcessAlive(existing.pid)) {
       return 'in-progress';
     }
-    return age < COOLDOWN_MS ? 'cooldown' : null;
+    if (age < COOLDOWN_MS) {
+      return 'cooldown';
+    }
+    // Nobody answered the last tab: background traffic (model discovery, token counts) waits out the
+    // backoff instead of opening another one, and after the cap opens none at all; a user's own request
+    // is not held back.
+    return origin === 'background' && backgroundHeldBack(existing) ? 'cooldown' : null;
   }
   // Unreadable but just written: its owner is mid-write, not a corrupt lock.
   return (await isRecentlyModified(lockPath)) ? 'in-progress' : null;
@@ -222,24 +245,24 @@ async function serialiseLockDecision<T>(lockPath: string, decide: () => Promise<
 const MAX_LOCK_DECISIONS = 3;
 
 /** Returns null when the lock was acquired, otherwise the outcome that blocks a new login. */
-function acquireLock(lockPath: string, url: string): Promise<DetachedLoginOutcome | null> {
+function acquireLock(lockPath: string, url: string, origin: SignInOrigin): Promise<DetachedLoginOutcome | null> {
   return serialiseLockDecision(lockPath, async () => {
     await sweepOrphanedTmpFiles(lockPath);
     try {
       for (let decision = 0; decision < MAX_LOCK_DECISIONS; decision++) {
-        if (await tryCreateLock(lockPath)) {
+        if (await tryCreateLock(lockPath, origin)) {
           return null;
         }
 
         const existing = await readLock(lockPath);
-        const blocked = await blockingOutcome(lockPath, existing, url);
+        const blocked = await blockingOutcome(lockPath, existing, url, origin);
         if (blocked) {
           return blocked;
         }
 
         // Stale or corrupt: replace it. Losing this race means another login just started.
         if (await removeLockIfUnchanged(lockPath, existing)) {
-          return (await tryCreateLock(lockPath, lastSignInOf(existing))) ? null : 'in-progress';
+          return (await tryCreateLock(lockPath, origin, existing)) ? null : 'in-progress';
         }
       }
       return 'in-progress';
@@ -266,6 +289,7 @@ export async function releaseLoginLockOnSuccess(): Promise<void> {
     const lock = await readLock(lockPath);
     if (lock?.pid === process.pid) {
       // The replaced sign-in of another URL stays recorded, so this success does not erase that URL's stamp.
+      // `priorUnanswered` is left out on purpose: a completed sign-in ends the unanswered streak.
       const keepsOtherUrl = lock.lastSucceededUrl !== undefined
         && (lock.url === undefined || normalizeUrlForKey(lock.lastSucceededUrl) !== normalizeUrlForKey(lock.url));
       await writeLockAtomically(lockPath, {
@@ -295,6 +319,28 @@ export async function releaseLoginLockOnFailure(error: string): Promise<void> {
     }
   } catch (err) {
     logger.debug('[sso-detached-login] Failed to stamp lock failure:', err);
+  }
+}
+
+/**
+ * Called after any browser sign-in completed (`CodeMieSSO.authenticate`, so `codemie profile login`
+ * too, which never takes the lock): ends the unanswered streak, so background sign-ins are no longer
+ * held back. Any process may call it. A finished attempt is kept as one that opened no tab
+ * (`startedAt` 0, as `discardAttempt` does), with its sign-in record intact; a live attempt keeps its
+ * start, so it still reads as in progress, and loses only the earlier streak. Never throws.
+ */
+export async function clearUnansweredStreak(): Promise<void> {
+  try {
+    const lockPath = getLockPath();
+    const lock = await readLock(lockPath);
+    if (lock === null || unansweredStreak(lock) === 0) {
+      return;
+    }
+    const { priorUnanswered: _cleared, ...rest } = lock;
+    const live = Date.now() - lock.startedAt < LOCK_MAX_AGE_MS && isProcessAlive(lock.pid);
+    await writeLockAtomically(lockPath, live ? rest : { ...rest, startedAt: 0 });
+  } catch (error) {
+    logger.debug('[sso-detached-login] Failed to clear the unanswered sign-in streak:', error);
   }
 }
 
@@ -332,12 +378,17 @@ export async function waitForDetachedSsoLogin(
 }
 
 /**
- * Drops the lock of an attempt that never started. When an earlier sign-in is on record the lock
- * is kept as a failed attempt with no process behind it (an old `startedAt` makes `acquireLock`
- * replace it at once), so that sign-in time is not lost with the file.
+ * Drops the lock of an attempt that never started. When an earlier sign-in or an unanswered streak
+ * is on record the lock is kept as a failed attempt with no process behind it (an old `startedAt`
+ * makes `acquireLock` replace it at once for a user, and adds nothing to the streak), so neither is
+ * lost with the file.
  */
-async function discardAttempt(lockPath: string, replacedSignIn: CompletedSignIn | undefined): Promise<void> {
-  if (replacedSignIn === undefined) {
+async function discardAttempt(
+  lockPath: string,
+  replacedSignIn: CompletedSignIn | undefined,
+  priorUnanswered: number
+): Promise<void> {
+  if (replacedSignIn === undefined && priorUnanswered === 0) {
     await removeLock(lockPath);
     return;
   }
@@ -348,6 +399,7 @@ async function discardAttempt(lockPath: string, replacedSignIn: CompletedSignIn 
       failedAt: Date.now(),
       error: 'the sign-in process could not be started',
       ...carriedFields(replacedSignIn),
+      ...streakField(priorUnanswered),
     });
   } catch (error) {
     logger.debug('[sso-detached-login] Failed to keep the earlier sign-in time:', error);
@@ -359,17 +411,24 @@ async function discardAttempt(lockPath: string, replacedSignIn: CompletedSignIn 
  * Start a browser SSO sign-in in a detached process without waiting for it.
  * A lock file prevents concurrent sign-ins and enforces a cooldown after a
  * failed attempt — or after a successful one (see releaseLoginLockOnSuccess).
+ * A `'background'` origin (traffic nobody is waiting on) is also refused with `'cooldown'`
+ * while the backoff after unanswered sign-ins runs (`backoffMs`); a `'user'` one is not.
  * Never throws.
  */
-export async function startDetachedSsoLogin(codeMieUrl: string): Promise<DetachedLoginOutcome> {
+export async function startDetachedSsoLogin(
+  codeMieUrl: string,
+  origin: SignInOrigin = 'user'
+): Promise<DetachedLoginOutcome> {
   const lockPath = getLockPath();
 
-  const blocked = await acquireLock(lockPath, codeMieUrl);
+  const blocked = await acquireLock(lockPath, codeMieUrl, origin);
   if (blocked) {
     return blocked;
   }
 
-  const replacedSignIn = lastSignInOf(await readLock(lockPath));
+  const ownLock = await readLock(lockPath);
+  const replacedSignIn = lastSignInOf(ownLock);
+  const priorUnanswered = ownLock?.priorUnanswered ?? 0;
 
   try {
     const script = join(getDirname(import.meta.url), '../../../bin/sso-login.js');
@@ -382,11 +441,17 @@ export async function startDetachedSsoLogin(codeMieUrl: string): Promise<Detache
       throw new Error('Failed to spawn sign-in process');
     }
 
-    await writeLockAtomically(lockPath, { pid, startedAt: Date.now(), url: codeMieUrl, ...carriedFields(replacedSignIn) });
+    await writeLockAtomically(lockPath, {
+      pid,
+      startedAt: Date.now(),
+      url: codeMieUrl,
+      ...carriedFields(replacedSignIn),
+      ...streakField(priorUnanswered),
+    });
     return 'started';
   } catch (error) {
     logger.debug('[sso-detached-login] Failed to start sign-in:', error);
-    await discardAttempt(lockPath, replacedSignIn);
+    await discardAttempt(lockPath, replacedSignIn, priorUnanswered);
     return 'failed';
   }
 }

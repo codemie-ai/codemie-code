@@ -34,7 +34,9 @@ import {
   waitForDetachedSsoLogin,
   describeLogin,
   getLastSignInAt,
+  clearUnansweredStreak,
 } from '../sso.detached-login.js';
+import { backoffMs, unansweredStreak } from '../sso.login-lock.js';
 
 const realStat = (await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')).stat;
 const URL_ = 'https://codemie.example.com';
@@ -643,6 +645,234 @@ describe('last sign-in surviving a newer attempt', () => {
     await writeLock({ pid: 1, startedAt: Date.now() - 60_000, succeededAt: Date.now() - 5_000, lastSucceededAt: 1_000 });
 
     expect(await startDetachedSsoLogin(URL_)).toBe('signed-in-recently');
+  });
+});
+
+describe('background sign-in backoff', () => {
+  const MIN = 60_000;
+  const T0 = Date.UTC(2026, 11, 21, 9, 0, 0);
+  const readLockFile = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile(lockPath(), 'utf-8'));
+
+  /** The sign-in child gives up two minutes after it started; returns the failure time. */
+  async function failCurrentAttempt(): Promise<number> {
+    vi.setSystemTime(Date.now() + 2 * MIN);
+    await releaseLoginLockOnFailure('timed out');
+    return Date.now();
+  }
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'sso-lock-'));
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(T0);
+    vi.mocked(existsSync).mockReturnValue(true);
+    vi.mocked(spawnDetached).mockReturnValue(process.pid);
+    vi.mocked(isProcessAlive).mockReturnValue(false);
+  });
+
+  afterEach(async () => {
+    vi.useRealTimers();
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('waits 15, 30, then 60 minutes (capped) after each unanswered attempt before a background sign-in', async () => {
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+
+    for (const [streak, waitMin] of [[1, 15], [2, 30], [3, 60], [4, 60]] as const) {
+      const failedAt = await failCurrentAttempt();
+
+      vi.setSystemTime(failedAt + (waitMin - 1) * MIN);
+      expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+      expect(spawnDetached).toHaveBeenCalledTimes(streak);
+
+      vi.setSystemTime(failedAt + (waitMin + 1) * MIN);
+      expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+      expect(spawnDetached).toHaveBeenCalledTimes(streak + 1);
+      expect(await readLockFile()).toMatchObject({ priorUnanswered: streak });
+    }
+  });
+
+  it('refuses a 6th background sign-in after 5 unanswered ones, even hours later', async () => {
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+    for (const waitMin of [15, 30, 60, 60]) {
+      const failedAt = await failCurrentAttempt();
+      vi.setSystemTime(failedAt + (waitMin + 1) * MIN);
+      expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+    }
+    const fifthFailedAt = await failCurrentAttempt();
+
+    for (const laterMin of [61, 3 * 60, 24 * 60]) {
+      vi.setSystemTime(fifthFailedAt + laterMin * MIN);
+      expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+    }
+    expect(spawnDetached).toHaveBeenCalledTimes(5);
+  });
+
+  it('starts a user-driven sign-in at once after the cap, and resets the count', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 3 * 60 * MIN, failedAt: T0 - 178 * MIN, priorUnanswered: 4, url: URL_ });
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+
+    expect(await startDetachedSsoLogin(URL_, 'user')).toBe('started');
+    expect((await readLockFile()).priorUnanswered).toBeUndefined();
+
+    // That attempt goes unanswered too: background waits 15 minutes again, not forever.
+    const failedAt = await failCurrentAttempt();
+    vi.setSystemTime(failedAt + 16 * MIN);
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+  });
+
+  it('lets a user-driven sign-in start a minute after an unanswered one, resetting the count', async () => {
+    await startDetachedSsoLogin(URL_, 'background');
+    const failedAt = await failCurrentAttempt();
+
+    vi.setSystemTime(failedAt + MIN);
+    expect(await startDetachedSsoLogin(URL_, 'user')).toBe('started');
+    expect((await readLockFile()).priorUnanswered).toBeUndefined();
+  });
+
+  it('backs off on a lock written by an older version (no streak, dead pid, three minutes old)', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 3 * MIN, url: URL_ });
+
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(await startDetachedSsoLogin(URL_, 'user')).toBe('started');
+  });
+
+  it('lets exactly one of two background calls that arrive together after the backoff start a sign-in', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 20 * MIN, failedAt: T0 - 16 * MIN });
+    vi.mocked(spawnDetached).mockReturnValue(4242);
+    vi.mocked(isProcessAlive).mockImplementation((pid: number) => pid !== 1);
+
+    const outcomes = await Promise.all([
+      startDetachedSsoLogin(URL_, 'background'),
+      startDetachedSsoLogin(URL_, 'background'),
+    ]);
+
+    expect(outcomes.sort()).toEqual(['in-progress', 'started']);
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+  });
+
+  it('resets the streak once a sign-in succeeds', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 5 * MIN, succeededAt: T0 - 2 * MIN, priorUnanswered: 3 });
+
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+    expect((await readLockFile()).priorUnanswered).toBeUndefined();
+  });
+
+  it('drops the streak from the lock when the sign-in succeeds', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 40 * MIN, failedAt: T0 - 38 * MIN, priorUnanswered: 1 });
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+    expect(await readLockFile()).toMatchObject({ priorUnanswered: 2 });
+
+    await releaseLoginLockOnSuccess();
+
+    expect((await readLockFile()).priorUnanswered).toBeUndefined();
+  });
+
+  it('keeps a streak however long ago its last attempt ended', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 3 * 24 * 60 * MIN, failedAt: T0 - 3 * 24 * 60 * MIN, priorUnanswered: 4 });
+
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('keeps the streak when the next sign-in cannot be spawned', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - 20 * MIN, failedAt: T0 - 16 * MIN });
+    vi.mocked(spawnDetached).mockReturnValue(-1);
+
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('failed');
+
+    expect(await readLockFile()).toMatchObject({ priorUnanswered: 1 });
+    // No tab was opened, so the streak did not grow and a user-driven sign-in is not held back.
+    vi.mocked(spawnDetached).mockReturnValue(4242);
+    expect(await startDetachedSsoLogin(URL_, 'user')).toBe('started');
+  });
+
+  it.each([[-1], [1.5], ['2'], [null]])('ignores an invalid streak (%j) in the lock', async (priorUnanswered) => {
+    await writeLock({ pid: 1, startedAt: T0 - 20 * MIN, failedAt: T0 - 16 * MIN, priorUnanswered });
+
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+    expect(await readLockFile()).toMatchObject({ priorUnanswered: 1 });
+  });
+});
+
+describe('unansweredStreak and backoffMs', () => {
+  const NOW = 10 * 60 * 60_000;
+
+  it('counts no streak without a lock or after a success, and never forgets one with time', () => {
+    expect(unansweredStreak(null)).toBe(0);
+    expect(unansweredStreak({ pid: 1, startedAt: NOW - 60_000, succeededAt: NOW - 1_000, priorUnanswered: 2 })).toBe(0);
+    expect(unansweredStreak({ pid: 1, startedAt: 1, failedAt: 2, priorUnanswered: 2 })).toBe(3);
+  });
+
+  it('counts the lock\'s own attempt on top of the earlier ones, but not an attempt that never started', () => {
+    expect(unansweredStreak({ pid: 1, startedAt: NOW - 60_000 })).toBe(1);
+    expect(unansweredStreak({ pid: 1, startedAt: NOW - 60_000, priorUnanswered: 2 })).toBe(3);
+    expect(unansweredStreak({ pid: 1, startedAt: 0, failedAt: NOW - 60_000, priorUnanswered: 2 })).toBe(2);
+  });
+
+  it('doubles from 15 minutes and caps at 60', () => {
+    expect([0, 1, 2, 3, 4, 10].map(backoffMs)).toEqual([0, 15, 30, 60, 60, 60].map((m) => m * 60_000));
+  });
+});
+
+describe('clearUnansweredStreak (a sign-in completed outside the detached child, e.g. `codemie profile login`)', () => {
+  const readLockFile = async (): Promise<Record<string, unknown>> => JSON.parse(await readFile(lockPath(), 'utf-8'));
+
+  beforeEach(async () => {
+    tempDir = await mkdtemp(join(tmpdir(), 'sso-lock-'));
+    vi.clearAllMocks();
+    vi.mocked(existsSync).mockReturnValue(true);
+    vi.mocked(spawnDetached).mockReturnValue(4242);
+    vi.mocked(isProcessAlive).mockReturnValue(false);
+  });
+
+  afterEach(async () => {
+    await rm(tempDir, { recursive: true, force: true });
+  });
+
+  it('clears a capped streak, so background sign-ins may start again, and keeps the recorded sign-in', async () => {
+    const lastSucceededAt = Date.now() - 5 * 3_600_000;
+    await writeLock({
+      pid: 1, startedAt: Date.now() - 60_000, failedAt: Date.now() - 50_000, priorUnanswered: 4,
+      url: URL_, lastSucceededAt, lastSucceededUrl: URL_,
+    });
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+
+    await clearUnansweredStreak();
+
+    const lock = await readLockFile();
+    expect(lock.priorUnanswered).toBeUndefined();
+    expect(lock).toMatchObject({ pid: 1, url: URL_, lastSucceededAt, lastSucceededUrl: URL_ });
+    expect(await getLastSignInAt(source)).toBe(lastSucceededAt);
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+  });
+
+  it('keeps a live attempt in progress and only drops the earlier streak', async () => {
+    const startedAt = Date.now() - 10_000;
+    await writeLock({ pid: 1, startedAt, priorUnanswered: 3 });
+    vi.mocked(isProcessAlive).mockReturnValue(true);
+
+    await clearUnansweredStreak();
+
+    expect(await readLockFile()).toEqual({ pid: 1, startedAt });
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('in-progress');
+  });
+
+  it('leaves a lock without a streak, a succeeded lock, or no lock at all untouched', async () => {
+    await clearUnansweredStreak();
+    expect(await exists(lockPath())).toBe(false);
+
+    const succeeded = { pid: 1, startedAt: 1_000, succeededAt: 2_000, priorUnanswered: 2 };
+    await writeLock(succeeded);
+    await clearUnansweredStreak();
+    expect(await readLockFile()).toEqual(succeeded);
+  });
+
+  it('never throws', async () => {
+    await mkdir(lockPath());
+
+    await expect(clearUnansweredStreak()).resolves.toBeUndefined();
   });
 });
 

@@ -188,7 +188,7 @@ describe('SSOSessionExpiryPlugin', () => {
     expect(baseUrl).toBe(TARGET_API_URL);
 
     expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
-    expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL);
+    expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, 'background');
   });
 
   it('also replaces the redirect with a 401 when the local credential still looks fresh', async () => {
@@ -660,7 +660,7 @@ describe('SSOSessionExpiryPlugin', () => {
       expect(markAnalyticsAuthInvalid).toHaveBeenCalledTimes(1);
       expect(vi.mocked(markAnalyticsAuthInvalid).mock.calls[0][1]).toBe(TARGET_API_URL);
       expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
-      expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL);
+      expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, 'background');
     });
 
     it('replays a 401 request sent with superseded cookies once and returns the retried response', async () => {

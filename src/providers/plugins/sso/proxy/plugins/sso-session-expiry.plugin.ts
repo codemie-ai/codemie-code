@@ -237,7 +237,7 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
         this.targetApiUrl
       );
       failedStep = 'startDetachedSsoLogin';
-      outcome = await startDetachedSsoLogin(this.targetApiUrl);
+      outcome = await startDetachedSsoLogin(this.targetApiUrl, 'background');
     } catch (error) {
       // Any of the three steps above can reject; without this catch the raw rejection
       // would silently pass through and the <synthetic>-turn bug would recur.

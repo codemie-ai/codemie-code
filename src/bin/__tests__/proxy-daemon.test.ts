@@ -356,7 +356,7 @@ describe('proxy-daemon entry point', () => {
     expect(await signedRequest.json()).toMatchObject({
       error: { message: expect.stringContaining('A browser sign-in window has been opened automatically') },
     });
-    expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com');
+    expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com', 'user');
     expect(markAuthInvalid).toHaveBeenCalledTimes(1);
 
     // Once the real proxy is back the watcher goes back to deep checks.

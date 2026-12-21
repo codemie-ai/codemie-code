@@ -211,7 +211,7 @@ async function promptSignIn(): Promise<string> {
   let outcome: DetachedLoginOutcome | undefined;
   try {
     await markAnalyticsAuthInvalid('proxy daemon holds the port without SSO credentials', config.targetApiUrl);
-    outcome = await startDetachedSsoLogin(config.targetApiUrl);
+    outcome = await startDetachedSsoLogin(config.targetApiUrl, 'user');
   } catch (error) {
     logger.warn(`[proxy-daemon] Starting the browser sign-in failed: ${getErrorMessage(error)}`);
   }

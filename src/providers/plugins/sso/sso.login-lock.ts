@@ -23,6 +23,53 @@ export interface LoginLock {
   failedAt?: number;
   /** The sign-in child's failure reason, stamped with failedAt. */
   error?: string;
+  /**
+   * Consecutive sign-ins that went unanswered before this lock's own attempt (see `unansweredStreak`).
+   * Absent in locks written by older versions and after a success, which both read as 0.
+   */
+  priorUnanswered?: number;
+}
+
+/** Background sign-ins wait this long after one unanswered attempt, doubling per further one. */
+export const BACKOFF_BASE_MS = 15 * 60_000;
+/** Cap of the background backoff. */
+export const BACKOFF_MAX_MS = 60 * 60_000;
+/**
+ * Unanswered sign-ins after which background callers open no more tabs at all, however long they wait,
+ * until the user acts (a user-driven sign-in) or a sign-in completes.
+ */
+export const MAX_UNANSWERED_BACKGROUND = 5;
+
+/**
+ * How many sign-ins in a row went unanswered, counting the lock's own attempt: 0 without a lock or after
+ * a success. Time alone never resets it: only a user-driven sign-in or a completed one does. A lock kept
+ * for an attempt that never started, or cleared by a completed sign-in (`startedAt` 0), opened no tab
+ * that is still waiting, so it adds nothing to the streak it carries.
+ */
+export function unansweredStreak(lock: LoginLock | null): number {
+  if (lock === null || lock.succeededAt !== undefined) {
+    return 0;
+  }
+  return (lock.priorUnanswered ?? 0) + (lock.startedAt > 0 ? 1 : 0);
+}
+
+/** When the lock's attempt last showed signs of life: its failure, else its start. */
+export function lastAttemptAt(lock: LoginLock): number {
+  return lock.failedAt ?? lock.startedAt;
+}
+
+/** How long background callers wait after the last of `streak` unanswered sign-ins. */
+export function backoffMs(streak: number): number {
+  return streak <= 0 ? 0 : Math.min(BACKOFF_BASE_MS * 2 ** (streak - 1), BACKOFF_MAX_MS);
+}
+
+/** The lock field that carries an unanswered streak to the next lock; empty for no streak. */
+export function streakField(streak: number): Pick<LoginLock, 'priorUnanswered'> {
+  return streak > 0 ? { priorUnanswered: streak } : {};
+}
+
+function isStreak(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0;
 }
 
 export function getLockPath(): string {
@@ -44,6 +91,7 @@ export async function readLock(lockPath: string): Promise<LoginLock | null> {
       ...(typeof lock.lastSucceededUrl === 'string' && { lastSucceededUrl: lock.lastSucceededUrl }),
       ...(typeof lock.failedAt === 'number' && { failedAt: lock.failedAt }),
       ...(typeof lock.error === 'string' && { error: lock.error }),
+      ...(isStreak(lock.priorUnanswered) && { priorUnanswered: lock.priorUnanswered }),
     };
   } catch {
     return null;

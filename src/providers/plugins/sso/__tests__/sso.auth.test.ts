@@ -54,9 +54,11 @@ vi.mock('readline', async () => {
 });
 vi.mock('@/utils/analytics-auth-status.js', () => ({ clearAnalyticsAuthStatus: vi.fn() }));
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn() }));
+vi.mock('../sso.detached-login.js', () => ({ clearUnansweredStreak: vi.fn() }));
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
 import { resolveSSOAuthForUrl } from '../auth/index.js';
+import { clearUnansweredStreak } from '../sso.detached-login.js';
 
 beforeEach(() => {
   retrieveSSOCredentials.mockReset().mockResolvedValue(null);
@@ -310,6 +312,7 @@ describe('CodeMieSSO.authenticate — pasted callback URL', () => {
     const wasTTY = process.stdin.isTTY;
     process.stdin.isTTY = true;
     pasteReaders.length = 0;
+    vi.mocked(clearUnansweredStreak).mockClear();
 
     try {
       const sso = new CodeMieSSO();
@@ -328,6 +331,8 @@ describe('CodeMieSSO.authenticate — pasted callback URL', () => {
 
       await expect(login).resolves.toMatchObject({ success: true, cookies });
       expect(reader.close).toHaveBeenCalled();
+      // A completed sign-in (`codemie profile login` included) ends the unanswered background streak.
+      expect(clearUnansweredStreak).toHaveBeenCalledTimes(1);
     } finally {
       process.stdin.isTTY = wasTTY;
       vi.restoreAllMocks();
