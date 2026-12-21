@@ -295,6 +295,21 @@ describe('OtlpPlugin — safety-check usage', () => {
     expect(await usageRows()).toHaveLength(1);
   });
 
+  it('writes a row for a session swept after its last hook line, and records its destination again', async () => {
+    const interceptor = await interceptorFor(sessionConfig());
+    await proxy(interceptor);
+    await interceptor.tick();
+    // What the sweep deletes for a segment session: its stream files, its status and its destination record.
+    await rm(dir, { recursive: true, force: true });
+    await rm(join(spool, `${SID}.destination.json`));
+    await mkdir(dir, { recursive: true });
+
+    await proxy(interceptor, { chunks: [Buffer.from(JSON.stringify({ ...message, id: 'msg_2' }))] });
+    await interceptor.tick();
+    expect((await usageRows()).map((row) => row['message_id'])).toEqual(['msg_2']);
+    expect(JSON.parse(await readFile(join(spool, `${SID}.destination.json`), 'utf-8'))).toEqual(DEST);
+  });
+
   it('keeps the copilot lifecycle as it was: one argument to beforeSessionTicks, skipAppend unchanged', async () => {
     const skip = (): undefined => undefined;
     const lifecycle = {

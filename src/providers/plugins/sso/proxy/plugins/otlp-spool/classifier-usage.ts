@@ -11,7 +11,8 @@ import { listHookRecords } from './copilot-usage-spool.js';
 import { readStatus } from './session-status.js';
 import { withSpoolSegment } from './spool-paths.js';
 import { hasHeldOwnerBatch } from './owner-pending-replay.js';
-import { readSessionDestination } from './session-destination.js';
+import { claimSessionDestination, readSessionDestination } from './session-destination.js';
+import type { SessionAnalyticsDestination } from '../../proxy-types.js';
 import type { SafetyCheckUsage } from './classifier-response.js';
 
 /** Held rows per session and overall; past either, a new row is dropped and logged. */
@@ -42,6 +43,8 @@ export interface ClassifierUsageStore {
 export interface ClassifierUsageOptions {
   /** This proxy's own spool segment; rows are written nowhere else. */
   ownSegment: () => string | undefined;
+  /** This proxy's destination, recorded again for a session whose record was swept with its files. */
+  destination?: SessionAnalyticsDestination;
 }
 
 const isStamped = (record: Record<string, unknown>): boolean =>
@@ -172,6 +175,12 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
     if (lines.length === 0) return;
     try {
       const data = lines.join('\n') + '\n';
+      // The sweep deletes a session's destination record with its files: without one the row is held, then dropped.
+      // An existing record is kept.
+      if (options.destination) {
+        const project = template['codemie_project_name'];
+        await claimSessionDestination(sessionId, { ...options.destination, ...(typeof project === 'string' && project ? { project } : {}) });
+      }
       await appendSpool(sessionId, 'hooks', data, undefined, { reduced });
       writeFailed.delete(sessionId);
     } catch (err) {
@@ -206,7 +215,9 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       const segment = options.ownSegment();
       if (!segment) return;
       const running = (async (): Promise<void> => {
-        for (const sessionId of sessionIds) {
+        // A session swept after its last hook line is never listed again: its cached template still serves.
+        const cached = [...held.keys()].filter((id) => templates.has(id));
+        for (const sessionId of new Set([...sessionIds, ...cached])) {
           if (!held.has(sessionId)) continue;
           try {
             await withSpoolSegment(segment, () => writeSession(sessionId));

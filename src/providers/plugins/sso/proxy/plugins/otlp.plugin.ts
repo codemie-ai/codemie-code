@@ -119,7 +119,7 @@ class OtlpInterceptor implements ProxyInterceptor {
     baseLifecycle?: OtlpHookLifecycle
   ) {
     if (config?.analyticsDestination) {
-      const store = createClassifierUsageStore({ ownSegment: () => this.segment });
+      const store = createClassifierUsageStore({ ownSegment: () => this.segment, destination: config.analyticsDestination });
       this.classifierUsage = store;
       this.hookLifecycle = {
         beforeSessionTicks: async (sessionIds) => {
