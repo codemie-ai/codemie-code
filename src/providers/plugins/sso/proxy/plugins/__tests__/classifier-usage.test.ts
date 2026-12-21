@@ -364,6 +364,30 @@ describe('classifier usage store', () => {
       expect(reasonOf()).toContain('write_failed');
     });
 
+    it.each([
+      ['', false],
+      [', also with a write already waiting for that lock', true],
+    ])('names the true reason while a send holds the session lock%s', async (_name, withWaitingWrite) => {
+      const { withSessionLock } = await import('../otlp-spool/session-lock.js');
+      const { withSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+      const store = await makeStore();
+      await seedHook('s1', stamped());
+      store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+      store.noteForwardingLogin();
+      let release = (): void => undefined;
+      let locked = (): void => undefined;
+      const isLocked = new Promise<void>((resolve) => { locked = resolve; });
+      const sending = withSpoolSegment(SEG, () => withSessionLock('s1', () => new Promise<void>((resolve) => { release = resolve; locked(); })));
+      await isLocked;
+      const flushing = withWaitingWrite ? store.flush(['s1']) : Promise.resolve();
+      const started = Date.now();
+      await store.discard();
+      expect(Date.now() - started).toBeLessThan(3500);
+      expect(reasonOf()).toContain('stop_cut_short');
+      release();
+      await Promise.all([sending, flushing]);
+    }, 20_000);
+
     it('drops what it logged', async () => {
       const store = await makeStore();
       store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');

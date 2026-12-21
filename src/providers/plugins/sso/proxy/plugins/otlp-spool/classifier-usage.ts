@@ -7,7 +7,7 @@ import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
 import { isReducedSession, markReducedSession } from '@/agents/core/reduced-session.js';
 import { isReductionOnForDirectory } from '@/agents/core/reduction-decision.js';
 import { appendSpool } from './spool-io.js';
-import { listHookRecords } from './copilot-usage-spool.js';
+import { listHookRecords, readHookRecordsLocked } from './copilot-usage-spool.js';
 import { readStatus } from './session-status.js';
 import { withSpoolSegment } from './spool-paths.js';
 import { hasHeldOwnerBatch } from './owner-pending-replay.js';
@@ -268,7 +268,8 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       const within = <T>(scan: Promise<T>, fallback: T): Promise<T> =>
         Promise.race([scan.catch(() => fallback), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), Math.max(0, deadline - Date.now())).unref())]);
       // A response being read or a write under way finishes first, so that what it leaves behind is logged below.
-      await within(Promise.allSettled([...work]), []);
+      // Half the budget at most: a write stuck on a session lock must not leave the scans below no time.
+      await Promise.race([Promise.allSettled([...work]), new Promise((resolve) => setTimeout(resolve, STOP_SCAN_MS / 2).unref())]);
       stopped = true;
       for (const [sessionId, rows] of [...held]) {
         let reason = 'stop_scan_timeout';
@@ -277,7 +278,8 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
           if (await within(hasHeldOwnerBatch(sessionId), false)) {
             reason = 'hook_events_held';
           } else {
-            const records = segment ? await within(withSpoolSegment(segment, () => listHookRecords(sessionId)), [] as Record<string, unknown>[]) : [];
+            // Read without the session lock, which a send holds: this read only picks the reason, and a torn line is skipped.
+            const records = segment ? await within(withSpoolSegment(segment, () => readHookRecordsLocked(sessionId)), [] as Record<string, unknown>[]) : [];
             if (!records.some(isStamped)) reason = await withoutStampedLine(sessionId, segment, within);
             else if (writeFailed.has(sessionId)) reason = 'write_failed';
             else if (loginSeen) reason = 'stop_cut_short';
