@@ -79,16 +79,25 @@ async function queryDbViaNative<T>(
   params: SqlParam[]
 ): Promise<T[] | null> {
   try {
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
-    try {
-      const stmt = db.prepare(sql);
-      return stmt.all(...params) as unknown as T[];
-    } finally {
-      db.close();
-    }
+    return await queryDbViaNativeStrict<T>(dbPath, sql, params);
   } catch {
     return null;
+  }
+}
+
+/** {@link queryDbViaNative} that lets the failure (including a missing node:sqlite) propagate. */
+async function queryDbViaNativeStrict<T>(
+  dbPath: string,
+  sql: string,
+  params: SqlParam[]
+): Promise<T[]> {
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
+  try {
+    const stmt = db.prepare(sql);
+    return stmt.all(...params) as unknown as T[];
+  } finally {
+    db.close();
   }
 }
 
@@ -146,14 +155,48 @@ async function queryDb<T>(dbPath: string, sql: string, params: SqlParam[] = []):
   }
 }
 
+/** Outcome of {@link queryDbStrict}: rows, or the reason the database could not be queried. */
+export type StrictQueryResult<T> = { ok: true; rows: T[] } | { ok: false; reason: string };
+
+/**
+ * Read-only query that, unlike {@link queryDb}, tells an unreadable database from an empty result.
+ * Tries node:sqlite, then the sqlite3 CLI only when node:sqlite itself is unavailable.
+ */
+export async function queryDbStrict<T>(
+  dbPath: string,
+  sql: string,
+  params: SqlParam[] = []
+): Promise<StrictQueryResult<T>> {
+  try {
+    return { ok: true, rows: await queryDbViaNativeStrict<T>(dbPath, sql, params) };
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ERR_UNKNOWN_BUILTIN_MODULE') {
+      return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
+  try {
+    const result = await exec('sqlite3', ['-json', '-readonly', dbPath, inlineParams(sql, params)], {
+      timeout: 10_000,
+    });
+    if (result.code !== 0) {
+      return { ok: false, reason: result.stderr.trim() || `sqlite3 exited with code ${result.code}` };
+    }
+    const output = result.stdout.trim();
+    return { ok: true, rows: output ? (JSON.parse(output) as T[]) : [] };
+  } catch (error) {
+    return { ok: false, reason: error instanceof Error ? error.message : String(error) };
+  }
+}
+
 /**
  * The two table layouts opencode.db can hold. OpenCode v2 writes `session_v2` / `session_message`;
  * v1 (the built-in codemie-code agent) writes `session` / `message` / `part`. A database upgraded
  * from v1 keeps its old tables with stale rows, so v2 wins whenever its tables exist.
  */
-type StorageSchema = 'v1' | 'v2';
+export type StorageSchema = 'v1' | 'v2';
 
-const SCHEMA_TABLES: Record<StorageSchema, { session: string; message: string }> = {
+export const SCHEMA_TABLES: Record<StorageSchema, { session: string; message: string }> = {
   v1: { session: 'session', message: 'message' },
   v2: { session: 'session_v2', message: 'session_message' },
 };
