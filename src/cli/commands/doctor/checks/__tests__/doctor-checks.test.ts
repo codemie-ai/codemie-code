@@ -27,6 +27,10 @@ const h = vi.hoisted(() => ({
   getUserNpmrcPrefixMock: vi.fn(),
   getCodemieNpmPrefixMock: vi.fn(),
   composeMock: vi.fn(),
+  readUpdateStateMock: vi.fn(),
+  readActiveVersionMock: vi.fn(),
+  installIdentityMock: vi.fn(),
+  versionPackageRootMock: vi.fn(),
 }));
 
 // exec() drives AwsCliCheck and UvCheck.
@@ -101,6 +105,20 @@ vi.mock('@/cli/commands/proxy/doctor/compose.js', () => ({
   composeProxyDoctor: (...args: unknown[]) => h.composeMock(...args),
 }));
 
+// SelfUpdateCheck reads the update state, the active-version pointer and the install identity.
+vi.mock('@/utils/self-update/update-state.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/self-update/update-state.js')>();
+  return { ...actual, readUpdateState: h.readUpdateStateMock };
+});
+vi.mock('@/utils/self-update/active-version.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/self-update/active-version.js')>();
+  return { ...actual, readActiveVersion: h.readActiveVersionMock, versionPackageRoot: h.versionPackageRootMock };
+});
+vi.mock('@/utils/install-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/install-identity.js')>();
+  return { ...actual, installIdentity: h.installIdentityMock };
+});
+
 // Import checks AFTER mocks are registered.
 import { NodeVersionCheck } from '../NodeVersionCheck.js';
 import { AwsCliCheck } from '../AwsCliCheck.js';
@@ -112,6 +130,10 @@ import { WorkflowsCheck } from '../WorkflowsCheck.js';
 import { FrameworksCheck } from '../FrameworksCheck.js';
 import { NpmPrefixOverrideCheck } from '../NpmPrefixOverrideCheck.js';
 import { ProxyCheck } from '../ProxyCheck.js';
+import { SelfUpdateCheck } from '../SelfUpdateCheck.js';
+import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { getLegacyNpmPrefixPath } from '@/utils/npm-prefix.js';
 
 /** Build a fake JWT whose payload has the given exp (seconds since epoch), or none. */
@@ -790,5 +812,98 @@ describe('ProxyCheck', () => {
     expect(result.success).toBe(false);
     expect(result.details[0].status).toBe('error');
     expect(result.details[0].message).toContain('boom');
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────────
+describe('SelfUpdateCheck', () => {
+  let root: string;
+  let globalRoot: string;
+  let versionRoot: string;
+
+  async function writePkg(dir: string, bin: Record<string, string>, files: string[]): Promise<void> {
+    await mkdir(path.join(dir, 'bin'), { recursive: true });
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@codemieai/code', bin }));
+    for (const f of files) await writeFile(path.join(dir, f), '');
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'doctor-selfupdate-'));
+    globalRoot = path.join(root, 'global');
+    versionRoot = path.join(root, 'version');
+    h.readUpdateStateMock.mockResolvedValue(null);
+    h.readActiveVersionMock.mockResolvedValue(null);
+    h.versionPackageRootMock.mockReturnValue(versionRoot);
+    h.installIdentityMock.mockReturnValue({ globalRoot });
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('warns with the target version and reason when an update failed', async () => {
+    h.readUpdateStateMock.mockResolvedValue({
+      target: '0.18.0', attempts: 2, startedAt: 1, lastReason: 'npm install exited with code 1',
+    });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.name).toBe('Self-update');
+    expect(result.success).toBe(false);
+    const warn = result.details.find((d) => d.status === 'warn');
+    expect(warn?.message).toContain('0.18.0');
+    expect(warn?.message).toContain('npm install exited with code 1');
+  });
+
+  it('does not warn about a state without a failure reason', async () => {
+    h.readUpdateStateMock.mockResolvedValue({ target: '0.18.0', attempts: 1, startedAt: 1 });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.some((d) => d.status === 'warn')).toBe(false);
+  });
+
+  it('warns with the npm reinstall hint when the active version ships a command with no global shim', async () => {
+    await writePkg(globalRoot, { codemie: 'bin/codemie.js' }, ['bin/codemie.js']);
+    await writePkg(versionRoot, { codemie: 'bin/codemie.js', 'codemie-new': 'bin/codemie-new.js' }, []);
+    h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(false);
+    const warn = result.details.find((d) => d.status === 'warn');
+    expect(warn?.message).toContain('codemie-new');
+    expect(warn?.message).not.toContain('codemie,');
+    expect(warn?.hint).toBe('npm install -g @codemieai/code');
+  });
+
+  it('warns when the global bin map names the command but the mapped file is missing', async () => {
+    await writePkg(globalRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, ['bin/codemie.js']);
+    await writePkg(versionRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, []);
+    h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(false);
+    expect(result.details.find((d) => d.status === 'warn')?.message).toContain('codemie-code');
+  });
+
+  it('passes with no failed update and no missing shim', async () => {
+    await writePkg(globalRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, ['bin/codemie.js', 'bin/agent-executor.js']);
+    await writePkg(versionRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, []);
+    h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.every((d) => d.status === 'ok' || d.status === 'info')).toBe(true);
+  });
+
+  it('passes when there is no state and no active version', async () => {
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.every((d) => d.status === 'ok' || d.status === 'info')).toBe(true);
   });
 });
