@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { gzipSync } from 'node:zlib';
@@ -212,8 +212,28 @@ describe('OtlpPlugin — safety-check usage', () => {
       expect(await usageRows()).toEqual([]);
     };
 
-    it('for a background daemon (no analytics destination)', async () => {
-      await none(await interceptorFor({ analyticsKey: 'k' }));
+    it('for a background daemon (no analytics destination), in any segment', async () => {
+      // A daemon's segment comes from its login's owner: give it one, and a stamped hook line everywhere it could look,
+      // so that only the session-proxy gate stands between the request and a row.
+      const login = { ...credentials, email: 'daemon@example.com' };
+      const { ownSpoolSegment } = await import('../otlp-spool/spool-walk.js');
+      const own = await ownSpoolSegment(undefined, login, login.email);
+      expect(own).toBeDefined();
+      const hooks = await readFile(join(dir, `${SID}.hooks.ndjson`));
+      for (const target of [spool, join(spool, own as string)]) {
+        await mkdir(target, { recursive: true });
+        await writeFile(join(target, `${SID}.hooks.ndjson`), hooks);
+      }
+
+      const interceptor = await interceptorFor({ analyticsKey: 'k' }, { get: () => login });
+      await proxy(interceptor);
+      await interceptor.tick();
+      await interceptor.onProxyStop();
+
+      const files = await readdir(spool, { recursive: true, withFileTypes: true });
+      for (const file of files.filter((entry) => entry.isFile())) {
+        expect(await readFile(join(file.parentPath, file.name), 'utf-8')).not.toContain('is_classifier_call');
+      }
     });
 
     it('for a token login with no resolved owner (no forwarding login, nothing written)', async () => {
