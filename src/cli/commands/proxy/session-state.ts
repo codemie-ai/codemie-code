@@ -3,6 +3,10 @@
  * `proxy doctor` and the held totals share, and the shapes of the per-session lines (the `sessions` of `--json`).
  */
 import { shellArg } from '@/utils/hint.js';
+import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
+import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
+import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
+import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from './flag-list.js';
 import type { StopReason } from '@/agents/core/evidence/stop-marker.js';
 import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 
@@ -28,6 +32,10 @@ export interface SessionFacts {
   storedLoginUrl?: string;
   otherLoginUrl?: string; // the login address of an `other_destination` binding's environment
   heldRetentionMs?: number; // how long a held batch is kept before it is deleted
+  storedOwner?: string; // the stored destination's owner (display text), for a `stored_segment` hold
+  heldOwner?: string; // the owner an `earlier_destination` batch was held for, as its entry records it
+  heldProfile?: string; // that entry's hook-time profile
+  heldAgentName?: string; // the agent that held that entry
 }
 
 /** The state of one session with the command that fixes it, as {@link sessionState} answers it. */
@@ -37,6 +45,7 @@ export interface SessionVerdict {
   command?: string; // printed by status and doctor
   action?: string; // prose remedy, printed by status and doctor when no single command fixes it
   doctorDetail?: string; // printed by doctor only
+  owner?: string; // the account a held batch belongs to, when known
 }
 
 /** One session line of status and doctor, and one element of `sessions` in `proxy analytics status --json`. */
@@ -51,6 +60,7 @@ export interface SessionLine {
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string;
   action?: string; // prose remedy when no single command fixes it
+  owner?: string; // the account a held batch belongs to, when known
 }
 
 /** What `projectSessionLines()` answers. `olderDaemon`: the running daemon is older than the CLI. */
@@ -110,6 +120,30 @@ function retentionText(ms: number): string {
 
 /** The held-retention window when the caller names none: the spool's default, 24 hours. */
 const DEFAULT_HELD_RETENTION_MS = 24 * 3_600_000;
+
+/** Why held data waits, naming its owner: shared by restart, status and doctor (`they` = the held sessions). */
+export function ownerHoldMessage(owner: string, retentionMs?: number): string {
+  return `they belong to ${owner} and are dropped ${retentionText(retentionMs ?? DEFAULT_HELD_RETENTION_MS)} after they were held`;
+}
+
+/** The sign-in a batch held for `owner` needs. */
+export function ownerSignInReason(owner: string): string {
+  return `sign in as ${owner}`;
+}
+
+/** The vendor flag of `proxy connect` for the agent that held a batch; none for an agent it has no flag for. */
+const CONNECT_FLAG_OF: Readonly<Record<string, string>> = {
+  [CLAUDE_CODE_OTLP_AGENT_NAME]: CLAUDE_OTLP_FLAG,
+  [COPILOT_CLI_OTLP_AGENT_NAME]: COPILOT_OTLP_FLAG,
+  [COPILOT_CHAT_OTLP_AGENT_NAME]: COPILOT_OTLP_FLAG,
+};
+
+/** `proxy connect` for the agent and profile that held a batch; each part left out when unknown or not shell-safe. */
+function heldConnectCommand(agentName: string | undefined, profile: string | undefined): string {
+  const flag = agentName === undefined ? undefined : CONNECT_FLAG_OF[agentName];
+  const profileArg = profile === undefined ? undefined : shellArg(profile);
+  return [CONNECT_COMMAND, flag, profileArg !== undefined ? `--profile ${profileArg}` : undefined].filter(Boolean).join(' ');
+}
 
 type HoldRow = (facts: SessionFacts) => SessionVerdict;
 
@@ -177,10 +211,18 @@ export function loginRemedy(loginUrl: string): { command: string } | { action: s
 
 export function sessionState(facts: SessionFacts): SessionVerdict {
   if (facts.pending) {
-    if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
-      return { state: 'waiting_login', ...loginRemedy(facts.storedLoginUrl) };
-    }
     const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+    if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
+      const signIn = loginRemedy(facts.storedLoginUrl);
+      const owner = facts.storedOwner;
+      if (!owner) return { state: 'waiting_login', ...signIn };
+      const held = `held for ${owner}: ${ownerSignInReason(owner)}; dropped ${retention} after it was held otherwise`;
+      return {
+        state: 'waiting_login',
+        ...('command' in signIn ? { command: signIn.command, action: held } : { action: `${signIn.action}; ${held}` }),
+        owner,
+      };
+    }
     // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
     // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
     // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
@@ -195,6 +237,16 @@ export function sessionState(facts: SessionFacts): SessionVerdict {
     }
     // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
     if (facts.pending.binding === 'earlier_destination' || facts.pending.binding === 'other_destination') {
+      const owner = facts.heldOwner;
+      if (owner) {
+        return {
+          state: 'not_sent',
+          reason: 'earlier_destination',
+          command: heldConnectCommand(facts.heldAgentName, facts.heldProfile),
+          action: `held for ${owner}: ${ownerSignInReason(owner)} and run the command, or it is deleted ${retention} after it was held`,
+          owner,
+        };
+      }
       return {
         state: 'not_sent',
         reason: 'earlier_destination',
