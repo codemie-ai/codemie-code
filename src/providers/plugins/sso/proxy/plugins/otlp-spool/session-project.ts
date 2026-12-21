@@ -21,6 +21,13 @@ export const HOLD_REASONS = [
 export type HoldReason = (typeof HOLD_REASONS)[number];
 
 /**
+ * Reasons only the CLI versions that still read the organization write, a background proxy not restarted since the
+ * update among them. Read, never written anew: a hold reads as `classification_unresolved` with its first-hold time
+ * kept, a recorded loss keeps its name.
+ */
+export const RETIRED_REASONS = ['organization_encoding_unsupported', 'personal_not_forwardable', 'verdict_unavailable'] as const;
+
+/**
  * Why a range stayed unacknowledged until the retention bound: the backend refused the payload or its
  * evidence (400/413/422), no destination was usable (503 with a named reason), a response could not be
  * verified, or the request/service failed. Not holds: delivery is retried with backoff meanwhile.
@@ -39,13 +46,14 @@ export type DeliveryLossReason = (typeof DELIVERY_LOSS_REASONS)[number];
  * `no_project`: the tick discarded the backlog of a session that has hook events but no CodeMie project.
  * `project_conflict_discard`: the backlog of a session whose folders belong to different CodeMie projects was discarded.
  */
-export type LossReason = Exclude<HoldReason, 'stamp_pending'> | 'no_evidence_timeout' | 'no_project' | 'project_conflict_discard' | DeliveryLossReason;
+export type LossReason = Exclude<HoldReason, 'stamp_pending'> | 'no_evidence_timeout' | 'no_project' | 'project_conflict_discard' | DeliveryLossReason | (typeof RETIRED_REASONS)[number];
 export const LOSS_REASONS: readonly LossReason[] = [
   ...HOLD_REASONS.filter((reason): reason is Exclude<HoldReason, 'stamp_pending'> => reason !== 'stamp_pending'),
   'no_evidence_timeout',
   'no_project',
   'project_conflict_discard',
   ...DELIVERY_LOSS_REASONS,
+  ...RETIRED_REASONS,
 ];
 
 export interface Hold {

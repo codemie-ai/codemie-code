@@ -933,7 +933,15 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       expect((await current()).holds).toBeUndefined();
     });
 
-    it('a hold of a reason an earlier CLI wrote for an organization name is dropped: sent at the first tick, no hold and no loss after the second', async () => {
+    it('a session an earlier CLI held for an organization name keeps its first-hold time when it is held again', async () => {
+      const since = Date.now() - 23 * 3_600_000;
+      await cachePolicy(CONTRACT);
+      await seedSubscription({ organization: 'Яндекс' }, { holds: { session: { reason: 'organization_encoding_unsupported', since } } });
+      await tick();
+      expect((await current()).holds?.session).toEqual({ reason: 'work_consent_required', since });
+    });
+
+    it('a hold of a reason an earlier CLI wrote for an organization name is cleared: sent at the first tick, no hold and no loss after the second', async () => {
       const { forwardSession } = await import('../forwarder.js');
       await cachePolicy(CONTRACT);
       await seedSubscription({ ...CONSENTED, organization: 'Яндекс' }, {

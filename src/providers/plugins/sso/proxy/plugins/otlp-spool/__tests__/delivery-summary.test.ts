@@ -210,6 +210,18 @@ describe('summarizeSpoolDelivery', () => {
     }
   );
 
+  it('a session held and a loss recorded by an earlier CLI for a retired reason are both reported', async () => {
+    await session('retired', { hooks: 10 }, (s) => {
+      s.holds = { session: { reason: 'organization_encoding_unsupported' as never, since: 1 } };
+      s.lastLoss = { reason: 'organization_encoding_unsupported', at: 2_000, bytes: 50 };
+    });
+    expect(await summarizeSpoolDelivery()).toMatchObject({
+      heldBytes: 10,
+      heldByReason: { classification_unresolved: 10 },
+      latestDrop: { reason: 'organization_encoding_unsupported', at: 2_000, local: true },
+    });
+  });
+
   it('reports a retention-bound loss newer than every discard, without a stream', async () => {
     await session('mixed', {}, (s) => {
       s.lastDiscard = { reason: 'project_context_required', stream: 'hooks', bytes: 10, at: 1_000 };

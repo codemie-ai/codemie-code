@@ -132,6 +132,7 @@ describe('owner-pending replay scope', () => {
     const { readRecord } = await import('@/agents/core/evidence/record-store.js');
     const found = await readRecord(m.key);
     expect(found).toMatchObject({ kind: 'existing', record: { session_id: SESSION, project: 'work' } });
+    expect((found as { record: object }).record).not.toHaveProperty('organization');
     const { evidenceHeaders } = await import('../evidence-send.js');
     const headers = evidenceHeaders(SESSION, { record: (found as { record: object }).record, result: 'unknown', newContract: true, consent: false } as never);
     expect(Object.keys(headers).filter((name) => /organization/i.test(name))).toEqual([]);

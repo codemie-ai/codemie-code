@@ -477,13 +477,24 @@ describe('codemie proxy analytics resend: held sessions are released once what h
     expect(await m.rec.readRecord(keyOf(m, 'free'))).not.toMatchObject({ record: { consent_ref: expect.anything() } });
   });
 
-  it('an old record without a funding claim is never released', async () => {
+  it.each([
+    ['no answer', undefined],
+    ['a stored "no"', 'no' as const],
+  ])('an old record without a funding claim is not released by the command, and the next tick sends it (%s)', async (_n, answer) => {
     const m = await load();
     await stamp(m, 's1', 'Gmail Personal', undefined);
     await hook(m, 's1');
     await m.st.writeStatus('s1', { ...(await m.st.readStatus('s1'))!, holds: { session: { reason: HELD, since: Date.now() } } }); // held by an earlier CLI
     await connect(m);
     expect(await release(m)).toEqual([{ sessionId: 's1', reason: HELD, outcome: 'kept', detail: 'not_eligible' }]);
+    if (answer) {
+      const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      await writeAnswer({ owner_hash: identity(m).owner_hash, api_identity: identity(m).api_identity, project: 'proj-orig' }, answer);
+      expect(await m.tick.applyConsentRefusals(credentials(), undefined)).toBe(0);
+    }
+    await drain(m, 's1');
+    expect(posts().length).toBe(1);
+    expect((await m.st.readStatus('s1'))!.holds).toBeUndefined();
   });
 
   it('a stopped session is never released', async () => {

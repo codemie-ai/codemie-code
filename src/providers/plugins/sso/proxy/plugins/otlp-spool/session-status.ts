@@ -8,6 +8,7 @@ import {
   HOLD_REASONS,
   isSendableProjectName,
   LOSS_REASONS,
+  RETIRED_REASONS,
   MAX_CONFLICT_NAMES,
   parseProjectSeal,
   type DeliveryLossReason,
@@ -259,8 +260,9 @@ function parseHolds(raw: unknown): SessionStatus['holds'] {
   for (const scope of HOLD_SCOPES) {
     const hold = (raw as Record<string, unknown>)[scope] as Record<string, unknown> | undefined;
     const since = toOffset(hold?.['since']);
-    if (since > 0 && (HOLD_REASONS as readonly unknown[]).includes(hold?.['reason'])) {
-      holds[scope] = { reason: hold!['reason'] as HoldReason, since };
+    const reason = (RETIRED_REASONS as readonly unknown[]).includes(hold?.['reason']) ? 'classification_unresolved' : hold?.['reason'];
+    if (since > 0 && (HOLD_REASONS as readonly unknown[]).includes(reason)) {
+      holds[scope] = { reason: reason as HoldReason, since };
     }
   }
   return Object.keys(holds).length > 0 ? holds : undefined;

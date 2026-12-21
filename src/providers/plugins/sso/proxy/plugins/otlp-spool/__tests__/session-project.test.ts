@@ -420,6 +420,19 @@ describe('hold and loss persistence', () => {
     expect(await readStatus('s1')).toMatchObject(kept);
   });
 
+  it.each(['organization_encoding_unsupported', 'personal_not_forwardable', 'verdict_unavailable'])(
+    'a hold of the retired reason %s reads as classification_unresolved with its first-hold time, a loss keeps the reason',
+    async (reason) => {
+      const { readStatus, advanceCursor } = await import('../session-status.js');
+      const lastLoss = { reason, at: 456, bytes: 9 };
+      await writeFile(join(state.root, 's3.status'), JSON.stringify({ cursors: {}, holds: { session: { reason, since: 123 } }, lastLoss }));
+      const read = { holds: { session: { reason: 'classification_unresolved', since: 123 } }, lastLoss };
+      expect(await readStatus('s3')).toMatchObject(read);
+      await advanceCursor('s3', 'hooks', 3);
+      expect(await readStatus('s3')).toMatchObject(read);
+    }
+  );
+
   it('drops malformed hold, loss and mode fields', async () => {
     const { readStatus } = await import('../session-status.js');
     await writeFile(

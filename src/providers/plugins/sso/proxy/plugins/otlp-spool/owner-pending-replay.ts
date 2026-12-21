@@ -118,6 +118,8 @@ async function replayEntry(
   const owner = ownerHash(email);
   const key = recordKey(api, owner, entry.session_id);
   const fields = { ...entry.fields, ...sentTo(destinationProject), api_identity: api, owner_hash: owner };
+  // A batch queued by a CLI version that still read the organization carries its name: never copied into a new record.
+  delete (fields as { organization?: unknown }).organization;
   let created = await createOrRead(key, fields);
   if (created.kind === 'evidence_capacity') {
     const { pendingSpoolSessionIds } = await import('./sweep.js');

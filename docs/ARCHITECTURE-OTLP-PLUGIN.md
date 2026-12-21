@@ -347,7 +347,7 @@ Both the model proxy and the analytics sender use the typed `buildAttributionHea
 
 ### 7.5 Hold and loss reasons
 
-Every holding path has a named reason. Holds live in session status (`holds.session` or per stream); the first-hold time survives restarts and reason changes. Past `heldRetentionMs()` (`OTLP_HELD_RETENTION_MINUTES`, default 1440) the pending bytes are discarded and recorded as `lastLoss` (persisted) plus a `logger.warn`.
+Every holding path has a named reason. Holds live in session status (`holds.session` or per stream); the first-hold time survives restarts and reason changes. Three reasons only earlier CLI versions write (`organization_encoding_unsupported`, `personal_not_forwardable`, `verdict_unavailable`) are still read: a hold as `classification_unresolved` with its first-hold time, a loss under its own name. Past `heldRetentionMs()` (`OTLP_HELD_RETENTION_MINUTES`, default 1440) the pending bytes are discarded and recorded as `lastLoss` (persisted) plus a `logger.warn`.
 
 | Reason | Meaning | Recorded |
 |---|---|---|
