@@ -4,7 +4,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -68,6 +68,14 @@ function hookLine(project?: string): string {
 }
 
 const file = (name: string): string => join(state.root, `${SESSION}.${name}`);
+
+const COMMAND = 'echo private';
+/** An OTLP/JSON export with command text in it, which its reduction removes. */
+const nativeLine = JSON.stringify({
+  resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [
+    { key: 'tool_parameters', value: { stringValue: JSON.stringify({ skill_name: 'review', bash_command: COMMAND }) } },
+  ] }] }] }],
+}) + '\n';
 
 describe('appendSpool — project binding', () => {
   beforeEach(async () => {
@@ -1064,6 +1072,24 @@ describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', 
     await ageUnboundHold();
 
     expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
+  });
+
+  it('settling on rewrites the stored tail, and the snapshot is read again from the rewritten file', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+    await otelOnlyEvidenceSession();
+    await writeFile(file('otel_logs.ndjson'), nativeLine);
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    const snapshot = await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+
+    const stored = await readFile(file('otel_logs.ndjson'), 'utf-8');
+    expect(stored).toContain('review');
+    expect(stored).not.toContain(COMMAND);
+    expect(snapshot?.records.join('\n')).toContain('review');
+    expect(snapshot?.records.join('\n')).not.toContain(COMMAND);
+    expect(snapshot!.cursor + snapshot!.byteLength).toBe(Buffer.byteLength(stored));
   });
 
   it('holdOrSettleReductionLocked: unbound while the hold lasts, then settled fail-closed (EPMCDME-19108)', async () => {
