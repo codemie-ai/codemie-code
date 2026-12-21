@@ -1,0 +1,62 @@
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { getDirname } from './paths.js';
+
+/** Which CodeMie install is running: the stable global entry and the folder whose code executes. */
+export interface InstallIdentity {
+  /** `<globalRoot>/bin/codemie.js`: the entry that hooks and agents re-launch. */
+  stableEntry: string;
+  /** Root of the stable global package. */
+  globalRoot: string;
+  /** Root of the folder whose code is running (a `~/.codemie/versions/<v>` folder, or the package itself). */
+  codeRoot: string;
+  /** Version of the running code. */
+  version: string;
+  /** Name the user launched, e.g. `codemie` or `codemie-claude`. */
+  invokedAs: string;
+}
+
+/**
+ * Global key the hand-off (`bin/handoff.js`, plain JS) sets before importing a version folder.
+ * The identity travels in-process only, never through an env var that hooks and agents inherit.
+ */
+export const INSTALL_IDENTITY_KEY: unique symbol = Symbol.for('codemie.install-identity');
+
+let cached: InstallIdentity | undefined;
+
+function fallbackIdentity(): InstallIdentity {
+  // dist/utils/install-identity.js and src/utils/install-identity.ts both sit two levels below the package root.
+  const root = path.resolve(getDirname(import.meta.url), '..', '..');
+  const pkg = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf-8')) as { version: string };
+  return {
+    stableEntry: path.join(root, 'bin', 'codemie.js'),
+    globalRoot: root,
+    codeRoot: root,
+    version: pkg.version,
+    invokedAs: 'codemie',
+  };
+}
+
+/** The identity of this install: the handed-off value, else inferred from this file's location. Read once. */
+export function installIdentity(): InstallIdentity {
+  if (!cached) {
+    const handed = (globalThis as unknown as Record<symbol, InstallIdentity | undefined>)[INSTALL_IDENTITY_KEY];
+    cached = handed ?? fallbackIdentity();
+  }
+  return cached;
+}
+
+/** The stable global entry (`<globalRoot>/bin/codemie.js`). */
+export function stableEntry(): string {
+  return installIdentity().stableEntry;
+}
+
+/** The folder whose code is running. */
+export function codeRoot(): string {
+  return installIdentity().codeRoot;
+}
+
+/** Version of the running code. */
+export function activeVersion(): string {
+  return installIdentity().version;
+}
