@@ -1,5 +1,5 @@
 import { join } from 'path';
-import type { AgentMetadata, AgentConfig, CanonicalReasoningEffort } from '../../core/types.js';
+import type { AgentMetadata, AgentConfig, CanonicalReasoningEffort, ResumeOwnershipInput, ResumeOwnershipResult } from '../../core/types.js';
 import { clampToSupported, normalizeReasoningEffort } from '../../core/reasoning-effort.js';
 import { logger } from '../../../utils/logger.js';
 import { getModelConfig, getChatCompletionsModelConfigs, getResponsesApiModelConfigs } from './opencode-model-configs.js';
@@ -11,7 +11,8 @@ import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionI
 import { commandExists, uninstallGlobal, wrapperOwnerFromEnv } from '../../../utils/processes.js';
 import { OpenCodeSessionAdapter } from './opencode.session.js';
 import type { LocatedRun } from './opencode.run-session.js';
-import { getOpenCodeConfigDir, getOpenCodeDbPath, getOpenCodeDataDir } from './opencode.paths.js';
+import { getOpenCodeConfigDir, getOpenCodeDbPath, getOpenCodeDataDir, getAgentOpenCodeStoragePath } from './opencode.paths.js';
+import { resolveOpenCodeResume } from './opencode.resume-resolver.js';
 import {
   startOpenCodeIncrementalSync,
   stopOpenCodeIncrementalSync,
@@ -667,6 +668,15 @@ export class OpenCodePlugin extends BaseAgentAdapter {
   extractNativeResumeId(args: string[]): string | undefined {
     // `-s` reaches this helper only for `opencode`; for `opencode-acp` (inherits this helper) `-s` is the wrapper's silent flag and never arrives. `--resume <ses_>` is the wrapper's form and travels separately
     return flagValue(args, ['--session', '-s']);
+  }
+
+  /** Map a banner CodeMie id or `ses_*` id to the OpenCode session to resume, or a failure. */
+  async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    return resolveOpenCodeResume({
+      resumeId: input.resumeId,
+      agentName: this.metadata.name,
+      storagePath: getAgentOpenCodeStoragePath(this.metadata.name),
+    });
   }
 
   /** A `--continue` / `-c` launch continues the last session without naming it. */

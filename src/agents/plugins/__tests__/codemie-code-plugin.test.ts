@@ -16,6 +16,9 @@ vi.mock('../../core/BaseAgentAdapter.js', () => ({
   },
 }));
 
+const { resolveOpenCodeResume } = vi.hoisted(() => ({ resolveOpenCodeResume: vi.fn() }));
+vi.mock('../opencode/opencode.resume-resolver.js', () => ({ resolveOpenCodeResume }));
+
 // Mock binary resolution
 vi.mock('../codemie-code-binary.js', () => ({
   resolveCodemieOpenCodeBinary: vi.fn(() => '/mock/bin/codemie'),
@@ -267,6 +270,26 @@ describe('CodeMieCodePlugin', () => {
       const adapter = plugin.getSessionAdapter();
       expect(adapter).toBeDefined();
       expect(OpenCodeSessionAdapter).toHaveBeenCalled();
+    });
+  });
+
+  describe('resolveResumeOwnership', () => {
+    const input = { resumeId: 'ses_abc', cwd: '/w', env: {} };
+
+    it.each([
+      ['ses_ id', 'ses_abc'],
+      ['unknown id', 'nope'],
+      ['CodeMie id', 'b7e2c1d0-1111-4222-8333-444455556666'],
+    ])('delegates a %s to the shared resolver with the agent name and storage path', async (_label, resumeId) => {
+      const result = { supported: true, owned: true, nativeResumeId: 'ses_abc' };
+      resolveOpenCodeResume.mockResolvedValue(result);
+
+      expect(await plugin.resolveResumeOwnership({ ...input, resumeId })).toBe(result);
+      expect(resolveOpenCodeResume).toHaveBeenCalledWith({
+        resumeId,
+        agentName: 'codemie-code',
+        storagePath: '/mock/.codemie/opencode-storage/opencode/storage',
+      });
     });
   });
 

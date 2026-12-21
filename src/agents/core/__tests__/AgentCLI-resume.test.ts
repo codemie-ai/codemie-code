@@ -9,6 +9,9 @@ import { CopilotCliPlugin } from '../../plugins/copilot-cli/copilot-cli.plugin.j
 import { OpenCodePlugin } from '../../plugins/opencode/opencode.plugin.js';
 import { CodeMieCodePlugin } from '../../plugins/codemie-code.plugin.js';
 
+const resolveOpenCodeResume = vi.hoisted(() => vi.fn());
+vi.mock('../../plugins/opencode/opencode.resume-resolver.js', () => ({ resolveOpenCodeResume }));
+
 class ExitError extends Error {
   constructor(public code?: string | number | null) {
     super(`process.exit:${code}`);
@@ -415,6 +418,26 @@ describe('handleRun resume failure and empty id', () => {
     expect(promptSpy).not.toHaveBeenCalled();
     expect(auditSpy).not.toHaveBeenCalled();
     expect(run).not.toHaveBeenCalled();
+  });
+
+  it('hands the agent the ses_ id a CodeMie id resolved to (opencode plugin)', async () => {
+    mockHandleRunDependencies();
+    resolveOpenCodeResume.mockResolvedValue({ supported: true, owned: true, nativeResumeId: 'ses_native1' });
+    const plugin = new OpenCodePlugin();
+    const run = vi.fn().mockResolvedValue(undefined);
+    const cli = new AgentCLI(createAdapter({
+      name: 'opencode',
+      run,
+      resolveResumeOwnership: plugin.resolveResumeOwnership.bind(plugin),
+    })) as unknown as TestCli;
+
+    await cli.handleRun([], { resume: 'b7e2c1d0-1111-4222-8333-444455556666' });
+
+    expect(run).toHaveBeenCalledWith(
+      ['--resume', 'ses_native1'],
+      expect.objectContaining({ CODEMIE_RESUME_SESSION_ID: 'ses_native1' }),
+      undefined,
+    );
   });
 
   it('still rejects --resume without a value', async () => {

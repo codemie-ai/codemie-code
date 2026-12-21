@@ -1,4 +1,4 @@
-import type { AgentMetadata, AgentConfig } from '../core/types.js';
+import type { AgentMetadata, AgentConfig, ResumeOwnershipInput, ResumeOwnershipResult } from '../core/types.js';
 import { existsSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getModelConfig, getChatCompletionsModelConfigs, getResponsesApiModelConfigs } from './opencode/opencode-model-configs.js';
@@ -10,7 +10,8 @@ import type { BaseExtensionInstaller } from '../core/extension/BaseExtensionInst
 import { installGlobal, uninstallGlobal, wrapperOwnerFromEnv } from '../../utils/processes.js';
 import { OpenCodeSessionAdapter } from './opencode/opencode.session.js';
 import type { LocatedRun } from './opencode/opencode.run-session.js';
-import { getOpenCodeStorageBase, getOpenCodeConfigBase } from './opencode/opencode.paths.js';
+import { getOpenCodeStorageBase, getOpenCodeConfigBase, getAgentOpenCodeStoragePath } from './opencode/opencode.paths.js';
+import { resolveOpenCodeResume } from './opencode/opencode.resume-resolver.js';
 import { resolveCodemieOpenCodeBinary, getPlatformPackage } from './codemie-code-binary.js';
 import { getHooksPluginFileUrl, cleanupHooksPlugin } from './codemie-code-hooks/index.js';
 import { getReasoningSanitizerPluginUrl, cleanupReasoningSanitizerPlugin } from './reasoning-sanitizer/index.js';
@@ -546,6 +547,15 @@ export class CodeMieCodePlugin extends BaseAgentAdapter {
   extractNativeResumeId(args: string[]): string | undefined {
     // Only `--session` is a native resume form here: `-s` is the wrapper's own `--silent` and never reaches opencode; `--resume <ses_>` is the wrapper's form and travels separately
     return flagValue(args, ['--session']);
+  }
+
+  /** Map a banner CodeMie id or `ses_*` id to the OpenCode session to resume, or a failure. */
+  async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    return resolveOpenCodeResume({
+      resumeId: input.resumeId,
+      agentName: this.metadata.name,
+      storagePath: getAgentOpenCodeStoragePath(this.metadata.name),
+    });
   }
 
   /** A `--continue` / `-c` launch continues the last session without naming it. */
