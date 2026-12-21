@@ -13,6 +13,7 @@ export interface Policy {
 /** The class of a session: routed via CodeMie, or not known. */
 export type SessionClass = 'codemie' | 'unknown';
 
+/** The class of a session: `codemie` when it is routed via CodeMie, else `unknown`. */
 export function classify(routedViaCodemie: boolean): SessionClass {
   return routedViaCodemie ? 'codemie' : 'unknown';
 }
