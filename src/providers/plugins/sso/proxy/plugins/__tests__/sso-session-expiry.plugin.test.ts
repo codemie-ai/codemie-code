@@ -19,6 +19,7 @@ import { markAnalyticsAuthInvalid } from '@/utils/analytics-auth-status.js';
 import { buildCookieHeader, toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { AuthMethod } from '@/providers/core/types.js';
+import { HEALTH_CHECK_HEADER } from '../../request-origin.js';
 
 const TARGET_API_URL = 'https://api.example.com';
 
@@ -188,7 +189,7 @@ describe('SSOSessionExpiryPlugin', () => {
     expect(baseUrl).toBe(TARGET_API_URL);
 
     expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
-    expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, 'background');
+    expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, 'user');
   });
 
   it('also replaces the redirect with a 401 when the local credential still looks fresh', async () => {
@@ -321,6 +322,95 @@ describe('SSOSessionExpiryPlugin', () => {
     expect(message).toBe(describeLogin('signed-in-recently'));
     expect(message).not.toContain('expired');
     expect(message).toContain('re-send your prompt');
+  });
+
+  describe('the proxy watcher\'s health check', () => {
+    const REDIRECT = { location: 'https://x/oauth2/start?rd=%2F' };
+
+    function healthCheckContext(sent?: SSOAuth): ProxyContext {
+      const context = createProxyContext(sent);
+      context.method = 'GET';
+      context.url = '/v1/llm_models?include_all=true';
+      context.headers[HEALTH_CHECK_HEADER] = '1';
+      return context;
+    }
+
+    it('answers an expired session with the 401 and starts no sign-in, and never forwards the marker', async () => {
+      const interceptor = await plugin.createInterceptor(createPluginContext({ cookies: { session: 'abc' }, apiUrl: TARGET_API_URL }));
+      const context = healthCheckContext();
+      const tools = createTools();
+
+      await interceptor.onRequest!(context);
+      expect(context.headers[HEALTH_CHECK_HEADER]).toBeUndefined();
+
+      const result = await interceptor.onUpstreamResponse!(context, response(302, REDIRECT), tools);
+
+      expect(result.statusCode).toBe(401);
+      expect(startDetachedSsoLogin).not.toHaveBeenCalled();
+      expect(markAnalyticsAuthInvalid).toHaveBeenCalledTimes(1);
+      expect(tools.readBody).toHaveBeenCalledTimes(1);
+    });
+
+    it('starts no sign-in for a session-shaped 401 either, and still acts on the next real request', async () => {
+      // The store holds the very cookie the requests carry: nothing is superseded.
+      const interceptor = await plugin.createInterceptor(
+        createPluginContext({ cookies: { session: 'abc' }, apiUrl: TARGET_API_URL }, { refreshNow: async () => cookieAuth({ session: 'abc' }) })
+      );
+      const check = healthCheckContext(cookieAuth({ session: 'abc' }));
+      await interceptor.onRequest!(check);
+
+      expect((await interceptor.onUpstreamResponse!(check, response(401), createTools())).statusCode).toBe(401);
+      expect(startDetachedSsoLogin).not.toHaveBeenCalled();
+
+      // The check left the loop guard alone: had it recorded the cookie, this sign-in completing after it
+      // would make the guard pass the agent's own 401 through with no sign-in.
+      vi.mocked(getLastSignInAt).mockResolvedValue(Date.now() + 1_000);
+      await interceptor.onUpstreamResponse!(createProxyContext(cookieAuth({ session: 'abc' })), response(401), createTools());
+      expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
+    });
+
+    it('strips the marker on the bearer-auth profile too, whose interceptor is otherwise a no-op', async () => {
+      const interceptor = await plugin.createInterceptor(createPluginContext(jwtAuth('jwt-token'), EMPTY_STORE, AuthMethod.JWT));
+      const context = healthCheckContext();
+
+      await interceptor.onRequest!(context);
+
+      expect(context.headers[HEALTH_CHECK_HEADER]).toBeUndefined();
+      expect(interceptor.onUpstreamResponse).toBeUndefined();
+    });
+
+    it('still returns the replayed answer when the user signed in elsewhere since the check was sent', async () => {
+      const interceptor = await plugin.createInterceptor(
+        createPluginContext({ cookies: { session: 'old' }, apiUrl: TARGET_API_URL }, { refreshNow: async () => cookieAuth({ session: 'new' }) })
+      );
+      const context = healthCheckContext(cookieAuth({ session: 'old' }));
+      await interceptor.onRequest!(context);
+      const tools = createTools();
+      const replayed = response(200, { 'content-type': 'application/json' });
+      tools.retry.mockResolvedValue(replayed);
+
+      const result = await interceptor.onUpstreamResponse!(context, response(302, REDIRECT), tools);
+
+      expect(result).toBe(replayed);
+      expect(startDetachedSsoLogin).not.toHaveBeenCalled();
+      expect(markAnalyticsAuthInvalid).not.toHaveBeenCalled();
+    });
+  });
+
+  it.each([
+    ['/v1/messages', 'user'],
+    ['/v1/chat/completions?x=1', 'user'],
+    ['/v1/messages/count_tokens', 'background'],
+    ['/v1/llm_models?include_all=true', 'background'],
+  ] as const)('starts the sign-in for a rejected %s as %s', async (url, origin) => {
+    const interceptor = await plugin.createInterceptor(createPluginContext({ cookies: { session: 'abc' }, apiUrl: TARGET_API_URL }));
+    const context = createProxyContext();
+    context.url = url;
+    await interceptor.onRequest!(context);
+
+    await interceptor.onUpstreamResponse!(context, response(302, { location: 'https://x/oauth2/start?rd=%2F' }), createTools());
+
+    expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, origin);
   });
 
   describe('superseded credentials', () => {
@@ -660,7 +750,7 @@ describe('SSOSessionExpiryPlugin', () => {
       expect(markAnalyticsAuthInvalid).toHaveBeenCalledTimes(1);
       expect(vi.mocked(markAnalyticsAuthInvalid).mock.calls[0][1]).toBe(TARGET_API_URL);
       expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
-      expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, 'background');
+      expect(startDetachedSsoLogin).toHaveBeenCalledWith(TARGET_API_URL, 'user');
     });
 
     it('replays a 401 request sent with superseded cookies once and returns the retried response', async () => {

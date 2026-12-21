@@ -33,10 +33,17 @@
  * sign-in that has
  * completed since then (`getLastSignInAt`) AND the stored credential still has the same fingerprint: that sign-in
  * returned the very credentials the server rejected, so they were not the cause. Without a
- * completed sign-in the 401 is acted on again, so a user who ignored the browser tab still
- * recovers. The guard clears when the stored credential changes or a redirect rejection is seen. It
+ * completed sign-in the 401 is acted on again, but an ignored browser tab is not reopened on every
+ * rejection: a model call (`signInOriginOfPath`, request-origin.ts) asks for a sign-in as `'user'` and
+ * gets one at once, while other traffic asks as `'background'` and waits out the lock's backoff
+ * after unanswered sign-ins. The guard clears when the stored credential changes or a redirect rejection is seen. It
  * lives in memory only; a proxy daemon restart resets it (at worst one extra sign-in, bounded by
  * the lock and cooldown). A 403 is never acted on.
+ *
+ * The proxy watcher's deep check carries `HEALTH_CHECK_HEADER`. Both interceptors, the bearer-auth
+ * no-op one included, strip it before the request goes upstream. A marked request that meets an
+ * expiry still gets the superseded-credential replay; otherwise it writes the marker and gets the
+ * synthetic 401, but starts no sign-in and leaves the loop guard alone: nobody is at the screen.
  *
  * "The credential" is whatever SSO login the auth interceptor injected (`ProxyContext.sentAuth`):
  * cookies or an SSO-issued JWT alike. A request with no `sentAuth` (nothing was injected) counts as
@@ -70,6 +77,7 @@ import {
   DetachedLoginOutcome,
 } from '../../sso.detached-login.js';
 import { isSessionRejection401 } from './session-rejection.js';
+import { HEALTH_CHECK_HEADER, signInOriginOfPath } from '../request-origin.js';
 import type { CredentialRefresher } from './credential-refresh.js';
 import { AuthMethod } from '@/providers/core/types.js';
 import type { SSOAuth } from '../../auth/index.js';
@@ -112,6 +120,13 @@ function syntheticUnauthorized(
   synthetic.statusMessage = 'Unauthorized';
   synthetic.headers = { 'content-type': 'application/json', 'content-length': String(body.length) };
   return synthetic;
+}
+
+/** Removes the watcher's health-check marker from the request headers; true when it was there. */
+function takeHealthCheckMarker(context: ProxyContext): boolean {
+  if (context.headers[HEALTH_CHECK_HEADER] === undefined) return false;
+  delete context.headers[HEALTH_CHECK_HEADER];
+  return true;
 }
 
 function isOauthRedirect(response: IncomingMessage): boolean {
@@ -167,7 +182,8 @@ export class SSOSessionExpiryPlugin implements ProxyPlugin {
    */
   async createInterceptor(context: PluginContext): Promise<ProxyInterceptor> {
     if (!context.credentialRefresher || context.config.authMethod === AuthMethod.JWT) {
-      return { name: 'sso-session-expiry' }; // no onUpstreamResponse hook: bearer-auth profiles unaffected
+      // No onUpstreamResponse hook: bearer-auth profiles unaffected, except that the marker never goes upstream
+      return { name: 'sso-session-expiry', onRequest: async (ctx) => void takeHealthCheckMarker(ctx) };
     }
     return new SSOSessionExpiryInterceptor(context.config.targetApiUrl, context.credentialRefresher);
   }
@@ -183,6 +199,10 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
     private readonly targetApiUrl: string,
     private readonly credentialRefresher?: CredentialRefresher
   ) {}
+
+  async onRequest(context: ProxyContext): Promise<void> {
+    if (takeHealthCheckMarker(context)) context.metadata.healthCheck = true;
+  }
 
   async onUpstreamResponse(
     context: ProxyContext,
@@ -216,6 +236,9 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
     }
 
     const isRedirect = isOauthRedirect(response);
+    if (context.metadata?.healthCheck === true) {
+      return this.answerHealthCheck(response, seen.body, tools, isRedirect);
+    }
     if (!isRedirect) {
       if (await this.suppressedByLoopGuard()) {
         logger.debug(`[${this.name}] 401 repeated after a sign-in returned the same credentials; passing it through`);
@@ -237,7 +260,7 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
         this.targetApiUrl
       );
       failedStep = 'startDetachedSsoLogin';
-      outcome = await startDetachedSsoLogin(this.targetApiUrl, 'background');
+      outcome = await startDetachedSsoLogin(this.targetApiUrl, signInOriginOfPath(context.url));
     } catch (error) {
       // Any of the three steps above can reject; without this catch the raw rejection
       // would silently pass through and the <synthetic>-turn bug would recur.
@@ -249,6 +272,30 @@ class SSOSessionExpiryInterceptor implements ProxyInterceptor {
     }
 
     return syntheticUnauthorized(response, tools, sessionExpiredMessage(outcome));
+  }
+
+  /**
+   * The watcher's deep check met an expired session: record it for analytics and answer the synthetic
+   * 401, which the watcher reads as unauthorized. No sign-in, and the loop guard is not touched.
+   */
+  private async answerHealthCheck(
+    response: IncomingMessage,
+    body: Buffer | undefined,
+    tools: UpstreamResponseTools,
+    isRedirect: boolean
+  ): Promise<IncomingMessage> {
+    try {
+      if (body === undefined) await tools.readBody(response); // drain the rejected body; its content is discarded
+      await markAnalyticsAuthInvalid(
+        isRedirect
+          ? `oauth2-proxy redirected to ${OAUTH2_START_MARKER} (expired SSO session)`
+          : 'CodeMie API answered 401 (rejected SSO session)',
+        this.targetApiUrl
+      );
+    } catch (error) {
+      logger.debug(`[${this.name}] recording an expired session seen by the health check failed`, error);
+    }
+    return syntheticUnauthorized(response, tools, sessionExpiredMessage(undefined));
   }
 
   /**

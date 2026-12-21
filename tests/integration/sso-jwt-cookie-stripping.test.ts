@@ -279,7 +279,7 @@ describe('SSO login behind a cookie-stripping reverse proxy (end-to-end, in-proc
       expect(afterRejection.every((r) => r.authorization === undefined && r.cookie === COOKIE_HEADER)).toBe(true);
       expect(existsSync(jwtFile(upstream.origin))).toBe(false);
       expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
-      expect(startDetachedSsoLogin).toHaveBeenCalledWith(upstream.origin, 'background');
+      expect(startDetachedSsoLogin).toHaveBeenCalledWith(upstream.origin, 'user');
 
       // The re-login: the callback's cookies are rejected by the login check, so the JWT is stored
       const relogin = await storeSSOAuth(callback(upstream, { cookies: COOKIES, jwt: token }), upstream.origin);
@@ -341,7 +341,7 @@ describe('SSO login behind a cookie-stripping reverse proxy (end-to-end, in-proc
       expect(body.error.type).toBe('authentication_error');
       expect(body.error.message).toMatch(/^CodeMie SSO session expired\./);
       expect(startDetachedSsoLogin).toHaveBeenCalledTimes(1);
-      expect(startDetachedSsoLogin).toHaveBeenCalledWith(upstream.origin, 'background');
+      expect(startDetachedSsoLogin).toHaveBeenCalledWith(upstream.origin, 'user');
     });
   });
 });
