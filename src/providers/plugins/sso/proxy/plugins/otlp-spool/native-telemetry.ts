@@ -8,6 +8,7 @@ import {
   OTEL_NATIVE_STREAMS,
   REDUCING_EXT,
   heldFile,
+  spoolBaseRoot,
   spoolRoot,
   statusFile,
   streamFile,
@@ -22,7 +23,7 @@ import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
 import { fileExists, readRange } from './spool-files.js';
 import { acquireForwardLock } from './forward-lock.js';
-import { moveMarkerExists } from './analytics-folder-paths.js';
+import { localSpoolRoot, moveMarkerExists } from './analytics-folder-paths.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 import { noteProtobufDropped } from './protobuf-drop.js';
 
@@ -354,7 +355,8 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
  * 0.17.5-0.17.7 read the stream files only inside a tick that holds it (`processSessionTick`), so none starts mid-rewrite.
  * A stream whose tail cannot be rewritten is discarded instead (its cursor to EOF, recorded as `lastLoss`), never left
  * raw. Put off (`nativeRewriteOwed`) while this process forwards the session: the tick acknowledges offsets of the file as
- * it read it. Skipped while the session has a move marker (the move reduces as it copies). Mutates `status` only; the
+ * it read it. Skipped in the local spool while the session has a move marker (the move reduces as it
+ * copies). Mutates `status` only; the
  * caller writes it. Caller holds the session lock.
  */
 export async function reduceUnforwardedNativeLocked(sessionId: string, status: SessionStatus): Promise<void> {
@@ -365,7 +367,8 @@ export async function reduceUnforwardedNativeLocked(sessionId: string, status: S
   delete status.nativeRewriteOwed;
   // A move in flight holds byte offsets into these files: shortening them would leave its marker and cursors past EOF.
   // Nothing raw is lost by waiting: the move reduces by the session's decision as it copies (`copy` re-reads `reduction`).
-  if (await moveMarkerExists(sessionId)) {
+  // Only the local spool is moved: a marker left in the folder says nothing of the same session id in the proxy's spool.
+  if (spoolBaseRoot() === localSpoolRoot() && (await moveMarkerExists(sessionId))) {
     logger.debug('[otlp-spool] native tail not rewritten: a move of the session is in flight', ...sanitizeLogArgs({ sessionId }));
     return;
   }

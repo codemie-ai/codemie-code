@@ -252,8 +252,28 @@ describe('native telemetry under the reduction decision', () => {
       expect(status.cursors.logs).toBe(Buffer.byteLength('FORWARDED'));
     });
 
-    it('does nothing while the session has a move marker', async () => {
+    /** The local daemon's process: its spool is the one the analytics folder is moved from. */
+    async function localModules() {
+      const loaded = await modules();
+      const { localSpoolRoot } = await import('../analytics-folder-paths.js');
+      spool = localSpoolRoot();
+      loaded.useSpoolRoot(spool);
+      return loaded;
+    }
+
+    it('ignores a move marker left by the local mode when the spool is the proxy\'s', async () => {
       const { reduceUnforwardedNativeLocked } = await modules();
+      const status = await spoolWith('otel_logs.ndjson', '', nativeLine(), 'logsJson');
+      await mkdir(join(home, 'analytics', 'sessions'), { recursive: true });
+      await writeFile(join(home, 'analytics', 'sessions', `${SESSION}.moving`), '{}');
+
+      await reduceUnforwardedNativeLocked(SESSION, status);
+
+      expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).not.toContain(SECRET);
+    });
+
+    it('does nothing while the session has a move marker', async () => {
+      const { reduceUnforwardedNativeLocked } = await localModules();
       const status = await spoolWith('otel_logs.ndjson', '', nativeLine(), 'logsJson');
       const folder = join(home, 'analytics', 'sessions');
       await mkdir(folder, { recursive: true });
@@ -266,7 +286,7 @@ describe('native telemetry under the reduction decision', () => {
     });
 
     it('does nothing when the move marker cannot be checked', async () => {
-      const { reduceUnforwardedNativeLocked } = await modules();
+      const { reduceUnforwardedNativeLocked } = await localModules();
       const status = await spoolWith('otel_logs.ndjson', '', nativeLine(), 'logsJson');
       state.unstatable = '.moving';
 
