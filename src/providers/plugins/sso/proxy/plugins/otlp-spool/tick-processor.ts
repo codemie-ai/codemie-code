@@ -18,7 +18,7 @@ import {
   pendingHooksMarkedLocked,
   recordLossLocked,
 } from './spool-io.js';
-import { beginNativeForward, endNativeForward, settleHeldNativeSafelyLocked } from './native-telemetry.js';
+import { beginNativeForward, endNativeForward, recoverHeldStatusLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
@@ -294,7 +294,8 @@ async function processLockedTick(
   const policyState = endpoint ? await tickPolicyState(credentials, endpoint, reprobe, sessionId) : undefined;
 
   await withSessionLock(sessionId, async () => {
-    const status = await readStatus(sessionId);
+    // A session with only held native data may have lost its status to an older CLI's sweep: it gets one back.
+    const status = (await readStatus(sessionId)) ?? (await recoverHeldStatusLocked(sessionId));
     if (!status) {
       return;
     }

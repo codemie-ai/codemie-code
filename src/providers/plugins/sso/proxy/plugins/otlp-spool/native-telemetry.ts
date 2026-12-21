@@ -17,8 +17,8 @@ import {
   type SpoolStream,
 } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
-import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
-import { ensureReductionMarker } from './reduction-marker.js';
+import { createStatus, readStatus, readStatusState, writeStatus, type SessionStatus } from './session-status.js';
+import { applyReductionMarker, ensureReductionMarker } from './reduction-marker.js';
 import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
 import { fileExists, fileMayExist, readExactRange } from './spool-files.js';
@@ -108,6 +108,45 @@ async function hasHeldNative(sessionId: string): Promise<boolean> {
   return false;
 }
 
+/** When the oldest held file of a session was first written; undefined with none (or none that can be read). */
+async function oldestHeldMs(sessionId: string): Promise<number | undefined> {
+  let oldest: number | undefined;
+  for (const stream of OTEL_NATIVE_STREAMS) {
+    try {
+      const { birthtimeMs, mtimeMs } = await stat(heldFile(sessionId, stream));
+      const at = birthtimeMs > 0 ? Math.min(birthtimeMs, mtimeMs) : mtimeMs; // 0: the file system keeps no birth time
+      oldest = Math.min(oldest ?? at, at);
+    } catch {
+      // no held file for this stream
+    }
+  }
+  return oldest;
+}
+
+/**
+ * The first status of a session, or the one it gets back after an older CLI swept it (that CLI does not see held files,
+ * and removes the status of a session it takes for empty): the decision is taken from the reduction marker, and the hold
+ * goes on from the oldest held file, so repeated sweeps never restart its clock. Not written here.
+ */
+async function newNativeStatus(sessionId: string): Promise<SessionStatus> {
+  const status = await applyReductionMarker(sessionId, createStatus());
+  const since = status.reduction ? undefined : await oldestHeldMs(sessionId);
+  if (since !== undefined) status.unboundSince = Math.floor(since);
+  return status;
+}
+
+/**
+ * Gives a session that has held files and no status its status back, written; null for any other session, one whose status
+ * exists but cannot be read included. Without it every tick would pass the session by and the sweep would keep its held
+ * data for good. Caller holds the session lock.
+ */
+export async function recoverHeldStatusLocked(sessionId: string): Promise<SessionStatus | null> {
+  if (!(await hasHeldNative(sessionId)) || (await readStatusState(sessionId)).kind !== 'absent') return null;
+  const status = await newNativeStatus(sessionId);
+  await writeStatus(sessionId, status);
+  return status;
+}
+
 /** Total size of the held files of a session. */
 async function heldBytesOf(sessionId: string): Promise<number> {
   let total = 0;
@@ -171,7 +210,7 @@ export async function appendNativeTelemetry(
     await readOrCreateEpoch();
     await mkdir(spoolRoot(), { recursive: true, mode: 0o700 });
     const existing = await readStatus(sessionId);
-    const status = existing ?? createStatus();
+    const status = existing ?? (await newNativeStatus(sessionId));
     if (!existing) await writeStatus(sessionId, status);
     // What waited before this piece is released first, so the stream keeps its order.
     await settleHeldNativeSafelyLocked(sessionId, status);
