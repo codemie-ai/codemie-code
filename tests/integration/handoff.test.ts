@@ -57,7 +57,10 @@ interface Fixture {
   home: string;
   globalDir: string;
   versionsRoot: string;
+  /** Version folder `versions/<v>`: holds the leases and is the ownership check target. */
   folder: string;
+  /** Package root `versions/<v>/node_modules/@codemieai/code`: package.json, bin/, dist/. */
+  pkgRoot: string;
   writePointer(pointer: Record<string, unknown> | string): void;
   writeEntry(name: string, source?: string): void;
   load(): Promise<{ handoff: (name: string) => Promise<boolean> }>;
@@ -69,17 +72,18 @@ function createFixture(): Fixture {
   const globalDir = join(root, 'global');
   const versionsRoot = join(home, 'versions');
   const folder = join(versionsRoot, ACTIVE_VERSION);
+  const pkgRoot = join(folder, 'node_modules', '@codemieai', 'code');
 
   mkdirSync(join(globalDir, 'bin'), { recursive: true });
   writeFileSync(join(globalDir, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: GLOBAL_VERSION }));
   copyFileSync(HANDOFF_SRC, join(globalDir, 'bin', 'handoff.js'));
 
-  mkdirSync(join(folder, 'bin'), { recursive: true });
+  mkdirSync(join(pkgRoot, 'bin'), { recursive: true });
   const bin: Record<string, string> = {
     codemie: './bin/codemie.js',
     'codemie-claude': './bin/codemie-claude.js',
   };
-  writeFileSync(join(folder, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: ACTIVE_VERSION, bin }));
+  writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: ACTIVE_VERSION, bin }));
 
   const fixture: Fixture = {
     root,
@@ -87,11 +91,12 @@ function createFixture(): Fixture {
     globalDir,
     versionsRoot,
     folder,
+    pkgRoot,
     writePointer(pointer) {
       writeFileSync(join(versionsRoot, 'active.json'), typeof pointer === 'string' ? pointer : JSON.stringify(pointer));
     },
     writeEntry(name, source = PROBE_SOURCE) {
-      writeFileSync(join(folder, 'bin', `${name}.js`), source);
+      writeFileSync(join(pkgRoot, 'bin', `${name}.js`), source);
     },
     async load() {
       return import(pathToFileURL(join(globalDir, 'bin', 'handoff.js')).href);
@@ -131,7 +136,7 @@ describe('bin/handoff.js', () => {
       const { handoff } = await fx.load();
 
       await expect(handoff('codemie-claude')).resolves.toBe(true);
-      expect(probe()?.file).toBe(pathToFileURL(join(fx.folder, 'bin', 'codemie-claude.js')).href);
+      expect(probe()?.file).toBe(pathToFileURL(join(fx.pkgRoot, 'bin', 'codemie-claude.js')).href);
     });
 
     it('sets the install identity before the version code runs', async () => {
@@ -142,7 +147,7 @@ describe('bin/handoff.js', () => {
       expect(probe()?.identity).toEqual({
         stableEntry: join(fx.globalDir, 'bin', 'codemie.js'),
         globalRoot: fx.globalDir,
-        codeRoot: fx.folder,
+        codeRoot: fx.pkgRoot,
         version: ACTIVE_VERSION,
         invokedAs: 'codemie-claude',
       });
@@ -160,19 +165,19 @@ describe('bin/handoff.js', () => {
       const { handoff } = await fx.load();
 
       await expect(handoff('codemie-gemini')).resolves.toBe(true);
-      expect(probe()?.file).toBe(pathToFileURL(join(fx.folder, 'bin', 'codemie.js')).href);
+      expect(probe()?.file).toBe(pathToFileURL(join(fx.pkgRoot, 'bin', 'codemie.js')).href);
       expect(probe()?.identity?.invokedAs).toBe('codemie-gemini');
     });
 
     it('resolves the entry through the version package.json bin map', async () => {
-      const pkg = JSON.parse(readFileSync(join(fx.folder, 'package.json'), 'utf-8'));
+      const pkg = JSON.parse(readFileSync(join(fx.pkgRoot, 'package.json'), 'utf-8'));
       pkg.bin['codemie-code'] = './bin/agent-executor.js';
-      writeFileSync(join(fx.folder, 'package.json'), JSON.stringify(pkg));
+      writeFileSync(join(fx.pkgRoot, 'package.json'), JSON.stringify(pkg));
       fx.writeEntry('agent-executor');
       const { handoff } = await fx.load();
 
       await expect(handoff('codemie-code')).resolves.toBe(true);
-      expect(probe()?.file).toBe(pathToFileURL(join(fx.folder, 'bin', 'agent-executor.js')).href);
+      expect(probe()?.file).toBe(pathToFileURL(join(fx.pkgRoot, 'bin', 'agent-executor.js')).href);
     });
 
     it('lets an error thrown by the version code propagate (the command already started there)', async () => {
@@ -253,32 +258,38 @@ describe('bin/handoff.js', () => {
       await expectFallback();
     });
 
-    it('when the version folder has no package.json', async () => {
-      rmSync(join(fx.folder, 'package.json'));
+    it('when the package root is missing from the version folder', async () => {
+      rmSync(join(fx.folder, 'node_modules'), { recursive: true });
       await expectFallback();
     });
 
-    it('when the version folder package.json is another version', async () => {
-      writeFileSync(join(fx.folder, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: '3.0.0', bin: { codemie: './bin/codemie.js' } }));
+    it('when the package root has no package.json', async () => {
+      rmSync(join(fx.pkgRoot, 'package.json'));
       await expectFallback();
     });
 
-    it('when the version folder has no bin/codemie.js', async () => {
-      rmSync(join(fx.folder, 'bin', 'codemie.js'));
+    it('when the package root package.json is another version', async () => {
+      writeFileSync(join(fx.pkgRoot, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: '3.0.0', bin: { codemie: './bin/codemie.js' } }));
+      await expectFallback();
+    });
+
+    it('when the package root has no bin/codemie.js', async () => {
+      rmSync(join(fx.pkgRoot, 'bin', 'codemie.js'));
       await expectFallback('codemie');
     });
 
-    it('when neither the name nor codemie exists in the version folder', async () => {
-      rmSync(join(fx.folder, 'bin', 'codemie.js'));
+    it('when neither the name nor codemie exists in the package root', async () => {
+      rmSync(join(fx.pkgRoot, 'bin', 'codemie.js'));
       await expectFallback('codemie-gemini');
     });
 
-    it('when a bin entry points outside the version folder', async () => {
-      writeFileSync(join(fx.root, 'evil.js'), PROBE_SOURCE);
-      const pkg = JSON.parse(readFileSync(join(fx.folder, 'package.json'), 'utf-8'));
+    it('when a bin entry points outside the package root', async () => {
+      // Inside the version folder but outside the package root.
+      writeFileSync(join(fx.folder, 'evil.js'), PROBE_SOURCE);
+      const pkg = JSON.parse(readFileSync(join(fx.pkgRoot, 'package.json'), 'utf-8'));
       pkg.bin['codemie-claude'] = '../../../evil.js';
       pkg.bin.codemie = '../../../evil.js';
-      writeFileSync(join(fx.folder, 'package.json'), JSON.stringify(pkg));
+      writeFileSync(join(fx.pkgRoot, 'package.json'), JSON.stringify(pkg));
       await expectFallback();
     });
 
@@ -344,12 +355,14 @@ describe('end to end through the real stubs', () => {
   let root: string;
   let home: string;
   let folder: string;
+  let pkgRoot: string;
 
   beforeEach(() => {
     root = realpathSync(mkdtempSync(join(tmpdir(), 'codemie-handoff-e2e-')));
     home = join(root, 'home');
     folder = join(home, 'versions', E2E_VERSION);
-    mkdirSync(folder, { recursive: true });
+    pkgRoot = join(folder, 'node_modules', '@codemieai', 'code');
+    mkdirSync(pkgRoot, { recursive: true });
     writeFileSync(
       join(home, 'versions', 'active.json'),
       JSON.stringify({ schema: 1, version: E2E_VERSION, globalDir: realpathSync(REPO_ROOT), installedOver: repoVersion }),
@@ -370,14 +383,14 @@ describe('end to end through the real stubs', () => {
   }
 
   it('a global stub runs the version folder entry instead of its own code', () => {
-    mkdirSync(join(folder, 'bin'));
+    mkdirSync(join(pkgRoot, 'bin'));
     writeFileSync(
-      join(folder, 'package.json'),
+      join(pkgRoot, 'package.json'),
       JSON.stringify({ name: '@codemieai/code', version: E2E_VERSION, bin: { codemie: './bin/codemie.js', 'codemie-mcp-proxy': './bin/codemie-mcp-proxy.js' } }),
     );
-    writeFileSync(join(folder, 'bin', 'codemie.js'), 'console.log("wrong entry");\n');
+    writeFileSync(join(pkgRoot, 'bin', 'codemie.js'), 'console.log("wrong entry");\n');
     writeFileSync(
-      join(folder, 'bin', 'codemie-mcp-proxy.js'),
+      join(pkgRoot, 'bin', 'codemie-mcp-proxy.js'),
       `const id = globalThis[Symbol.for('codemie.install-identity')]; console.log('FROM-VERSION ' + id.invokedAs + ' ' + id.version);\n`,
     );
 
@@ -393,9 +406,9 @@ describe('end to end through the real stubs', () => {
       const bin = { ...repoPkg.bin };
       delete bin['codemie-gemini'];
       delete bin['codemie-mcp-proxy'];
-      writeFileSync(join(folder, 'package.json'), JSON.stringify({ ...repoPkg, version: E2E_VERSION, bin }));
-      symlinkSync(join(REPO_ROOT, 'bin'), join(folder, 'bin'), 'dir');
-      symlinkSync(join(REPO_ROOT, 'dist'), join(folder, 'dist'), 'dir');
+      writeFileSync(join(pkgRoot, 'package.json'), JSON.stringify({ ...repoPkg, version: E2E_VERSION, bin }));
+      symlinkSync(join(REPO_ROOT, 'bin'), join(pkgRoot, 'bin'), 'dir');
+      symlinkSync(join(REPO_ROOT, 'dist'), join(pkgRoot, 'dist'), 'dir');
     });
 
     it('prints the replacement of a retired agent and exits 1', () => {

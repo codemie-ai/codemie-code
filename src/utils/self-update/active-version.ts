@@ -46,6 +46,17 @@ export function versionDir(v: string): string {
   return path.join(versionsRoot(), v);
 }
 
+/** Name of the package npm installs into a version folder. */
+export const CODEMIE_PACKAGE_NAME = '@codemieai/code';
+
+/**
+ * Package root inside one version folder: updates run `npm install --prefix <staging>` and the
+ * staging folder becomes `versions/<v>`, so package.json, bin/ and dist/ live under node_modules.
+ */
+export function versionPackageRoot(v: string): string {
+  return path.join(versionDir(v), 'node_modules', ...CODEMIE_PACKAGE_NAME.split('/'));
+}
+
 /** Reads the pointer; a missing, unreadable, malformed, unknown-schema or unsafe pointer is `null`. */
 export async function readActiveVersion(): Promise<ActiveVersion | null> {
   let raw: string;

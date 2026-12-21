@@ -3,8 +3,9 @@
  *
  * Every global bin entry calls `handoff(<its bin name>)` before it loads anything else. When the
  * active-version pointer (`<CodeMie home>/versions/active.json`) is bound to this global install,
- * the entry of the same name in `<CodeMie home>/versions/<version>` is imported in this process and
- * the calling stub stops. In every other case the stub runs its own (global) copy as before.
+ * the entry of the same name in the package root of `<CodeMie home>/versions/<version>`
+ * (`node_modules/@codemieai/code`, where `npm install --prefix` puts it) is imported in this
+ * process and the calling stub stops. In every other case the stub runs its own (global) copy as before.
  *
  * FROZEN CODE: this file only changes when the global package is reinstalled through npm, never
  * through an automatic update, so it must stay minimal and read old and new pointers alike.
@@ -22,6 +23,9 @@ const IDENTITY_KEY = Symbol.for('codemie.install-identity');
 /** Same rule as isValidVersionSegment in src/utils/self-update/active-version.ts. */
 const VERSION_SEGMENT_RE =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+
+/** Same layout as versionPackageRoot() in src/utils/self-update/active-version.ts. */
+const PACKAGE_ROOT_PARTS = ['node_modules', '@codemieai', 'code'];
 
 /** Same rule as getCodemieHome() in src/utils/paths.ts. */
 function codemieHome() {
@@ -45,12 +49,12 @@ function readPointer(versionsRoot) {
   return p;
 }
 
-/** Absolute path of bin entry `name` in the version package, when it exists inside the folder. */
-function binEntry(folder, pkg, name) {
+/** Absolute path of bin entry `name` in the version package, when it exists inside the package root. */
+function binEntry(root, pkg, name) {
   const rel = pkg.bin && typeof pkg.bin === 'object' ? pkg.bin[name] : undefined;
   if (typeof rel !== 'string') return null;
-  const file = resolve(folder, rel);
-  if (!file.startsWith(folder + sep) || !existsSync(file)) return null;
+  const file = resolve(root, rel);
+  if (!file.startsWith(root + sep) || !existsSync(file)) return null;
   return file;
 }
 
@@ -84,10 +88,12 @@ function resolveHandoff(name) {
   if (!stat.isDirectory()) return null;
   if (geteuid && stat.uid !== geteuid()) return null;
 
-  const pkg = readJson(join(folder, 'package.json'));
+  // npm installed the package under node_modules of the version folder.
+  const packageRoot = join(folder, ...PACKAGE_ROOT_PARTS);
+  const pkg = readJson(join(packageRoot, 'package.json'));
   if (!pkg || pkg.version !== pointer.version) return null;
 
-  const entry = binEntry(folder, pkg, name) ?? binEntry(folder, pkg, 'codemie');
+  const entry = binEntry(packageRoot, pkg, name) ?? binEntry(packageRoot, pkg, 'codemie');
   if (!entry) return null;
 
   return {
@@ -96,7 +102,7 @@ function resolveHandoff(name) {
     identity: {
       stableEntry: join(globalRoot, 'bin', 'codemie.js'),
       globalRoot,
-      codeRoot: folder,
+      codeRoot: packageRoot,
       version: pointer.version,
       invokedAs: name,
     },

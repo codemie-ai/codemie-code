@@ -48,6 +48,14 @@ describe('active-version pointer', () => {
       const mod = await load();
       expect(mod.versionDir('0.18.0')).toBe(path.join(home, 'versions', '0.18.0'));
     });
+
+    it('should put the package root under node_modules of the version folder', async () => {
+      const mod = await load();
+      expect(mod.CODEMIE_PACKAGE_NAME).toBe('@codemieai/code');
+      expect(mod.versionPackageRoot('0.18.0')).toBe(
+        path.join(home, 'versions', '0.18.0', 'node_modules', '@codemieai', 'code')
+      );
+    });
   });
 
   describe('isValidVersionSegment', () => {
