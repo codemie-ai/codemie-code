@@ -86,6 +86,33 @@ describe('resolveMainCheckoutRoot', () => {
       expect(await resolveMainCheckoutRoot(worktree)).toBeUndefined();
     });
 
+    it('finds the submodule checkout when git moved core.worktree to config.worktree', async () => {
+      const subSource = await createRepo(base, 'subsource');
+      const superRepo = await createRepo(base, 'super');
+      git(superRepo, 'submodule', 'add', subSource, 'sub');
+      const submodule = path.join(superRepo, 'sub');
+      git(submodule, 'sparse-checkout', 'init');
+      const worktree = addWorktree(submodule, '../../sub-wt', 'swt');
+      expect(await resolveMainCheckoutRoot(worktree)).toBe(submodule);
+    });
+
+    it('answers undefined for a worktree of a bare clone when git moved core.bare to config.worktree', async () => {
+      const source = await createRepo(base, 'source');
+      const project = path.join(base, 'project');
+      await mkdir(project);
+      git(project, 'clone', '--bare', source, '.git');
+      const worktree = addWorktree(path.join(project, '.git'), '../wt', 'bare-wt');
+      git(worktree, 'sparse-checkout', 'init');
+      expect(await resolveMainCheckoutRoot(worktree)).toBeUndefined();
+    });
+
+    it('finds the main checkout when worktreeConfig is on but there is no config.worktree', async () => {
+      const main = await createRepo(base, 'main');
+      const sibling = addWorktree(main, '../sibling', 'sib');
+      git(main, 'config', 'extensions.worktreeConfig', 'true');
+      expect(await resolveMainCheckoutRoot(sibling)).toBe(main);
+    });
+
     async function separateGitDirCheckout(): Promise<{ checkout: string; worktree: string; gitDir: string }> {
       const checkout = path.join(base, 'sepmain');
       const gitDir = path.join(base, 'sepgit');

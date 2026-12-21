@@ -25,10 +25,12 @@ const inFlight = new Map<string, Promise<string | undefined>>();
  * dir, whose `commondir` file names the repository's common dir. A normal repo (`.git` is a directory), a submodule
  * and a `--separate-git-dir` checkout have no `commondir` and are their own main checkout, so they answer
  * `undefined`. When the common dir is named `.git` the main checkout is its parent. Any other common dir (a
- * submodule's `.git/modules/<name>`, a separate git dir) names its checkout in `core.worktree`, read with one git
- * call; a bare repository (`bare = true`) has no checkout at all, and a separate git dir that records no
+ * submodule's `.git/modules/<name>`, a separate git dir) names its checkout in `core.worktree`, read with `git
+ * config`; a bare repository (`bare = true`) has no checkout at all, and a separate git dir that records no
  * `core.worktree` (what `git init --separate-git-dir` writes) leaves the checkout unknowable from the repository,
- * so its worktrees answer `undefined`. Nothing here reads the process's `GIT_*` variables.
+ * so its worktrees answer `undefined`. With `extensions.worktreeConfig` on, git keeps `core.bare` and `core.worktree`
+ * in the common dir's `config.worktree` (`git sparse-checkout init` moves them there), so that file is read too and
+ * wins over `config`. Nothing here reads the process's `GIT_*` variables.
  *
  * Never throws: an unreadable file, git missing or timing out yields `undefined`, exactly as if the directory were not
  * a linked worktree. Definite answers are cached for minutes, unknown ones for seconds, at most 256 roots, with one
@@ -95,8 +97,10 @@ async function lookupMainCheckout(root: string): Promise<Lookup> {
   const commonDir = path.resolve(gitDir, commonDirText.trim());
 
   const config = await readFile(path.join(commonDir, 'config'), 'utf8');
-  const isBare = /^\s*bare\s*=\s*true\s*$/im.test(config);
-  const namesWorktree = /^\s*worktree\s*=/im.test(config);
+  const usesWorktreeConfig = /^\s*worktreeConfig\s*=\s*true\s*$/im.test(config);
+  const worktreeConfig = usesWorktreeConfig ? await readIfExists(path.join(commonDir, 'config.worktree')) : '';
+  const isBare = (bareSetting(worktreeConfig) ?? bareSetting(config)) === 'true';
+  const namesWorktree = [worktreeConfig, config].some((text) => /^\s*worktree\s*=/im.test(text));
   if (isBare) {
     logger.debug(`[git-main-checkout] ${commonDir} is a bare repository: no main checkout`);
     return { main: undefined, definite: true };
@@ -104,25 +108,42 @@ async function lookupMainCheckout(root: string): Promise<Lookup> {
   if (!namesWorktree && path.basename(commonDir) === '.git') {
     return { main: path.dirname(commonDir), definite: true };
   }
-  return mainCheckoutFromCoreWorktree(root, commonDir);
+  return mainCheckoutFromCoreWorktree(root, commonDir, usesWorktreeConfig ? ['config.worktree', 'config'] : ['config']);
 }
 
-async function mainCheckoutFromCoreWorktree(root: string, commonDir: string): Promise<Lookup> {
-  const result = await exec('git', ['config', '--file', path.join(commonDir, 'config'), '--get', 'core.worktree'], {
-    cwd: root,
-    timeout: GIT_TIMEOUT_MS,
-    closeStdin: true,
-    unsetEnv: GIT_ENV_TO_UNSET
-  });
-  const value = result.stdout.trim();
-  if (result.code === 0 && value) {
-    const main = path.resolve(commonDir, value);
-    return { main: main === root ? undefined : main, definite: true };
+/** The last `bare` value in a git config text, lower-cased, or `undefined` when it sets none. */
+function bareSetting(config: string): string | undefined {
+  return [...config.matchAll(/^\s*bare\s*=\s*(\w+)\s*$/gim)].at(-1)?.[1].toLowerCase();
+}
+
+async function readIfExists(file: string): Promise<string> {
+  try {
+    return await readFile(file, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return '';
+    throw error;
   }
-  if (result.code === 1) {
-    logger.debug(`[git-main-checkout] ${commonDir} names no checkout (no core.worktree): no main checkout`);
-    return { main: undefined, definite: true };
+}
+
+/** Asks each config file in turn, highest precedence first; `git config` exits 1 when a file is missing or has no such key. */
+async function mainCheckoutFromCoreWorktree(root: string, commonDir: string, configFiles: string[]): Promise<Lookup> {
+  for (const file of configFiles) {
+    const result = await exec('git', ['config', '--file', path.join(commonDir, file), '--get', 'core.worktree'], {
+      cwd: root,
+      timeout: GIT_TIMEOUT_MS,
+      closeStdin: true,
+      unsetEnv: GIT_ENV_TO_UNSET
+    });
+    const value = result.stdout.trim();
+    if (result.code === 0 && value) {
+      const main = path.resolve(commonDir, value);
+      return { main: main === root ? undefined : main, definite: true };
+    }
+    if (result.code !== 1) {
+      logger.debug(`[git-main-checkout] git config exited with code ${result.code}: main checkout unknown`);
+      return { main: undefined, definite: false };
+    }
   }
-  logger.debug(`[git-main-checkout] git config exited with code ${result.code}: main checkout unknown`);
-  return { main: undefined, definite: false };
+  logger.debug(`[git-main-checkout] ${commonDir} names no checkout (no core.worktree): no main checkout`);
+  return { main: undefined, definite: true };
 }
