@@ -18,7 +18,7 @@ import {
   pendingHooksMarkedLocked,
   recordLossLocked,
 } from './spool-io.js';
-import { settleHeldNativeSafelyLocked } from './native-telemetry.js';
+import { beginNativeForward, endNativeForward, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
@@ -267,9 +267,12 @@ export async function processSessionTick(
   const lock = await acquireForwardLock(sessionId, { mode: 'try' });
   if (!lock) return;
 
+  // From here to the end of the tick a native tail is not rewritten: this tick acknowledges offsets it read before.
+  beginNativeForward(sessionId);
   try {
     await processLockedTick(sessionId, credentials, options);
   } finally {
+    await endNativeForward(sessionId);
     await lock.release();
   }
 }

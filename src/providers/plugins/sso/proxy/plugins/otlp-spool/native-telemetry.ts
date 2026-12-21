@@ -9,6 +9,7 @@ import {
   REDUCING_EXT,
   heldFile,
   spoolRoot,
+  statusFile,
   streamFile,
   type OtelJsonStream,
   type OtelStream,
@@ -36,6 +37,9 @@ export const MAX_HELD_NATIVE_BYTES = 32 * 1024 * 1024;
 
 /** Sessions already warned of a drop at the hold cap: one warning per session per daemon run. */
 const capWarned = new Set<string>();
+
+/** Sessions this process is forwarding right now, by status file path (one id may exist in two spool segments). */
+const forwarding = new Set<string>();
 
 /**
  * Appends to a stream file and keeps its status in step: creates the status when there is none, and resets a cursor left
@@ -279,12 +283,30 @@ export async function holdOrSettleReductionLocked(
 }
 
 /**
+ * Moves the offsets a status keeps past the cursor of a rewritten stream (the end of a failing range, the size at the
+ * last SessionEnd) with `moved`: left as they were, a retention expiry would put the cursor inside a later record.
+ */
+function moveTailOffsets(status: SessionStatus, stream: OtelStream | OtelJsonStream, moved: (offset: number) => number): void {
+  const cursor = status.cursors[stream];
+  const failing = status.delivery?.[stream];
+  if (failing && failing.cursor === cursor && failing.end > cursor) {
+    failing.end = moved(failing.end);
+    if (failing.end <= cursor) delete status.delivery![stream]; // nothing of the failing range is left
+    if (Object.keys(status.delivery!).length === 0) delete status.delivery;
+  }
+  const ended = status.endedSizes?.[stream];
+  if (ended !== undefined && ended > cursor) status.endedSizes![stream] = moved(ended);
+}
+
+/**
  * Replaces the unforwarded tail of one native stream (the bytes past `cursor`) as the decision `on` stores it: JSON lines
  * reduced (a line that cannot be reduced is left out), protobuf dropped (truncated to the cursor). The forwarded prefix is
- * kept byte for byte, so every cursor into it stays valid. JSON is rewritten through a temporary copy renamed over the
- * stream file, so a crash leaves either the old file or the new one. Caller holds the session lock.
+ * kept byte for byte, so every cursor into it stays valid; the other offsets `status` keeps into the tail are moved to
+ * the new layout. JSON is rewritten through a temporary copy renamed over the stream file, so a crash leaves either the
+ * old file or the new one. Mutates `status` only. Caller holds the session lock.
  */
-async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJsonStream, cursor: number): Promise<void> {
+async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJsonStream, status: SessionStatus): Promise<void> {
+  const cursor = status.cursors[stream];
   const path = streamFile(sessionId, stream);
   let size: number;
   try {
@@ -296,6 +318,7 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
   if (size <= cursor) return;
   if (!isJsonStream(stream)) {
     await truncate(path, cursor);
+    moveTailOffsets(status, stream, () => cursor);
     noteProtobufDropped();
     return;
   }
@@ -316,6 +339,7 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
       covered = now;
     }
     await rename(temp, path);
+    moveTailOffsets(status, stream, (offset) => cursor + Buffer.byteLength(reduceNdjson(tail.subarray(0, offset - cursor).toString('utf8'))));
   } catch (err) {
     await unlink(temp).catch(() => undefined);
     throw err;
@@ -329,10 +353,16 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
  * batch; reducing a reduced record gives it back unchanged. The cross-process forward lock is taken when free: CLIs
  * 0.17.5-0.17.7 read the stream files only inside a tick that holds it (`processSessionTick`), so none starts mid-rewrite.
  * A stream whose tail cannot be rewritten is discarded instead (its cursor to EOF, recorded as `lastLoss`), never left
- * raw. Skipped while the session has a move marker (the move reduces as it copies). Mutates `status` only; the caller
- * writes it. Caller holds the session lock.
+ * raw. Put off (`nativeRewriteOwed`) while this process forwards the session: the tick acknowledges offsets of the file as
+ * it read it. Skipped while the session has a move marker (the move reduces as it copies). Mutates `status` only; the
+ * caller writes it. Caller holds the session lock.
  */
 export async function reduceUnforwardedNativeLocked(sessionId: string, status: SessionStatus): Promise<void> {
+  if (forwarding.has(statusFile(sessionId))) {
+    status.nativeRewriteOwed = true;
+    return;
+  }
+  delete status.nativeRewriteOwed;
   // A move in flight holds byte offsets into these files: shortening them would leave its marker and cursors past EOF.
   // Nothing raw is lost by waiting: the move reduces by the session's decision as it copies (`copy` re-reads `reduction`).
   if (await moveMarkerExists(sessionId)) {
@@ -343,7 +373,7 @@ export async function reduceUnforwardedNativeLocked(sessionId: string, status: S
   try {
     for (const stream of OTEL_NATIVE_STREAMS) {
       try {
-        await reduceStreamTail(sessionId, stream, status.cursors[stream]);
+        await reduceStreamTail(sessionId, stream, status);
       } catch (err) {
         const size = await stat(streamFile(sessionId, stream)).then((info) => info.size, () => status.cursors[stream]);
         const bytes = Math.max(0, size - status.cursors[stream]);
@@ -354,5 +384,29 @@ export async function reduceUnforwardedNativeLocked(sessionId: string, status: S
     }
   } finally {
     await lock?.release();
+  }
+}
+
+/** This process starts forwarding the session: until `endNativeForward`, a rewrite of its native tail is put off. */
+export function beginNativeForward(sessionId: string): void {
+  forwarding.add(statusFile(sessionId));
+}
+
+/**
+ * This process stopped forwarding the session: runs the rewrite put off meanwhile (or by a tick that crashed), now that
+ * every acknowledged offset is on the status. Never throws; a rewrite that fails to be recorded stays owed for the next
+ * tick. The caller still holds the forward lock. Takes the session lock: never call while holding it.
+ */
+export async function endNativeForward(sessionId: string): Promise<void> {
+  try {
+    await withSessionLock(sessionId, async () => {
+      forwarding.delete(statusFile(sessionId));
+      const status = await readStatus(sessionId);
+      if (!status?.nativeRewriteOwed) return;
+      await reduceUnforwardedNativeLocked(sessionId, status);
+      await writeStatus(sessionId, status);
+    });
+  } catch (err) {
+    logger.warn('[otlp-spool] native tail not rewritten after the send; retried by the next tick', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
   }
 }

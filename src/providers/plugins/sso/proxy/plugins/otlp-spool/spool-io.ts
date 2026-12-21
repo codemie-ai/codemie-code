@@ -231,13 +231,14 @@ async function gateStreamLocked(
  * is unfiltered (blank-named hooks included), so it is stale once a conflict seals the session:
  * `filtered` must match what the policy demands now, otherwise nothing is sent, the cursor stays and
  * the next tick re-snapshots through the filter. Pure read; a sealed session answers true for its
- * filtered hooks prefix only, never for an OTLP stream.
+ * filtered hooks prefix only, never for an OTLP stream. `reduced: false` marks a native payload built with reduction off:
+ * it is refused once the session has turned on, and the next snapshot sends the range reduced.
  */
 export async function isSendAllowed(
   sessionId: string,
   stream: SpoolStream,
   project: string,
-  range: { cursor: number; end: number; filtered: boolean }
+  range: { cursor: number; end: number; filtered: boolean; reduced?: boolean }
 ): Promise<boolean> {
   return withSessionLock(sessionId, async () => {
     const status = await readStatus(sessionId);
@@ -253,6 +254,7 @@ export async function isSendAllowed(
     }
     if (status.cursors[stream] !== range.cursor) return false;
     if (Boolean(streamPolicy.onlyProject) !== range.filtered) return false;
+    if (range.reduced === false && status.reduction) return false;
     return streamPolicy.limit === undefined || range.end <= streamPolicy.limit;
   });
 }

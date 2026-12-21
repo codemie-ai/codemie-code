@@ -102,6 +102,11 @@ export interface SessionStatus {
    */
   reductionScanned?: true;
   /**
+   * Reduction turned on while this process was forwarding the session: the unforwarded native tail is still stored raw and
+   * is rewritten when that tick ends, or by the next one (`endNativeForward` in native-telemetry.ts).
+   */
+  nativeRewriteOwed?: true;
+  /**
    * Named holds. `session` blocks every stream (provenance: stamp_pending, stamp_invalid, ...); a
    * stream hold tracks a head-of-line proof hold of that stream only. `since` survives restarts.
    */
@@ -426,6 +431,7 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (ending) status.endingDiscard = ending;
   if (source['sendMode'] === 'evidence' || source['sendMode'] === 'legacy') status.sendMode = source['sendMode'];
   if (source['evidenceMarked'] === true) status.evidenceMarked = true;
+  if (source['nativeRewriteOwed'] === true) status.nativeRewriteOwed = true;
   if (source['sendCheckpoint'] === true) status.sendCheckpoint = true;
   const intent = parseDestinationIntent(source['destinationIntent']);
   if (intent) status.destinationIntent = intent;
