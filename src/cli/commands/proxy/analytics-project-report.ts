@@ -30,7 +30,8 @@ import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { projectSessionLines } from './session-lines.js';
-import { loginRemedy, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
+import { loginRemedy, ownerHoldMessage, ownerSignInReason, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
+import { heldRetentionMs } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
@@ -121,13 +122,19 @@ async function storedFindings(stored: StoredDestination, held: HeldCount): Promi
   ];
   // The hook's own login lookup for a stored destination (`usableLoginFor` on the stored login address).
   if (!(await resolveHookCredentials())) {
-    const message = `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
+    // The owner comes from a file too: named only when it is a non-blank string, with its control characters stripped.
+    const owner = typeof stored.owner === 'string' && stored.owner.trim() ? sanitizeDisplayText(stored.owner) : undefined;
+    const why = owner
+      ? ownerHoldMessage(owner, heldRetentionMs())
+      : `no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
+    const message = `Background sessions are held${heldCount(await held('waiting_login'))}: ${why}`;
     // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
     // It is quoted as one shell word so a copied command never splits; one this platform's shell would change is named in prose.
     const signIn = loginRemedy(sanitizeDisplayText(stored.loginUrl));
+    const reason = owner ? ownerSignInReason(owner) : "sign in as the destination's owner";
     findings.push(
       'command' in signIn
-        ? { level: 'warn', message, fix: { reason: "sign in as the destination's owner", command: signIn.command } }
+        ? { level: 'warn', message, fix: { reason, command: signIn.command } }
         : { level: 'warn', message: `${message} — ${signIn.action}` }
     );
   }

@@ -231,12 +231,24 @@ describe('analyticsProjectFindings: a stored destination', () => {
     mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login'))));
     const findings = await analyticsProjectFindings();
     const held = findings.find((f) => /held/.test(f.message));
-    expect(held).toMatchObject({
+    expect(held).toEqual({
       level: 'warn',
-      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${STORED.loginUrl}` },
+      message: `Background sessions are held (4 session(s) held): they belong to ${STORED.owner} and are dropped 24h after they were held`,
+      fix: { reason: `sign in as ${STORED.owner}`, command: `codemie profile login --url ${STORED.loginUrl}` },
     });
     expect(held?.fix?.command).not.toContain('proxy connect');
-    expect(held?.message).toContain('4 session(s)');
+  });
+
+  it('a stored destination with a blank owner keeps the generic held text (EPMCDME-18451)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: { ...STORED, owner: '  ' } });
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login')));
+    const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
+    expect(held).toEqual({
+      level: 'warn',
+      message: `Background sessions are held (1 session(s) held): no login for environment ${STORED.environmentUrl} is signed in as the destination's owner`,
+      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${STORED.loginUrl}` },
+    });
   });
 
   it('the held totals equal the counts of the session lines by state: one root, one segment and one pending session (AC1)', async () => {
