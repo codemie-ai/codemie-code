@@ -9,7 +9,8 @@ import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/c
 import { getClaudeAnalyticsPreferencesPath } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js';
 import { readClaudeAnalyticsSwitch } from '@/telemetry/runtime/analytics-switch.js';
 import { findActiveCli, findFirstManifest, resolvePackage } from '@/utils/active-cli.js';
-import { getDirname, isSamePath } from '@/utils/paths.js';
+import { installIdentity } from '@/utils/install-identity.js';
+import { isSamePath } from '@/utils/paths.js';
 import { isWindows } from '@/utils/platform.js';
 
 export interface DesktopCollection {
@@ -129,10 +130,10 @@ async function installDirOf(path: string): Promise<string | null> {
   }
 }
 
-async function ownInstallDir(): Promise<string | null> {
+/** The stable global package this CLI belongs to, even while its code runs from a version folder. */
+export async function ownInstallDir(): Promise<string | null> {
   try {
-    const found = await findFirstManifest(getDirname(import.meta.url), process.platform);
-    return found ? await realpath(found.dir) : null;
+    return await realpath(installIdentity().globalRoot);
   } catch {
     return null;
   }

@@ -15,12 +15,12 @@
 import fs from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
-import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
 import { getLatestVersion, installGlobal } from './processes.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
 import { compareVersions, isValidSemanticVersion } from './version-utils.js';
 import { getCodemiePath } from './paths.js';
+import { activeVersion, installIdentity } from './install-identity.js';
 import { parseBooleanEnv } from './env.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
 
@@ -42,18 +42,12 @@ const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
 
 /**
- * Get the current CLI version from package.json
+ * Get the version of the CLI that is running (the active version, which can be newer than the global package
+ * while the code runs from a version folder).
  */
 export async function getCurrentCliVersion(): Promise<string | null> {
   try {
-    // Navigate from src/utils/ to package.json (2 levels up)
-    const dirname = path.dirname(fileURLToPath(import.meta.url));
-    const packageJsonPath = path.resolve(dirname, '../../package.json');
-
-    const content = await fs.readFile(packageJsonPath, 'utf-8');
-    const packageJson = JSON.parse(content);
-
-    return packageJson.version || null;
+    return activeVersion() || null;
   } catch (error) {
     logger.debug('Failed to read current CLI version:', error);
     return null;
@@ -61,13 +55,26 @@ export async function getCurrentCliVersion(): Promise<string | null> {
 }
 
 /**
+ * The version in the global package's package.json, read fresh from disk. Unlike {@link getCurrentCliVersion} it
+ * sees an install another process finished after this one started.
+ */
+async function readGlobalPackageVersion(): Promise<string | null> {
+  try {
+    const content = await fs.readFile(path.join(installIdentity().globalRoot, 'package.json'), 'utf-8');
+    return (JSON.parse(content) as { version?: string }).version || null;
+  } catch (error) {
+    logger.debug('Failed to read the global CLI version:', error);
+    return null;
+  }
+}
+
+/**
  * Detect a CLI bundled in CodeMie Connect: a codemie-connect.json marker sits
- * next to the package's package.json. Such installs are updated by the Connect app.
+ * next to the global package's package.json. Such installs are updated by the Connect app.
  */
 export async function isCodemieConnectInstall(): Promise<boolean> {
   try {
-    const dirname = path.dirname(fileURLToPath(import.meta.url));
-    await fs.access(path.resolve(dirname, '../../codemie-connect.json'));
+    await fs.access(path.join(installIdentity().globalRoot, 'codemie-connect.json'));
     return true;
   } catch (error) {
     logger.debug('CodeMie Connect marker not found:', error);
@@ -422,7 +429,7 @@ export async function checkAndPromptForUpdate(): Promise<boolean> {
         // Another starter may have installed this version between our version check and
         // the lock: package.json is read fresh, so a reinstall now would replace files under
         // a sibling process that has already relaunched on them.
-        const installedVersion = await getCurrentCliVersion();
+        const installedVersion = await readGlobalPackageVersion();
         if (installedVersion && compareVersions(installedVersion, result.latestVersion) >= 0) {
           logger.debug(`CLI already at ${installedVersion}, skipping auto-update`);
           // The files changed under this process, so it must relaunch on them; the child's

@@ -10,7 +10,8 @@ vi.mock('../logger.js', () => ({
   }
 }));
 
-vi.mock('../paths.js', () => ({
+vi.mock('../paths.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../paths.js')>()),
   getCodemiePath: vi.fn(() => '/tmp/.codemie')
 }));
 
@@ -89,6 +90,43 @@ describe('CodeMie Connect install detection', () => {
   it('isCodemieConnectInstall is false when the marker is absent', async () => {
     setMarker(false);
     await expect(isCodemieConnectInstall()).resolves.toBe(false);
+  });
+
+  describe('when the code runs from a version folder behind the global package', () => {
+    const KEY = Symbol.for('codemie.install-identity');
+    const globalRoot = '/global/lib/node_modules/@codemieai/code';
+
+    beforeEach(() => {
+      (globalThis as Record<symbol, unknown>)[KEY] = {
+        stableEntry: `${globalRoot}/bin/codemie.js`,
+        globalRoot,
+        codeRoot: '/home/u/.codemie/versions/1.2.3/node_modules/@codemieai/code',
+        version: '1.2.3',
+        invokedAs: 'codemie'
+      };
+      vi.resetModules();
+    });
+
+    afterEach(() => {
+      delete (globalThis as Record<symbol, unknown>)[KEY];
+    });
+
+    it('isCodemieConnectInstall reads the marker beside the global package', async () => {
+      const access = vi.spyOn(fs, 'access').mockImplementation(async (target) => {
+        if (String(target) === `${globalRoot}/codemie-connect.json`) return;
+        throw new Error('ENOENT');
+      });
+      const { isCodemieConnectInstall: fresh } = await import('../cli-updater.js');
+
+      await expect(fresh()).resolves.toBe(true);
+      expect(access).toHaveBeenCalledWith(`${globalRoot}/codemie-connect.json`);
+    });
+
+    it('getCurrentCliVersion is the version of the running code', async () => {
+      const { getCurrentCliVersion } = await import('../cli-updater.js');
+
+      await expect(getCurrentCliVersion()).resolves.toBe('1.2.3');
+    });
   });
 
   it.each(['true', 'false'])(

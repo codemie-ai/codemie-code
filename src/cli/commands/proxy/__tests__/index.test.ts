@@ -9,6 +9,7 @@ import { existsSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import type { InstallIdentity } from '@/utils/install-identity.js';
 import { NPM_WIN32_SHIMS } from '../../../../../tests/helpers/npm-shims.js';
 import { logger as fileGraphLogger } from '@/utils/logger.js';
 
@@ -134,10 +135,10 @@ vi.mock('@/utils/processes.js', async (importOriginal) => ({
   getCommandPath: vi.fn(async () => null),
 }));
 
-// The lookup of this install's own package runs as it is unless a test makes it fail.
-vi.mock('@/utils/active-cli.js', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/utils/active-cli.js')>();
-  return { ...actual, findFirstManifest: vi.fn(actual.findFirstManifest) };
+// The lookup of this install's own package root runs as it is unless a test makes it fail.
+vi.mock('@/utils/install-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/install-identity.js')>();
+  return { ...actual, installIdentity: vi.fn(actual.installIdentity) };
 });
 
 vi.mock('../connectors/managed-mcp-remote.js', () => ({
@@ -2880,13 +2881,14 @@ describe('proxy status', () => {
     });
 
     it.each([
-      ['resolves a directory that does not exist', () => ({ dir: join(clientHome, 'missing-install'), manifest: {} })],
-      ['rejects', () => { throw new Error('lookup failed'); }],
+      ['resolves a directory that does not exist', (actual: InstallIdentity) => ({ ...actual, globalRoot: join(clientHome, 'missing-install') })],
+      ['rejects', (): InstallIdentity => { throw new Error('lookup failed'); }],
     ])('names no hooks of another install and succeeds when the lookup of its own install %s', async (_case, lookup) => {
-      const { findFirstManifest } = await import('@/utils/active-cli.js');
+      const { installIdentity } = await import('@/utils/install-identity.js');
       const { script } = await otherInstall();
       await copilotCliHooks(script);
-      vi.mocked(findFirstManifest).mockImplementationOnce(async () => lookup());
+      const actual = installIdentity();
+      vi.mocked(installIdentity).mockImplementationOnce(() => lookup(actual));
 
       const lines = await status();
 

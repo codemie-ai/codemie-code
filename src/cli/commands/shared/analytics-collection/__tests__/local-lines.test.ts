@@ -238,11 +238,12 @@ describe('the lines of the local folder', () => {
       return parseHookCommandHead(command)?.paths.at(-1) ?? '';
     }
 
-    /** The doctor's Claude Code hook rows, this CLI resolving `own` for itself; `null`: nothing resolves. */
+    /**
+     * The doctor's Claude Code hook rows, this CLI resolving `own` for itself; `null`: no `codemie` on PATH, so it
+     * resolves its stable global entry.
+     */
     async function rowsWith(own: string | null) {
       pathCodemie = own;
-      // A running script with no `codemie` beside it: no CLI entry resolves either.
-      if (own === null) process.argv[1] = join(home, 'runner', 'runner.js');
       const { localDoctorSections } = await import('../local-lines.js');
       const [section] = await localDoctorSections(status(null));
       return section.rows.filter((row) => row.message.startsWith('The Claude Code hook'));
@@ -288,13 +289,18 @@ describe('the lines of the local folder', () => {
       expect(await rowsWith(own)).toEqual([]);
     });
 
-    it('nothing resolves for this CLI and the hook names an existing file → no row', async () => {
+    it('no codemie on PATH, so this CLI resolves its stable entry, and the hook names another existing file → the other-CLI warning', async () => {
       await writeHookFor(codemieIn('other'));
 
-      expect(await rowsWith(null)).toEqual([]);
+      const rows = await rowsWith(null);
+
+      expect(rows).toEqual([expect.objectContaining({
+        status: 'warn',
+        message: expect.stringContaining('The Claude Code hook runs another CodeMie CLI'),
+      })]);
     });
 
-    it('nothing resolves for this CLI and the hook names a file that is gone → the error row', async () => {
+    it('no codemie on PATH and the hook names a file that is gone → the error row', async () => {
       const gone = await writeHookFor(join(home, 'gone', 'bin', 'codemie'));
 
       expect(await rowsWith(null)).toEqual([goneRow(gone)]);

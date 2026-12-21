@@ -553,8 +553,8 @@ describe('cli-updater', () => {
       const readSpy = vi.spyOn(fsPromises, 'readFile').mockImplementation(((target: unknown, ...rest: unknown[]) => {
         if (String(target).endsWith('package.json')) {
           manifestReads += 1;
-          // 1st read (version check) sees the old install; 2nd (after the lock) sees the new one
-          return Promise.resolve(JSON.stringify({ version: manifestReads === 1 ? '0.0.1' : '999.0.0' }));
+          // The running version is fixed in-process; the one read of the global package after the lock sees the new install
+          return Promise.resolve(JSON.stringify({ version: '999.0.0' }));
         }
         return (realReadFile as (...a: unknown[]) => Promise<unknown>)(target, ...rest);
       }) as unknown as typeof fsPromises.readFile);
@@ -564,7 +564,7 @@ describe('cli-updater', () => {
       } finally {
         readSpy.mockRestore();
       }
-      expect(manifestReads).toBe(2);
+      expect(manifestReads).toBe(1);
       expect(installGlobalMock).not.toHaveBeenCalled();
       expect(existsSync(join(tempHome, '.update-lock'))).toBe(false);
     });
