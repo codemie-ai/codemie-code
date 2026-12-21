@@ -15,6 +15,7 @@ const state = vi.hoisted(() => ({
   failRename: false,
   /** `stat` of a path that ends with this rejects with EACCES. */
   unstatable: '',
+  failOpen: false,
 }));
 
 vi.mock('node:fs/promises', async (importOriginal) => {
@@ -33,6 +34,10 @@ vi.mock('node:fs/promises', async (importOriginal) => {
       }
       return actual.stat(...args);
     }) as typeof actual.stat,
+    open: ((...args: Parameters<typeof actual.open>) => {
+      if (state.failOpen) return Promise.reject(Object.assign(new Error('EMFILE: simulated open failure'), { code: 'EMFILE' }));
+      return actual.open(...args);
+    }) as typeof actual.open,
     rename: ((...args: Parameters<typeof actual.rename>) => {
       if (state.failRename) return Promise.reject(Object.assign(new Error('EIO: simulated rename failure'), { code: 'EIO' }));
       return actual.rename(...args);
@@ -86,6 +91,7 @@ describe('native telemetry under the reduction decision', () => {
     state.afterCopy = undefined;
     state.failRename = false;
     state.unstatable = '';
+    state.failOpen = false;
     loggerMock.warn.mockClear();
     loggerMock.debug.mockClear();
   });
@@ -340,6 +346,18 @@ describe('native telemetry under the reduction decision', () => {
       expect(status.cursors.logsJson).toBe(Buffer.byteLength(raw));
       expect(status.lastLoss).toMatchObject({ reason: 'native_unreduced_discard', stream: 'logsJson', bytes: Buffer.byteLength(raw) });
       expect(await names()).not.toContain(`${SESSION}.otel_logs.ndjson.reducing`);
+    });
+
+    it('records the loss of a tail it cannot open, instead of taking it for empty', async () => {
+      const { reduceUnforwardedNativeLocked } = await modules();
+      const raw = nativeLine('unread');
+      const status = await spoolWith('otel_logs.ndjson', '', raw, 'logsJson');
+      state.failOpen = true;
+
+      await reduceUnforwardedNativeLocked(SESSION, status);
+
+      expect(status.lastLoss).toMatchObject({ reason: 'native_unreduced_discard', stream: 'logsJson', bytes: Buffer.byteLength(raw) });
+      expect(loggerMock.warn).toHaveBeenCalled();
     });
 
     it('is never a session or a stream by its leftover copy, and deleteSession removes it', async () => {

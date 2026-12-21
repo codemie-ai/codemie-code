@@ -21,7 +21,7 @@ import { createStatus, readStatus, writeStatus, type SessionStatus } from './ses
 import { ensureReductionMarker } from './reduction-marker.js';
 import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
-import { fileExists, fileMayExist, readRange } from './spool-files.js';
+import { fileExists, fileMayExist, readExactRange } from './spool-files.js';
 import { acquireForwardLock } from './forward-lock.js';
 import { localSpoolRoot, moveMarkerExists } from './analytics-folder-paths.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
@@ -323,7 +323,8 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
     noteProtobufDropped();
     return;
   }
-  const tail = (await readRange(sessionId, stream, cursor, size)) ?? Buffer.alloc(0);
+  // Throws when the tail cannot be read whole: taken for empty, its records would be removed with no loss recorded.
+  const tail = await readExactRange(sessionId, stream, cursor, size);
   const reduced = reduceNdjson(tail.toString('utf8'));
   const temp = streamFile(sessionId, stream) + REDUCING_EXT; // as `reducingFile`, through the same `streamFile`
   try {
@@ -335,7 +336,7 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
     for (let pass = 0; pass < 3; pass += 1) {
       const now = (await stat(path)).size;
       if (now <= covered) break;
-      const extra = reduceNdjson(((await readRange(sessionId, stream, covered, now)) ?? Buffer.alloc(0)).toString('utf8'));
+      const extra = reduceNdjson((await readExactRange(sessionId, stream, covered, now)).toString('utf8'));
       if (extra.length > 0) await appendFile(temp, extra, { mode: 0o600 });
       covered = now;
     }
