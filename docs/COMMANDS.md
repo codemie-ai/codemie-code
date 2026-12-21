@@ -24,6 +24,7 @@ codemie completion <shell>       # Print a bash, zsh or fish completion script (
 codemie plugin <command>         # Manage native plugins
 codemie mcp <command>            # Manage MCP servers registered with Claude Code
 codemie mcp-proxy <url>          # Stdio-to-HTTP MCP proxy with OAuth support
+codemie mcp-auth [callback-url]  # Finish an MCP login by pasting the browser's callback URL
 codemie codebase <command>       # Manage Codebase Memory graph UI
 codemie docs <command>           # Manage documentation & knowledge tools
 codemie version                  # Show version information
@@ -320,13 +321,15 @@ The earlier deep-check option of `proxy status` is deprecated (removal on 2026-1
 | State | When | Command |
 | --- | --- | --- |
 | `Waiting for login` | a batch held for a login: of the background destination | `codemie profile login --url <its login address>` |
-| `Waiting for login` | a batch held with no background destination saved, or for another destination | `codemie proxy connect` |
+| `Waiting for login` | a batch held with no background destination saved, or for a login whose owner is not resolved yet | `codemie proxy connect` |
+| `Not sent yet` | a batch held for another destination that the session's destination record names (a `codemie-<agent>` launch's session proxy, or an earlier background destination) | `codemie profile login --url <that environment's login address>`, with when it works: a running CodeMie launch of that destination sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted after `OTLP_HELD_RETENTION_MINUTES` (default 24h, as the running daemon reports it) otherwise |
+| `Not sent yet` | a batch held for an earlier account or destination that no record names | — cannot be sent from the current destination; deleted after `OTLP_HELD_RETENTION_MINUTES` (default 24h, as the running daemon reports it) unless that destination is restored |
 | `Waiting for consent` | held for lack of consent for a personal subscription | `codemie proxy analytics consent grant, then codemie proxy analytics resend once a yes stands` |
 | `Rejected by backend` | CodeMie refused the session: its stop code (`contract_unsupported`, `consent_invalid`, `requires_session`, `response_unverified`), its reason text, or the HTTP code of a rejected delivery | — |
 | `Not sent yet` | held for any other reason, a delivery failure that is retried, or unsent data | — |
 | `no state` | nothing unsent | — |
 
-`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason` and `command`.
+`proxy doctor` adds the technical reason of a `Not sent yet` line (the hold reason, the stop code, `codemie proxy restart` for an analytics endpoint mismatch, or the delivery failure with its next retry); `proxy analytics status` does not. The held counts in the background destination lines and the doctor's `On hold` rows are counts of these lines by state; `proxy status` and `proxy start|restart|connect` print those counts and no session lines. `On Windows a login address that cmd.exe or PowerShell would change inside double quotes (a `"`, `$`, backtick, `!` or a `%` that is not a `%XX` escape) is named in prose instead of a command. A session held under several bindings shows the one the user can release first: the background destination's, then no destination, a login, another destination, an earlier one. `proxy analytics status --json` carries every line in a `sessions` array, present also with the proxy stopped or nothing connected (`[]` when the queue is empty), each with `id`, `mode`, `project`, `environment`, `lastDeliveryAt`, `state` (`waiting_login`, `waiting_consent`, `rejected`, `not_sent` or `null`) and, when set, `environmentIsCurrent`, `reason`, `command` and `action` (the prose remedy of a line no single command fixes, such as a batch held for an earlier account or destination).
 
 #### `codemie proxy clients`
 
@@ -553,7 +556,7 @@ codemie-claude models remove <model...> [--profile <name>]   # remove by the ID 
 
 `add` and `remove` are the scriptable counterparts of `select`: `add` accepts only non-Claude models the project catalog serves, and `remove` works from the profile alone, so it also clears a model the catalog no longer offers.
 
-The choice is saved as `claudeExtraModels` in the profile, and the list offered is the profile's project catalog (its Models tab). Claude Code picks it up on its next start; restart Claude Desktop to refresh its model list. Non-Claude models may not support every Claude-specific feature (thinking, prompt caching, some tools).
+The choice is saved as `claudeExtraModels` in the profile, and the list offered is the profile's project catalog (its Models tab). Claude Code picks it up on its next start (a launch that leaves Claude Code's telemetry to [your own collector](PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code) and is given your own `--settings` gets no CodeMie `/model` list); restart Claude Desktop to refresh its model list. Non-Claude models may not support every Claude-specific feature (thinking, prompt caching, some tools).
 
 **Claude Code** lists an extra model under its real ID, marked *Not a Claude model* in `/model`. Anthropic does not support Claude Code with non-Claude models; CodeMie's proxy forwards the request to the model as-is.
 
@@ -645,6 +648,131 @@ codemie-opencode --model claude-sonnet-4-6 --reasoning-effort high --task "Refac
 ```
 
 If you pass an agent's native flag yourself (e.g. Claude's `--effort`), CodeMie leaves it untouched and does not inject `--reasoning-effort`.
+
+### Switching Profiles in an Active Claude Session
+
+On macOS and Linux, profile switching is enabled by default in interactive
+terminal sessions. Start with your default profile or select one by name:
+
+```bash
+codemie-claude
+codemie-claude --profile personal
+```
+
+The launcher does not pass the plugin to Claude. The installer copies the
+`codemie` plugin into `~/.codemie/claude-plugin` (it ignores `CODEMIE_HOME`) on
+first install or when the version changes, and Claude loads it from there; the
+launcher does not rewrite it per launch. The plugin provides the `/codemie:switch-profile` slash command and carries
+the `UserPromptSubmit` hook that performs the switch. Without a launcher socket the
+hook does nothing, so the plugin stays harmless in a plain `claude` session. The
+control socket stays in a per-launch private directory that is removed on exit.
+Plain `claude` sessions and one-shot tasks stay unchanged.
+
+Switching is available only for profiles whose provider is SSO, JWT or Anthropic
+subscription. For other providers the launcher opens no socket and shows no hint,
+and a switch to such a profile is refused.
+
+The first launch after upgrading CodeMie may not have the plugin installed yet, so
+switching appears from the next launch.
+
+Verified with Claude Code 2.1.351.
+
+After a completed reply, enter the following in the session:
+
+```text
+/codemie:switch-profile codemie
+```
+
+The launcher validates the profile and restarts Claude in the same terminal
+with `--resume --fork-session`. Every switch creates a new Claude session UUID that carries the
+conversation, and the original session stays untouched with its previous
+profile. CodeMie analytics count only what happens after the switch, not the
+inherited history. The next switch forks from the current copy, including
+messages sent since the last switch. If you exit instead, you can resume the
+original with its previous profile and UUID.
+
+The launcher forwards SIGTERM to a running Claude but not SIGINT, because the terminal's foreground process group already receives Ctrl+C. A SIGINT sent only to the launcher process (for example `kill -INT <pid>`) is ignored while Claude runs; use SIGTERM or the terminal's Ctrl+C.
+
+A switch removes the launch's `--profile`, `--provider`, `--base-url`,
+`--api-key`, `--jwt-token` and `--model` (`-m`) options from the restarted
+session, so the new profile supplies them. A stream-JSON switch also removes the
+launch's `--fallback-model`, and filters its `--settings` (inline JSON or file)
+as described under Stream-JSON sessions. A settings file is left untouched; the
+restarted Claude gets a private filtered copy. A switch is refused when a
+`--settings` value cannot be read as JSON.
+
+**Privacy:** The selected provider receives earlier conversation context,
+which can include file contents. Switching does not change the default
+CodeMie profile or other active sessions.
+
+A chat that CodeMie has no record of cannot be switched; the session keeps
+running with its current profile. CodeMie records a chat through session hooks,
+so this covers chats on providers without them (LiteLLM, Bedrock, Ollama and
+Moonshot subscription) and external resumes you confirmed. A switch into one of
+those providers therefore cannot be switched back.
+
+#### Stream-JSON sessions
+
+`/codemie:switch-profile <profile>` works in stream-JSON sessions too. The
+launcher itself handles the message (no plugin is involved) before Claude sees it.
+It works for initialized sessions with stream-JSON input and output and an
+explicit UUID (`--session-id` or `--resume`). With `--disable-slash-commands` the launcher neither lists nor handles the command, and the message goes to Claude as plain text; use `codemie-claude switch-profile` below instead. The stream keeps reporting the original UUID after a switch, so
+the client needs no change. Flag settings the client applied during the session
+are replayed to the restarted Claude, except what binds a model, endpoint or
+credential to the previous profile: the settings `model`, `fallbackModel`,
+`modelOverrides`, `availableModels`, `apiKeyHelper`, `awsAuthRefresh` and
+`awsCredentialExport`, and the matching `env` keys (`ANTHROPIC_*`, provider
+selection, and Bedrock, AWS and Google credentials). `AWS_REGION` is kept.
+
+To switch one of these sessions from another terminal, run:
+
+```bash
+codemie-claude switch-profile <claude-session-uuid> <profile>
+```
+
+The UUID-based command applies only to stream-JSON sessions.
+
+#### Reopening a switched stream-JSON session
+
+After a switch, restarting the launcher with the original UUID always resumes
+the saved fork. What the new launch names decides the profile:
+
+| New launch has | Launch options | Saved profile |
+|----------------|----------------|---------------|
+| `--profile` | passed as given | ignored |
+| `--provider`, `--base-url`, `--api-key` or `--jwt-token`, no `--profile` | passed as given | not prepended |
+| model override only (`--model`, `-m`) | passed as given | prepended; the model applies on top |
+| none of these | passed as given | prepended |
+
+An explicit choice lasts for that launch only, because only a switch writes the
+saved selection. A later plain reopen therefore sends the turns made under an
+explicit profile to the last switched one. A client that passes a key or token
+on every launch must pass `--profile` with it.
+
+The fork counts as a CodeMie session once CodeMie has recorded its session
+start. If there is no such record (for example, the CodeMie hooks did not run),
+reopening is treated like resuming an external session. A stream-JSON launch is
+non-interactive, so it exits with code 1 and reports
+`Session <fork-uuid> was not created through CodeMie` and
+`Non-interactive mode: resume blocked`. To continue the conversation, run
+`codemie-claude --profile <profile> --resume <fork-uuid>` in a terminal and
+answer `y`, or use `claude --resume <fork-uuid>` without CodeMie. A session
+confirmed this way is not tracked by CodeMie, and non-interactive reopens of it
+stay blocked.
+
+#### Rolling back to a version without profile switching
+
+A version without switching does not know about the fork, so reopening the
+original UUID continues the original session. Before rolling back:
+
+1. Read `$CODEMIE_HOME/claude-profile-switch/<original-uuid>.profile`
+   (`CODEMIE_HOME` defaults to `~/.codemie`) and note `profile` and `sessionId`.
+2. After rolling back, run `codemie-claude --profile <profile> --resume <sessionId>`
+   with the usual stream options.
+
+The file survives a rollback and is the only pointer to the fork. Deleting it,
+for example to clear an `Invalid saved profile selection` error, loses the fork
+id.
 
 ### Resuming a Session (`--resume`)
 
@@ -805,6 +933,7 @@ codemie analytics                # Show all analytics with aggregated metrics
 
 # Filter by criteria
 codemie analytics --project codemie-code        # Filter by project
+codemie analytics --project /a --project /b     # Sessions from any of several projects
 codemie analytics --agent claude                # Filter by agent
 codemie analytics --branch main                 # Filter by branch
 codemie analytics --from 2025-12-01             # Date range filter
@@ -1421,6 +1550,7 @@ Proxy logs are written to `~/.codemie/logs/mcp-proxy.log`. Enable verbose loggin
 |-------|-------|----------|
 | `Invalid MCP server URL` | URL argument is malformed | Verify the URL is a valid HTTP/HTTPS URL |
 | Browser doesn't open | System `open`/`xdg-open` not available | Open the URL printed in logs manually |
+| Browser shows a connection error after sign-in | The CLI runs over SSH or in a container | Run `codemie mcp-auth` and paste the URL; see [Authorizing over SSH or from a Container](./AUTHENTICATION.md#authorizing-over-ssh-or-from-a-container) |
 | OAuth timeout | User didn't complete browser auth in 2 minutes | Re-run the command and complete auth faster |
 | `ECONNREFUSED` | Remote MCP server is unreachable | Check the URL and network connectivity |
 | No tools appearing | OAuth flow not completed | Check `~/.codemie/logs/mcp-proxy.log` for errors |
@@ -1766,7 +1896,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)
@@ -1823,7 +1953,7 @@ codemie log <subcommand> [options] # Execute subcommand
 - `--level <level>` - Filter by log level (debug, info, warn, error)
 - `--from <date>` - Filter from date (YYYY-MM-DD or YYYY-MM-DDTHH:MM timestamp)
 - `--to <date>` - Filter to date (YYYY-MM-DD or YYYY-MM-DDTHH:MM timestamp)
-- `--last <duration>` - Filter last duration (e.g., 7d, 24h, 30m)
+- `--last <duration>` - Filter last duration (e.g., 7d, 24h, 30m). An invalid or impossible `--from`, `--to` or `--last` value (`2026-02-30`, `3x`) is an error (exit 1)
 - `--grep <pattern>` - Search pattern (supports regex)
 - `-n, --lines <number>` - Number of lines to show (default: 50)
 - `-v, --verbose` - Show full details including session IDs and profiles
@@ -1873,7 +2003,7 @@ Options:
 - `--agent <name>` - Filter by agent
 - `--from <date>` - Filter from date
 - `--to <date>` - Filter to date
-- `--last <duration>` - Filter last duration
+- `--last <duration>` - Filter last duration. An invalid or impossible `--from`, `--to` or `--last` value (`2026-02-30`, `3x`) is an error (exit 1)
 - `--sort <field>` - Sort by field (time, duration, agent)
 - `--reverse` - Reverse sort order
 - `--format <format>` - Output format (text, json)

@@ -15,17 +15,17 @@ import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
 import { logger } from '../../../utils/logger.js';
-import { parseDateOnly } from '@/utils/date-filter.js';
+import { invalidDurationMessage, parseDateOnly, parseDuration } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
 import { createViewCommand } from './view/view-command.js';
 import { createHealthCommand } from './health/command.js';
 import type { AnalyticsSource } from './sources/types.js';
 import { ConfigLoader } from '../../../utils/config.js';
-import { parseDuration } from './date-args.js';
 import { EMAIL_REGEX } from './sync/identity.js';
 import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
+import { collectProject, projectFilterLabel } from './project-filter.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import {
   DEPRECATION_REMOVE_ON,
@@ -277,7 +277,11 @@ function createSyncUninstallCommand(): Command {
 function applyCommonOptions(command: Command): Command {
   return command
     .option('--session <id>', 'Filter by session ID')
-    .option('--project <pattern>', 'Filter by project path (basename, partial, or full path)')
+    .option(
+      '--project <pattern>',
+      'Filter by project path (basename, partial, or full path) (repeatable)',
+      collectProject
+    )
     .option('--agent <name>', 'Filter by agent name (claude, gemini, etc.)')
     .option('--branch <name>', 'Filter by git branch')
     .option('--from <date>', 'Start date, inclusive (YYYY-MM-DD, UTC)')
@@ -402,7 +406,7 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
       const { index: costIndex, summary } = costResult;
       const builtPayload = buildPayload(analytics, costIndex, summary, {
         rangeLabel: options.last ?? (options.from || options.to ? 'custom' : 'all'),
-        projectFilter: options.project ?? 'all',
+        projectFilter: projectFilterLabel(options.project),
         generatedAt: new Date().toISOString(),
         ...(userEmail !== undefined && { userEmail }),
         ...(filter.fromDate !== undefined && { periodStart: filter.fromDate.toISOString() }),
@@ -481,14 +485,14 @@ function usedRemovedReportFlag(options: AnalyticsOptions): boolean {
 /**
  * Parse filter options from command line arguments
  */
-function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
+export function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
   const filter: AnalyticsFilter = {};
 
   if (options.session) {
     filter.sessionId = options.session;
   }
 
-  if (options.project) {
+  if (options.project?.length) {
     filter.projectPattern = options.project;
   }
 
@@ -521,7 +525,7 @@ function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
   if (options.last) {
     const duration = parseDuration(options.last);
     if (!duration) {
-      throw new ConfigurationError(`Invalid --last duration "${options.last}" — use a number and a unit, e.g. 7d, 24h, 30m`);
+      throw new ConfigurationError(invalidDurationMessage(options.last));
     }
     filter.fromDate = new Date(Date.now() - duration);
     filter.toDate = new Date();

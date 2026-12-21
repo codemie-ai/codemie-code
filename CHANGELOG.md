@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- `codemie-claude` no longer overrides a Claude Code OpenTelemetry collector of your own: with `CLAUDE_CODE_ENABLE_TELEMETRY` on, an `otlp` exporter and an OTLP address (or a protocol for the default local one) set in the environment, in `~/.claude/settings.json` or in the managed settings (the file, its drop-in files or the macOS managed preferences), the launch writes no OpenTelemetry settings and Claude Code exports its logs, metrics and traces there with your resource attributes, as with CLI 0.17.5; CodeMie still gets the session's metrics, conversation and hook events, and no Claude Code telemetry for such a session; a machine set up by `codemie proxy connect --claude-otlp` or `codemie analytics sync install` reports to CodeMie as before ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code))
+- A `codemie-claude` launch on an SSO profile keeps sending Claude Code's telemetry to CodeMie when the environment sets a per-signal protocol such as `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=grpc`: the launch names the protocol for each signal itself
+- `codemie analytics` and its sync report list every model of a native Codex session that switched models, in first-use order, so the report's model of such a session is now the first one it used, each model an equal share
+- `codemie analytics --project` and `codemie analytics view --project` match Windows working directories written with `\` when the pattern uses `/`, and the other way round
+- `codemie log list-sessions`, `debug`, `session` and `follow` apply the options typed after them (`--from`, `--to`, `--last`, `--format`, `--level`, `--agent` and the rest) instead of the parent command taking them, and an option a subcommand does not have (such as `codemie log follow --from …`) now stops with an unknown-option error instead of being ignored; `codemie log` (and `list-sessions`, `debug`) stops with an error and exit 1 for an invalid or impossible `--from`, `--to` or `--last` instead of ignoring the filter, and `codemie log` and `codemie analytics view` reject a timestamp on an impossible day such as `2026-02-30T10:00`
+
 ## [0.17.9] - 2026-12-16
 
 ### Added
@@ -301,6 +309,10 @@ The same tables, with worked use cases, are in [docs/PROXY-AND-ANALYTICS.md](doc
 - `codemie proxy connect` reuses a daemon that is already running and writes linked client configs through the link
 - Local-only commands are no longer counted as session turns
 - Claude Desktop's automatic title is no longer sent as the session title
+
+### Fixed
+
+- A startup auto-update now restarts the command once on the updated install, so `--version`, `--help`, `doctor`, `list` and `analytics` no longer crash with "does not provide an export named ...". This protects updates from this version on: if you are on an earlier 0.16.x and see that crash once, run `npm i -g @codemieai/code@latest` once
 
 ## [0.16.10] - 2026-11-17
 

@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Add a Gemini branch to synthesizeRawSession in the analytics native-loader so native Gemini CLI sessions report correct turns and models, with JSON/JSONL unit tests and an integration test (EPMCDME-16619).",
+  "generated": "2026-12-18T12:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 12,
+  "size": "S",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria and expected fixture numbers are explicit (turns=2, two models, tokens 320/70/100, perModelCost unchanged), but the ticket leaves the 0-response session open (floor 1 vs 0), and turn semantics (response count vs prompt count), models shape (distinct vs per message) and whether to also fill the title are undecided. A 0-turn result cannot come from the turns argument alone because buildNativeRawSession always emits one delta. Scored M: two or three small decisions, no architectural ones." },
+    { "dimension": "file_change_estimate", "reason": "Production change is localized to native-loader.ts (new Gemini synthesis function plus one dispatch entry), optionally a small cost/gemini-agent.ts family helper beside agy-agent.ts. Tests add native-loader.test.ts cases (or a native-loader-gemini.test.ts), a Gemini JSONL fixture, and a new integration test with the ticket fixture across tests/integration. Few modified files but 2-4 new files across 3 directories; scored M." },
+    { "dimension": "calibration", "reason": "Nearest example is the bundled S anchor epmcdme-10102 (total 11: 3 files, additive change, clarity S, risk S). This task agrees on scope and risk but sits one point higher on clarity and files because of the open 0-response decision and the new test and fixture files. The project's only example (profile-provider-decoupling, band L) is not a comparable anchor. No disagreement with the nearest example." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}
