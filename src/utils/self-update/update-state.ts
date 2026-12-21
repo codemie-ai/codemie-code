@@ -103,9 +103,21 @@ export function pendingTarget(state: UpdateState | null, lockHeld: boolean): str
   return state.attempts < MAX_ATTEMPTS ? state.target : null;
 }
 
-/** True when a failure was recorded and its notice was not yet shown for this target. */
-export function shouldShowNotice(state: UpdateState | null): boolean {
-  return !!state && state.lastReason !== undefined && state.noticeShownFor !== state.target;
+/**
+ * Why the latest attempt failed, or undefined when it did not (fail yet). A recorded reason wins; an
+ * attempt with no reason while no install runs (`lockLive` false) was killed or interrupted by sleep
+ * or shutdown before it could record one, which counts as failed too.
+ */
+export function failureReason(state: UpdateState | null, lockLive: boolean): string | undefined {
+  if (!state) return undefined;
+  if (state.lastReason !== undefined) return state.lastReason;
+  if (lockLive || state.attempts <= 0) return undefined;
+  return `the install was interrupted before it finished (attempt ${state.attempts})`;
+}
+
+/** True when the latest attempt failed (see {@link failureReason}) and its notice was not yet shown for this target. */
+export function shouldShowNotice(state: UpdateState | null, lockLive: boolean): boolean {
+  return !!state && failureReason(state, lockLive) !== undefined && state.noticeShownFor !== state.target;
 }
 
 /** Marks the failure notice as shown for `target`. Does nothing without state. */

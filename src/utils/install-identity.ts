@@ -22,6 +22,14 @@ export interface InstallIdentity {
  */
 export const INSTALL_IDENTITY_KEY: unique symbol = Symbol.for('codemie.install-identity');
 
+/**
+ * Set when this module evaluates, i.e. once the running version's code has started. `bin/handoff.js`
+ * reads it to tell a version entry that could not load at all (run the global copy instead) from a
+ * failure inside a command that already started (never run twice).
+ */
+export const VERSION_CODE_STARTED_KEY: unique symbol = Symbol.for('codemie.version-code-started');
+(globalThis as unknown as Record<symbol, boolean | undefined>)[VERSION_CODE_STARTED_KEY] = true;
+
 let cached: InstallIdentity | undefined;
 
 function fallbackIdentity(): InstallIdentity {

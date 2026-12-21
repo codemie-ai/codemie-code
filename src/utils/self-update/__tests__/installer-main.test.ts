@@ -10,7 +10,9 @@ vi.mock('../installer.js', () => ({
 }));
 
 vi.mock('../update-state.js', () => ({
-  recordFailure: vi.fn(async () => undefined)
+  recordFailure: vi.fn(async () => undefined),
+  recordAttemptStart: vi.fn(async () => undefined),
+  readUpdateState: vi.fn(async () => null)
 }));
 
 vi.mock('../../cli-updater.js', () => ({
@@ -18,7 +20,7 @@ vi.mock('../../cli-updater.js', () => ({
 }));
 
 import { runInstall } from '../installer.js';
-import { recordFailure } from '../update-state.js';
+import { recordFailure, recordAttemptStart, readUpdateState } from '../update-state.js';
 import { recordUpdateCheck } from '../../cli-updater.js';
 import { runInstallerMain } from '../installer-main.js';
 
@@ -74,6 +76,28 @@ describe('runInstallerMain (the detached installer process)', () => {
 
     await expect(runInstallerMain(['2.0.0'])).resolves.toBe(1);
 
+    expect(recordFailure).toHaveBeenCalledWith('Error: boom');
+  });
+
+  it('counts an attempt for a throw before the installer recorded one, so retries stay bounded', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(null);
+    vi.mocked(runInstall).mockRejectedValue(new Error('boom'));
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(1);
+
+    expect(recordAttemptStart).toHaveBeenCalledWith('2.0.0');
+    expect(vi.mocked(recordAttemptStart).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(recordFailure).mock.invocationCallOrder[0]
+    );
+  });
+
+  it('does not count the attempt twice when the installer already recorded it', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue({ target: '2.0.0', attempts: 1, startedAt: Date.now() + 1000 });
+    vi.mocked(runInstall).mockRejectedValue(new Error('boom'));
+
+    await runInstallerMain(['2.0.0']);
+
+    expect(recordAttemptStart).not.toHaveBeenCalled();
     expect(recordFailure).toHaveBeenCalledWith('Error: boom');
   });
 

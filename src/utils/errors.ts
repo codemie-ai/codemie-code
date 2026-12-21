@@ -48,6 +48,14 @@ export class AgentInstallationError extends CodeMieError {
   }
 }
 
+/** CodeMie could not install or activate one of its own versions (the versioned self-update). */
+export class SelfUpdateError extends CodeMieError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'SelfUpdateError';
+  }
+}
+
 export class AgentUninstallationError extends CodeMieError {
   constructor(agentName: string, reason: string) {
     super(`Failed to uninstall agent ${agentName}: ${reason}`);

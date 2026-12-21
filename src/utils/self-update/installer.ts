@@ -6,6 +6,7 @@ import { exec } from '../exec.js';
 import { logger } from '../logger.js';
 import { installToPrefix, isProcessAlive } from '../processes.js';
 import { installIdentity } from '../install-identity.js';
+import { SelfUpdateError } from '../errors.js';
 import { syncAfterInstall } from '../orca-plugin/offer.js';
 import { getPlatformPackage } from '../../agents/plugins/codemie-code-binary.js';
 import {
@@ -13,6 +14,7 @@ import {
   isValidVersionSegment,
   readActiveVersion,
   versionDir,
+  versionPackageRoot,
   versionsRoot,
   writeActiveVersion,
   type ActiveVersion,
@@ -20,6 +22,7 @@ import {
 import { acquireUpdateLock } from './update-lock.js';
 import { clearUpdateState, recordAttemptStart, recordFailure } from './update-state.js';
 import { pruneVersions } from './prune.js';
+import { isElevatedProcess } from './elevation.js';
 
 /**
  * The installer every update path uses: installs a release into `~/.codemie/versions/<v>` with
@@ -58,13 +61,14 @@ function errorMessage(error: unknown): string {
 const delay = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * True when this process may install updates: the global package root is writable and, outside
- * Windows, the process is not running as root (an elevated run must not leave root-owned version
- * folders that the user's own commands then cannot use or prune). Installs CodeMie does not own
- * (admin-owned, Connect) therefore stay on their version.
+ * True when this process may install updates: the global package root is writable and the process
+ * is not elevated (root, or an elevated Administrator on Windows): an elevated run must not leave
+ * version folders the user's own commands then cannot use or prune, and the hand-off of an elevated
+ * process never runs them. Installs CodeMie does not own (admin-owned, Connect) therefore stay on
+ * their version.
  */
 export async function canWriteGlobalPackage(): Promise<boolean> {
-  if (process.platform !== 'win32' && process.geteuid?.() === 0) return false;
+  if (isElevatedProcess()) return false;
   try {
     await fs.access(installIdentity().globalRoot, fsConstants.W_OK);
     return true;
@@ -117,9 +121,35 @@ function resolveOpencodeBinary(root: string, pkgRoot: string): string | null {
   return null;
 }
 
+/** Exit code and output of `require('keytar')` resolved from `pkgJson`. */
+async function probeKeytar(pkgJson: string, cwd: string): Promise<{ code: number; output: string }> {
+  const probe = await exec(
+    process.execPath,
+    ['-e', "require('node:module').createRequire(process.argv[1])('keytar')", pkgJson],
+    { cwd, timeout: KEYTAR_PROBE_TIMEOUT_MS, windowsHide: true, closeStdin: true }
+  ).catch((error: unknown) => ({ code: 1, stdout: '', stderr: errorMessage(error) }));
+  return { code: probe.code, output: probe.stderr || probe.stdout };
+}
+
+let runningKeytar: Promise<boolean> | undefined;
+
+/**
+ * Whether keytar loads from the running version. Where it does not (Linux without libsecret,
+ * containers, WSL) CodeMie runs without the keychain, so a new tree that fails the same way is no
+ * worse and must not block every update. Probed once per process.
+ */
+function keytarLoadsInRunningVersion(): Promise<boolean> {
+  runningKeytar ??= (async () => {
+    const root = installIdentity().codeRoot;
+    return (await probeKeytar(path.join(root, 'package.json'), root)).code === 0;
+  })();
+  return runningKeytar;
+}
+
 /**
  * Checks an installed tree (a staging folder or `versions/<v>`): the package version is `target`,
- * every bin entry exists, keytar loads from the tree, and the opencode binary resolves from it.
+ * every bin entry exists, keytar loads from the tree (unless it does not load in the running
+ * version either), and the opencode binary resolves from it.
  * Returns why the tree is not usable, or null when it is.
  */
 async function verifyTree(root: string, target: string): Promise<string | null> {
@@ -139,12 +169,11 @@ async function verifyTree(root: string, target: string): Promise<string | null> 
     if (typeof rel !== 'string' || !existsSync(path.join(pkgRoot, rel))) return `entry point ${name} is missing`;
   }
 
-  const probe = await exec(
-    process.execPath,
-    ['-e', "require('node:module').createRequire(process.argv[1])('keytar')", pkgJson],
-    { cwd: root, timeout: KEYTAR_PROBE_TIMEOUT_MS, windowsHide: true, closeStdin: true }
-  ).catch((error: unknown) => ({ code: 1, stdout: '', stderr: errorMessage(error) }));
-  if (probe.code !== 0) return `keytar does not load: ${probe.stderr || probe.stdout}`.trim();
+  const keytar = await probeKeytar(pkgJson, root);
+  if (keytar.code !== 0) {
+    if (await keytarLoadsInRunningVersion()) return `keytar does not load: ${keytar.output}`.trim();
+    logger.debug('[installer] keytar does not load here, as in the running version; not blocking the update');
+  }
 
   if (!resolveOpencodeBinary(root, pkgRoot)) return 'the codemie-opencode platform binary does not resolve';
   return null;
@@ -219,7 +248,7 @@ async function buildPointer(target: string): Promise<ActiveVersion> {
   const globalDir = await fs.realpath(globalRoot).catch(() => globalRoot);
   const globalPkg = JSON.parse(await fs.readFile(path.join(globalRoot, 'package.json'), 'utf-8')) as { version?: unknown };
   if (typeof globalPkg.version !== 'string' || !globalPkg.version) {
-    throw new Error('the global package has no version');
+    throw new SelfUpdateError('the global package has no version');
   }
   const current = await readActiveVersion();
   const previous = current ? (current.version !== target ? current.version : current.previous) : undefined;
@@ -232,10 +261,13 @@ async function buildPointer(target: string): Promise<ActiveVersion> {
   };
 }
 
-/** Steps after the pointer is written. None of them can undo the install, and none throws. */
-async function afterActivation(): Promise<void> {
+/**
+ * Steps after the pointer is written. None of them can undo the install, and none throws. The Orca
+ * sync registers the plugin shipped in the installed version folder, never the running one's.
+ */
+async function afterActivation(target: string): Promise<void> {
   try {
-    await syncAfterInstall();
+    await syncAfterInstall(versionPackageRoot(target));
   } catch (error) {
     logger.debug('[installer] Orca plugin sync failed after install:', error);
   }
@@ -247,9 +279,10 @@ async function installLocked(target: string, progress: (line: string) => void): 
   const root = versionsRoot();
   let staging: string | null = null;
   try {
+    // Counted first, so an installer that dies in any later step still uses up an attempt
+    await recordAttemptStart(target);
     await fs.mkdir(root, { recursive: true });
     await sweepLeftovers(root);
-    await recordAttemptStart(target);
 
     if (await isCompleteTarget(versionDir(target), target)) {
       progress(`Version ${target} is already installed`);
@@ -266,7 +299,7 @@ async function installLocked(target: string, progress: (line: string) => void): 
 
       progress('Verifying…');
       const problem = await verifyTree(staging, target);
-      if (problem) throw new Error(problem);
+      if (problem) throw new SelfUpdateError(problem);
 
       progress('Activating…');
       await placeVersion(staging, target);
@@ -284,7 +317,7 @@ async function installLocked(target: string, progress: (line: string) => void): 
   }
 
   progress(`CodeMie ${target} is installed`);
-  await afterActivation();
+  await afterActivation(target);
   return { ok: true, version: target };
 }
 

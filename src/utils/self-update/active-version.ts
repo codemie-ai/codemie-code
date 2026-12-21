@@ -3,6 +3,7 @@ import path from 'node:path';
 import { getCodemiePath } from '../paths.js';
 import { writeFileAtomic } from '../atomic-write.js';
 import { logger } from '../logger.js';
+import { SelfUpdateError } from '../errors.js';
 
 /**
  * The active-version pointer: which `~/.codemie/versions/<version>` folder the stable
@@ -94,7 +95,7 @@ export async function readActiveVersion(): Promise<ActiveVersion | null> {
 /** Writes the pointer atomically; a reader sees the old or the new file, never a partial one. */
 export async function writeActiveVersion(p: ActiveVersion): Promise<void> {
   if (!isValidVersionSegment(p.version)) {
-    throw new Error(`Refusing to write an active-version pointer with an invalid version: ${p.version}`);
+    throw new SelfUpdateError(`Refusing to write an active-version pointer with an invalid version: ${p.version}`);
   }
   const content: ActiveVersion = {
     schema: 1,

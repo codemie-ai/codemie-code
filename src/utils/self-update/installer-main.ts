@@ -46,7 +46,8 @@ function bindIdentity(globalRoot: string | undefined): void {
 /**
  * Installs `argv[0]` in the background. Returns the exit code: 0 on success or a skip (another
  * install runs, or this user cannot update), 1 on failure. `runInstall` records its own failures;
- * only an unexpected throw is recorded here.
+ * only an unexpected throw is recorded here, with an attempt of its own when the installer had not
+ * counted one yet.
  */
 export async function runInstallerMain(argv: string[]): Promise<number> {
   const [target, globalRoot] = argv;
@@ -55,6 +56,7 @@ export async function runInstallerMain(argv: string[]): Promise<number> {
     return 1;
   }
   bindIdentity(globalRoot);
+  const startedAt = Date.now();
 
   try {
     const { runInstall } = await import('./installer.js');
@@ -74,7 +76,11 @@ export async function runInstallerMain(argv: string[]): Promise<number> {
   } catch (error) {
     logger.error('[installer-main] Install failed unexpectedly', error);
     try {
-      const { recordFailure } = await import('./update-state.js');
+      const { readUpdateState, recordAttemptStart, recordFailure } = await import('./update-state.js');
+      // A throw before the installer counted this run's attempt (a failed import, say) still counts
+      // one, so the retries stay bounded and recordFailure has a state to write the reason into.
+      const state = await readUpdateState();
+      if (!state || state.target !== target || state.startedAt < startedAt) await recordAttemptStart(target);
       await recordFailure(String(error));
     } catch (recordError) {
       logger.debug('[installer-main] Could not record the failure:', recordError);

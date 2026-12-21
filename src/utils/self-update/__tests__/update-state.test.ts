@@ -144,24 +144,41 @@ describe('update state', () => {
   });
 
   describe('shouldShowNotice', () => {
-    it('is false without state or without a failure reason', async () => {
+    it('is false without state, or for an attempt without a reason that is still running', async () => {
       const { shouldShowNotice } = await load();
-      expect(shouldShowNotice(null)).toBe(false);
-      expect(shouldShowNotice({ target: '1.2.3', attempts: 1, startedAt: 1 })).toBe(false);
+      expect(shouldShowNotice(null, false)).toBe(false);
+      expect(shouldShowNotice({ target: '1.2.3', attempts: 1, startedAt: 1 }, true)).toBe(false);
+    });
+
+    it('is true for an interrupted attempt: no reason and no live install', async () => {
+      const { shouldShowNotice } = await load();
+      expect(shouldShowNotice({ target: '1.2.3', attempts: 1, startedAt: 1 }, false)).toBe(true);
+      expect(shouldShowNotice({ target: '1.2.3', attempts: 1, startedAt: 1, noticeShownFor: '1.2.3' }, false)).toBe(false);
     });
 
     it('is true once per target', async () => {
       const { recordAttemptStart, recordFailure, shouldShowNotice, markNoticeShown, readUpdateState } = await load();
       await recordAttemptStart('1.2.3');
       await recordFailure('boom');
-      expect(shouldShowNotice(await readUpdateState())).toBe(true);
+      expect(shouldShowNotice(await readUpdateState(), false)).toBe(true);
 
       await markNoticeShown('1.2.3');
-      expect(shouldShowNotice(await readUpdateState())).toBe(false);
+      expect(shouldShowNotice(await readUpdateState(), false)).toBe(false);
 
       await recordAttemptStart('1.3.0');
       await recordFailure('boom again');
-      expect(shouldShowNotice(await readUpdateState())).toBe(true);
+      expect(shouldShowNotice(await readUpdateState(), true)).toBe(true);
+    });
+  });
+
+  describe('failureReason', () => {
+    it('is the recorded reason, else an interrupted attempt when no install runs, else none', async () => {
+      const { failureReason } = await load();
+      expect(failureReason({ target: '1.2.3', attempts: 1, startedAt: 1, lastReason: 'boom' }, false)).toBe('boom');
+      expect(failureReason({ target: '1.2.3', attempts: 3, startedAt: 1 }, false)).toContain('interrupted');
+      expect(failureReason({ target: '1.2.3', attempts: 3, startedAt: 1 }, false)).toContain('attempt 3');
+      expect(failureReason({ target: '1.2.3', attempts: 1, startedAt: 1 }, true)).toBeUndefined();
+      expect(failureReason(null, false)).toBeUndefined();
     });
   });
 

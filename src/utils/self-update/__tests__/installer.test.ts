@@ -9,11 +9,13 @@ const execMock = vi.fn();
 const identityMock = vi.fn();
 const syncAfterInstallMock = vi.fn();
 const pruneMock = vi.fn();
+const elevatedMock = vi.fn(() => false);
 
 vi.mock('../../exec.js', () => ({ exec: (...args: unknown[]) => execMock(...args) }));
 vi.mock('../../install-identity.js', () => ({ installIdentity: () => identityMock() }));
-vi.mock('../../orca-plugin/offer.js', () => ({ syncAfterInstall: () => syncAfterInstallMock() }));
+vi.mock('../../orca-plugin/offer.js', () => ({ syncAfterInstall: (...args: unknown[]) => syncAfterInstallMock(...args) }));
 vi.mock('../prune.js', () => ({ pruneVersions: () => pruneMock() }));
+vi.mock('../elevation.js', () => ({ isElevatedProcess: () => elevatedMock() }));
 
 const TARGET = '2.0.0';
 const BIN_NAME = process.platform === 'win32' ? 'codemie.exe' : 'codemie';
@@ -49,6 +51,7 @@ describe('runInstall', () => {
   let previousHome: string | undefined;
   let treeOptions: TreeOptions;
   let keytarCode: number;
+  let keytarRunningCode: number;
 
   beforeEach(async () => {
     home = await mkdtemp(path.join(tmpdir(), 'codemie-installer-'));
@@ -62,13 +65,21 @@ describe('runInstall', () => {
 
     treeOptions = {};
     keytarCode = 0;
+    keytarRunningCode = 0;
+    elevatedMock.mockReset();
+    elevatedMock.mockReturnValue(false);
     execMock.mockReset();
     execMock.mockImplementation(async (command: string, args: string[]) => {
       if (command === 'npm') {
         await plantTree(args[args.indexOf('--prefix') + 1], treeOptions);
         return { code: 0, stdout: '', stderr: '' };
       }
-      if (command === process.execPath) return { code: keytarCode, stdout: '', stderr: keytarCode ? 'no keytar' : '' };
+      if (command === process.execPath) {
+        // The probe's last argument is the package.json keytar is resolved from
+        const fromRunningTree = args[args.length - 1] === path.join(globalRoot, 'package.json');
+        const code = fromRunningTree ? keytarRunningCode : keytarCode;
+        return { code, stdout: '', stderr: code ? 'no keytar' : '' };
+      }
       return { code: 1, stdout: '', stderr: 'unexpected' };
     });
     syncAfterInstallMock.mockReset();
@@ -168,7 +179,7 @@ describe('runInstall', () => {
     const cases: Array<[string, () => void]> = [
       ['a version mismatch', () => { treeOptions = { version: '1.9.9' }; }],
       ['a missing entry point', () => { treeOptions = { withBin: false }; }],
-      ['keytar that does not load', () => { keytarCode = 1; }],
+      ['keytar that does not load while it loads in the running version', () => { keytarCode = 1; }],
     ];
     if (PLATFORM_PKG) cases.push(['an opencode binary that does not resolve', () => { treeOptions = { withOpencode: false }; }]);
 
@@ -186,6 +197,17 @@ describe('runInstall', () => {
       expect(existsSync(path.join(versions, TARGET))).toBe(false);
       const state = JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8')) as Record<string, unknown>;
       expect(state.lastReason).toEqual(expect.any(String));
+    });
+
+    it('accepts a tree whose keytar does not load when it does not load in the running version either', async () => {
+      keytarCode = 1;
+      keytarRunningCode = 1;
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toEqual({ ok: true, version: TARGET });
+      expect((await readPointer())?.version).toBe(TARGET);
     });
 
     it('a failed npm run returns ok:false without throwing', async () => {
@@ -297,6 +319,14 @@ describe('runInstall', () => {
       expect(order).toEqual(['orca', 'prune']);
     });
 
+    it('runs the Orca sync for the installed version folder, not the running one', async () => {
+      const { runInstall } = await load();
+
+      await runInstall(TARGET, { foreground: false });
+
+      expect(syncAfterInstallMock).toHaveBeenCalledWith(path.join(versions, TARGET, 'node_modules', '@codemieai', 'code'));
+    });
+
     it('omits previous when there was no pointer', async () => {
       const { runInstall } = await load();
 
@@ -317,6 +347,24 @@ describe('runInstall', () => {
   });
 
   describe('lock and preconditions', () => {
+    it('records the attempt before sweeping leftovers, so an installer that dies early is still counted', async () => {
+      let stateAtSweep: unknown = 'not swept';
+      const realReaddir = fsp.readdir.bind(fsp);
+      vi.spyOn(fsp, 'readdir').mockImplementation((async (dir: string, ...rest: unknown[]) => {
+        if (dir === versions && stateAtSweep === 'not swept') {
+          stateAtSweep = existsSync(path.join(versions, 'update-state.json'))
+            ? JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8'))
+            : null;
+        }
+        return (realReaddir as (...a: unknown[]) => Promise<unknown>)(dir, ...rest);
+      }) as typeof fsp.readdir);
+      const { runInstall } = await load();
+
+      await runInstall(TARGET, { foreground: false });
+
+      expect(stateAtSweep).toMatchObject({ target: TARGET, attempts: 1 });
+    });
+
     it('sweeps staging folders whose owner is dead, keeping live ones', async () => {
       await mkdir(path.join(versions, '.staging-999991-aa'), { recursive: true });
       await mkdir(path.join(versions, '.staging-999992-bb'), { recursive: true });
@@ -373,12 +421,11 @@ describe('runInstall', () => {
   describe('canWriteGlobalPackage', () => {
     it('is true for a writable global package root', async () => {
       const { canWriteGlobalPackage } = await load();
-      expect(await canWriteGlobalPackage()).toBe(process.platform === 'win32' || process.geteuid?.() !== 0);
+      expect(await canWriteGlobalPackage()).toBe(true);
     });
 
-    it('is false when running as root', async () => {
-      if (process.platform === 'win32') return;
-      vi.spyOn(process, 'geteuid').mockReturnValue(0);
+    it('is false when the process is elevated (root, or an Administrator token on Windows)', async () => {
+      elevatedMock.mockReturnValue(true);
       const { canWriteGlobalPackage } = await load();
       expect(await canWriteGlobalPackage()).toBe(false);
     });

@@ -45,7 +45,8 @@ vi.mock('../self-update/installer.js', () => ({
 
 vi.mock('../self-update/update-lock.js', () => ({
   readLockHolder: vi.fn(async () => null),
-  isLockLive: vi.fn(() => true)
+  isLockLive: vi.fn(() => true),
+  waitForLockRelease: vi.fn(async () => undefined)
 }));
 
 vi.mock('../self-update/update-state.js', async (importOriginal) => ({
@@ -60,7 +61,7 @@ vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
 
 import { getLatestVersion, spawnDetached } from '../processes.js';
 import { runInstall, canWriteGlobalPackage } from '../self-update/installer.js';
-import { readLockHolder, isLockLive } from '../self-update/update-lock.js';
+import { readLockHolder, isLockLive, waitForLockRelease } from '../self-update/update-lock.js';
 import { readUpdateState, clearUpdateState, markNoticeShown, type UpdateState } from '../self-update/update-state.js';
 import { codeRoot, installIdentity } from '../install-identity.js';
 import { updateCli, isCodemieConnectInstall, checkAndPromptForUpdate } from '../cli-updater.js';
@@ -231,6 +232,38 @@ describe('checkAndPromptForUpdate (background installer)', () => {
     expect(markNoticeShown).toHaveBeenCalledWith('999.0.0');
   });
 
+  it('prints the failure notice for an interrupted attempt (no reason recorded, no live install)', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state({ attempts: 1 }));
+
+    await checkAndPromptForUpdate();
+
+    const printed = errSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(printed).toContain('999.0.0');
+    expect(printed).toContain('codemie doctor');
+    expect(markNoticeShown).toHaveBeenCalledWith('999.0.0');
+  });
+
+  it('does not print the notice for an attempt still running', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state({ attempts: 1 }));
+    vi.mocked(readLockHolder).mockResolvedValue({ pid: 1, token: 't', heartbeatAt: Date.now() });
+
+    await checkAndPromptForUpdate();
+
+    expect(errSpy).not.toHaveBeenCalled();
+  });
+
+  it('saves the check time when the installer process cannot start, so the next command does not ask again', async () => {
+    vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+    vi.mocked(spawnDetached).mockReturnValueOnce(-1);
+
+    await checkAndPromptForUpdate();
+    await checkAndPromptForUpdate();
+
+    expect(existsSync(lastCheckFile())).toBe(true);
+    expect(getLatestVersion).toHaveBeenCalledTimes(1);
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+  });
+
   it('does not print the notice again for the same target', async () => {
     vi.mocked(readUpdateState).mockResolvedValue(
       state({ attempts: 2, lastReason: 'npm failed', noticeShownFor: '999.0.0' })
@@ -311,6 +344,20 @@ describe('updateCli', () => {
     await updateCli('1.2.3', true);
 
     expect(runInstall).toHaveBeenCalledWith('1.2.3', expect.objectContaining({ foreground: true }));
+  });
+
+  it('waits for a running install, says so, then installs instead of asking to rerun', async () => {
+    const logs: string[] = [];
+    vi.mocked(console.log).mockImplementation((...args: unknown[]) => { logs.push(args.join(' ')); });
+    vi.mocked(waitForLockRelease).mockImplementation(async (onWait: () => void) => { onWait(); });
+    vi.mocked(runInstall).mockResolvedValue({ ok: true, version: '1.2.3' });
+
+    await updateCli('1.2.3', false);
+
+    expect(waitForLockRelease).toHaveBeenCalledTimes(1);
+    expect(logs.join('\n')).toContain('already installing');
+    expect(runInstall).toHaveBeenCalledWith('1.2.3', expect.objectContaining({ foreground: true }));
+    expect(logs.join('\n')).not.toContain('Run the command again');
   });
 
   it('throws with the installer reason on failure', async () => {

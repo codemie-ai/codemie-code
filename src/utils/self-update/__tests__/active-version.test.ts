@@ -149,7 +149,8 @@ describe('active-version pointer', () => {
 
     it('should refuse to write a pointer with an invalid version', async () => {
       const mod = await load();
-      await expect(mod.writeActiveVersion({ ...pointer, version: '../x' })).rejects.toThrow();
+      const { SelfUpdateError } = await import('../../errors.js');
+      await expect(mod.writeActiveVersion({ ...pointer, version: '../x' })).rejects.toBeInstanceOf(SelfUpdateError);
       expect(await mod.readActiveVersion()).toBeNull();
     });
   });

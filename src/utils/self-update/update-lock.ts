@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { getCodemiePath } from '../paths.js';
 import { logger } from '../logger.js';
 
@@ -137,8 +137,43 @@ async function tryCreate(): Promise<UpdateLock | null> {
 }
 
 /**
+ * Moves a stale lock out of the way without ever deleting another holder's lock: the shared file is
+ * renamed to a unique name first, and only a moved file that still holds `staleToken` is deleted. A
+ * moved file with any other token (a contender took over in between) is linked back into place.
+ *
+ * @returns true when the stale lock is gone and this process may try to create its own
+ */
+async function takeOverStaleLock(staleToken: string): Promise<boolean> {
+  const moved = `${lockPath()}.stale-${process.pid}-${randomBytes(4).toString('hex')}`;
+  try {
+    await fs.rename(lockPath(), moved);
+  } catch (error) {
+    // Gone already: another contender moved it; whoever creates the lock first wins
+    return errorCode(error) === 'ENOENT';
+  }
+
+  let token = '';
+  try {
+    const parsed = JSON.parse(await fs.readFile(moved, 'utf-8')) as { token?: unknown };
+    if (typeof parsed.token === 'string') token = parsed.token;
+  } catch {
+    // Empty or partial content: an older CodeMie's lock, matched by its empty token
+  }
+
+  if (token !== staleToken) {
+    logger.debug('Update lock changed hands while taking it over; putting it back');
+    await fs.link(moved, lockPath()).catch((error) => logger.debug('Could not put the update lock back:', error));
+    await fs.unlink(moved).catch(() => undefined);
+    return false;
+  }
+  await fs.unlink(moved).catch(() => undefined);
+  return true;
+}
+
+/**
  * Takes the update lock, or returns null when a live holder owns it. A lock whose PID is dead or whose
- * heartbeat is stale is removed and taken once; a process that loses that race also gets null.
+ * heartbeat is stale is taken over once (see {@link takeOverStaleLock}); a process that loses that
+ * race also gets null.
  */
 export async function acquireUpdateLock(): Promise<UpdateLock | null> {
   const first = await tryCreate();
@@ -153,14 +188,8 @@ export async function acquireUpdateLock(): Promise<UpdateLock | null> {
       logger.debug('Update lock already held by another process');
       return null;
     }
-    // Re-check the token right before removing, so a lock another process just took over is not deleted
-    const again = await readLockHolder();
-    if (!again || again.token !== holder.token) {
-      logger.debug('Update lock changed hands while checking it');
-      return null;
-    }
-    logger.debug(`Removing stale update lock (pid ${holder.pid}, last heartbeat ${Math.floor((Date.now() - holder.heartbeatAt) / 1000)}s ago)`);
-    await fs.unlink(lockPath()).catch(() => undefined);
+    logger.debug(`Taking over stale update lock (pid ${holder.pid}, last heartbeat ${Math.floor((Date.now() - holder.heartbeatAt) / 1000)}s ago)`);
+    if (!(await takeOverStaleLock(holder.token))) return null;
   }
 
   const second = await tryCreate();

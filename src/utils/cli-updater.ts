@@ -23,7 +23,8 @@ import { getCodemiePath } from './paths.js';
 import { activeVersion, codeRoot, installIdentity } from './install-identity.js';
 import { parseBooleanEnv } from './env.js';
 import { readLockHolder, isLockLive } from './self-update/update-lock.js';
-import { runInstall, canWriteGlobalPackage, type InstallResult } from './self-update/installer.js';
+import { canWriteGlobalPackage, type InstallResult } from './self-update/installer.js';
+import { runForegroundInstall } from './self-update/foreground.js';
 import {
   readUpdateState,
   clearUpdateState,
@@ -248,7 +249,8 @@ async function reportForegroundInstall(target: string, result: InstallResult): P
 
 /**
  * Install a CLI version in the foreground with progress, into its own version folder. The running
- * command is not replaced: the next command runs the new version.
+ * command is not replaced: the next command runs the new version. When another install is running,
+ * says so, waits for it to end, then installs (the shared manual-update path).
  *
  * @param latestVersion - Version to install
  * @param silent - If true, print no progress and report the outcome to the debug log only
@@ -260,10 +262,10 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log(chalk.cyan(`📦 Updating CodeMie CLI to ${latestVersion}...`));
   }
 
-  const result = await runInstall(latestVersion, {
-    foreground: true,
-    onProgress: silent ? undefined : (line) => console.log(chalk.dim(`  ${line}`))
-  });
+  const result = await runForegroundInstall(
+    latestVersion,
+    silent ? undefined : (line) => console.log(chalk.dim(`  ${line}`))
+  );
   if (!(await reportForegroundInstall(latestVersion, result))) {
     logger.error('CLI update failed', { targetVersion: latestVersion, error: result.ok ? '' : result.reason, silent });
     throw new Error(result.ok ? 'update failed' : result.reason);
@@ -322,9 +324,9 @@ async function readLastCheck(): Promise<number | null> {
   }
 }
 
-/** One stderr line, once per target version, after a background install failed. */
-async function showFailureNotice(state: UpdateState | null): Promise<void> {
-  if (!state || !shouldShowNotice(state)) return;
+/** One stderr line, once per target version, after a background install failed or was interrupted. */
+async function showFailureNotice(state: UpdateState | null, lockLive: boolean): Promise<void> {
+  if (!state || !shouldShowNotice(state, lockLive)) return;
   console.error(
     chalk.yellow(`⚠ CodeMie could not update to ${state.target} in the background. Run 'codemie doctor' for details.`)
   );
@@ -335,6 +337,8 @@ async function showFailureNotice(state: UpdateState | null): Promise<void> {
  * Start the detached installer for `target` and return at once; the install runs on in its own
  * process and the next command hands off to the new version. Starts nothing (and saves the check
  * time, so the next command does not ask again) when this user cannot update the global package.
+ * A process that cannot start saves the check time too: it records no attempt, so nothing else would
+ * keep the next commands from asking the registry and spawning again.
  */
 async function startBackgroundInstall(target: string): Promise<void> {
   if (!(await canWriteGlobalPackage())) {
@@ -349,6 +353,7 @@ async function startBackgroundInstall(target: string): Promise<void> {
     logger.debug(`Started the background update to ${target} (pid ${pid})`);
   } else {
     logger.debug(`Could not start the background update to ${target}`);
+    await recordUpdateCheck();
   }
 }
 
@@ -393,10 +398,11 @@ export async function checkAndPromptForUpdate(): Promise<void> {
 
   try {
     const recorded = await readUpdateState();
-    await showFailureNotice(recorded);
-
     const holder = await readLockHolder();
-    if (holder && isLockLive(holder)) {
+    const lockLive = holder !== null && isLockLive(holder);
+    await showFailureNotice(recorded, lockLive);
+
+    if (lockLive) {
       logger.debug('A CodeMie update is in progress, skipping the update check');
       return;
     }

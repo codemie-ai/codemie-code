@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import fsp, { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -95,6 +95,33 @@ describe('update lock', () => {
       const { acquireUpdateLock } = await load();
 
       expect(await acquireUpdateLock()).not.toBeNull();
+    });
+
+    it('never deletes a lock another process took over from the same stale holder', async () => {
+      await plantLock(424242, 'dead-holder', 1_000);
+      killPids(new Set([424242]));
+      // Another contender wins the takeover right before this one moves the stale file
+      const realRename = fsp.rename.bind(fsp);
+      const realUnlink = fsp.unlink.bind(fsp);
+      let raced = false;
+      const race = async (): Promise<void> => {
+        if (raced) return;
+        raced = true;
+        await writeFile(lockPath, JSON.stringify({ pid: process.pid, token: 'winner', heartbeatAt: Date.now() }), 'utf-8');
+      };
+      vi.spyOn(fsp, 'rename').mockImplementation(async (from, to) => {
+        if (String(from) === lockPath) await race();
+        return realRename(from, to);
+      });
+      vi.spyOn(fsp, 'unlink').mockImplementation(async (file) => {
+        if (String(file) === lockPath) await race();
+        return realUnlink(file);
+      });
+
+      const { acquireUpdateLock } = await load();
+
+      expect(await acquireUpdateLock()).toBeNull();
+      expect(JSON.parse(await readFile(lockPath, 'utf-8')).token).toBe('winner');
     });
 
     it('treats an alive pid owned by another user (EPERM) as alive', async () => {

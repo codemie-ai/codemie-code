@@ -45,8 +45,9 @@ export async function releaseInstallOffer(): Promise<void> {
 // the work may finish it, even when several global installations share a home.
 const pendingFile = () => getCodemiePath('orca-plugin-pending.json');
 
-export async function queuePluginSync(): Promise<void> {
-  await writeJsonFileAtomic(pendingFile(), { packageRoot: PACKAGE_ROOT });
+/** Queues the sync for the package at `packageRoot`: only the CLI running from there resumes it. */
+export async function queuePluginSync(packageRoot: string = PACKAGE_ROOT): Promise<void> {
+  await writeJsonFileAtomic(pendingFile(), { packageRoot });
 }
 
 export async function pluginSyncPending(): Promise<boolean> {

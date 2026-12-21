@@ -9,40 +9,28 @@ import path from 'path';
 import { existsSync } from 'fs';
 import { readFile } from 'fs/promises';
 import { homedir } from 'os';
-import { getDirname, isSamePath } from '@/utils/paths.js';
+import { isSamePath } from '@/utils/paths.js';
+import { installIdentity } from '@/utils/install-identity.js';
 import { getPathModule, isWindows } from '@/utils/platform.js';
 import { exec } from '@/utils/exec.js';
 
 const WIN32_LAYOUT = ['node_modules', '@codemieai', 'code'];
 const POSIX_LAYOUT = ['lib', 'node_modules', '@codemieai', 'code'];
 
-function findPackageRoot(startDir: string): string {
-  let dir = startDir;
-  for (;;) {
-    if (existsSync(path.join(dir, 'package.json'))) {
-      return dir;
-    }
-    const parent = path.dirname(dir);
-    if (parent === dir) {
-      return startDir;
-    }
-    dir = parent;
-  }
-}
-
 /**
  * Get the npm prefix the running CodeMie package was installed into, derived from its
  * location: `<prefix>\node_modules\@codemieai\code` on win32,
  * `<prefix>/lib/node_modules/@codemieai/code` on POSIX.
  *
- * @param packageDir - Package root to inspect; defaults to the running package's own root.
+ * @param packageDir - Package root to inspect; defaults to the global package's root, which is not
+ *   the running code's folder when a command was handed off to a `~/.codemie/versions/<v>` folder.
  * @param platform - Platform whose path rules and layout to use; defaults to `process.platform`.
  * @returns The prefix, or `null` when `packageDir` does not match the layout (dev checkout,
  *   `npm link`) or, on win32, when `<prefix>\codemie.cmd` is missing (project-local dependency,
  *   npx cache).
  */
 export function getCodemieNpmPrefix(
-  packageDir: string = findPackageRoot(getDirname(import.meta.url)),
+  packageDir: string = installIdentity().globalRoot,
   platform: NodeJS.Platform = process.platform
 ): string | null {
   const p = getPathModule(platform);
