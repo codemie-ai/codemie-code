@@ -5,9 +5,8 @@
  * Entry point for the codemie executable
  */
 
-import { fileURLToPath } from 'node:url';
 import { handoff } from './handoff.js';
-import { relaunch, consumeRelaunchMarker } from './relaunch.js';
+import { consumeRelaunchMarker } from './relaunch.js';
 
 // The active version folder runs this command when one is installed (bin/handoff.js); else the
 // code below. Nothing under dist/ is loaded before this decision.
@@ -22,9 +21,10 @@ if (!(await handoff('codemie'))) {
     });
   }
 
-  // Set on the child this launcher starts after a startup auto-update: it must not check for
-  // an update again (and so cannot relaunch in a loop). Read and cleared before any dynamic
-  // import, so nothing loaded later sees it or passes it on to an agent it spawns.
+  // Set by the previous release's launcher on the child it restarts after an in-place update (the
+  // update into this release still does that): that child must not check for an update again.
+  // Read and cleared before any dynamic import, so nothing loaded later sees it or passes it on
+  // to an agent it spawns.
   const isRelaunched = consumeRelaunchMarker();
 
   // Run through the hand-off under another bin name that this version does not ship: say what
@@ -111,30 +111,22 @@ if (!(await handoff('codemie'))) {
     }
   }
 
-  // Check for CLI updates (silent by default, configurable via CODEMIE_AUTO_UPDATE)
+  // Check for CLI updates (background install by default, configurable via CODEMIE_AUTO_UPDATE).
+  // A newer version installs in a detached process; this command goes on at once on the current
+  // version and the next command uses the new one.
   // Skip in test environments to avoid timeouts and network calls during testing
   // Skip for the unattended scheduled analytics sync job (no user to notify)
   // Non-blocking: failures don't prevent CLI from running
-  // Skip in the relaunched child: the update was just installed
+  // Skip in a child the previous release relaunched after its update
   const isTestEnvironment = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
-  // Relaunching after an update would lose the private session identity channel.
+  // An Orca session export keeps its private identity channel to the parent: no prompt there.
   const isOrcaExport = typeof process.send === 'function' && process.env.CODEMIE_ORCA_SESSION_IPC === '1';
-  let updated = false;
   if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput && !isCompletion && !isRelaunched && !isOrcaExport) {
     try {
-      updated = await checkAndPromptForUpdate();
+      await checkAndPromptForUpdate();
     } catch (error) {
       // Silently fail - don't block CLI startup
     }
-  }
-
-  // An install just replaced the package files under this process. Modules it has already
-  // loaded come from the old files and a later lazy import resolves against the new ones, so
-  // run the same command again in a fresh process (migrations, what's-new and the command
-  // itself all happen there). Never returns: it exits with the child's status. Nothing may
-  // be imported between the install and this call.
-  if (updated) {
-    await relaunch({ script: fileURLToPath(import.meta.url), args: process.argv.slice(2) });
   }
 
   // Once-per-upgrade "What's new" notice from CHANGELOG.md (shares the

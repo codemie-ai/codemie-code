@@ -1,5 +1,14 @@
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import fs from 'fs/promises';
+import { existsSync, rmSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+
+const home = await vi.hoisted(async () => {
+  const { mkdtempSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  return { dir: mkdtempSync(join(tmpdir(), 'codemie-cli-updater-')) };
+});
 
 vi.mock('../logger.js', () => ({
   logger: {
@@ -12,50 +21,303 @@ vi.mock('../logger.js', () => ({
 
 vi.mock('../paths.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../paths.js')>()),
-  getCodemiePath: vi.fn(() => '/tmp/.codemie')
+  getCodemiePath: vi.fn((...parts: string[]) => path.join(home.dir, ...parts))
 }));
 
 vi.mock('../processes.js', () => ({
-  installGlobal: vi.fn(),
-  getLatestVersion: vi.fn()
+  getLatestVersion: vi.fn(),
+  spawnDetached: vi.fn(() => 4242)
 }));
 
 vi.mock('../npm-prefix.js', () => ({
-  getNpmPrefixArgs: vi.fn()
+  getNpmPrefixArgs: vi.fn(async () => [])
 }));
 
-import { installGlobal, getLatestVersion } from '../processes.js';
-import { getNpmPrefixArgs } from '../npm-prefix.js';
+vi.mock('../active-cli.js', () => ({
+  verifyActiveCli: vi.fn(async () => ({ status: 'current' })),
+  formatStaleWarning: vi.fn(() => [])
+}));
+
+vi.mock('../self-update/installer.js', () => ({
+  runInstall: vi.fn(),
+  canWriteGlobalPackage: vi.fn(async () => true)
+}));
+
+vi.mock('../self-update/update-lock.js', () => ({
+  readLockHolder: vi.fn(async () => null),
+  isLockLive: vi.fn(() => true)
+}));
+
+vi.mock('../self-update/update-state.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../self-update/update-state.js')>()),
+  readUpdateState: vi.fn(async () => null),
+  clearUpdateState: vi.fn(async () => undefined),
+  markNoticeShown: vi.fn(async () => undefined)
+}));
+
+const promptMock = vi.hoisted(() => vi.fn());
+vi.mock('inquirer', () => ({ default: { prompt: promptMock } }));
+
+import { getLatestVersion, spawnDetached } from '../processes.js';
+import { runInstall, canWriteGlobalPackage } from '../self-update/installer.js';
+import { readLockHolder, isLockLive } from '../self-update/update-lock.js';
+import { readUpdateState, clearUpdateState, markNoticeShown, type UpdateState } from '../self-update/update-state.js';
+import { codeRoot, installIdentity } from '../install-identity.js';
 import { updateCli, isCodemieConnectInstall, checkAndPromptForUpdate } from '../cli-updater.js';
+
+const lastCheckFile = (): string => path.join(home.dir, '.last-update-check');
+
+afterAll(() => {
+  rmSync(home.dir, { recursive: true, force: true });
+});
+
+function state(overrides: Partial<UpdateState> = {}): UpdateState {
+  return { target: '999.0.0', attempts: 1, startedAt: Date.now(), ...overrides };
+}
+
+describe('checkAndPromptForUpdate (background installer)', () => {
+  const originalAutoUpdate = process.env.CODEMIE_AUTO_UPDATE;
+  let errSpy: ReturnType<typeof vi.spyOn>;
+  let logSpy: ReturnType<typeof vi.spyOn>;
+  let exitSpy: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    rmSync(lastCheckFile(), { force: true });
+    delete process.env.CODEMIE_AUTO_UPDATE;
+    vi.mocked(readUpdateState).mockResolvedValue(null);
+    vi.mocked(readLockHolder).mockResolvedValue(null);
+    vi.mocked(isLockLive).mockReturnValue(true);
+    vi.mocked(canWriteGlobalPackage).mockResolvedValue(true);
+    errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (originalAutoUpdate === undefined) delete process.env.CODEMIE_AUTO_UPDATE;
+    else process.env.CODEMIE_AUTO_UPDATE = originalAutoUpdate;
+  });
+
+  const installerArgs = (target: string): unknown[] => [
+    process.execPath,
+    [path.join(codeRoot(), 'dist', 'utils', 'self-update', 'installer-main.js'), target, installIdentity().globalRoot],
+    { windowsHide: true }
+  ];
+
+  it('starts the detached installer for a newer version and does not wait for the install', async () => {
+    vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+
+    await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(spawnDetached).mock.calls[0]).toEqual(installerArgs('999.0.0'));
+    expect(runInstall).not.toHaveBeenCalled();
+    // The check time waits for the outcome: a failed install is retried on the next command
+    expect(existsSync(lastCheckFile())).toBe(false);
+  });
+
+  it('retries a pending target from the state without asking the registry', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state({ attempts: 2, lastReason: 'npm failed', noticeShownFor: '999.0.0' }));
+
+    await checkAndPromptForUpdate();
+
+    expect(getLatestVersion).not.toHaveBeenCalled();
+    expect(vi.mocked(spawnDetached).mock.calls[0]).toEqual(installerArgs('999.0.0'));
+    expect(existsSync(lastCheckFile())).toBe(false);
+  });
+
+  it('starts nothing and skips the registry while another install holds the lock', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state());
+    vi.mocked(readLockHolder).mockResolvedValue({ pid: 1, token: 't', heartbeatAt: Date.now() });
+    vi.mocked(isLockLive).mockReturnValue(true);
+    vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+
+    await checkAndPromptForUpdate();
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(getLatestVersion).not.toHaveBeenCalled();
+    expect(existsSync(lastCheckFile())).toBe(false);
+  });
+
+  it('treats a stale lock as free', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state());
+    vi.mocked(readLockHolder).mockResolvedValue({ pid: 1, token: 't', heartbeatAt: 0 });
+    vi.mocked(isLockLive).mockReturnValue(false);
+
+    await checkAndPromptForUpdate();
+
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the check time when no newer version exists', async () => {
+    vi.mocked(getLatestVersion).mockResolvedValue('0.0.1');
+
+    await checkAndPromptForUpdate();
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(existsSync(lastCheckFile())).toBe(true);
+  });
+
+  it('saves the check time once the retries are used up, and starts nothing', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(
+      state({ attempts: 4, lastReason: 'npm failed', noticeShownFor: '999.0.0' })
+    );
+
+    await checkAndPromptForUpdate();
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(getLatestVersion).not.toHaveBeenCalled();
+    expect(existsSync(lastCheckFile())).toBe(true);
+  });
+
+  it('waits for the next 24 h check after the retries are used up', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(
+      state({ attempts: 4, startedAt: Date.now() - 60_000, lastReason: 'npm failed', noticeShownFor: '999.0.0' })
+    );
+    writeFileSync(lastCheckFile(), String(Date.now()), 'utf-8');
+    vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+
+    await checkAndPromptForUpdate();
+
+    expect(getLatestVersion).not.toHaveBeenCalled();
+    expect(spawnDetached).not.toHaveBeenCalled();
+  });
+
+  it('tries the target again when the next 24 h check is due after the retries were used up', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(
+      state({ attempts: 4, startedAt: 1000, lastReason: 'npm failed', noticeShownFor: '999.0.0' })
+    );
+    writeFileSync(lastCheckFile(), '2000', 'utf-8');
+    vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+
+    await checkAndPromptForUpdate();
+
+    expect(getLatestVersion).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(spawnDetached).mock.calls[0]).toEqual(installerArgs('999.0.0'));
+  });
+
+  it('drops a pending target the running version already reached and checks as usual', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state({ target: '0.0.1' }));
+    vi.mocked(getLatestVersion).mockResolvedValue('0.0.1');
+
+    await checkAndPromptForUpdate();
+
+    expect(clearUpdateState).toHaveBeenCalledTimes(1);
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(getLatestVersion).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts nothing and saves the check time when this user cannot update the global package', async () => {
+    vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+    vi.mocked(canWriteGlobalPackage).mockResolvedValue(false);
+
+    await checkAndPromptForUpdate();
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(existsSync(lastCheckFile())).toBe(true);
+  });
+
+  it('prints the failure notice with the doctor hint once per target', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state({ attempts: 1, lastReason: 'npm failed' }));
+
+    await checkAndPromptForUpdate();
+
+    const printed = errSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(printed).toContain('999.0.0');
+    expect(printed).toContain('codemie doctor');
+    expect(errSpy).toHaveBeenCalledTimes(1);
+    expect(markNoticeShown).toHaveBeenCalledWith('999.0.0');
+  });
+
+  it('does not print the notice again for the same target', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(
+      state({ attempts: 2, lastReason: 'npm failed', noticeShownFor: '999.0.0' })
+    );
+
+    await checkAndPromptForUpdate();
+
+    expect(errSpy).not.toHaveBeenCalled();
+    expect(markNoticeShown).not.toHaveBeenCalled();
+  });
+
+  describe('with CODEMIE_AUTO_UPDATE=false', () => {
+    beforeEach(() => {
+      process.env.CODEMIE_AUTO_UPDATE = 'false';
+      vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
+    });
+
+    it('installs in the foreground when accepted and goes on with the command', async () => {
+      promptMock.mockResolvedValue({ shouldUpdate: true });
+      vi.mocked(runInstall).mockResolvedValue({ ok: true, version: '999.0.0' });
+
+      await checkAndPromptForUpdate();
+
+      expect(runInstall).toHaveBeenCalledWith('999.0.0', expect.objectContaining({ foreground: true }));
+      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(exitSpy).not.toHaveBeenCalled();
+      const printed = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+      expect(printed).toContain('next command');
+      expect(existsSync(lastCheckFile())).toBe(true);
+    });
+
+    it('reports a failed foreground install', async () => {
+      promptMock.mockResolvedValue({ shouldUpdate: true });
+      vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'npm exited with 1' });
+
+      await checkAndPromptForUpdate();
+
+      const printed = [...logSpy.mock.calls, ...errSpy.mock.calls].map((call) => call.join(' ')).join('\n');
+      expect(printed).toContain('npm exited with 1');
+      expect(exitSpy).not.toHaveBeenCalled();
+    });
+
+    it('installs nothing when declined', async () => {
+      promptMock.mockResolvedValue({ shouldUpdate: false });
+
+      await checkAndPromptForUpdate();
+
+      expect(runInstall).not.toHaveBeenCalled();
+      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(existsSync(lastCheckFile())).toBe(true);
+    });
+
+    it('does not start the background installer for a pending target', async () => {
+      vi.mocked(readUpdateState).mockResolvedValue(state({ noticeShownFor: '999.0.0', lastReason: 'x' }));
+      writeFileSync(lastCheckFile(), String(Date.now()), 'utf-8');
+
+      await checkAndPromptForUpdate();
+
+      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(promptMock).not.toHaveBeenCalled();
+    });
+  });
+});
 
 describe('updateCli', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.spyOn(console, 'log').mockImplementation(() => {});
   });
 
-  it('includes the derived --prefix in the manual fallback command on failure', async () => {
-    vi.mocked(installGlobal).mockRejectedValue(new Error('EACCES'));
-    vi.mocked(getNpmPrefixArgs).mockResolvedValue(['--prefix', 'C:\\Users\\John Doe\\npm-prefix']);
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('installs through the foreground installer', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: true, version: '1.2.3' });
+
+    await updateCli('1.2.3', true);
+
+    expect(runInstall).toHaveBeenCalledWith('1.2.3', expect.objectContaining({ foreground: true }));
+  });
+
+  it('throws with the installer reason on failure', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'EACCES' });
     vi.spyOn(console, 'error').mockImplementation(() => {});
 
     await expect(updateCli('1.2.3', true)).rejects.toThrow('EACCES');
-
-    const printed = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
-    expect(printed).toContain('npm install -g @codemieai/code@1.2.3 --prefix "C:\\Users\\John Doe\\npm-prefix"');
-  });
-
-  it('omits --prefix from the manual fallback command when no derived prefix applies', async () => {
-    vi.mocked(installGlobal).mockRejectedValue(new Error('EACCES'));
-    vi.mocked(getNpmPrefixArgs).mockResolvedValue([]);
-    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-    vi.spyOn(console, 'error').mockImplementation(() => {});
-
-    await expect(updateCli('1.2.3', true)).rejects.toThrow('EACCES');
-
-    const printed = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
-    expect(printed).toContain('npm install -g @codemieai/code@1.2.3');
-    expect(printed).not.toContain('--prefix');
   });
 });
 
@@ -137,28 +399,14 @@ describe('CodeMie Connect install detection', () => {
       const writeSpy = vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined);
       const readSpy = vi.spyOn(fs, 'readFile');
 
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
+      await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
 
       expect(getLatestVersion).not.toHaveBeenCalled();
-      expect(installGlobal).not.toHaveBeenCalled();
+      expect(spawnDetached).not.toHaveBeenCalled();
+      expect(runInstall).not.toHaveBeenCalled();
+      expect(readUpdateState).not.toHaveBeenCalled();
       expect(writeSpy).not.toHaveBeenCalled();
       expect(readSpy).not.toHaveBeenCalled();
     }
   );
-
-  it('checkAndPromptForUpdate still checks for updates without the marker', async () => {
-    setMarker(false);
-    vi.spyOn(fs, 'writeFile').mockResolvedValue(undefined);
-    vi.spyOn(fs, 'mkdir').mockResolvedValue(undefined);
-    const realReadFile = fs.readFile.bind(fs);
-    vi.spyOn(fs, 'readFile').mockImplementation(((target: string, ...rest: unknown[]) => {
-      if (String(target).endsWith('.last-update-check')) return Promise.reject(new Error('ENOENT'));
-      return (realReadFile as (...a: unknown[]) => Promise<unknown>)(target, ...rest);
-    }) as unknown as typeof fs.readFile);
-    vi.mocked(getLatestVersion).mockResolvedValue('0.0.1');
-
-    await checkAndPromptForUpdate();
-
-    expect(getLatestVersion).toHaveBeenCalled();
-  });
 });

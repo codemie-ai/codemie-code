@@ -1,0 +1,98 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import path from 'node:path';
+
+vi.mock('../../logger.js', () => ({
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }
+}));
+
+vi.mock('../installer.js', () => ({
+  runInstall: vi.fn()
+}));
+
+vi.mock('../update-state.js', () => ({
+  recordFailure: vi.fn(async () => undefined)
+}));
+
+vi.mock('../../cli-updater.js', () => ({
+  recordUpdateCheck: vi.fn(async () => undefined)
+}));
+
+import { runInstall } from '../installer.js';
+import { recordFailure } from '../update-state.js';
+import { recordUpdateCheck } from '../../cli-updater.js';
+import { runInstallerMain } from '../installer-main.js';
+
+const KEY = Symbol.for('codemie.install-identity');
+
+describe('runInstallerMain (the detached installer process)', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    delete (globalThis as Record<symbol, unknown>)[KEY];
+  });
+
+  afterEach(() => {
+    delete (globalThis as Record<symbol, unknown>)[KEY];
+  });
+
+  it('installs the target in the background and saves the check time on success', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: true, version: '2.0.0' });
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(0);
+
+    expect(runInstall).toHaveBeenCalledWith('2.0.0', { foreground: false });
+    expect(recordUpdateCheck).toHaveBeenCalledTimes(1);
+    expect(recordFailure).not.toHaveBeenCalled();
+  });
+
+  it('refuses an invalid target without installing', async () => {
+    await expect(runInstallerMain(['../evil'])).resolves.toBe(1);
+    await expect(runInstallerMain([])).resolves.toBe(1);
+
+    expect(runInstall).not.toHaveBeenCalled();
+  });
+
+  it('leaves the failure record to the installer', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'npm exited with 1' });
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(1);
+
+    expect(recordFailure).not.toHaveBeenCalled();
+    expect(recordUpdateCheck).not.toHaveBeenCalled();
+  });
+
+  it('exits 0 and records nothing when the install is skipped', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'busy', skipped: 'lock-held' });
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(0);
+
+    expect(recordFailure).not.toHaveBeenCalled();
+    expect(recordUpdateCheck).not.toHaveBeenCalled();
+  });
+
+  it('records an unexpected throw as the failure reason', async () => {
+    vi.mocked(runInstall).mockRejectedValue(new Error('boom'));
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(1);
+
+    expect(recordFailure).toHaveBeenCalledWith('Error: boom');
+  });
+
+  it('runs against the global package the starting command named', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: true, version: '2.0.0' });
+    const globalRoot = process.cwd();
+
+    await runInstallerMain(['2.0.0', globalRoot]);
+
+    const identity = (globalThis as Record<symbol, { globalRoot: string; stableEntry: string } | undefined>)[KEY];
+    expect(identity?.globalRoot).toBe(globalRoot);
+    expect(identity?.stableEntry).toBe(path.join(globalRoot, 'bin', 'codemie.js'));
+  });
+
+  it('ignores a global root that is not an absolute path', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: true, version: '2.0.0' });
+
+    await runInstallerMain(['2.0.0', 'relative/dir']);
+
+    expect((globalThis as Record<symbol, unknown>)[KEY]).toBeUndefined();
+  });
+});

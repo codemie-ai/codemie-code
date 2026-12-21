@@ -9,13 +9,12 @@
  *                       version-compare + should-update + env toggles)
  *
  * All expectations were probed against the real (built) code first — they pin
- * today's behavior. External systems (npm view / installGlobal / child_process
+ * today's behavior. External systems (npm view / spawnDetached / child_process
  * exec / inquirer) are mocked; filesystem writes go to a unique temp dir.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'fs';
-import fsPromises from 'fs/promises';
+import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 
@@ -41,10 +40,10 @@ vi.mock('os', async (importOriginal) => {
 
 // --- Mocks for cli-updater.ts external systems -----------------------------
 const getLatestVersionMock = vi.hoisted(() => vi.fn());
-const installGlobalMock = vi.hoisted(() => vi.fn());
+const spawnDetachedMock = vi.hoisted(() => vi.fn(() => -1));
 vi.mock('../processes.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../processes.js')>();
-  return { ...actual, getLatestVersion: getLatestVersionMock, installGlobal: installGlobalMock };
+  return { ...actual, getLatestVersion: getLatestVersionMock, spawnDetached: spawnDetachedMock };
 });
 
 // Under vitest the updater runs from src/, which isLocalBuild() reports as a local build and
@@ -397,7 +396,7 @@ describe('cli-updater', () => {
     delete process.env.CODEMIE_AUTO_UPDATE;
     delete process.env.CODEMIE_UPDATE_CHECK_INTERVAL;
     getLatestVersionMock.mockReset();
-    installGlobalMock.mockReset();
+    spawnDetachedMock.mockClear();
     inquirerPromptMock.mockReset();
     logSpy.mockClear();
     errSpy.mockClear();
@@ -480,14 +479,15 @@ describe('cli-updater', () => {
     });
   });
 
-  describe('checkAndPromptForUpdate (rate-limit + auto/prompt toggles)', () => {
+  describe('checkAndPromptForUpdate (rate-limit + prompt toggle)', () => {
+    // The background installer start, retries and lock cases live in cli-updater.test.ts
     const lastCheckFile = (): string => join(tempHome, '.last-update-check');
 
     it('skips the npm check when last check is within CODEMIE_UPDATE_CHECK_INTERVAL', async () => {
       process.env.CODEMIE_UPDATE_CHECK_INTERVAL = String(24 * 60 * 60 * 1000);
       writeFileSync(lastCheckFile(), String(Date.now()), 'utf-8');
       const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
+      await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
       expect(getLatestVersionMock).not.toHaveBeenCalled();
     });
 
@@ -496,77 +496,24 @@ describe('cli-updater', () => {
       writeFileSync(lastCheckFile(), '0', 'utf-8'); // epoch => far in the past
       getLatestVersionMock.mockResolvedValue('0.0.1'); // older => no update
       const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
+      await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
       expect(getLatestVersionMock).toHaveBeenCalledTimes(1);
-      expect(installGlobalMock).not.toHaveBeenCalled();
-    });
-
-    it('auto-updates silently and records the check timestamp (default toggle)', async () => {
-      // No .last-update-check file => proceeds; CODEMIE_AUTO_UPDATE unset => auto.
-      getLatestVersionMock.mockResolvedValue('999.0.0');
-      installGlobalMock.mockResolvedValue(undefined);
-      const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(true); // installed => caller relaunches
-      expect(installGlobalMock).toHaveBeenCalledTimes(1);
-      const [pkg, opts] = installGlobalMock.mock.calls[0];
-      expect(pkg).toBe(CLI_PACKAGE_NAME);
-      expect(opts).toMatchObject({ version: '999.0.0', force: true });
-      expect(existsSync(lastCheckFile())).toBe(true); // recordUpdateCheck ran
-      expect(existsSync(join(tempHome, '.update-lock'))).toBe(false); // lock released
+      expect(spawnDetachedMock).not.toHaveBeenCalled();
+      expect(Number(readFileSync(lastCheckFile(), 'utf-8'))).toBeGreaterThan(0);
     });
 
     it('does not update when no newer version is available', async () => {
       getLatestVersionMock.mockResolvedValue('0.0.1');
       const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
-      expect(installGlobalMock).not.toHaveBeenCalled();
+      await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
+      expect(spawnDetachedMock).not.toHaveBeenCalled();
     });
 
-    it('returns false when the npm check fails', async () => {
+    it('starts nothing when the npm check fails', async () => {
       getLatestVersionMock.mockResolvedValue(null);
       const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
-      expect(installGlobalMock).not.toHaveBeenCalled();
-    });
-
-    it('returns false when another process holds the update lock', async () => {
-      getLatestVersionMock.mockResolvedValue('999.0.0');
-      writeFileSync(join(tempHome, '.update-lock'), '', 'utf-8'); // fresh lock => not stale
-      const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
-      expect(installGlobalMock).not.toHaveBeenCalled();
-    });
-
-    it('returns false when the silent install throws, and releases the lock', async () => {
-      getLatestVersionMock.mockResolvedValue('999.0.0');
-      installGlobalMock.mockRejectedValue(new Error('EACCES'));
-      const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
-      expect(installGlobalMock).toHaveBeenCalledTimes(1);
-      expect(existsSync(join(tempHome, '.update-lock'))).toBe(false);
-    });
-
-    it('skips the install and returns true (relaunch) when another starter already installed the target version', async () => {
-      getLatestVersionMock.mockResolvedValue('999.0.0');
-      const realReadFile = fsPromises.readFile.bind(fsPromises);
-      let manifestReads = 0;
-      const readSpy = vi.spyOn(fsPromises, 'readFile').mockImplementation(((target: unknown, ...rest: unknown[]) => {
-        if (String(target).endsWith('package.json')) {
-          manifestReads += 1;
-          // The running version is fixed in-process; the one read of the global package after the lock sees the new install
-          return Promise.resolve(JSON.stringify({ version: '999.0.0' }));
-        }
-        return (realReadFile as (...a: unknown[]) => Promise<unknown>)(target, ...rest);
-      }) as unknown as typeof fsPromises.readFile);
-      try {
-        const { checkAndPromptForUpdate } = await loadUpdater();
-        await expect(checkAndPromptForUpdate()).resolves.toBe(true);
-      } finally {
-        readSpy.mockRestore();
-      }
-      expect(manifestReads).toBe(1);
-      expect(installGlobalMock).not.toHaveBeenCalled();
-      expect(existsSync(join(tempHome, '.update-lock'))).toBe(false);
+      await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
+      expect(spawnDetachedMock).not.toHaveBeenCalled();
     });
 
     it('prompts and skips the install when the user declines (CODEMIE_AUTO_UPDATE=false)', async () => {
@@ -574,9 +521,9 @@ describe('cli-updater', () => {
       getLatestVersionMock.mockResolvedValue('999.0.0');
       inquirerPromptMock.mockResolvedValue({ shouldUpdate: false });
       const { checkAndPromptForUpdate } = await loadUpdater();
-      await expect(checkAndPromptForUpdate()).resolves.toBe(false);
+      await expect(checkAndPromptForUpdate()).resolves.toBeUndefined();
       expect(inquirerPromptMock).toHaveBeenCalledTimes(1);
-      expect(installGlobalMock).not.toHaveBeenCalled();
+      expect(spawnDetachedMock).not.toHaveBeenCalled();
     });
   });
 });

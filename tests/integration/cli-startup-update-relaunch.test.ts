@@ -1,28 +1,33 @@
 /**
- * Startup auto-update relaunch - bin/codemie.js contract tests (EPMCDME-16837)
+ * Startup auto-update in the background - bin/codemie.js end to end (EPMCDME-19526)
  *
- * A silent auto-update replaces the package files under the running launcher. Without a relaunch,
- * the process keeps modules loaded from the old files and its later lazy import of dist/cli/index.js
- * resolves against the new ones: "The requested module ... does not provide an export named ...".
+ * When the update check finds a newer release, the command starts a detached installer and runs
+ * at once on the installed version: no in-place `npm install -g`, no wait and no relaunch. A failed
+ * background install is retried by the next command without asking the registry, and the failure
+ * notice is shown once.
  *
  * Runs the real bin/codemie.js from a throwaway copy of the built package, with a fake `npm` that
- * reports a newer version and rewrites the copy on install (see tests/helpers/fake-npm-update.ts).
+ * reports a newer version and refuses every install (see tests/helpers/fake-npm-update.ts).
  * Needs `npm run build` first.
  */
 
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
-import { mkdtempSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
-import { createFakeNpmUpdate, FAKE_NEW_VERSION, type FakeNpmUpdate, type RunResult } from '../helpers/fake-npm-update.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve, dirname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createFakeNpmUpdate, FAKE_NEW_VERSION, type FakeNpmUpdate } from '../helpers/fake-npm-update.js';
 
-const MISSING_EXPORT = 'does not provide an export named';
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const REPO_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
+const WAIT_MS = 30_000;
 
-function expectNoStaleModuleCrash(res: RunResult): void {
-  expect(res.stderr).not.toContain(MISSING_EXPORT);
-  expect(res.stdout).not.toContain(MISSING_EXPORT);
+interface StateFile {
+  target: string;
+  attempts: number;
+  lastReason?: string;
 }
 
-describe('startup auto-update relaunch', () => {
+describe('startup auto-update in the background', () => {
   let fixture: FakeNpmUpdate;
 
   beforeAll(() => {
@@ -33,82 +38,69 @@ describe('startup auto-update relaunch', () => {
     fixture.cleanup();
   });
 
-  describe('payload that adds an export to a module the launcher already loaded', () => {
-    beforeEach(() => {
-      fixture.reset('probe');
-    });
-
-    it('--version prints the updated version instead of crashing (AC3)', async () => {
-      const res = await fixture.run(['--version']);
-
-      expectNoStaleModuleCrash(res);
-      expect(res.code).toBe(0);
-      expect(res.stdout).toContain(FAKE_NEW_VERSION);
-      expect(fixture.installCount()).toBe(1);
-    });
-
-    it.each([
-      // doctor reports the health of the machine it runs on, so its exit code is 0 or 1 by design;
-      // its own output is what proves the command ran on the updated install.
-      { name: 'doctor', args: ['doctor'], codes: [0, 1], output: 'Frameworks' },
-      { name: 'list', args: ['list'], codes: [0], output: 'codemie' },
-      { name: 'analytics --help', args: ['analytics', '--help'], codes: [0], output: 'analytics' },
-    ])('$name runs on the updated install (AC4)', async ({ args, codes, output }) => {
-      const res = await fixture.run(args);
-
-      expectNoStaleModuleCrash(res);
-      expect(codes).toContain(res.code);
-      expect(res.stdout.toLowerCase()).toContain(output.toLowerCase());
-      expect(fixture.installCount()).toBe(1);
-    });
-
-    it('update exits 0 and installs once (AC4)', async () => {
-      // --check: plain `update` prompts for the agents installed on the host, which has no TTY here
-      const res = await fixture.run(['update', '--check']);
-
-      expectNoStaleModuleCrash(res);
-      expect(res.code).toBe(0);
-      expect(fixture.installCount()).toBe(1);
-    });
-
-    it('still installs once and runs the command when the check interval is 0 (AC6)', async () => {
-      const res = await fixture.run(['--version'], { env: { CODEMIE_UPDATE_CHECK_INTERVAL: '0' } });
-
-      expectNoStaleModuleCrash(res);
-      expect(res.code).toBe(0);
-      expect(res.stdout).toContain(FAKE_NEW_VERSION);
-      expect(fixture.installCount()).toBe(1);
-    });
-
-    it('a process started with the re-entry marker does not check for an update', async () => {
-      // Literal name on purpose: renaming the marker must fail this test
-      const res = await fixture.run(['--version'], { env: { CODEMIE_UPDATE_RELAUNCHED: '1' } });
-
-      expect(res.code).toBe(0);
-      expect(fixture.installCount()).toBe(0);
-    });
+  beforeEach(() => {
+    fixture.reset();
   });
 
-  describe('payload that replaces the launcher with a recorder', () => {
-    beforeEach(() => {
-      fixture.reset('recorder');
-    });
+  function readState(): StateFile | null {
+    const file = join(fixture.home, 'versions', 'update-state.json');
+    return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf-8')) as StateFile) : null;
+  }
 
-    it('relaunches the installed bin/codemie.js with the original args, cwd and the re-entry marker (AC8)', async () => {
-      const cwd = mkdtempSync(join(fixture.home, 'cwd-'));
-      const args = ['list', '--flag', 'two words'];
+  /** Waits until the detached installer recorded the failure of attempt `attempts` and let go of the lock. */
+  async function waitForFailedAttempt(attempts: number): Promise<StateFile> {
+    const deadline = Date.now() + WAIT_MS;
+    while (Date.now() < deadline) {
+      const state = readState();
+      if (state && state.attempts === attempts && state.lastReason && !existsSync(join(fixture.home, '.update-lock'))) {
+        return state;
+      }
+      await new Promise(done => setTimeout(done, 100));
+    }
+    throw new Error(`the background installer did not record attempt ${attempts} within ${WAIT_MS}ms`);
+  }
 
-      const res = await fixture.run(args, { cwd });
+  it('runs the command on the installed version and installs in a detached process (AC1)', async () => {
+    const res = await fixture.run(['--version']);
 
-      expect(res.code).toBe(0);
-      expect(fixture.installCount()).toBe(1);
-      const started = fixture.recorded();
-      expect(started, 'the replaced launcher never ran').not.toBeNull();
-      expect(started?.argv).toEqual(args);
-      expect(realpathSync(started?.cwd as string)).toBe(realpathSync(cwd));
-      // Literals, not the exported constant, so a rename fails the test
-      expect(started?.marker).toBe('1');
-      expect(realpathSync(started?.scriptPath as string)).toBe(realpathSync(fixture.binPath));
-    });
+    expect(res.code).toBe(0);
+    expect(res.stdout).toContain(REPO_VERSION);
+    expect(res.stdout).not.toContain(FAKE_NEW_VERSION);
+
+    const state = await waitForFailedAttempt(1);
+    expect(state.target).toBe(FAKE_NEW_VERSION);
+
+    const installs = fixture.npmCalls().filter(args => args[0] === 'install');
+    expect(installs).toHaveLength(1);
+    expect(installs[0]).toContain('--prefix');
+    expect(installs[0]).not.toContain('-g');
+    // The global copy is never installed over
+    const manifest = JSON.parse(readFileSync(join(fixture.pkgDir, 'package.json'), 'utf-8')) as { version: string };
+    expect(manifest.version).toBe(REPO_VERSION);
+  }, 60_000);
+
+  it('retries a failed install on the next command without asking the registry, with one notice (AC6)', async () => {
+    await fixture.run(['--version']);
+    await waitForFailedAttempt(1);
+    const viewsBefore = fixture.npmCalls().filter(args => args[0] === 'view').length;
+
+    const second = await fixture.run(['--version']);
+    await waitForFailedAttempt(2);
+    const third = await fixture.run(['--version']);
+    await waitForFailedAttempt(3);
+
+    expect(fixture.npmCalls().filter(args => args[0] === 'view')).toHaveLength(viewsBefore);
+    expect(second.stderr).toContain(FAKE_NEW_VERSION);
+    expect(second.stderr).toContain('codemie doctor');
+    expect(third.stderr).not.toContain('codemie doctor');
+    expect(third.code).toBe(0);
+  }, 120_000);
+
+  it('a process started with the re-entry marker does not check for an update', async () => {
+    // Literal name on purpose: renaming the marker must fail this test
+    const res = await fixture.run(['--version'], { env: { CODEMIE_UPDATE_RELAUNCHED: '1' } });
+
+    expect(res.code).toBe(0);
+    expect(fixture.npmCalls()).toEqual([]);
   });
 });

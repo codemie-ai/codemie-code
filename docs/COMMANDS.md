@@ -1786,7 +1786,7 @@ codemie self-update --check
 **Features:**
 - Fast version check with 5-second timeout
 - Automatic update on startup (configurable via `CODEMIE_AUTO_UPDATE`)
-- Uses `--force` flag to handle directory conflicts
+- Installs each version into its own folder under `~/.codemie/versions/`; the global package is never installed over
 - Shows current vs. latest version comparison
 
 **Auto-Update Behavior:**
@@ -1794,16 +1794,18 @@ codemie self-update --check
 By default, CodeMie CLI automatically checks for updates on startup with smart rate limiting:
 
 ```bash
-# Default: Silent auto-update (no user interaction)
+# Default: the update installs in the background (no user interaction)
 codemie --version
-# First run: Checks for updates (5s max)
+# First run: Checks for updates (5s max); a newer version installs in the background
+#            while this command runs on the current version
+# Next command: runs on the new version
 # Subsequent runs within 24h: Instant (skips check)
 
 # Prompt before updating
 export CODEMIE_AUTO_UPDATE=false
 codemie --version
 
-# Explicit silent auto-update
+# Explicit background auto-update
 export CODEMIE_AUTO_UPDATE=true
 codemie --version
 ```
@@ -1811,6 +1813,8 @@ codemie --version
 A process an agent runs as a hook (`codemie hook`, `codemie sound`) never checks for updates: it runs pending migrations silently (file log only), shows no what's-new notice, and writes its debug and status output to the log file only, so its stdout carries only its answer to the agent and its stderr only its own message on a blocking exit. The next interactive `codemie` run checks and updates.
 
 A command run with `--json` (for example `codemie proxy analytics status --json`) also runs pending migrations silently (file log only) and skips the update check and the what's-new notice, so on every run, including the first one in an empty `CODEMIE_HOME`, its stdout carries only the JSON.
+
+**Background install:** the command that finds the newer version starts a detached installer and goes on at once on the current version; nothing waits for the install or runs again. The installer downloads and checks the new version in its own folder and then makes it active, so the next command uses it. Only one install runs at a time: while one runs, other commands skip the check. If the install fails, the next commands retry it without asking the registry, up to 3 retries; after that the regular check interval applies again. A failed update prints one notice per version, with a hint to run `codemie doctor`.
 
 **Performance & Rate Limiting:**
 - Update checks are rate-limited to once per 24 hours by default
@@ -1820,8 +1824,8 @@ A command run with `--json` (for example `codemie proxy analytics status --json`
 - Cache stored in `~/.codemie/.last-update-check`
 
 **Environment Variables:**
-- `CODEMIE_AUTO_UPDATE=true` (default) - Silently auto-update in background
-- `CODEMIE_AUTO_UPDATE=false` - Show update prompt and ask for confirmation
+- `CODEMIE_AUTO_UPDATE=true` (default) - Install updates in the background; the next command uses them
+- `CODEMIE_AUTO_UPDATE=false` - Show update prompt and ask for confirmation; an accepted update installs in the foreground with progress, and the command then goes on
 - `CODEMIE_UPDATE_CHECK_INTERVAL` - Time between checks in ms (default: 86400000 = 24h)
 
 **Examples:**
