@@ -137,6 +137,8 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
   const templates = new Map<string, Record<string, unknown>>();
   const capWarned = new Set<string>();
   let loginSeen = false;
+  /** Set by discard: nothing flushes the store after it, so a row that still comes in is logged and dropped. */
+  let stopped = false;
   const work = new Set<Promise<void>>();
   let total = 0;
 
@@ -149,7 +151,11 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
   };
 
   /** Returns rows of a failed write. They were accepted once, so no cap applies to them again. */
+  const notRecorded = (reason: string, sessionId: string, rows: number): void =>
+    logger.warn('[otlp-ingest] safety-check usage not recorded', ...sanitizeLogArgs({ reason, sessionId, rows }));
+
   const putBack = (sessionId: string, rows: HeldUsage[]): void => {
+    if (stopped) return notRecorded('write_failed', sessionId, rows.length);
     const kept = held.get(sessionId) ?? new Map<string, HeldUsage>();
     for (const row of rows) {
       if (kept.has(row.usage.messageId)) continue;
@@ -199,6 +205,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
 
   const store: ClassifierUsageStore = {
     hold(sessionId, usage, observedAt) {
+      if (stopped) return notRecorded('arrived_after_stop', sessionId, 1);
       const rows = held.get(sessionId) ?? new Map<string, HeldUsage>();
       if (rows.has(usage.messageId)) return;
       if (rows.size >= MAX_HELD_PER_SESSION || total >= MAX_HELD_TOTAL) {
@@ -260,6 +267,9 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
       const deadline = Date.now() + STOP_SCAN_MS;
       const within = <T>(scan: Promise<T>, fallback: T): Promise<T> =>
         Promise.race([scan.catch(() => fallback), new Promise<T>((resolve) => setTimeout(() => resolve(fallback), Math.max(0, deadline - Date.now())).unref())]);
+      // A response being read or a write under way finishes first, so that what it leaves behind is logged below.
+      await within(Promise.allSettled([...work]), []);
+      stopped = true;
       for (const [sessionId, rows] of [...held]) {
         let reason = 'stop_scan_timeout';
         if (Date.now() < deadline) {
@@ -273,7 +283,7 @@ export function createClassifierUsageStore(options: ClassifierUsageOptions): Cla
             else if (loginSeen) reason = 'stop_cut_short';
           }
         }
-        logger.warn('[otlp-ingest] safety-check usage not recorded', ...sanitizeLogArgs({ reason, sessionId, rows: rows.size }));
+        notRecorded(reason, sessionId, rows.size);
       }
       held.clear();
       writeFailed.clear();

@@ -334,6 +334,36 @@ describe('classifier usage store', () => {
       expect(reasonOf()).toContain('hook_events_held');
     });
 
+    it('logs a row that arrives after it as arrived_after_stop and does not hold it', async () => {
+      const store = await makeStore();
+      await seedHook('s1', stamped());
+      await store.discard();
+      store.hold('s1', usage('msg_late'), '2026-12-17T10:00:05.000Z');
+      expect(reasonOf()).toContain('arrived_after_stop');
+      await store.flush(['s1']);
+      expect(await rowsOf('s1')).toEqual([]);
+    });
+
+    it('waits for a running write, so that the row of one that fails is logged', async () => {
+      const spoolIo = await import('../otlp-spool/spool-io.js');
+      const store = await makeStore();
+      await seedHook('s1', stamped());
+      store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
+      let started = (): void => undefined;
+      const appending = new Promise<void>((resolve) => { started = resolve; });
+      const spy = vi.spyOn(spoolIo, 'appendSpool').mockImplementationOnce(async () => {
+        started();
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        throw new Error('disk full');
+      });
+      const flushing = store.flush(['s1']);
+      await appending;
+      await store.discard();
+      await flushing;
+      spy.mockRestore();
+      expect(reasonOf()).toContain('write_failed');
+    });
+
     it('drops what it logged', async () => {
       const store = await makeStore();
       store.hold('s1', usage('msg_1'), '2026-12-17T10:00:05.000Z');
