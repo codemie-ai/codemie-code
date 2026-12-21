@@ -12,6 +12,7 @@ import { enqueuePendingOwner, type PendingFields } from './evidence/owner-pendin
 import { markOwnerlessSessionStart } from './evidence/ownerless-session.js';
 import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from './evidence/unresolved-start.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
+import { resolveEmailFromCredentials } from './identity-resolver.js';
 import { reducePrompt } from './analytics-reduction.js';
 import { reduceHookEvent } from './hook-event-keep-list.js';
 import { isReductionOn } from '@/utils/analytics-reduction-setting.js';
@@ -57,8 +58,11 @@ interface PreparedForward {
   failure?: string;
   /** The events are durably held for their login (owner not resolved yet): the hook batch counts as accepted. */
   pendingStored?: true;
-  /** The stamped record and its login, from which an undelivered batch can be held (see `holdsUntilDelivered`). */
-  stamped?: { record: EvidenceRecord; fp: string };
+  /**
+   * The stamped record and its login, from which an undelivered batch can be held (see `holdsUntilDelivered`); `owner`:
+   * that login's account, recorded with the hold for display only.
+   */
+  stamped?: { record: EvidenceRecord; fp: string; owner?: string };
   /** The batch carries this session's held start (`unresolved-start.ts`): released once the batch is accepted. */
   releasesHeldStart?: string;
   /** A session-proxy batch with no usable login: the session proxy holds `events` for the destination's owner. */
@@ -326,7 +330,8 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         };
       }
       record = stamp.record;
-      stamped = { record: stamp.record, fp: stamp.fp };
+      const owner = resolveEmailFromCredentials(stamp.credentials);
+      stamped = { record: stamp.record, fp: stamp.fp, ...(owner && { owner }) };
       // Only the fresh-start recovery names its events from the stamping login: it resolved that login without daemon state, which the
       // event identity lookup (daemon state only) would not find. Every other hook keeps resolving identity as before.
       if (context.evidenceInputs.recoverWithoutDaemon === true) stampedCredentials = stamp.credentials;
@@ -476,7 +481,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
   private async holdUndelivered(
     context: OtlpHookContext,
     events: Record<string, unknown>[],
-    { record, fp }: NonNullable<PreparedForward['stamped']>
+    { record, fp, owner }: NonNullable<PreparedForward['stamped']>
   ): Promise<boolean> {
     try {
       const { schema: _schema, owner_hash: _owner, created: _created, last_used: _lastUsed, ...fields }: EvidenceRecord = record;
@@ -487,6 +492,7 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
         api_identity: held.api_identity,
         session_id: held.session_id,
         fields: held,
+        ...(owner && { owner }),
         cwd: context.cwd,
         project_at_cwd: await this.projectAtCwdFor(held, context.cwd, held.profile),
         undelivered: true,

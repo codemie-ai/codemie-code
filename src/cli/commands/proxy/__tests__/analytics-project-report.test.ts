@@ -228,15 +228,52 @@ describe('analyticsProjectFindings: a stored destination', () => {
 
   it("a login not usable for the destination: sessions are held, with the sign-in fix for the stored login address (AC1, EPMCDME-18451)", async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
-    mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login'))));
+    mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login', { owner: STORED.owner }))));
     const findings = await analyticsProjectFindings();
     const held = findings.find((f) => /held/.test(f.message));
     expect(held).toEqual({
       level: 'warn',
-      message: `Background sessions are held (4 session(s) held): they belong to ${STORED.owner} and are dropped 24h after they were held`,
+      message: `Background sessions are held (4 session(s) held): no login for environment ${STORED.environmentUrl} is signed in as ${STORED.owner}, the destination's owner, so they wait for ${STORED.owner}'s sign-in and are dropped 24h after they were held`,
       fix: { reason: `sign in as ${STORED.owner}`, command: `codemie profile login --url ${STORED.loginUrl}` },
     });
     expect(held?.fix?.command).not.toContain('proxy connect');
+    expect(findings.some((f) => /other background session/.test(f.message))).toBe(false);
+  });
+
+  it('the printed line (restart, start, connect) names the cause and the account to sign in as, not only the owner (EPMCDME-18451)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login', { owner: STORED.owner })));
+    const line = (await analyticsProjectLines()).find((l) => /held/.test(l));
+    expect(line).toContain(`no login for environment ${STORED.environmentUrl} is signed in as ${STORED.owner}`);
+    expect(line).toContain(`wait for ${STORED.owner}'s sign-in`);
+  });
+
+  it('the held text names the retention the environment sets, not the 24h default (EPMCDME-18451)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login', { owner: STORED.owner })));
+    vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '90');
+    try {
+      const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
+      expect(held?.message).toContain('dropped 90m after they were held');
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it("sessions waiting for another login or no destination are not counted as the owner's: counted apart (EPMCDME-18451)", async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(
+      sessionLine('a', 'waiting_login', { owner: STORED.owner }),
+      sessionLine('b', 'waiting_login', { command: 'codemie proxy connect' }),
+      sessionLine('c', 'waiting_login', { command: 'codemie proxy connect' }),
+    ));
+    const findings = await analyticsProjectFindings();
+    expect(findings.find((f) => /Background sessions are held/.test(f.message))?.message).toContain('(1 session(s) held)');
+    expect(findings.find((f) => /other background session/.test(f.message))).toEqual({
+      level: 'warn',
+      message: `2 other background session(s) wait for a login or a destination that is not ${STORED.owner}'s`,
+      fix: { reason: 'see each session and its fix', command: 'codemie proxy analytics status' },
+    });
   });
 
   it('a stored destination with a blank owner keeps the generic held text (EPMCDME-18451)', async () => {
@@ -257,7 +294,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
     // The old sources disagree on purpose: the totals must come from the lines alone.
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 1, heldSessions: { work_consent_required: 9 } });
     mocks.projectSessionLines.mockResolvedValue(withLines(
-      sessionLine('pending', 'waiting_login', { command: 'codemie proxy connect' }),
+      sessionLine('pending', 'waiting_login', { command: 'codemie profile login --url x', owner: STORED.owner }),
       sessionLine('root', 'waiting_consent', { environmentIsCurrent: true, reason: 'work_consent_required' }),
       sessionLine('segment', 'waiting_consent', { environment: 'https://other.example.com', reason: 'work_consent_required' }),
     ));

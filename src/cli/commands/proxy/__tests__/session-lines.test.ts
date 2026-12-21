@@ -18,7 +18,19 @@ const m = vi.hoisted(() => ({
   stops: new Map<string, string>(),
   storedThrows: false,
   identityCalls: [] as unknown[][],
+  profiles: [] as { name: string; profile: { provider?: string; baseUrl?: string; codeMieUrl?: string } }[],
 }));
+
+// The profiles this folder sees, for the check of the profile an earlier owner's batch names.
+vi.mock('@/utils/config.js', async (orig) => {
+  const actual = await orig<typeof import('@/utils/config.js')>();
+  class ConfigLoader extends actual.ConfigLoader {
+    static override async listProfiles(): Promise<never> {
+      return m.profiles as never;
+    }
+  }
+  return { ...actual, ConfigLoader };
+});
 
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', async (orig) => {
   const actual = await orig<typeof import('@/cli/commands/shared/analytics-collection/stored-destination.js')>();
@@ -108,6 +120,7 @@ describe('projectSessionLines', () => {
     m.stops.clear();
     m.storedThrows = false;
     m.identityCalls = [];
+    m.profiles = [];
     const { useSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
     useSpoolRoot(base);
   });
@@ -183,14 +196,21 @@ describe('projectSessionLines', () => {
     expect(text).toContain(`Waiting for login — run: codemie profile login --url ${STORED.loginUrl} (held for ${STORED.owner}: sign in as ${STORED.owner}; dropped 24h after it was held otherwise)`);
   });
 
-  it('a pending entry held for an earlier owner names that owner and the connect command for its agent and profile (EPMCDME-18451)', async () => {
-    const { projectSessionLines, renderSessionLines, spoolSegment, enqueuePendingOwner } = await mod();
-    await storeDestination();
-    const earlier = { environmentUrl: STORED.environmentUrl, owner: 'u1@example.test' };
+  /** An earlier owner's entry for `env`, held with hook-time profile `profile` (as the hook writes it). */
+  async function earlierOwnerEntry(id: string, profile: string, env = 'https://e1.example.com/code-assistant-api'): Promise<void> {
+    const { spoolSegment, enqueuePendingOwner } = await mod();
+    const earlier = { environmentUrl: env, owner: 'u1@example.test' };
     expect(await enqueuePendingOwner({
-      fp: spoolSegment(earlier), agentName: 'claude-code-otlp', api_identity: 'api', session_id: 'earlier-owner', owner: earlier.owner,
-      fields: { project: 'P', project_source: 'profile', profile: 'p1' } as never, events: [{ n: 1 }],
+      fp: spoolSegment(earlier), agentName: 'claude-code-otlp', api_identity: env, session_id: id, owner: earlier.owner,
+      fields: { project: 'P', project_source: 'profile', profile } as never, events: [{ n: 1 }],
     })).toBe(true);
+  }
+
+  it('a pending entry held for an earlier owner names that owner and the connect command for its agent and profile (EPMCDME-18451)', async () => {
+    const { projectSessionLines, renderSessionLines } = await mod();
+    await storeDestination();
+    m.profiles = [{ name: 'p1', profile: { provider: 'ai-run-sso', codeMieUrl: 'https://e1.example.com' } }];
+    await earlierOwnerEntry('earlier-owner', 'p1');
     const report = await projectSessionLines();
     const [line] = report.lines;
     expect(line).toMatchObject({
@@ -202,6 +222,55 @@ describe('projectSessionLines', () => {
     });
     const [text] = renderSessionLines(report, { doctor: true });
     expect(text).toContain('Not sent yet — run: codemie proxy connect --claude-otlp --profile p1 (held for u1@example.test: sign in as u1@example.test and run the command, or it is deleted 24h after it was held)');
+  });
+
+  it.each([
+    ['not SSO-backed (a native session\'s active profile)', [{ name: 'bedrock', profile: { provider: 'bedrock', baseUrl: 'https://e1.example.com' } }], 'bedrock'],
+    ['of another environment', [{ name: 'p2', profile: { provider: 'ai-run-sso', codeMieUrl: 'https://e2.example.com' } }], 'p2'],
+    ['not seen from this folder', [], 'p1'],
+  ])('an earlier owner\'s batch whose profile is %s gets no command, only the account and environment (EPMCDME-18451)', async (_label, profiles, profile) => {
+    const { projectSessionLines } = await mod();
+    await storeDestination();
+    m.profiles = profiles;
+    await earlierOwnerEntry('earlier-guess', profile);
+    const [line] = (await projectSessionLines()).lines;
+    expect(line.command).toBeUndefined();
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination', owner: 'u1@example.test' });
+    expect(line.action).toBe('held for u1@example.test on https://e1.example.com/code-assistant-api: sign in as u1@example.test and run codemie proxy connect --claude-otlp --profile with a profile signed in to https://e1.example.com/code-assistant-api, or it is deleted 24h after it was held');
+  });
+
+  it('a session with an ownerless batch first and a later one naming its owner reports the later one (EPMCDME-18451)', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('mixed', spoolSegment({ environmentUrl: 'https://e1.example.com/code-assistant-api', owner: 'u1@example.test' }));
+    await earlierOwnerEntry('mixed', 'none');
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ reason: 'earlier_destination', owner: 'u1@example.test' });
+  });
+
+  it('a hold for another destination names the owner its entry records (EPMCDME-18451)', async () => {
+    const { projectSessionLines, spoolSegment, enqueuePendingOwner } = await mod();
+    await storeDestination();
+    await writeFile(join(base, 'other-owner.destination.json'), JSON.stringify(OTHER));
+    expect(await enqueuePendingOwner({
+      fp: spoolSegment(OTHER), agentName: 'claude-code-otlp', api_identity: 'api', session_id: 'other-owner', owner: OTHER.owner,
+      fields: { project_source: 'profile' } as never, events: [{ n: 1 }],
+    })).toBe(true);
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ reason: 'other_destination', owner: OTHER.owner });
+    expect(line.action).toContain(`held for ${OTHER.owner}, another destination's owner`);
+  });
+
+  it("a batch held under an earlier account's login is not shown as waiting for connect (EPMCDME-18451)", async () => {
+    const { projectSessionLines, enqueuePendingOwner } = await mod();
+    await storeDestination();
+    expect(await enqueuePendingOwner({
+      fp: 'ab'.repeat(32), agentName: 'claude-code-otlp', api_identity: 'api', session_id: 'login-held', owner: 'u1@example.test',
+      fields: { project_source: 'profile' } as never, events: [{ n: 1 }], undelivered: true,
+    })).toBe(true);
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_login', owner: 'u1@example.test' });
+    expect(line.command).toBeUndefined();
   });
 
   it('an earlier-destination pending entry without a record names no environment, not the current one', async () => {
@@ -258,7 +327,8 @@ describe('projectSessionLines', () => {
     expect(line.environmentIsCurrent).toBeUndefined();
     // Status says when the sign-in works, not only doctor: an earlier background destination is sent only once restored.
     const [text] = renderSessionLines(report, { doctor: false });
-    expect(text).toContain(`Not sent yet — run: codemie profile login --url ${OTHER.environmentUrl} (held for another destination:`);
+    // The record names the destination, so its owner is named even for an entry that does not record one.
+    expect(text).toContain(`Not sent yet — run: codemie profile login --url ${OTHER.environmentUrl} (held for ${OTHER.owner}, another destination's owner:`);
     expect(text).toContain('the current background destination cannot, unless that destination is restored');
   });
 

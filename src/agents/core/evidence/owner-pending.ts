@@ -26,7 +26,7 @@ export interface PendingOwnerEntry {
   session_id: string;
   first_at: number;
   fields: PendingFields;
-  /** The destination owner the batch was held for (display only; absent on entries written before it existed). */
+  /** The account the batch was held for: the destination's owner, or the stamping login's (display only; absent on entries written before it existed). */
   owner?: string;
   /** Hook-time folder and the project it resolved to (ignoring the session pin), so replay can re-check an existing record's scope. */
   cwd?: string;

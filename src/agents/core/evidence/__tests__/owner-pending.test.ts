@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const backendPolicy = new BackendPolicy();
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const m = vi.hoisted(() => ({
   stored: undefined as unknown as import('@/providers/plugins/sso/auth/types.js').SSOAuth | null | undefined,
@@ -392,7 +392,7 @@ describe('unchanged paths', () => {
     const files = pendingFiles();
     expect(files).toHaveLength(1);
     expect(JSON.parse(readFileSync(files[0], 'utf8'))).toMatchObject({ owner: 'u1@example.test' });
-    expect(files[0].split('/').at(-2)).toBe(fpDirName(spoolSegment(destination)));
+    expect(basename(dirname(files[0]))).toBe(fpDirName(spoolSegment(destination)));
     expect(files[0]).not.toContain('u1@example.test');
   });
 });

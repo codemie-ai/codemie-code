@@ -45,13 +45,58 @@ describe('sessionState', () => {
       });
     });
 
-    it('earlier destination: a Copilot agent gives --copilot-otlp; an unknown agent no flag; no profile no --profile', () => {
+    it('earlier destination: a Copilot agent gives --copilot-otlp; an unknown agent no flag', () => {
       const cmd = (heldAgentName?: string, heldProfile?: string) =>
         sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldOwner: OWNER, heldAgentName, heldProfile }).command;
       expect(cmd('copilot-cli-otlp', 'p1')).toBe('codemie proxy connect --copilot-otlp --profile p1');
-      expect(cmd('copilot-chat-otlp')).toBe('codemie proxy connect --copilot-otlp');
       expect(cmd('something-else', 'p1')).toBe('codemie proxy connect --profile p1');
-      expect(cmd(undefined, 'my profile')).toBe(`codemie proxy connect --profile ${shellArg('my profile')}`);
+      if (shellArg('my profile') !== undefined) {
+        expect(cmd(undefined, 'my profile')).toBe(`codemie proxy connect --profile ${shellArg('my profile')}`);
+      }
+    });
+
+    it('earlier destination with no checked profile: no command (without --profile connect keeps the stored destination), the account and environment in prose', () => {
+      const v = sessionState({
+        ...base, pending: { binding: 'earlier_destination' }, heldOwner: OWNER, heldAgentName: 'copilot-chat-otlp', heldEnvironment: 'https://e1.example/code-assistant-api',
+      });
+      expect(v).toEqual({
+        state: 'not_sent',
+        reason: 'earlier_destination',
+        action: `held for ${OWNER} on https://e1.example/code-assistant-api: sign in as ${OWNER} and run codemie proxy connect --copilot-otlp --profile with a profile signed in to https://e1.example/code-assistant-api, or it is deleted 24h after it was held`,
+        owner: OWNER,
+      });
+    });
+
+    it('earlier destination with a checked profile the shell cannot take: no command, the profile named in prose', () => {
+      const profile = 'p%USERNAME%';
+      if (shellArg(profile) !== undefined) return; // this platform's shell takes it: the command case is covered above
+      const v = sessionState({ ...base, pending: { binding: 'earlier_destination' }, heldOwner: OWNER, heldProfile: profile });
+      expect(v.command).toBeUndefined();
+      expect(v.action).toBe(`held for ${OWNER}: sign in as ${OWNER} and run codemie proxy connect --profile with profile ${profile}, or it is deleted 24h after it was held`);
+    });
+
+    it('another destination the record names: the held owner is named', () => {
+      const v = sessionState({ ...base, pending: { binding: 'other_destination' }, otherLoginUrl: 'https://o.example', heldOwner: OWNER });
+      expect(v).toEqual({
+        state: 'not_sent',
+        reason: 'other_destination',
+        command: 'codemie profile login --url https://o.example',
+        action: `held for ${OWNER}, another destination's owner: a running CodeMie launch of it sends it once signed in as ${OWNER}; the current background destination cannot, unless that destination is restored; deleted 24h after it was held otherwise`,
+        owner: OWNER,
+      });
+    });
+
+    it("a batch held under an earlier account's login: not waiting for connect, which cannot release it", () => {
+      const v = sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER, storedOwner: 'u2@example.test' });
+      expect(v).toEqual({
+        state: 'not_sent',
+        reason: 'earlier_login',
+        action: `held for ${OWNER}'s login: only a proxy running on that login sends it, not the current destination's; deleted 24h after it was held otherwise`,
+        owner: OWNER,
+      });
+      // The stored destination's own account (any case) or no stored destination: still waiting for connect.
+      expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER, storedOwner: OWNER.toUpperCase() })).toEqual({ state: 'waiting_login', command: CONNECT });
+      expect(sessionState({ ...base, pending: { binding: 'other' }, heldOwner: OWNER })).toEqual({ state: 'waiting_login', command: CONNECT });
     });
 
     it('without an owner the texts are unchanged', () => {
@@ -66,8 +111,9 @@ describe('sessionState', () => {
     });
 
     it('the shared owner texts', () => {
-      expect(ownerHoldMessage(OWNER)).toBe(`they belong to ${OWNER} and are dropped 24h after they were held`);
-      expect(ownerHoldMessage(OWNER, 90 * 60_000)).toBe(`they belong to ${OWNER} and are dropped 90m after they were held`);
+      const env = 'https://e.example';
+      expect(ownerHoldMessage(OWNER, env)).toBe(`no login for environment ${env} is signed in as ${OWNER}, the destination's owner, so they wait for ${OWNER}'s sign-in and are dropped 24h after they were held`);
+      expect(ownerHoldMessage(OWNER, env, 90 * 60_000)).toContain('dropped 90m after they were held');
       expect(ownerSignInReason(OWNER)).toBe(`sign in as ${OWNER}`);
     });
   });
