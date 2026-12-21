@@ -77,6 +77,49 @@ describe('resolveMainCheckout', () => {
       expect(await resolveMainCheckout(worktree)).toEqual({ kind: 'checkout', dir: submodule });
     });
 
+    describe('of a submodule checked out inside a linked worktree', () => {
+      const sub = path.join('libs', 'sub');
+
+      async function superWithSubmodule(): Promise<string> {
+        const inner = await createRepo(base, 'innersource');
+        const subSource = await createRepo(base, 'subsource');
+        git(subSource, 'submodule', 'add', inner, 'inner');
+        git(subSource, 'commit', '-m', 'add inner');
+        const superRepo = await createRepo(base, 'super');
+        git(superRepo, 'submodule', 'add', subSource, 'libs/sub');
+        git(superRepo, 'commit', '-m', 'add sub');
+        return superRepo;
+      }
+
+      it('finds the same submodule in the main checkout, also for a nested submodule', async () => {
+        const superRepo = await superWithSubmodule();
+        const worktree = addWorktree(superRepo, '../wt', 'wt');
+        git(worktree, 'submodule', 'update', '--init', '--recursive');
+        expect(await resolveMainCheckout(path.join(worktree, sub)))
+          .toEqual({ kind: 'checkout', dir: path.join(superRepo, sub) });
+        expect(await resolveMainCheckout(path.join(worktree, sub, 'inner')))
+          .toEqual({ kind: 'checkout', dir: path.join(superRepo, sub, 'inner') });
+      });
+
+      it('answers none when the repository around it is bare, which has no submodule checkouts', async () => {
+        const superRepo = await superWithSubmodule();
+        const project = path.join(base, 'project');
+        await mkdir(project);
+        git(project, 'clone', '--bare', superRepo, '.git');
+        const worktree = addWorktree(path.join(project, '.git'), '../wt', 'wt');
+        git(worktree, 'submodule', 'update', '--init');
+        expect(await resolveMainCheckout(path.join(worktree, sub))).toEqual({ kind: 'none' });
+      });
+
+      it('answers unknown when the main checkout of the worktree around it cannot be found', async () => {
+        const superRepo = await superWithSubmodule();
+        const worktree = addWorktree(superRepo, '../wt', 'wt');
+        git(worktree, 'submodule', 'update', '--init');
+        await writeFile(path.join(worktree, '.git'), `gitdir: ${path.join(base, 'missing')}\n`);
+        expect(await resolveMainCheckout(path.join(worktree, sub))).toEqual({ kind: 'unknown' });
+      });
+    });
+
     it('finds the folder holding a bare clone from its worktree', async () => {
       const source = await createRepo(base, 'source');
       const project = path.join(base, 'project');

@@ -145,6 +145,18 @@ describe('findReductionScope in a linked git worktree', () => {
     expect((await findReductionScope(main)).configDirs).toEqual([main]);
   });
 
+  it('reduces a submodule inside the worktree when the same submodule in the main checkout has the setting', async () => {
+    const source = await createRepo(base, 'source');
+    git(main, 'submodule', 'add', source, 'sub');
+    git(main, 'commit', '-m', 'add sub');
+    const sibling = addWorktree(main, '../sibling', 'sib');
+    git(sibling, 'submodule', 'update', '--init');
+    await writeReductionConfig(path.join(main, 'sub'), true);
+    const scope = await findReductionScope(path.join(sibling, 'sub'));
+    expect(scope.configDirs).toContain(path.join(main, 'sub'));
+    expect(await isReductionOn(scope)).toBe(true);
+  });
+
   describe('of a bare clone in project/.git', () => {
     let project = '';
     let worktree = '';

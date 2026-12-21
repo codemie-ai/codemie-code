@@ -33,6 +33,8 @@ const inFlight = new Map<string, Promise<MainCheckout>>();
  * The answer comes from the repository files, not from a git process: a linked worktree's `.git` file names its git
  * dir, whose `commondir` file names the repository's common dir. A normal repo (`.git` is a directory), a submodule
  * and a `--separate-git-dir` checkout have no `commondir` and are their own main checkout, so they answer `none`.
+ * The exception is a submodule checked out inside a linked worktree: it answers with the same submodule in the main
+ * checkout of the repository around it.
  * When the common dir is named `.git` the main checkout is its parent. Any other common dir (a submodule's
  * `.git/modules/<name>`, a separate git dir) names its checkout in `core.worktree`, read with `git config`. A bare
  * repository (`bare = true`) has no checkout, but the folder whose `.git` it is (`project/.git`, or `project/.bare`
@@ -104,9 +106,9 @@ async function lookupMainCheckout(root: string): Promise<Lookup> {
     const code = (error as NodeJS.ErrnoException).code;
     if (code !== 'ENOENT') throw error;
     await lstat(gitDir); // a git dir that is gone (repository moved or deleted) throws: unknown, not `none`
-    return { main: { kind: 'none' }, definite: true };
+    return isSubmoduleOfLinkedWorktree(gitDir) ? lookupSubmoduleInMainCheckout(root) : { main: { kind: 'none' }, definite: true };
   }
-  const commonDir = path.resolve(gitDir, commonDirText.trim());
+  const commonDir =path.resolve(gitDir, commonDirText.trim());
 
   const config = await readFile(path.join(commonDir, 'config'), 'utf8');
   const usesWorktreeConfig = /^\s*worktreeConfig\s*=\s*true\s*$/im.test(config);
@@ -122,6 +124,41 @@ async function lookupMainCheckout(root: string): Promise<Lookup> {
     return { main: { kind: 'checkout', dir: path.dirname(commonDir) }, definite: true };
   }
   return mainCheckoutFromCoreWorktree(root, commonDir, usesWorktreeConfig ? ['config.worktree', 'config'] : ['config']);
+}
+
+/** Git keeps the git dir of a submodule checked out in a linked worktree in `<common dir>/worktrees/<id>/modules/<name>`. */
+function isSubmoduleOfLinkedWorktree(gitDir: string): boolean {
+  const segments = gitDir.split(path.sep);
+  return segments.some((segment, i) => segment === 'worktrees' && segments[i + 2] === 'modules');
+}
+
+/**
+ * The same submodule in the main checkout of the repository around it (`wt/sub` gives `main/sub`). A nested submodule
+ * recurses through its parent submodule. A bare repository has no submodule checkouts, so there is none to follow.
+ */
+async function lookupSubmoduleInMainCheckout(root: string): Promise<Lookup> {
+  const superRoot = await enclosingRepositoryRoot(root);
+  if (!superRoot) return { main: { kind: 'unknown' }, definite: false };
+  const { main, definite } = await lookupMainCheckout(superRoot);
+  if (main.kind === 'checkout') {
+    return { main: { kind: 'checkout', dir: path.join(main.dir, path.relative(superRoot, root)) }, definite };
+  }
+  return { main: main.kind === 'unknown' ? main : { kind: 'none' }, definite };
+}
+
+/** The nearest directory above `dir` that has a `.git` entry. */
+async function enclosingRepositoryRoot(dir: string): Promise<string | undefined> {
+  let current = dir;
+  while (path.dirname(current) !== current) {
+    current = path.dirname(current);
+    try {
+      await lstat(path.join(current, '.git'));
+      return current;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+  }
+  return undefined;
 }
 
 /** The git dir named by the `.git` file of `dir`, or `undefined` when the file names none. */
