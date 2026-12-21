@@ -194,11 +194,6 @@ const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
 };
 
 /**
- * One session's state and the command that fixes it. Pure; first matching row wins, in the order of the spec's table.
- * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
- * with that reason.
- */
-/**
  * The sign-in for a login address: the `codemie profile login` command, or — for an address this platform's shell
  * cannot take unchanged (`shellArg`) — the same step in prose, naming the address.
  */
@@ -209,52 +204,68 @@ export function loginRemedy(loginUrl: string): { command: string } | { action: s
     : { action: `sign in at ${loginUrl} with codemie profile login --url and that address` };
 }
 
-export function sessionState(facts: SessionFacts): SessionVerdict {
-  if (facts.pending) {
-    const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
-    if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
-      const signIn = loginRemedy(facts.storedLoginUrl);
-      const owner = facts.storedOwner;
-      if (!owner) return { state: 'waiting_login', ...signIn };
-      const held = `held for ${owner}: ${ownerSignInReason(owner)}; dropped ${retention} after it was held otherwise`;
-      return {
-        state: 'waiting_login',
-        ...('command' in signIn ? { command: signIn.command, action: held } : { action: `${signIn.action}; ${held}` }),
-        owner,
-      };
-    }
-    // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
-    // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
-    // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
-    if (facts.pending.binding === 'other_destination' && facts.otherLoginUrl) {
-      const signIn = loginRemedy(facts.otherLoginUrl);
-      const how = `held for another destination: a running CodeMie launch of it sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted ${retention} after it was held otherwise`;
-      return {
-        state: 'not_sent',
-        reason: 'other_destination',
-        ...('command' in signIn ? { command: signIn.command, action: how } : { action: `${signIn.action}; ${how}` }),
-      };
-    }
-    // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
-    if (facts.pending.binding === 'earlier_destination' || facts.pending.binding === 'other_destination') {
-      const owner = facts.heldOwner;
-      if (owner) {
-        return {
-          state: 'not_sent',
-          reason: 'earlier_destination',
-          command: heldConnectCommand(facts.heldAgentName, facts.heldProfile),
-          action: `held for ${owner}: ${ownerSignInReason(owner)} and run the command, or it is deleted ${retention} after it was held`,
-          owner,
-        };
-      }
-      return {
-        state: 'not_sent',
-        reason: 'earlier_destination',
-        action: `held for an earlier account or destination: the current destination cannot send it; deleted ${retention} after it was held unless that account's destination is restored`,
-      };
-    }
-    return { state: 'waiting_login', command: CONNECT_COMMAND };
+/** A `stored_segment` hold: the stored destination's sign-in, naming its owner when known. */
+function storedSegmentVerdict(loginUrl: string, owner: string | undefined, retention: string): SessionVerdict {
+  const signIn = loginRemedy(loginUrl);
+  if (!owner) return { state: 'waiting_login', ...signIn };
+  const held = `held for ${owner}: ${ownerSignInReason(owner)}; dropped ${retention} after it was held otherwise`;
+  return {
+    state: 'waiting_login',
+    ...('command' in signIn ? { command: signIn.command, action: held } : { action: `${signIn.action}; ${held}` }),
+    owner,
+  };
+}
+
+// The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
+// destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
+// the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
+function otherDestinationVerdict(loginUrl: string, retention: string): SessionVerdict {
+  const signIn = loginRemedy(loginUrl);
+  const how = `held for another destination: a running CodeMie launch of it sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted ${retention} after it was held otherwise`;
+  return {
+    state: 'not_sent',
+    reason: 'other_destination',
+    ...('command' in signIn ? { command: signIn.command, action: how } : { action: `${signIn.action}; ${how}` }),
+  };
+}
+
+// No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
+function earlierDestinationVerdict(facts: SessionFacts, retention: string): SessionVerdict {
+  const owner = facts.heldOwner;
+  if (owner) {
+    return {
+      state: 'not_sent',
+      reason: 'earlier_destination',
+      command: heldConnectCommand(facts.heldAgentName, facts.heldProfile),
+      action: `held for ${owner}: ${ownerSignInReason(owner)} and run the command, or it is deleted ${retention} after it was held`,
+      owner,
+    };
   }
+  return {
+    state: 'not_sent',
+    reason: 'earlier_destination',
+    action: `held for an earlier account or destination: the current destination cannot send it; deleted ${retention} after it was held unless that account's destination is restored`,
+  };
+}
+
+/** The verdict of a held batch, by its binding. */
+function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVerdict {
+  const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+  if (binding === 'stored_segment' && facts.storedLoginUrl) {
+    return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
+  }
+  if (binding === 'other_destination' && facts.otherLoginUrl) return otherDestinationVerdict(facts.otherLoginUrl, retention);
+  if (binding === 'earlier_destination' || binding === 'other_destination') return earlierDestinationVerdict(facts, retention);
+  return { state: 'waiting_login', command: CONNECT_COMMAND };
+}
+
+/**
+ * One session's state and the command that fixes it. Pure; first matching row wins, in the order of the spec's table.
+ * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
+ * with that reason.
+ */
+export function sessionState(facts: SessionFacts): SessionVerdict {
+  if (facts.pending) return pendingVerdict(facts, facts.pending.binding);
   if (facts.holdReason) {
     const row: HoldRow | undefined = HOLD_ROWS[facts.holdReason];
     return row ? row(facts) : notSent(facts.holdReason);
