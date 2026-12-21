@@ -562,6 +562,11 @@ export class AgentCLI {
             });
           }
 
+          if (ownership?.failure) {
+            console.error(chalk.red(`\n✗ ${ownership.failure}\n`));
+            process.exit(1);
+          }
+
           const isExternal = ownership?.supported === true && ownership.owned === false;
 
           if (isExternal) {

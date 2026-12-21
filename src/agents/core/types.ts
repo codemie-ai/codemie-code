@@ -770,6 +770,8 @@ export interface ResumeOwnershipResult {
   nativeResumeId?: string;
   fallbackResumeCommand?: string;
   auditData?: Record<string, unknown>;
+  /** Message to print before exiting 1: the id cannot be resumed (no prompt, no launch). */
+  failure?: string;
 }
 
 export enum AgentAdapterType {
