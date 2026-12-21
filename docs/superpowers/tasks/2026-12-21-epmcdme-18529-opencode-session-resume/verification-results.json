@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "head": "4612e14aeead3cd916422fb4685d0da4ace29270",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    {
+      "id": "EPMCDME-18529_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1, No session found for id, session files 95 before and after",
+      "evidence": [
+        "evidence.local/cli-runs.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1 with not-found message, with and without --task",
+      "evidence": [
+        "evidence.local/cli-runs.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "--resume requires a session id",
+      "evidence": [
+        "evidence.local/cli-runs.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "ses_NEW chosen for codemie-code and opencode",
+      "evidence": [
+        "evidence.local/resolver-fixtures.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "single id, conversationId on fallback and tie for both agents",
+      "evidence": [
+        "evidence.local/resolver-fixtures.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "own hit owned with corrupt storage; storage-only and external not owned, both agents",
+      "evidence": [
+        "evidence.local/resolver-fixtures.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "(b), (c) and not-found messages match spec for both agents",
+      "evidence": [
+        "evidence.local/resolver-fixtures.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "-s ses_abc; run --session ses_abc hello",
+      "evidence": [
+        "evidence.local/argv.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "supported false",
+      "evidence": [
+        "evidence.local/argv.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "native NotFoundError from OpenCode, exit 0, as before",
+      "evidence": [
+        "evidence.local/cli-runs.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "Manual run by the user on WSL2 with the local branch build and --profile <profile-name>. A codemie-code session was created and synced. Resuming by banner UUID and by native ses_ id both reopened the same session with history preserved; the model recalled 4821. --resume <ses_ id> --task returned 4821 and exited 0.",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18529_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "Manual run by the user on WSL2 with the local branch build and --profile <profile-name>; @opencode/cli@2.4.4 installed. An OpenCode session was created and synced. Resuming by banner UUID and by native ses_ id both reopened the same session with history preserved; the model recalled 7319. An unknown id (ses_doesnotexist) printed 'No session found for id ses_doesnotexist', exit code 1, no TUI.",
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}
