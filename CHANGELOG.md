@@ -4,6 +4,11 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Added
+
+- `codemie orca-plugin install | update | status`: installs and updates the `codemie` Orca plugin that ships inside the npm package, so a plugin update comes with a CLI update (`status` is read-only; `--yes` confirms source replacement only). Orca asks for approval when it needs one; the CLI never approves for you: worker approval requires a terminal, and a plugin that is installed from another folder is replaced only after you confirm. The plugin finds the CLI package through `~/.codemie/orca-plugin.json`
+- Global CLI installs and upgrades automatically update the bundled Orca plugin with its existing permissions. CodeMie asks once before first installation and remembers a refusal across versions.
+
 ### Fixed
 
 - `codemie-claude` no longer overrides a Claude Code OpenTelemetry collector of your own: with `CLAUDE_CODE_ENABLE_TELEMETRY` on, an `otlp` exporter and an OTLP address (or a protocol for the default local one) set in the environment, in `~/.claude/settings.json` or in the managed settings (the file, its drop-in files or the macOS managed preferences), the launch writes no OpenTelemetry settings and Claude Code exports its logs, metrics and traces there with your resource attributes, as with CLI 0.17.5; CodeMie still gets the session's metrics, conversation and hook events, and no Claude Code telemetry for such a session; a machine set up by `codemie proxy connect --claude-otlp` or `codemie analytics sync install` reports to CodeMie as before ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code))
