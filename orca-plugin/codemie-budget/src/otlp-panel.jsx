@@ -282,6 +282,8 @@ function PersonalSessions({ destination, disabled }) {
   </Stack>
 }
 
+const workspaceWarning = 'New workspaces outside excluded folders will still be collected. Exclude them separately.'
+
 function ProjectSection({ connector, data, busyNow, signal }) {
   const view = data[connector.name]
   const project = data.project
@@ -312,9 +314,12 @@ function ProjectSection({ connector, data, busyNow, signal }) {
         {[true, false].map(enabled => <Button key={String(enabled)} size="xs"
           disabled={blocked || (enabled && client.rule.inherited) || client.rule.mode === (enabled ? 'included' : 'excluded')}
           onPress={() => change({ action: 'project', connector: connector.name, clientId: client.id, enabled, projectKey: project.key }, signal)}>
-          {enabled ? 'Include project' : 'Exclude project'}
+          {client.scope === 'project'
+            ? (enabled ? 'Include project' : 'Exclude project')
+            : (enabled ? 'Include current workspaces' : 'Exclude current workspaces')}
         </Button>)}
       </Row>
+      {client.scope !== 'project' && <Text size="xs">{workspaceWarning}</Text>}
       {client.rule.inherited && <Text size="xs" muted>Excluded by a parent folder in CodeMie settings.</Text>}
       {project.linked && client.scope === 'project' && <Switch label="Add new workspaces automatically"
         checked={project.follow?.[connector.name] === true} disabled={blocked}
@@ -332,17 +337,17 @@ function ProjectSection({ connector, data, busyNow, signal }) {
       </Row>)}
       <Row gap="xs" wrap>
         <Button size="xs" disabled={blocked || rule.inherited}
-          onPress={() => change({ action: 'project', connector: connector.name, enabled: true, projectKey: project.key }, signal)}>Include the whole project</Button>
+          onPress={() => change({ action: 'project', connector: connector.name, enabled: true, projectKey: project.key }, signal)}>{perProject ? 'Include the whole project' : 'Include current workspaces'}</Button>
         <Button size="xs" disabled={blocked}
-          onPress={() => change({ action: 'project', connector: connector.name, enabled: false, projectKey: project.key }, signal)}>Exclude the whole project</Button>
+          onPress={() => change({ action: 'project', connector: connector.name, enabled: false, projectKey: project.key }, signal)}>{perProject ? 'Exclude the whole project' : 'Exclude current workspaces'}</Button>
       </Row>
-    </Stack> : <Switch label="Collect for this project" checked={rule.mode === 'included'} disabled={blocked || rule.inherited}
+    </Stack> : <Switch label={perProject ? 'Collect for this project' : 'Collect for current workspaces'} checked={rule.mode === 'included'} disabled={blocked || rule.inherited}
       onChange={enabled => change({ action: 'project', connector: connector.name, enabled, projectKey: project.key }, signal)} />}
     {rule.inherited && <Text size="xs" muted>Excluded by a parent folder in CodeMie settings.</Text>}
     {project.linked && perProject && <Switch label="Add new workspaces automatically" checked={follows}
       disabled={blocked || rule.mode === 'excluded'}
       onChange={enabled => change({ action: 'follow', connector: connector.name, enabled, projectKey: project.key }, signal)} />}
-    {!perProject && <Text size="xs" muted>This connection collects every project, so new workspaces are collected without being added.</Text>}
+    {!perProject && <Text size="xs">{workspaceWarning}</Text>}
     {perProject && !follows && rule.mode !== 'excluded' && <Text size="xs" muted>New workspaces of this project are not collected until you include them.</Text>}
     {!view.enabled && <Text size="xs" muted>Collection is paused for the whole machine.</Text>}
   </Stack>

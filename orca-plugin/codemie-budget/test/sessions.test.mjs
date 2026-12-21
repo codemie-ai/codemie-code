@@ -6,7 +6,7 @@ import { test } from 'node:test'
 
 import { registerSessions } from '../src/sessions.mjs'
 
-test('a nonempty export requires the identity message even when no sessions were reduced', async t => {
+test('nonempty exports require IPC and cached titles follow external privacy changes', async t => {
   const root = await mkdtemp(join(tmpdir(), 'orca-cli-'))
   const previous = process.env.CODEMIE_PACKAGE_ROOT
   t.after(async () => {
@@ -15,13 +15,26 @@ test('a nonempty export requires the identity message even when no sessions were
     await rm(root, { recursive: true, force: true })
   })
   process.env.CODEMIE_PACKAGE_ROOT = root
-  await mkdir(join(root, 'dist'))
+  const core = join(root, 'dist', 'agents', 'core')
+  await mkdir(core, { recursive: true })
+  await writeFile(join(core, 'reduction-decision.js'), `
+    const { existsSync } = require('node:fs')
+    exports.isReductionOnForDirectory = async project =>
+      existsSync(__dirname + '/global') || existsSync(project + '/local')
+  `)
   await mkdir(join(root, 'bin'))
   await writeFile(join(root, 'package.json'), JSON.stringify({ name: '@codemieai/code' }))
   const executable = join(root, 'bin', 'codemie.js')
-  const script = `require('node:fs').writeFileSync(process.argv.at(-1), JSON.stringify({
-    meta: {}, sessions: [{ sessionId: '1', agentSessionFile: __filename, costUSD: 1 }]
-  }))`
+  const script = `
+  const project = __dirname
+  const hidden = require('../dist/agents/core/reduction-decision.js').isReductionOnForDirectory
+  hidden(project).then(reduced => {
+    require('node:fs').writeFileSync(process.argv.at(-1), JSON.stringify({
+      meta: {}, sessions: [{ sessionId: '1', costUSD: 1, project: reduced ? 'bin' : project,
+        title: reduced ? 'Hidden' : 'Secret', agentSessionFile: reduced ? undefined : __filename }]
+    }))
+    // IPC
+  })`
   await writeFile(executable, script)
   const handlers = {}
   registerSessions({
@@ -29,8 +42,19 @@ test('a nonempty export requires the identity message even when no sessions were
     events: { on: () => {} }
   })
   await assert.rejects(handlers['sessions.list']({}), /Update CodeMie CLI/)
-  await writeFile(executable, script + "\nprocess.send({ type: 'orca.sessionIdentity', identities: [] })")
-  assert.equal((await handlers['sessions.list']({})).count, 1)
+  await writeFile(executable, script.replace('// IPC', `
+    process.send({ type: 'orca.sessionIdentity', identities: reduced
+      ? [{ id: '1', project, transcript: __filename }] : [] })
+  `))
+  const list = handlers['sessions.list']
+  assert.equal((await list({})).sessions[0].title, 'Secret')
+  for (const flag of [join(core, 'global'), join(root, 'bin', 'local')]) {
+    await writeFile(flag, 'on')
+    assert.equal((await list({ query: 'Secret' })).count, 0)
+    assert.equal((await list({})).sessions[0].title, 'Hidden')
+    await rm(flag)
+    assert.equal((await list({})).sessions[0].title, 'Secret')
+  }
 })
 
 test('a session read in progress discards the old export after a privacy change', async () => {

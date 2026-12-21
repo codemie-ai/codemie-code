@@ -72,6 +72,17 @@ export async function* codeMieInstalls() {
   }
 }
 
+// Use the same CLI as the export. Falling back to another installation could
+// apply a different privacy policy to cached sessions.
+export async function sessionReductionDecision() {
+  for await (const found of codeMieInstalls()) {
+    const file = join(found.root, 'dist', 'agents/core/reduction-decision.js')
+    const { isReductionOnForDirectory } = await import(pathToFileURL(file).href)
+    return isReductionOnForDirectory
+  }
+  throw new ProfileError('A compatible CodeMie CLI installation was not found.')
+}
+
 export async function codeMieExecutable() {
   for await (const found of codeMieInstalls()) return found.executable
   throw new ProfileError('A compatible CodeMie CLI installation was not found.')

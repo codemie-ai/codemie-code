@@ -5,7 +5,7 @@ import { homedir, tmpdir } from 'node:os'
 import { pathToFileURL } from 'node:url'
 import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 
-import { codeMieExecutable } from './cli.mjs'
+import { codeMieExecutable, sessionReductionDecision } from './cli.mjs'
 import { groupSessionRecords } from './session-groups.mjs'
 import { sessionHistoryLookup } from './session-titles.mjs'
 
@@ -157,10 +157,26 @@ async function hasTranscript({ record, cost }, identities) {
   return Boolean(info?.isFile() && info.size > 0)
 }
 
+// Setup and committed project configs can change without an Orca event.
+// Check each distinct original directory, including the CLI's missing-directory
+// fallback for sessions with no project.
+async function privacyMatches(rows, identities) {
+  if (!rows.length) return true
+  const reduced = await sessionReductionDecision()
+  const decisions = new Map()
+  for (const { record } of rows) {
+    const identity = identities.get(record.sessionId)
+    const project = (identity ? identity.project : record.project) || ''
+    if (!decisions.has(project)) decisions.set(project, await reduced(project))
+    if (decisions.get(project) !== Boolean(identity)) return false
+  }
+  return true
+}
+
 export function registerSessions(orca, cache = new Map()) {
   let workspaceId
 
-  async function getView(input) {
+  async function getView(input, retried = false) {
     const scope = ['project', 'worktree'].includes(input?.scope) ? input.scope : 'all'
     const terms = typeof input?.query === 'string'
       ? input.query.slice(0, 200).trim().toLowerCase().split(/\s+/).filter(Boolean)
@@ -184,6 +200,12 @@ export function registerSessions(orca, cache = new Map()) {
       snapshot,
       scopeContext, history
     ])
+    if (cache.get(includeNative) !== snapshot) return getView({ ...input, refresh: false }, retried)
+    if (!await privacyMatches(rows, identities)) {
+      if (cache.get(includeNative) === snapshot) cache.delete(includeNative)
+      if (retried) throw new Error('Session privacy changed during export. Refresh and try again.')
+      return getView({ ...input, refresh: false }, true)
+    }
     const selected = rows.filter(context.matches).map(row => row.record)
     const lookup = sessionHistoryLookup(historyRows.flat())
     // Never reintroduce a full Orca history title into a reduced session.
@@ -199,7 +221,7 @@ export function registerSessions(orca, cache = new Map()) {
     }) : grouped
     const hasFile = await Promise.all(matching.map(row => hasTranscript(row, identities)))
     const filtered = matching.filter((_, index) => hasFile[index]).sort((a, b) => b.start - a.start)
-    if (cache.get(includeNative) !== snapshot) return getView({ ...input, refresh: false })
+    if (cache.get(includeNative) !== snapshot) return getView({ ...input, refresh: false }, retried)
     return { meta, context, filtered }
   }
 

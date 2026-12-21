@@ -44,7 +44,11 @@ export async function loadSessions({ page = 0, refresh = false, keepData = false
     }, { signal, timeoutMs: 65_000 })
     if (request === latestRequest && !signal?.aborted) set(result, data)
   } catch {
-    if (request === latestRequest && !signal?.aborted && !background) set(error, true)
+    if (request === latestRequest && !signal?.aborted) {
+      // A failed privacy check must not leave the previous titles visible.
+      set(result, null)
+      set(error, true)
+    }
   } finally {
     if (request === latestRequest && !signal?.aborted) set(busy, false)
   }
