@@ -5,14 +5,19 @@
  * Direct entry point for codemie-pi command
  */
 
-import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
-import { AgentRegistry } from '../dist/agents/registry.js';
+import { handoff } from './handoff.js';
 
-const agent = AgentRegistry.getAgent('pi');
-if (!agent) {
-  console.error('✗ Pi agent not found in registry');
-  process.exit(1);
+// The active version folder runs this command when one is installed; else the code below.
+if (!(await handoff('codemie-pi'))) {
+  const { AgentCLI } = await import('../dist/agents/core/AgentCLI.js');
+  const { AgentRegistry } = await import('../dist/agents/registry.js');
+
+  const agent = AgentRegistry.getAgent('pi');
+  if (!agent) {
+    console.error('✗ Pi agent not found in registry');
+    process.exit(1);
+  }
+
+  const cli = new AgentCLI(agent);
+  await cli.run(process.argv);
 }
-
-const cli = new AgentCLI(agent);
-await cli.run(process.argv);
