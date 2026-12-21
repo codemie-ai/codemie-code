@@ -8,6 +8,7 @@ import { AgentNotFoundError, AgentInstallationError, getErrorMessage } from '../
 import { logger } from '../../utils/logger.js';
 import * as npm from '../../utils/processes.js';
 import { restoreCliBinLink } from '../../utils/cli-bin.js';
+import { runForegroundInstall, describeInstallFailure } from '../../utils/self-update/foreground.js';
 import { CLI_PACKAGE_NAME, CODEMIE_CONNECT_UPDATE_MESSAGE } from '../../utils/cli-updater.js';
 import { compareVersions, isValidSemanticVersion } from '../../utils/version-utils.js';
 import ora from 'ora';
@@ -247,8 +248,14 @@ async function promptAgentSelection(outdated: UpdateCheckResult[]): Promise<stri
 
 /**
  * Update a single agent
+ *
+ * @param onProgress - Receives the installer's progress lines (built-in agent only)
  */
-async function updateAgent(agent: AgentAdapter, latestVersion: string): Promise<void> {
+async function updateAgent(
+  agent: AgentAdapter,
+  latestVersion: string,
+  onProgress?: (line: string) => void
+): Promise<void> {
   // Special handling for Claude (uses native installer)
   if (agent.name === 'claude' && agent.installVersion) {
     await agent.installVersion('supported');
@@ -258,7 +265,11 @@ async function updateAgent(agent: AgentAdapter, latestVersion: string): Promise<
     if (await isCodemieConnectInstall()) {
       throw new AgentInstallationError(agent.name, CODEMIE_CONNECT_UPDATE_MESSAGE);
     }
-    await npm.installGlobal(CLI_PACKAGE_NAME, { version: latestVersion, force: true });
+    // The versioned installer: installs next to the running CLI and switches the active version
+    const result = await runForegroundInstall(latestVersion, onProgress);
+    if (!result.ok) {
+      throw new AgentInstallationError(agent.name, describeInstallFailure(result));
+    }
   } else {
     // Standard npm-based agents
     const npmPackage = agent.metadata.npmPackage;
@@ -360,7 +371,9 @@ export function createUpdateCommand(): Command {
           const updateSpinner = ora(`Updating ${agent.displayName}...`).start();
 
           try {
-            await updateAgent(agent, result.latestVersion);
+            await updateAgent(agent, result.latestVersion, (line) => {
+              updateSpinner.text = `Updating ${agent.displayName}: ${line}`;
+            });
             await restoreCliBinLink();
             updateSpinner.succeed(`${agent.displayName} updated to ${result.latestVersion}`);
           } catch (error: unknown) {
@@ -440,7 +453,9 @@ export function createUpdateCommand(): Command {
           const updateSpinner = ora(`Updating ${result.displayName}...`).start();
 
           try {
-            await updateAgent(agent, result.latestVersion);
+            await updateAgent(agent, result.latestVersion, (line) => {
+              updateSpinner.text = `Updating ${result.displayName}: ${line}`;
+            });
             updateSpinner.succeed(`${result.displayName} updated to ${result.latestVersion}`);
             successCount++;
           } catch (error: unknown) {

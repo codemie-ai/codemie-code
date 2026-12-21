@@ -280,7 +280,7 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
  * @param latestVersion - Version that was just installed
  * @param silent - If true, log to debug only
  */
-async function reportUpdateResult(latestVersion: string, silent: boolean): Promise<void> {
+export async function reportUpdateResult(latestVersion: string, silent: boolean): Promise<void> {
   let verdict: ActiveCliVerdict = { status: 'unknown', reason: 'active install check did not run' };
   try {
     verdict = await verifyActiveCli(latestVersion, { withHint: !silent });
