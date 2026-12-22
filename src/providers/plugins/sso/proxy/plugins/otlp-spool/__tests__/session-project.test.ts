@@ -340,6 +340,33 @@ describe('evaluateProjectPolicy', () => {
   });
 });
 
+describe('evaluateProjectPolicy: an unbound session of the ingest collection', () => {
+  const input = { hooksSize: 80, hooksOnlyAllowed: true, unboundSends: true };
+
+  it('is sent without a project, not discarded as no_project, whatever its send mode', () => {
+    for (const hooksSize of [0, 80]) {
+      for (const sendMode of [undefined, 'legacy' as const, 'evidence' as const]) {
+        expect(evaluateProjectPolicy({ ...createStatus(), sendMode }, { ...input, hooksSize })).toMatchObject({
+          state: 'unbound',
+          hooks: { kind: 'send', project: '' },
+          otel: { kind: 'send', project: '' },
+        });
+      }
+    }
+  });
+
+  it('still discards a conflicted session and leaves a bound one under its project', () => {
+    const conflicted = { ...createStatus(), projectConflict: ['A', 'B'] };
+    expect(evaluateProjectPolicy(conflicted, input)).toMatchObject({ state: 'conflict', hooks: { kind: 'discard' } });
+    expect(evaluateProjectPolicy({ ...createStatus(), project: 'A' }, input).hooks).toEqual({ kind: 'send', project: 'A' });
+  });
+
+  it('keeps a session hold ahead of the send', () => {
+    const held = { ...createStatus(), holds: { session: { reason: 'stamp_pending' as const, since: 1 } } };
+    expect(evaluateProjectPolicy(held, input)).toMatchObject({ state: 'held', hooks: { kind: 'hold' } });
+  });
+});
+
 describe('evaluateSessionEvidence', () => {
   const record = { schema: 1, session_id: 's', project: 'A' } as unknown as EvidenceRecord;
   const valid = { kind: 'existing', record } as const;

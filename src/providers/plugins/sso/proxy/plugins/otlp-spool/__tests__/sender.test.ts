@@ -50,3 +50,46 @@ describe('loginSender', () => {
     expect(loginSender(login, undefined).routeBase(endpoint)).toBe(`https://own.example.com/api${CLI_ANALYTICS_BASE}`);
   });
 });
+
+describe('ingestSender', () => {
+  const record = { ingestUrl: 'https://ingest.example.com/cli-analytics/', receiverAssignsOwner: true, savedAt: 1 };
+
+  it('is an ingest sender that retries on auth failure and holds no credentials', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const s = await ingestSender(record);
+    expect(s.kind).toBe('ingest');
+    expect(s.onAuthFailure).toBe('retry');
+    expect(s.credentials).toBeUndefined();
+  });
+
+  it('spools in the segment of the ingest URL and the receiver-assigned owner', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const { RECEIVER_OWNER_HASH } = await import('@/agents/core/evidence/api-identity.js');
+    expect((await ingestSender(record)).segment).toBe(spoolSegment({ environmentUrl: record.ingestUrl, owner: RECEIVER_OWNER_HASH }));
+  });
+
+  it('has the receiver identity when the receiver assigns the owner, none otherwise', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const { RECEIVER_OWNER_HASH, apiIdentity } = await import('@/agents/core/evidence/api-identity.js');
+    expect((await ingestSender(record)).identity).toEqual({ api_identity: apiIdentity(record.ingestUrl), owner_hash: RECEIVER_OWNER_HASH });
+    expect((await ingestSender({ ...record, receiverAssignsOwner: false })).identity).toBeNull();
+  });
+
+  it('routes to the ingest URL without a trailing slash, whatever endpoint it is given', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const s = await ingestSender(record);
+    expect(s.routeBase()).toBe('https://ingest.example.com/cli-analytics');
+    expect(s.routeBase({ baseUrl: 'https://other.example.com' })).toBe('https://ingest.example.com/cli-analytics');
+  });
+
+  it('sends the client headers of the login path and no identity header', async () => {
+    const { ingestSender, loginSender } = await import('../sender.js');
+    const headers = (await ingestSender(record)).headers();
+    const { authorization, cookie, ...client } = loginSender(login, undefined).headers();
+    expect(authorization ?? cookie).toBeDefined();
+    expect(headers).toEqual(client);
+    expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toEqual(expect.arrayContaining(['authorization']));
+    expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain('x-codemie-project');
+  });
+});

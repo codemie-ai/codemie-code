@@ -13,12 +13,13 @@ import { destinationRecordFile, spoolBaseRoot } from './spool-paths.js';
 
 function asDestination(value: unknown): SessionAnalyticsDestination | null {
   if (!value || typeof value !== 'object') return null;
-  const { project, environmentUrl, owner } = value as Record<string, unknown>;
+  const { project, environmentUrl, owner, collection } = value as Record<string, unknown>;
   if (typeof project !== 'string' || typeof environmentUrl !== 'string' || typeof owner !== 'string') return null;
+  if (collection !== undefined && collection !== 'login' && collection !== 'ingest') return null;
   // A destination names an environment and an owner: a record with either empty would bind the session to a segment no
   // signed-in proxy ever matches.
   if (!environmentUrl.trim() || !owner.trim()) return null;
-  return { project, environmentUrl, owner };
+  return { project, environmentUrl, owner, ...(collection ? { collection } : {}) };
 }
 
 /** The destination recorded for `sessionId`; `null` when none is recorded or the record is unreadable. */
@@ -29,6 +30,11 @@ export async function readSessionDestination(sessionId: string): Promise<Session
   } catch {
     return null;
   }
+}
+
+/** Whose collection `sessionId` belongs to: its destination record's, `login` when it has none or names none. */
+export async function sessionCollection(sessionId: string): Promise<'login' | 'ingest'> {
+  return (await readSessionDestination(sessionId))?.collection ?? 'login';
 }
 
 /** What `link()` answers on a filesystem that has no hard links. */
@@ -69,6 +75,7 @@ export async function claimSessionDestination(
     project: configured.project,
     environmentUrl: configured.environmentUrl,
     owner: configured.owner,
+    ...(configured.collection ? { collection: configured.collection } : {}),
   };
   if (!isSafeSessionId(sessionId) || !asDestination(own)) return own;
   try {

@@ -1,5 +1,9 @@
 import type { SSOAuth } from '../../../auth/types.js';
+import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
+import type { IngestDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { clientHeaders } from '../../../../../core/codemie-auth-helpers.js';
 import { CLI_ANALYTICS_BASE } from '../../../sso.http-client.js';
+import { areCredentialsStale } from './auth-state.js';
 import { authHeadersFor, type AnalyticsEndpoint } from './classification.js';
 import { forwarderIdentity } from './spool-evidence.js';
 
@@ -32,3 +36,25 @@ export function loginSender(credentials: SSOAuth, segment: string | undefined): 
     credentials,
   };
 }
+
+/**
+ * The sender of an ingest destination: no login, so no Authorization, Cookie or project header; a failed
+ * authentication is simply tried again on the next tick. The evidence identity is the receiver's own owner when it
+ * assigns one, else none.
+ */
+export async function ingestSender(record: IngestDestination): Promise<Sender> {
+  // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
+  const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+  const routeBase = record.ingestUrl.replace(/\/+$/, '');
+  return {
+    kind: 'ingest',
+    routeBase: () => routeBase,
+    headers: () => clientHeaders(),
+    identity: record.receiverAssignsOwner ? { api_identity: apiIdentity(record.ingestUrl), owner_hash: RECEIVER_OWNER_HASH } : null,
+    segment: spoolSegment({ environmentUrl: record.ingestUrl, owner: RECEIVER_OWNER_HASH }),
+    onAuthFailure: 'retry',
+  };
+}
+
+/** A login sender whose login is marked stale sends nothing; an ingest sender has no login to go stale. */
+export const senderIsStale = (sender: Sender): boolean => sender.kind === 'login' && areCredentialsStale();

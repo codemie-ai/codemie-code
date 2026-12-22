@@ -16,7 +16,8 @@ import {
 } from './otlp-spool/spool-walk.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
-import { loginSender } from './otlp-spool/sender.js';
+import { ingestSender, loginSender, type Sender } from './otlp-spool/sender.js';
+import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   applyConsentRefusals,
   applyStoredDestinationRefusals,
@@ -278,7 +279,41 @@ class OtlpInterceptor implements ProxyInterceptor {
     }
   }
 
+  /** Ticks every session of the spool root and of `sender`'s segment as `sender`. */
+  private async walkSessions(sender: Sender, creds: SSOAuth | undefined, options: SessionTickOptions): Promise<void> {
+    await walkSpool(sender.segment, async (sessionIds) => {
+      await this.hookLifecycle?.beforeSessionTicks(sessionIds);
+
+      // Different sessions are independent (per-session locking happens inside
+      // processSessionTick), so they are processed concurrently.
+      await Promise.all(
+        sessionIds.map((sessionId) =>
+          processSessionTick(sessionId, creds, { ...options, sender }).catch((err) => {
+            const msg = err instanceof Error ? err.message : String(err);
+            logger.debug(
+              '[otlp-ingest] session tick error',
+              ...sanitizeLogArgs({ sessionId, err: msg })
+            );
+          })
+        )
+      );
+    });
+  }
+
   private async tick(options: SessionTickOptions = {}): Promise<void> {
+    // A background daemon whose stored destination is an ingest URL sends as the ingest sender: no login is read,
+    // refreshed or signed in, and a stored login is never a fallback. An unreadable record falls through to the
+    // login path, which sends nothing for it (`forwardingLogin`).
+    if (!this.config?.analyticsDestination) {
+      const choice = await readBackgroundChoice();
+      if (choice.kind === 'ingest') {
+        const sender = await ingestSender(choice.value);
+        this.segment = sender.segment;
+        await this.walkSessions(sender, undefined, options);
+        return;
+      }
+    }
+
     await this.refreshCredentialsIfStale(true);
 
     // Same owner the hook stamps with: the forwarder's evidence key must match it. A background daemon forwards only
@@ -306,23 +341,7 @@ class OtlpInterceptor implements ProxyInterceptor {
     // The spool root, then this proxy's own destination segment; no other segment is walked.
     const segment = await this.ownSegment(creds);
     const sender = loginSender(creds, segment);
-    await walkSpool(segment, async (sessionIds) => {
-      await this.hookLifecycle?.beforeSessionTicks(sessionIds);
-
-      // Different sessions are independent (per-session locking happens inside
-      // processSessionTick), so they are processed concurrently.
-      await Promise.all(
-        sessionIds.map((sessionId) =>
-          processSessionTick(sessionId, creds, { ...options, sender }).catch((err) => {
-            const msg = err instanceof Error ? err.message : String(err);
-            logger.debug(
-              '[otlp-ingest] session tick error',
-              ...sanitizeLogArgs({ sessionId, err: msg })
-            );
-          })
-        )
-      );
-    });
+    await this.walkSessions(sender, creds, options);
 
     // Hook events held for a login whose owner was unknown, or by a session proxy for its destination's owner: replay
     // under this login, expire past retention (no hook needed). After the walk, so a replayed session is sent by the

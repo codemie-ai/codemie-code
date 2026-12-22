@@ -95,6 +95,18 @@ describe('the background daemon\'s forwarding login and the stored destination',
     expect(m.tick).not.toHaveBeenCalled();
   });
 
+  it('an ingest destination ticks as the ingest sender with no login, even with a stored login present', async () => {
+    const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true });
+    await (await daemonWith(login('A'))).tick();
+    expect(m.tick).toHaveBeenCalledWith('sess-root', undefined, {
+      sender: expect.objectContaining({ kind: 'ingest', onAuthFailure: 'retry' }),
+    });
+    expect(m.tick.mock.calls[0][2].sender).not.toHaveProperty('credentials');
+    expect(m.userInfo).not.toHaveBeenCalled();
+    expect(m.refusals).not.toHaveBeenCalled();
+  });
+
   it('sends nothing while the stored destination is unreadable', async () => {
     writeFileSync(join(home, 'background-destination.json'), '{broken');
     await (await daemonWith(login('A'))).tick();

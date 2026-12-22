@@ -29,10 +29,10 @@ import {
   snapshotPendingHookRecords,
   snapshotPendingNdjsonRecords,
 } from './spool-io.js';
-import { areCredentialsStale, markCredentialsStale } from './auth-state.js';
+import { markCredentialsStale } from './auth-state.js';
 import { withSessionLock } from './session-lock.js';
 import { resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
-import { loginSender, type Sender } from './sender.js';
+import { loginSender, senderIsStale, type Sender } from './sender.js';
 import { currentSpoolSegment } from './spool-paths.js';
 import { advertisesContract } from './policy-cache.js';
 import { MAX_SNAPSHOT_BYTES, proveHookLines, proveRange, type ProofReason } from './otlp-reader.js';
@@ -189,7 +189,7 @@ async function requestHeaders(req: SendRequest): Promise<Record<string, string>>
  * A 409 stale_policy refreshes the policy, re-classifies and resends once.
  */
 async function send(req: SendRequest): Promise<SendOutcome> {
-  if (areCredentialsStale()) {
+  if (senderIsStale(req.sender)) {
     return { kind: 'failed', reason: 'credentials_stale' };
   }
   const { sessionId, stream } = req;
@@ -215,6 +215,8 @@ async function send(req: SendRequest): Promise<SendOutcome> {
   const exchange = async (): Promise<SendOutcome> => {
     let response = await attempt();
     if (response && isAuthFailure(response)) {
+      // A sender with no login to refresh makes one attempt: the refusal is a delivery failure, retried next tick.
+      if (req.sender.onAuthFailure === 'retry') return { kind: 'retry', reason: `http_${response.status}`, authRejected: true };
       response = await attempt();
       if (response && isAuthFailure(response)) return { kind: 'auth-expired' };
     }
@@ -593,7 +595,7 @@ const markStaleIfLogin = (sender: Sender): void => {
   if (sender.onAuthFailure === 'stale') markCredentialsStale();
 };
 const routeUrl = (routeBase: string, key: CliAnalyticsRoute): string => `${routeBase}${CLI_ANALYTICS_SUFFIX[key]}`;
-const authExpired = (r: SendOutcome | 'idle'): boolean => r !== 'idle' && r.kind === 'auth-expired';
+const authExpired = (r: SendOutcome | 'idle'): boolean => r !== 'idle' && (r.kind === 'auth-expired' || r.authRejected === true);
 
 /**
  * A session sent without an evidence context answers to its record, if it has one (no record = the unstamped legacy path,
@@ -630,10 +632,10 @@ async function recordedGuard(sessionId: string, endpoint: AnalyticsEndpoint): Pr
 export async function forwardSession(
   sessionId: string,
   hooksOnly: boolean,
-  credentials: SSOAuth,
+  credentials: SSOAuth | undefined,
   classification?: ClassResult,
   resolved?: AnalyticsEndpoint,
-  sender: Sender = loginSender(credentials, currentSpoolSegment())
+  sender: Sender = loginSender(credentials as SSOAuth, currentSpoolSegment())
 ): Promise<void> {
   // Resolved once per pass (the tick passes its own); a mismatching destination sends nothing.
   const endpoint = resolved ?? (await resolveSessionEndpoint(sessionId, sender));

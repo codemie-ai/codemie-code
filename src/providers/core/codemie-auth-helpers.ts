@@ -42,14 +42,19 @@ export function codeMieUrlFromApiBase(apiBase: string): string {
   return apiBase.replace(/\/+$/, '').replace(/\/code-assistant-api(\/.*)?$/i, '');
 }
 
-export function buildAuthHeaders(auth: Record<string, string> | string): Record<string, string> {
+/** The headers that identify this CLI as the client, with no credential. */
+export function clientHeaders(): Record<string, string> {
   const cliVersion = process.env.CODEMIE_CLI_VERSION || 'unknown';
-  const headers: Record<string, string> = {
+  return {
     'Content-Type': 'application/json',
     'User-Agent': `codemie-cli/${cliVersion}`,
     'X-CodeMie-CLI': `codemie-cli/${cliVersion}`,
     'X-CodeMie-Client': 'codemie-cli'
   };
+}
+
+export function buildAuthHeaders(auth: Record<string, string> | string): Record<string, string> {
+  const headers = clientHeaders();
 
   if (typeof auth === 'string') {
     headers.authorization = `Bearer ${auth}`;

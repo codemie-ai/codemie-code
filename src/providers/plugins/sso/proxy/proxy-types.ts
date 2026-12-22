@@ -14,6 +14,8 @@ export interface SessionAnalyticsDestination {
   project: string;
   environmentUrl: string;
   owner: string;
+  /** Whose collection the session belongs to: a CodeMie login (`login`) or an ingest URL (`ingest`). Absent = `login`. */
+  collection?: 'login' | 'ingest';
 }
 
 /**

@@ -20,6 +20,8 @@ export interface SendOutcome {
   policyVersion?: string;
   /** 422 final refusal of the publication contract: the range is dropped and the session stops with a notice. */
   final?: true;
+  /** The backend refused the request's authentication and the sender does not retry it in the same pass. */
+  authRejected?: true;
   /** 503 hold status: not retried as an ordinary failure; the first one raises a notice. */
   hold?: true;
 }

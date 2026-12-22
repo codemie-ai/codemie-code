@@ -1,7 +1,8 @@
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SSOAuth } from '../../../auth/index.js';
-import { loginSender, type Sender } from './sender.js';
+import { loginSender, senderIsStale, type Sender } from './sender.js';
+import { sessionCollection } from './session-destination.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
@@ -24,7 +25,6 @@ import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
 import { sessionOtelExpected } from './session-otel-expected.js';
 import { forwardSession } from './forwarder.js';
-import { areCredentialsStale } from './auth-state.js';
 import {
   applyProjectDecision,
   decideProject,
@@ -81,7 +81,7 @@ async function applySessionEvidenceLocked(
   sessionId: string,
   status: SessionStatus,
   spool: SpoolState,
-  credentials: SSOAuth,
+  sender: Sender,
   policy: PolicyState | undefined,
   now: number = Date.now()
 ): Promise<{ decision: TickEvidenceDecision; result?: ClassResult }> {
@@ -91,7 +91,7 @@ async function applySessionEvidenceLocked(
     status.evidenceMarked = true;
   }
 
-  const id = forwarderIdentity(credentials);
+  const id = sender.identity;
   const key = id ? recordKey(id.api_identity, id.owner_hash, sessionId) : undefined;
   const heldSince = status.holds?.session?.since;
   const found = key ? await readRecord(key) : undefined;
@@ -261,7 +261,8 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
 
 export async function processSessionTick(
   sessionId: string,
-  credentials: SSOAuth,
+  /** The login to send with; none for a sender that has no login (`options.sender`). */
+  credentials: SSOAuth | undefined,
   options: SessionTickOptions = {}
 ): Promise<void> {
   // The daemon and wrapper share the spool. Hold the lock across checkpoint recovery and
@@ -278,7 +279,7 @@ export async function processSessionTick(
 
 async function processLockedTick(
   sessionId: string,
-  credentials: SSOAuth,
+  credentials: SSOAuth | undefined,
   options: SessionTickOptions
 ): Promise<void> {
   let shouldForward = false;
@@ -287,8 +288,10 @@ async function processLockedTick(
   // Re-decided every tick: the policy is refreshed (when due) before the classification below.
   // One analytics endpoint per tick, validated against the credential identity before any network call.
   // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
-  const sender = options.sender ?? loginSender(credentials, currentSpoolSegment());
-  const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, sender);
+  const sender = options.sender ?? loginSender(credentials as SSOAuth, currentSpoolSegment());
+  // A session answers to the collection its destination record names: the other collection's sender leaves it alone.
+  if ((await sessionCollection(sessionId)) !== sender.kind) return;
+  const endpoint = senderIsStale(sender) ? undefined : await resolveSessionEndpoint(sessionId, sender);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
   const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';
   const policyState = endpoint ? await tickPolicyState(sender, endpoint, reprobe, sessionId) : undefined;
@@ -298,7 +301,7 @@ async function processLockedTick(
     if (!status) {
       return;
     }
-    if (areCredentialsStale()) {
+    if (senderIsStale(sender)) {
       // Nothing is sent while the login is stale, but a handed-over range still expires on its original clock.
       if (await expireCarriedAgeLocked(sessionId, status)) await writeStatus(sessionId, status);
       return;
@@ -310,7 +313,7 @@ async function processLockedTick(
     // session hold it persists also gates the snapshots and `isSendAllowed`.
     let evidenceSend = false;
     if (hasPendingData(spool)) {
-      const { decision, result } = await applySessionEvidenceLocked(sessionId, status, spool, credentials, policyState);
+      const { decision, result } = await applySessionEvidenceLocked(sessionId, status, spool, sender, policyState);
       if (decision.action === 'hold' || decision.action === 'lose' || decision.action === 'suppress') return;
       evidenceSend = decision.action === 'send_evidence';
       classification = result;
