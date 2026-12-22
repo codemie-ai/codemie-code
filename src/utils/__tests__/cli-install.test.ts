@@ -3,8 +3,10 @@
  * postinstall run in real Node processes. Only npm itself is replaced, by a function that writes the package.
  */
 
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync } from 'node:fs';
-import { chmod, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -218,6 +220,28 @@ describe('installCliVersion', () => {
       await installCliVersion(NEW);
 
       expect(await workDirs()).toEqual(['.codemie-update-running']);
+    });
+
+    it.runIf(isWin)('does not wait for a program of the old version that is still running', async () => {
+      // Windows moves a running .exe but does not delete it; CodeMie Code's codemie.exe lies as deep as this one
+      const exe = path.join(packageDir, 'node_modules', '@codemieai', 'agent', 'bin', 'codemie.exe');
+      await mkdir(path.dirname(exe), { recursive: true });
+      await copyFile(process.execPath, exe);
+      const program = spawn(exe, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+      const exited = once(program, 'exit');
+      try {
+        await once(program, 'spawn');
+        npmInstalls();
+
+        await installCliVersion(NEW);
+
+        expect(await installedVersion()).toBe(NEW);
+        expect(program.exitCode).toBeNull();
+        expect(await workDirs()).toHaveLength(1);
+      } finally {
+        program.kill();
+        await exited;
+      }
     });
   });
 

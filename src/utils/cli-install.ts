@@ -336,9 +336,13 @@ async function removeOrphanedWorkDirs(modulesDir: string): Promise<void> {
   }
 }
 
+/**
+ * Without `maxRetries`: Node repeats it at every folder level, so one file in use deep in the old version (a
+ * running .exe on Windows) would keep the user's command waiting for minutes.
+ */
 async function removeDir(dir: string): Promise<void> {
   try {
-    await rm(dir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
+    await rm(dir, { recursive: true, force: true });
   } catch (error) {
     logger.debug(`Could not remove ${dir}, the next update will:`, error);
   }
