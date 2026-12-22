@@ -47,7 +47,7 @@ function bindIdentity(globalRoot: string | undefined): void {
 }
 
 /**
- * True when this run's attempt is in the update state. When it is not (the versions folder cannot be
+ * True when this run's attempt is in the update state. When it is not (the CodeMie home cannot be
  * written, the disk is full), the retry limit cannot end the retries: the caller saves the check time
  * instead, so the next install waits for the regular check.
  */

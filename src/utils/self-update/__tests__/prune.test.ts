@@ -85,12 +85,12 @@ describe('pruneVersions', () => {
     await plantVersions('1.0.0', '2.0.0');
     await mkdir(path.join(home, 'versions', '.staging-1-abc'), { recursive: true });
     await mkdir(path.join(home, 'versions', 'not-a-version'), { recursive: true });
-    await writeFile(path.join(home, 'versions', 'update-state.json'), '{}', 'utf-8');
+    await writeFile(path.join(home, 'versions', 'other.json'), '{}', 'utf-8');
     await plantPointer('2.0.0');
 
     await run();
 
-    expect(await remaining()).toEqual(['.staging-1-abc', '2.0.0', 'active.json', 'not-a-version', 'update-state.json']);
+    expect(await remaining()).toEqual(['.staging-1-abc', '2.0.0', 'active.json', 'not-a-version', 'other.json']);
   });
 
   it('keeps a folder whose lease PID is alive', async () => {

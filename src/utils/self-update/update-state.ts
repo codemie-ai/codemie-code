@@ -1,8 +1,7 @@
 import { readFile, unlink } from 'node:fs/promises';
-import path from 'node:path';
 import { writeFileAtomic } from '../atomic-write.js';
 import { logger } from '../logger.js';
-import { versionsRoot } from './active-version.js';
+import { getCodemiePath } from '../paths.js';
 
 /**
  * Failure state of the background update: which version is being installed, how many
@@ -19,13 +18,14 @@ export interface UpdateState {
   noticeShownFor?: string;
 }
 
+/** In the CodeMie home, not in `versions/`: a `versions` folder that cannot be written is a failure to record. */
 const STATE_FILE = 'update-state.json';
 
 /** First try plus 3 retries. */
 const MAX_ATTEMPTS = 4;
 
 function statePath(): string {
-  return path.join(versionsRoot(), STATE_FILE);
+  return getCodemiePath(STATE_FILE);
 }
 
 function isUpdateState(value: unknown): value is UpdateState {

@@ -192,7 +192,7 @@ describe('runInstall', () => {
       let stateDuringNpm: unknown = null;
       const plant = execMock.getMockImplementation()!;
       execMock.mockImplementation(async (command: string, args: string[], opts: unknown) => {
-        if (command === 'npm') stateDuringNpm = JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8'));
+        if (command === 'npm') stateDuringNpm = JSON.parse(await readFile(path.join(home, 'update-state.json'), 'utf-8'));
         return plant(command, args, opts);
       });
       const { runInstall } = await load();
@@ -200,7 +200,7 @@ describe('runInstall', () => {
       await runInstall(TARGET, { foreground: true });
 
       expect(stateDuringNpm).toMatchObject({ target: TARGET, attempts: 1 });
-      expect(existsSync(path.join(versions, 'update-state.json'))).toBe(false);
+      expect(existsSync(path.join(home, 'update-state.json'))).toBe(false);
     });
 
     it('reports progress lines for each step', async () => {
@@ -244,9 +244,30 @@ describe('runInstall', () => {
       expect(await stagingLeft()).toEqual([]);
       expect(await readPointer()).toEqual(before);
       expect(existsSync(path.join(versions, TARGET))).toBe(false);
-      const state = JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8')) as Record<string, unknown>;
+      const state = JSON.parse(await readFile(path.join(home, 'update-state.json'), 'utf-8')) as Record<string, unknown>;
       expect(state.lastReason).toEqual(expect.any(String));
     });
+
+    // chmod does not stop root, and does not make a folder read-only on Windows
+    it.skipIf(process.platform === 'win32' || process.geteuid?.() === 0)(
+      'a versions folder that cannot be written is counted and reported like any other failure',
+      async () => {
+        await mkdir(versions, { recursive: true });
+        await fsp.chmod(versions, 0o555);
+        const { runInstall } = await load();
+        const { readUpdateState, shouldShowNotice } = await import('../update-state.js');
+
+        try {
+          expect((await runInstall(TARGET, { foreground: false })).ok).toBe(false);
+
+          const state = await readUpdateState();
+          expect(state).toMatchObject({ target: TARGET, attempts: 1, lastReason: expect.stringContaining('EACCES') });
+          expect(shouldShowNotice(state, false)).toBe(true);
+        } finally {
+          await fsp.chmod(versions, 0o755);
+        }
+      }
+    );
 
     it('accepts a tree whose keytar does not load when it does not load in the running version either', async () => {
       keytarCode = 1;
@@ -528,7 +549,7 @@ describe('runInstall', () => {
 
       expect(result).toMatchObject({ ok: false, skipped: 'global-changed' });
       expect(await readPointer()).toBeNull();
-      expect(existsSync(path.join(versions, 'update-state.json'))).toBe(false);
+      expect(existsSync(path.join(home, 'update-state.json'))).toBe(false);
       expect(await stagingLeft()).toEqual([]);
       expect(syncAfterInstallMock).not.toHaveBeenCalled();
       expect(existsSync(path.join(home, '.update-lock'))).toBe(false);
@@ -563,7 +584,7 @@ describe('runInstall', () => {
       expect(result).toMatchObject({ ok: false, skipped: 'global-changed', reason: expect.stringContaining('2.0.1') });
       expect(npmCalls()).toHaveLength(0);
       expect(await readPointer()).toBeNull();
-      expect(existsSync(path.join(versions, 'update-state.json'))).toBe(false);
+      expect(existsSync(path.join(home, 'update-state.json'))).toBe(false);
     });
   });
 
@@ -573,8 +594,8 @@ describe('runInstall', () => {
       const realReaddir = fsp.readdir.bind(fsp);
       vi.spyOn(fsp, 'readdir').mockImplementation((async (dir: string, ...rest: unknown[]) => {
         if (dir === versions && stateAtSweep === 'not swept') {
-          stateAtSweep = existsSync(path.join(versions, 'update-state.json'))
-            ? JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8'))
+          stateAtSweep = existsSync(path.join(home, 'update-state.json'))
+            ? JSON.parse(await readFile(path.join(home, 'update-state.json'), 'utf-8'))
             : null;
         }
         return (realReaddir as (...a: unknown[]) => Promise<unknown>)(dir, ...rest);
@@ -625,7 +646,7 @@ describe('runInstall', () => {
       expect(result).toMatchObject({ ok: false, skipped: 'lock-held' });
       expect(await readPointer()).toBeNull();
       expect(pruneMock).not.toHaveBeenCalled();
-      expect(JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8'))).not.toHaveProperty('lastReason');
+      expect(JSON.parse(await readFile(path.join(home, 'update-state.json'), 'utf-8'))).not.toHaveProperty('lastReason');
       expect(JSON.parse(await readFile(path.join(home, '.update-lock'), 'utf-8'))).toMatchObject({ token: 'other' });
     });
 

@@ -12,7 +12,7 @@ describe('update state', () => {
     home = await mkdtemp(path.join(tmpdir(), 'codemie-update-state-'));
     previousHome = process.env.CODEMIE_HOME;
     process.env.CODEMIE_HOME = home;
-    statePath = path.join(home, 'versions', 'update-state.json');
+    statePath = path.join(home, 'update-state.json');
   });
 
   afterEach(async () => {

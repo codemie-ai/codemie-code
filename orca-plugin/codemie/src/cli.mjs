@@ -69,15 +69,19 @@ const exists = path => access(path).then(() => true, () => false)
 const versionSegment =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
 
-// Same rule as isElevated in bin/handoff.js: any answer but a refusal counts as elevated.
+// What a probe open to administrators only says: true (allowed), false (refused) or null (cannot tell).
+const allowed = probe => probe().then(
+  () => true,
+  error => error?.code === 'EACCES' || error?.code === 'EPERM' ? false : null
+)
+
+// Same rule as isElevated in bin/handoff.js: the folder is asked on a machine without that disk, and a
+// process that neither can place counts as elevated.
 async function isWindowsElevated() {
   if (process.platform !== 'win32') return false
-  try {
-    await (await open('\\\\.\\PHYSICALDRIVE0', 'r')).close()
-    return true
-  } catch (error) {
-    return error?.code !== 'EACCES' && error?.code !== 'EPERM'
-  }
+  return await allowed(async () => (await open('\\\\.\\PHYSICALDRIVE0', 'r')).close())
+    ?? await allowed(() => readdir('\\\\?\\GLOBALROOT\\SystemRoot\\System32\\config'))
+    ?? true
 }
 
 // The version folder that the entry of the global package at `root` hands its commands to, or null when

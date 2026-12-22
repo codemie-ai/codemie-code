@@ -126,9 +126,15 @@ async function versionedInstall(codemieHome, pointer = {}) {
   return { globalRoot, versionRoot }
 }
 
-// Answers the Windows elevation probe with error `code` during `t` (GitHub's Windows runners are elevated).
-function answerElevationProbe(t, code) {
-  const open = fsPromises.open
+// Answers the Windows elevation probe with error `code` during `t` (GitHub's Windows runners are elevated),
+// and the fallback for a machine without that disk with `folderCode`.
+function answerElevationProbe(t, code, folderCode) {
+  const { open, readdir } = fsPromises
+  fsPromises.readdir = async (path, ...rest) => {
+    if (!String(path).includes('GLOBALROOT')) return readdir(path, ...rest)
+    if (folderCode) throw Object.assign(new Error(folderCode), { code: folderCode })
+    return []
+  }
   fsPromises.open = async (path, ...rest) => {
     if (!String(path).includes('PHYSICALDRIVE')) return open(path, ...rest)
     if (code) throw Object.assign(new Error(code), { code })
@@ -136,7 +142,7 @@ function answerElevationProbe(t, code) {
   }
   syncBuiltinESMExports()
   t.after(() => {
-    fsPromises.open = open
+    Object.assign(fsPromises, { open, readdir })
     syncBuiltinESMExports()
   })
 }
@@ -150,12 +156,15 @@ test('a global package runs through its stable entry and imports from the active
   })
 })
 
-for (const [answer, code, handsOff] of [
-  ['refused', 'EPERM', true], ['granted (elevated)', undefined, false], ['unclear', 'ENOENT', false]
+for (const [answer, code, handsOff, folderCode] of [
+  ['refused', 'EPERM', true], ['granted (elevated)', undefined, false],
+  ['unclear and the config folder is refused', 'ENOENT', true, 'EPERM'],
+  ['unclear and the config folder opens', 'ENOENT', false],
+  ['unclear and so is the config folder', 'ENOENT', false, 'ENOENT']
 ]) {
   test(`on Windows the version folder is ${handsOff ? 'used' : 'left alone'} when the elevation probe is ${answer}`, async t => {
     const { globalRoot, versionRoot } = await versionedInstall(await isolate())
-    answerElevationProbe(t, code)
+    answerElevationProbe(t, code, folderCode)
     const { platform } = process
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
     t.after(() => Object.defineProperty(process, 'platform', { value: platform, configurable: true }))

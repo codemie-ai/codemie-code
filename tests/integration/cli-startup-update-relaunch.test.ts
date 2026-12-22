@@ -46,7 +46,7 @@ describe('startup auto-update in the background', () => {
   });
 
   function readState(): StateFile | null {
-    const file = join(fixture.home, 'versions', 'update-state.json');
+    const file = join(fixture.home, 'update-state.json');
     return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf-8')) as StateFile) : null;
   }
 

@@ -432,6 +432,18 @@ describe('bin/handoff.js', () => {
       expect(runHandoff('codemie-claude', prelude).split('\n')[0]).toBe('false');
     });
 
+    it('hands off in a Windows process without that disk that is refused the system config folder', () => {
+      const prelude =
+        `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n` +
+        `Object.defineProperty(process, 'platform', { value: 'win32' });\n` +
+        `const realOpen = fs.openSync;\n` +
+        `fs.openSync = (p, ...rest) => { if (String(p).toUpperCase().includes('PHYSICALDRIVE')) throw Object.assign(new Error('no disk'), { code: 'ENOENT' }); return realOpen(p, ...rest); };\n` +
+        `fs.readdirSync = () => { throw Object.assign(new Error('denied'), { code: 'EPERM' }); };\n` +
+        `syncBuiltinESMExports();`;
+
+      expect(runHandoff('codemie-claude', prelude).split('\n')[0]).toBe('true');
+    });
+
     it('hands off in a Windows process that is not elevated', () => {
       const prelude =
         `import fs from 'node:fs';\nimport { syncBuiltinESMExports } from 'node:module';\n` +

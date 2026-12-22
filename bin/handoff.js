@@ -17,6 +17,7 @@ import {
   existsSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   realpathSync,
   statSync,
@@ -69,19 +70,29 @@ function readJson(file) {
   return JSON.parse(readFileSync(file, 'utf-8'));
 }
 
+/** What `probe`, open to administrators only, says: true (allowed), false (refused) or null (cannot tell). */
+function allowed(probe) {
+  try {
+    probe();
+    return true;
+  } catch (error) {
+    return error && (error.code === 'EACCES' || error.code === 'EPERM') ? false : null;
+  }
+}
+
 /**
  * Same rule as isElevatedProcess() in src/utils/self-update/elevation.ts: root outside Windows, an
- * elevated Administrator token on Windows (only it may open the raw disk device). Any answer but a
- * refusal, such as a machine without that device, cannot tell and counts as elevated.
+ * elevated Administrator token on Windows. Only such a token may open the raw disk device or, asked on a
+ * machine without that device, list the system's config folder (named without the environment, which the
+ * user controls). When neither can tell, the process counts as elevated.
  */
 function isElevated() {
   if (process.platform === 'win32') {
-    try {
-      closeSync(openSync('\\\\.\\PHYSICALDRIVE0', 'r'));
-      return true;
-    } catch (error) {
-      return !(error && (error.code === 'EACCES' || error.code === 'EPERM'));
-    }
+    return (
+      allowed(() => closeSync(openSync('\\\\.\\PHYSICALDRIVE0', 'r'))) ??
+      allowed(() => readdirSync('\\\\?\\GLOBALROOT\\SystemRoot\\System32\\config')) ??
+      true
+    );
   }
   return typeof process.geteuid === 'function' && process.geteuid() === 0;
 }
