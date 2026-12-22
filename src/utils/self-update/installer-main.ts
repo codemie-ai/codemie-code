@@ -16,6 +16,9 @@ import { fileURLToPath } from 'node:url';
 import { logger } from '../logger.js';
 import { INSTALL_IDENTITY_KEY, type InstallIdentity } from '../install-identity.js';
 import { isValidVersionSegment } from './active-version.js';
+import { recordUpdateCheck } from './update-check-time.js';
+import { isLockLive, readLockHolder } from './update-lock.js';
+import { readUpdateState, recordAttemptStart, recordFailure } from './update-state.js';
 
 /**
  * Binds the install identity to the global package the starting command ran under. Run directly,
@@ -44,10 +47,25 @@ function bindIdentity(globalRoot: string | undefined): void {
 }
 
 /**
+ * True when this run's attempt is in the update state. When it is not (the versions folder cannot be
+ * written, the disk is full), the retry limit cannot end the retries: the caller saves the check time
+ * instead, so the next install waits for the regular check.
+ */
+async function attemptCounted(target: string, startedAt: number): Promise<boolean> {
+  const state = await readUpdateState();
+  return state !== null && state.target === target && state.startedAt >= startedAt;
+}
+
+async function isLockHeld(): Promise<boolean> {
+  const holder = await readLockHolder();
+  return holder !== null && isLockLive(holder);
+}
+
+/**
  * Installs `argv[0]` in the background. Returns the exit code: 0 on success or a skip (another
- * install runs, this user cannot update, or a hand install won), 1 on failure. `runInstall` records its own failures;
- * only an unexpected throw is recorded here, with an attempt of its own when the installer had not
- * counted one yet.
+ * install runs, this process must not update, or a hand install won), 1 on failure. `runInstall`
+ * records its own failures; only an unexpected throw is recorded here, with an attempt of its own when
+ * the installer had not counted one yet.
  */
 export async function runInstallerMain(argv: string[]): Promise<number> {
   const [target, globalRoot] = argv;
@@ -62,33 +80,32 @@ export async function runInstallerMain(argv: string[]): Promise<number> {
     const { runInstall } = await import('./installer.js');
     const result = await runInstall(target, { foreground: false });
     if (result.ok) {
-      const { recordUpdateCheck } = await import('../cli-updater.js');
       await recordUpdateCheck();
       logger.info(`[installer-main] CodeMie ${result.version} installed; the next command uses it`);
       return 0;
     }
     if (result.skipped) {
       logger.debug(`[installer-main] Install of ${target} skipped: ${result.reason}`);
-      if (result.skipped === 'global-changed') {
-        // The hand-installed version stays until the next regular check
-        const { recordUpdateCheck } = await import('../cli-updater.js');
+      // After a hand install its version stays until the next regular check. A lock that no live
+      // process holds could not be created, and no attempt was counted: see attemptCounted.
+      if (result.skipped === 'global-changed' || (result.skipped === 'lock-held' && !(await isLockHeld()))) {
         await recordUpdateCheck();
       }
       return 0;
     }
     logger.error(`[installer-main] Install of ${target} failed: ${result.reason}`);
+    if (!(await attemptCounted(target, startedAt))) await recordUpdateCheck();
     return 1;
   } catch (error) {
     logger.error('[installer-main] Install failed unexpectedly', error);
     try {
-      const { readUpdateState, recordAttemptStart, recordFailure } = await import('./update-state.js');
       // A throw before the installer counted this run's attempt (a failed import, say) still counts
       // one, so the retries stay bounded and recordFailure has a state to write the reason into.
-      const state = await readUpdateState();
-      if (!state || state.target !== target || state.startedAt < startedAt) await recordAttemptStart(target);
+      if (!(await attemptCounted(target, startedAt))) await recordAttemptStart(target);
       await recordFailure(String(error));
     } catch (recordError) {
       logger.debug('[installer-main] Could not record the failure:', recordError);
+      if (!(await attemptCounted(target, startedAt))) await recordUpdateCheck();
     }
     return 1;
   }

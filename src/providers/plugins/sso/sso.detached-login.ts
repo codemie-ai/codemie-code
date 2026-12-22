@@ -6,6 +6,7 @@ import { renameWithRetry } from '@/utils/atomic-write.js';
 import { getDirname } from '@/utils/paths.js';
 import { isProcessAlive, spawnDetached } from '@/utils/processes.js';
 import { logger } from '@/utils/logger.js';
+import { leaseVersionFolderFor } from '@/utils/self-update/version-lease.js';
 import { normalizeUrlForKey } from '@/utils/credential-crypto.js';
 import {
   carriedFields,
@@ -381,6 +382,7 @@ export async function startDetachedSsoLogin(codeMieUrl: string): Promise<Detache
     if (pid <= 0) {
       throw new Error('Failed to spawn sign-in process');
     }
+    await leaseVersionFolderFor(pid);
 
     await writeLockAtomically(lockPath, { pid, startedAt: Date.now(), url: codeMieUrl, ...carriedFields(replacedSignIn) });
     return 'started';

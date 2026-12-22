@@ -2,7 +2,8 @@
  * Which install the doctor treats as "this one" when it compares the hooks it finds with it.
  * @group unit
  */
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -33,6 +34,6 @@ describe('ownInstallDir', () => {
     vi.resetModules();
     const { ownInstallDir } = await import('../analytics-delivery-lines.js');
 
-    expect(await ownInstallDir()).toBe(realpathSync(globalRoot));
+    expect(await ownInstallDir()).toBe(await realpath(globalRoot));
   });
 });

@@ -23,13 +23,22 @@ describe('isElevatedProcess', () => {
     expect(String(open.mock.calls[0][0]).toUpperCase()).toContain('PHYSICALDRIVE0');
   });
 
-  it('is false on Windows when the raw disk is refused', () => {
+  it.each(['EPERM', 'EACCES'])('is false on Windows when the raw disk is refused (%s)', (code) => {
     setPlatform('win32');
     vi.spyOn(fs, 'openSync').mockImplementation(() => {
-      throw Object.assign(new Error('denied'), { code: 'EPERM' });
+      throw Object.assign(new Error('denied'), { code });
     });
 
     expect(isElevatedProcess()).toBe(false);
+  });
+
+  it.each(['ENOENT', 'ENXIO', 'EBUSY'])('is true on Windows when the raw disk cannot tell (%s)', (code) => {
+    setPlatform('win32');
+    vi.spyOn(fs, 'openSync').mockImplementation(() => {
+      throw Object.assign(new Error('no answer'), { code });
+    });
+
+    expect(isElevatedProcess()).toBe(true);
   });
 
   it.skipIf(platform === 'win32')('is true for root and false for any other user outside Windows', () => {

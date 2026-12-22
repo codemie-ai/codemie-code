@@ -7,7 +7,7 @@
 
 import { readFile } from 'node:fs/promises';
 import { handoff, handsBack, loadCommand } from './handoff.js';
-import { consumeRelaunchMarker } from './relaunch.js';
+import { RELAUNCH_MARKER, consumeRelaunchMarker } from './relaunch.js';
 
 // The active version folder runs this command when one is installed (bin/handoff.js); else the
 // code below. Nothing under dist/ is loaded before this decision.
@@ -15,12 +15,12 @@ if (!(await handoff('codemie'))) {
   // Tolerate EPIPE when stdout/stderr is piped into a consumer that closes early
   // (e.g. `codemie | head -1`). Without a handler, Node throws on the next write
   // after the pipe closes, crashing the CLI mid-output.
-  for (const stream of [process.stdout, process.stderr]) {
-    stream.on('error', err => {
-      if (err && err.code === 'EPIPE') process.exit(0);
-      throw err;
-    });
-  }
+  const outputs = [process.stdout, process.stderr];
+  const onOutputError = err => {
+    if (err && err.code === 'EPIPE') process.exit(0);
+    throw err;
+  };
+  for (const stream of outputs) stream.on('error', onOutputError);
 
   // Set by the previous release's launcher on the child it restarts after an in-place update (the
   // update into this release still does that): that child must not check for an update again.
@@ -52,7 +52,12 @@ if (!(await handoff('codemie'))) {
   // Everything the command needs loads before any start-up work below, so a damaged version folder
   // is found while the global copy can still take over (bin/handoff.js).
   const load = modules => loadCommand(modules).catch((error) => {
-    if (handsBack(error)) throw error;
+    if (handsBack(error)) {
+      // The global copy starts over: give it the marker, and leave no second handler behind.
+      if (isRelaunched) process.env[RELAUNCH_MARKER] = '1';
+      for (const stream of outputs) stream.off('error', onOutputError);
+      throw error;
+    }
     console.error('Error:', error.message);
     process.exit(1);
   });

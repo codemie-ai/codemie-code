@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fsp, { mkdir, mkdtemp, readdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fsp, { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -9,7 +9,7 @@ const elevatedMock = vi.hoisted(() => vi.fn(() => false));
 vi.mock('../../install-identity.js', () => ({ installIdentity: () => identityMock() }));
 vi.mock('../elevation.js', () => ({ isElevatedProcess: () => elevatedMock() }));
 
-import { canWriteFolder, isNpmGlobalInstall, updateBlocker } from '../update-eligibility.js';
+import { isNpmGlobalInstall, updateBlocker } from '../update-eligibility.js';
 
 const PACKAGE_PARTS = ['node_modules', '@codemieai', 'code'];
 const onWindows = process.platform === 'win32';
@@ -94,49 +94,13 @@ describe('update eligibility', () => {
     });
   });
 
-  describe('canWriteFolder on Windows', () => {
-    beforeEach(() => {
-      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
-    });
-
-    it('is false when a file cannot be created, although fs.access says writable', async () => {
-      vi.spyOn(fsp, 'access').mockResolvedValue(undefined);
-      vi.spyOn(fsp, 'open').mockRejectedValue(Object.assign(new Error('denied'), { code: 'EPERM' }));
-      expect(await canWriteFolder(dir)).toBe(false);
-      expect(await readdir(dir)).toEqual([]);
-    });
-
-    it('is true when a file can be created, uses a new name each time and leaves nothing behind', async () => {
-      const open = vi.spyOn(fsp, 'open');
-      expect(await canWriteFolder(dir)).toBe(true);
-      expect(await canWriteFolder(dir)).toBe(true);
-      expect(open.mock.calls[0][0]).not.toBe(open.mock.calls[1][0]);
-      expect(await readdir(dir)).toEqual([]);
-    });
-
-    it('removes the file even when closing it fails', async () => {
-      const realOpen = fsp.open.bind(fsp);
-      vi.spyOn(fsp, 'open').mockImplementation(async (...args) => {
-        const handle = await realOpen(...args);
-        const close = handle.close.bind(handle);
-        handle.close = async () => {
-          await close();
-          throw new Error('close failed');
-        };
-        return handle;
-      });
-      await canWriteFolder(dir);
-      expect(await readdir(dir)).toEqual([]);
-    });
-  });
-
   describe('updateBlocker', () => {
-    it('is null for a writable global install', async () => {
+    it('is null for a global install', async () => {
       await plantGlobal(dir);
       expect(await updateBlocker()).toBeNull();
     });
 
-    it('names elevation, not write access, for an elevated process', async () => {
+    it('names elevation for an elevated process', async () => {
       await plantGlobal(dir);
       elevatedMock.mockReturnValue(true);
       expect(await updateBlocker()).toBe('elevated');
@@ -148,10 +112,12 @@ describe('update eligibility', () => {
       expect(await updateBlocker()).toBe('not-global');
     });
 
-    it.skipIf(onWindows)('names missing write access', async () => {
+    it('is null for a global package this user cannot write: updates never touch it', async () => {
       await plantGlobal(dir);
-      vi.spyOn(fsp, 'access').mockRejectedValue(Object.assign(new Error('denied'), { code: 'EACCES' }));
-      expect(await updateBlocker()).toBe('not-writable');
+      const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+      vi.spyOn(fsp, 'access').mockRejectedValue(denied);
+      vi.spyOn(fsp, 'open').mockRejectedValue(denied);
+      expect(await updateBlocker()).toBeNull();
     });
   });
 });

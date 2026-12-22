@@ -143,6 +143,28 @@ describe('checkAndPromptForUpdate (background installer)', () => {
     expect(existsSync(lastCheckFile())).toBe(false);
   });
 
+  it('leaves a pending target to the regular check once a check time newer than its attempt was saved', async () => {
+    // The installer saves it when it cannot count an attempt: the attempt limit could never end the retries
+    vi.mocked(readUpdateState).mockResolvedValue(state({ attempts: 1, startedAt: Date.now() - 60_000, noticeShownFor: '999.0.0' }));
+    writeFileSync(lastCheckFile(), String(Date.now()), 'utf-8');
+
+    await checkAndPromptForUpdate();
+
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(getLatestVersion).not.toHaveBeenCalled();
+  });
+
+  it('prints no failure notice in an elevated process, whose state write would lock the user out', async () => {
+    vi.mocked(readUpdateState).mockResolvedValue(state({ lastReason: 'npm failed' }));
+    vi.mocked(isElevatedProcess).mockReturnValue(true);
+    vi.mocked(updateBlocker).mockResolvedValue('elevated');
+
+    await checkAndPromptForUpdate();
+
+    expect(markNoticeShown).not.toHaveBeenCalled();
+    expect(errSpy.mock.calls.flat().join(' ')).not.toContain('could not update');
+  });
+
   it('starts nothing and skips the registry while another install holds the lock', async () => {
     vi.mocked(readUpdateState).mockResolvedValue(state());
     vi.mocked(readLockHolder).mockResolvedValue({ pid: 1, token: 't', heartbeatAt: Date.now() });
@@ -245,9 +267,9 @@ describe('checkAndPromptForUpdate (background installer)', () => {
     expect(clearUpdateState).not.toHaveBeenCalled();
   });
 
-  it('starts nothing and saves the check time when this user cannot update the global package', async () => {
+  it('starts nothing and saves the check time when this install must not update itself', async () => {
     vi.mocked(getLatestVersion).mockResolvedValue('999.0.0');
-    vi.mocked(updateBlocker).mockResolvedValue('not-writable');
+    vi.mocked(updateBlocker).mockResolvedValue('not-global');
 
     await checkAndPromptForUpdate();
 
@@ -586,14 +608,15 @@ describe('CodeMie Connect install detection', () => {
     });
 
     it('isCodemieConnectInstall reads the marker beside the global package', async () => {
+      const marker = path.join(globalRoot, 'codemie-connect.json');
       const access = vi.spyOn(fs, 'access').mockImplementation(async (target) => {
-        if (String(target) === `${globalRoot}/codemie-connect.json`) return;
+        if (String(target) === marker) return;
         throw new Error('ENOENT');
       });
       const { isCodemieConnectInstall: fresh } = await import('../cli-updater.js');
 
       await expect(fresh()).resolves.toBe(true);
-      expect(access).toHaveBeenCalledWith(`${globalRoot}/codemie-connect.json`);
+      expect(access).toHaveBeenCalledWith(marker);
     });
 
     it('getCurrentCliVersion is the version of the running code', async () => {

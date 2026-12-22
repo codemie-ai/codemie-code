@@ -3,15 +3,22 @@
  * that have no PATH shim in the global package.
  */
 
-import { readFile, access } from 'node:fs/promises';
+import { readFile, access, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import { readUpdateState, failureReason } from '@/utils/self-update/update-state.js';
 import { readLockHolder, isLockLive } from '@/utils/self-update/update-lock.js';
-import { readActiveVersion, versionPackageRoot, CODEMIE_PACKAGE_NAME } from '@/utils/self-update/active-version.js';
+import {
+  readActiveVersion,
+  pointerPath,
+  versionPackageRoot,
+  CODEMIE_PACKAGE_NAME,
+  type ActiveVersion
+} from '@/utils/self-update/active-version.js';
 import { isElevatedProcess } from '@/utils/self-update/elevation.js';
 import { isNpmGlobalInstall } from '@/utils/self-update/update-eligibility.js';
 import { isCodemieConnectInstall } from '@/utils/cli-updater.js';
-import { installIdentity } from '@/utils/install-identity.js';
+import { installIdentity, isInVersionsFolder } from '@/utils/install-identity.js';
+import { isSamePath } from '@/utils/paths.js';
 import { logger } from '@/utils/logger.js';
 import { HealthCheck, HealthCheckDetail, HealthCheckResult } from '../types.js';
 
@@ -59,11 +66,29 @@ async function missingShims(activeVersion: string, globalRoot: string): Promise<
 }
 
 /**
+ * True when this process should have been handed off to the active version but runs the global copy:
+ * the version folder is damaged. False when the hand-off had another reason to leave it (bin/handoff.js):
+ * another or a newer global install, or a pointer written after this process started.
+ */
+async function activeVersionDidNotStart(active: ActiveVersion): Promise<boolean> {
+  const { codeRoot, globalRoot, version } = installIdentity();
+  if (isInVersionsFolder(codeRoot) || version !== active.installedOver) return false;
+  try {
+    if (!isSamePath(await realpath(active.globalDir), await realpath(globalRoot))) return false;
+    return (await stat(pointerPath())).mtimeMs < performance.timeOrigin;
+  } catch (error) {
+    logger.debug('[doctor] cannot compare the active version with the running one:', error);
+    return false;
+  }
+}
+
+/**
  * Doctor check of CodeMie's own updates. Warns about the latest background update that failed or was
  * interrupted (target version and reason), and about commands the active version ships that have no
- * PATH shim in the global package (a newer release added them; a global reinstall creates them).
- * Mentions, without failing, that an elevated process does not update CodeMie: a container that runs
- * as root is healthy.
+ * PATH shim in the global package (a newer release added them; a global reinstall creates them), and
+ * about an active version that does not start, so that the global copy runs instead of it.
+ * Mentions, without failing, why this CodeMie does not update itself: it is no global npm install (a
+ * checkout, another package manager), or the process is elevated (a container that runs as root is healthy).
  */
 export class SelfUpdateCheck implements HealthCheck {
   name = 'Self-update';
@@ -83,7 +108,16 @@ export class SelfUpdateCheck implements HealthCheck {
         });
       }
 
+      const connect = await isCodemieConnectInstall();
+      const elevated = isElevatedProcess();
       const active = await readActiveVersion();
+      if (active && !connect && !elevated && (await activeVersionDidNotStart(active))) {
+        details.push({
+          status: 'warn',
+          message: `Version ${active.version} is installed but does not start, so ${active.installedOver} runs instead`,
+          hint: `Repair it with: codemie self-update (or ${REINSTALL_HINT})`
+        });
+      }
       if (active) {
         const missing = await missingShims(active.version, installIdentity().globalRoot);
         if (missing.length > 0) {
@@ -95,7 +129,13 @@ export class SelfUpdateCheck implements HealthCheck {
         }
       }
 
-      if (isElevatedProcess() && !(await isCodemieConnectInstall()) && (await isNpmGlobalInstall())) {
+      if (!connect && !(await isNpmGlobalInstall())) {
+        details.push({
+          status: 'info',
+          message: 'This CodeMie is not a global npm install, so it does not update itself',
+          hint: 'Update it with the tool that installed it (pnpm, yarn, git), or switch to: ' + REINSTALL_HINT
+        });
+      } else if (!connect && elevated) {
         details.push({
           status: 'info',
           message: 'CodeMie does not update itself in an elevated process (root or Administrator)',

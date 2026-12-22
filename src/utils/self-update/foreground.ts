@@ -12,8 +12,6 @@ import { runInstall, type InstallResult } from './installer.js';
 /** Printed when a manual command finds a live install and waits for it. */
 export const INSTALL_IN_PROGRESS_MESSAGE = 'An update is already installing…';
 
-const MANUAL_INSTALL_COMMAND = 'npm install -g @codemieai/code';
-
 /** How many times a manual command tries to install while other installs keep retaking the lock. */
 const MAX_INSTALL_ATTEMPTS = 5;
 /** Attempts in a row that lose the lock with no live holder in sight: the lock cannot be created. */
@@ -40,7 +38,7 @@ export async function runForegroundInstall(
       holderSeen = true;
       if (!noticeShown) onProgress?.(INSTALL_IN_PROGRESS_MESSAGE);
       noticeShown = true;
-    });
+    }, undefined, (minutes) => onProgress?.(`Still waiting for the other update (${minutes} min)…`));
 
     const result = await runInstall(target, { foreground: true, onProgress });
     if (result.ok || result.skipped !== 'lock-held') return result;
@@ -61,12 +59,6 @@ export function describeInstallFailure(result: Extract<InstallResult, { ok: fals
   }
   if (result.skipped === 'elevated') {
     return `${UPDATE_BLOCKER_REASONS.elevated}. ${ELEVATED_UPDATE_ADVICE}`;
-  }
-  if (result.skipped === 'not-writable') {
-    return (
-      'The global CodeMie package is not writable by this user, so CodeMie cannot update it. ' +
-      `From an account that can write to it, run: ${MANUAL_INSTALL_COMMAND}`
-    );
   }
   if (result.skipped === 'lock-held') {
     return 'Another CodeMie install started in the meantime. Try again once it finishes.';

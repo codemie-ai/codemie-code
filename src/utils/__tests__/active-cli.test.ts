@@ -144,8 +144,11 @@ describe('verifyActiveCli', () => {
   const GLOBAL_ROOT = '/g/lib/node_modules/@codemieai/code';
   const OTHER_ROOT = '/o/lib/node_modules/@codemieai/code';
 
+  const platform = process.platform;
+
   afterEach(() => {
     delete (globalThis as Record<symbol, unknown>)[KEY];
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
   });
 
   /** A PATH `codemie` shim that links into the package at `root`, whose package.json says `version`. */
@@ -169,6 +172,8 @@ describe('verifyActiveCli', () => {
     const fresh = await import('@/utils/processes.js');
     vi.mocked(fresh.getCommandPath).mockResolvedValue(shim);
     const mod = await import('../active-cli.js');
+    // The disk above has the POSIX layout, and verifyActiveCli reads the one of the running platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
     return mod.verifyActiveCli(installed);
   }
 

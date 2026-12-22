@@ -130,17 +130,6 @@ describe('self-update command foreground install', () => {
     expect(out).toContain('Verifying…');
   });
 
-  it('explains a package the user cannot write and exits non-zero', async () => {
-    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'not writable', skipped: 'not-writable' });
-
-    await run();
-
-    expect(printed(errSpy)).toContain('npm install -g @codemieai/code');
-    expect(printed(errSpy)).not.toContain('sudo');
-    expect(reportUpdateResult).not.toHaveBeenCalled();
-    expect(exitSpy).toHaveBeenCalledWith(1);
-  });
-
   it('tells an elevated user the true reason: no write-access claim and no sudo', async () => {
     vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'elevated', skipped: 'elevated' });
 

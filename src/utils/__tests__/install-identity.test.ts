@@ -34,6 +34,18 @@ describe('install-identity', () => {
     expect(mod.INSTALL_IDENTITY_KEY).toBe(KEY);
   });
 
+  it('should mark the version code as started when it loads, under the key bin/handoff.js reads', async () => {
+    const started = Symbol.for('codemie.version-code-started');
+    delete globals[started];
+
+    const mod = await load();
+
+    expect(mod.VERSION_CODE_STARTED_KEY).toBe(started);
+    expect(globals[started]).toBe(true);
+    const handoff = readFileSync(path.join(packageRoot, 'bin', 'handoff.js'), 'utf-8');
+    expect(handoff).toContain(`STARTED_KEY = Symbol.for('${started.description}')`);
+  });
+
   describe('when the hand-off has set the global symbol', () => {
     const handed = {
       stableEntry: '/global/lib/node_modules/@codemieai/code/bin/codemie.js',

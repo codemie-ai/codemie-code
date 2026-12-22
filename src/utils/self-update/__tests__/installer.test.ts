@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fsp, { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import fsp, { mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -177,6 +177,8 @@ describe('runInstall', () => {
       expect(path.basename(prefix)).toMatch(new RegExp(`^\\.staging-${process.pid}-[0-9a-f]+$`));
       expect(args).not.toContain('--ignore-scripts');
       expect(args).not.toContain('-g');
+      // An inherited global=true would otherwise turn this into a global install
+      expect(args).toEqual(expect.arrayContaining(['--global=false', '--location=project']));
       expect(args).toContain(`@codemieai/code@${TARGET}`);
       expect(opts).toMatchObject({
         cwd: versions,
@@ -432,7 +434,7 @@ describe('runInstall', () => {
       expect(pointerAtSync).toEqual({
         schema: 1,
         version: TARGET,
-        globalDir: await realpath(globalRoot),
+        globalDir: realpathSync(globalRoot),
         installedOver: '1.0.0',
         previous: '1.5.0',
       });
@@ -543,6 +545,15 @@ describe('runInstall', () => {
       expect(await readPointer()).toBeNull();
     });
 
+    it('is not seen in a mere permission change of the global package', async () => {
+      duringDownload(async () => {
+        await fsp.chmod(path.join(globalRoot, 'package.json'), 0o600);
+      });
+      const { runInstall } = await load();
+
+      expect(await runInstall(TARGET, { foreground: false })).toEqual({ ok: true, version: TARGET });
+    });
+
     it('that is already newer than the target stops the install before the download', async () => {
       await reinstallGlobal('2.0.1');
       const { runInstall } = await load();
@@ -599,6 +610,25 @@ describe('runInstall', () => {
       expect(npmCalls()).toHaveLength(0);
     });
 
+    it('does not activate, or touch the failure state, after another installer took the lock over', async () => {
+      const plant = execMock.getMockImplementation()!;
+      execMock.mockImplementation(async (command: string, args: string[], opts: unknown) => {
+        if (command === 'npm') {
+          await writeFile(path.join(home, '.update-lock'), JSON.stringify({ pid: process.pid, token: 'other', heartbeatAt: Date.now() }), 'utf-8');
+        }
+        return plant(command, args, opts);
+      });
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toMatchObject({ ok: false, skipped: 'lock-held' });
+      expect(await readPointer()).toBeNull();
+      expect(pruneMock).not.toHaveBeenCalled();
+      expect(JSON.parse(await readFile(path.join(versions, 'update-state.json'), 'utf-8'))).not.toHaveProperty('lastReason');
+      expect(JSON.parse(await readFile(path.join(home, '.update-lock'), 'utf-8'))).toMatchObject({ token: 'other' });
+    });
+
     it('releases the lock when done', async () => {
       const { runInstall } = await load();
 
@@ -615,11 +645,6 @@ describe('runInstall', () => {
         identityMock.mockReturnValue({ globalRoot: checkout, stableEntry: '', codeRoot: checkout, version: '1.0.0', invokedAs: 'codemie' });
       }],
       ['elevated', () => { elevatedMock.mockReturnValue(true); }],
-      ['not-writable', () => {
-        const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
-        vi.spyOn(fsp, 'access').mockRejectedValue(denied);
-        vi.spyOn(fsp, 'open').mockRejectedValue(denied);
-      }],
     ];
 
     it.each(blocked)('skips as %s without npm, the lock or a version folder', async (skipped, arrange) => {

@@ -26,6 +26,7 @@ import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import ts from 'typescript';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const BIN_MAP = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { bin: Record<string, string> }).bin;
@@ -39,8 +40,8 @@ function isElevated(): boolean {
   try {
     closeSync(openSync('\\\\.\\PHYSICALDRIVE0', 'r'));
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return !['EACCES', 'EPERM'].includes((error as NodeJS.ErrnoException).code ?? '');
   }
 }
 
@@ -174,7 +175,41 @@ describe.skipIf(isElevated())('a damaged version folder', () => {
     expect(res.stderr).toContain('[proxy-daemon] Fatal: late failure');
   });
 
+  it('proxy-daemon is marked as started by the real install-identity module, so a later failure does not run twice', () => {
+    const source = readFileSync(join(REPO_ROOT, 'src', 'utils', 'install-identity.ts'), 'utf-8');
+    const { outputText } = ts.transpileModule(source, {
+      compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+    });
+    writeFileSync(join(pkgRoot, 'dist', 'utils', 'install-identity.js'), outputText);
+    writeFileSync(
+      join(pkgRoot, 'dist', 'bin', 'proxy-daemon.js'),
+      `import '../utils/install-identity.js';\nconsole.log('VERSION ran');\nthrow Object.assign(new Error('late failure'), { code: 'EACCES' });\n`,
+    );
+
+    expect(run('proxy-daemon')).toMatchObject({ code: 1, lines: ['VERSION ran'] });
+  });
+
   describe('codemie', () => {
+    it('leaves the relaunch marker and one output handler to the global copy', () => {
+      writeFileSync(
+        join(globalDir, 'dist', 'utils', 'cli-updater.js'),
+        `export const checkAndPromptForUpdate = async () => { console.log('GLOBAL checked'); };\n` +
+          `console.log('handlers ' + process.stdout.listenerCount('error'));\n`,
+      );
+      const production = { NODE_ENV: 'production', VITEST: '' };
+      const handlers = (lines: string[]): string | undefined => lines.find(line => line.startsWith('handlers'));
+      damage('utils/cli-updater.js');
+
+      const checked = run('codemie', production);
+      expect(checked.lines).toContain('GLOBAL checked');
+      const relaunched = run('codemie', { ...production, CODEMIE_UPDATE_RELAUNCHED: '1' });
+      expect(relaunched.lines).toContain('GLOBAL ran');
+      expect(relaunched.lines).not.toContain('GLOBAL checked');
+
+      rmSync(join(home, '.codemie', 'versions', 'active.json'));
+      expect(handlers(checked.lines)).toBe(handlers(run('codemie', production).lines));
+    });
+
     it('runs from the version folder when nothing is missing', () => {
       expect(run('codemie')).toMatchObject({ code: 0, lines: ['VERSION migrated', 'VERSION ran'] });
     });

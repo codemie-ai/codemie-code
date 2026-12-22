@@ -1816,6 +1816,14 @@ A command run with `--json` (for example `codemie proxy analytics status --json`
 
 **Background install:** the command that finds the newer version starts a detached installer and goes on at once on the current version; nothing waits for the install or runs again. The installer downloads and checks the new version in its own folder and then makes it active, so the next command uses it. Only one install runs at a time: while one runs, other commands skip the check. If the install fails, the next commands retry it without asking the registry, up to 3 retries; after that the regular check interval applies again. A failed update prints one notice per version, with a hint to run `codemie doctor`.
 
+**Which installs update themselves:** only a global npm install (`npm install -g`, under any prefix) does. The update goes to your own `~/.codemie/versions/`, so it also works when the global package belongs to another user. These do not update themselves, and `codemie doctor` says so:
+- a git checkout, a project dependency, `npx`, or a global install made by pnpm or yarn: update it with the tool that installed it
+- an elevated process (root or Administrator, or a Windows machine where CodeMie cannot tell): run CodeMie without elevation, or run `npm install -g @codemieai/code`
+
+**Installing by hand:** `npm install -g @codemieai/code` run as your own user wins over the version an update installed. When another account runs it (for example `sudo`, which has another home folder), it wins only if it changes the version of the global package. To make a same-version reinstall by another account take effect, delete `~/.codemie/versions/active.json`.
+
+**Damaged version:** when the active version cannot start, commands run on the global package instead and `codemie doctor` reports it. `codemie self-update` repairs it, and so does the next update check.
+
 **Performance & Rate Limiting:**
 - Update checks are rate-limited to once per 24 hours by default
 - First invocation may take up to 5 seconds (network check)

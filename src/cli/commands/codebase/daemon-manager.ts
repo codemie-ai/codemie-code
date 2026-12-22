@@ -4,6 +4,7 @@ import net from 'node:net';
 import { getCodemieHome, getDirname } from '../../../utils/paths.js';
 import { spawnDetached } from '../../../utils/processes.js';
 import { ToolExecutionError } from '../../../utils/errors.js';
+import { leaseVersionFolderFor } from '../../../utils/self-update/version-lease.js';
 
 export interface CodebaseUiState {
   pid: number;
@@ -118,6 +119,8 @@ export async function spawnCodebaseUi(
       'Failed to start Codebase Memory graph UI process.'
     );
   }
+
+  await leaseVersionFolderFor(pid);
 
   const timeoutMs = options.readinessTimeoutMs ?? 6000;
   const startedAt = Date.now();

@@ -15,13 +15,19 @@ vi.mock('../update-state.js', () => ({
   readUpdateState: vi.fn(async () => null)
 }));
 
-vi.mock('../../cli-updater.js', () => ({
+vi.mock('../update-check-time.js', () => ({
   recordUpdateCheck: vi.fn(async () => undefined)
+}));
+
+vi.mock('../update-lock.js', () => ({
+  readLockHolder: vi.fn(async () => null),
+  isLockLive: vi.fn(() => true)
 }));
 
 import { runInstall } from '../installer.js';
 import { recordFailure, recordAttemptStart, readUpdateState } from '../update-state.js';
-import { recordUpdateCheck } from '../../cli-updater.js';
+import { recordUpdateCheck } from '../update-check-time.js';
+import { readLockHolder } from '../update-lock.js';
 import { runInstallerMain } from '../installer-main.js';
 
 const KEY = Symbol.for('codemie.install-identity');
@@ -29,6 +35,8 @@ const KEY = Symbol.for('codemie.install-identity');
 describe('runInstallerMain (the detached installer process)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    vi.mocked(readUpdateState).mockResolvedValue(null);
+    vi.mocked(readLockHolder).mockResolvedValue(null);
     delete (globalThis as Record<symbol, unknown>)[KEY];
   });
 
@@ -55,6 +63,7 @@ describe('runInstallerMain (the detached installer process)', () => {
 
   it('leaves the failure record to the installer', async () => {
     vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'npm exited with 1' });
+    vi.mocked(readUpdateState).mockResolvedValue({ target: '2.0.0', attempts: 1, startedAt: Date.now() + 1000 });
 
     await expect(runInstallerMain(['2.0.0'])).resolves.toBe(1);
 
@@ -62,13 +71,36 @@ describe('runInstallerMain (the detached installer process)', () => {
     expect(recordUpdateCheck).not.toHaveBeenCalled();
   });
 
-  it('exits 0 and records nothing when the install is skipped', async () => {
+  it('exits 0 and records nothing when another install runs', async () => {
+    vi.mocked(readLockHolder).mockResolvedValue({ pid: 1, token: 't', heartbeatAt: Date.now() });
     vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'busy', skipped: 'lock-held' });
 
     await expect(runInstallerMain(['2.0.0'])).resolves.toBe(0);
 
     expect(recordFailure).not.toHaveBeenCalled();
     expect(recordUpdateCheck).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['fails', { ok: false as const, reason: 'EACCES' }],
+    ['finds a lock that nobody holds and that cannot be created', { ok: false as const, reason: 'busy', skipped: 'lock-held' as const }],
+  ])('saves the check time when the install %s without a counted attempt, so commands do not respawn it', async (_name, result) => {
+    // An older attempt of the same target does not count for this run
+    vi.mocked(readUpdateState).mockResolvedValue({ target: '2.0.0', attempts: 1, startedAt: 1 });
+    vi.mocked(runInstall).mockResolvedValue(result);
+
+    await runInstallerMain(['2.0.0']);
+
+    expect(recordUpdateCheck).toHaveBeenCalledTimes(1);
+  });
+
+  it('saves the check time when an unexpected throw cannot be recorded either', async () => {
+    vi.mocked(runInstall).mockRejectedValue(new Error('boom'));
+    vi.mocked(recordAttemptStart).mockRejectedValueOnce(new Error('EACCES'));
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(1);
+
+    expect(recordUpdateCheck).toHaveBeenCalledTimes(1);
   });
 
   it('saves the check time when a hand install won, so the next command does not start over', async () => {

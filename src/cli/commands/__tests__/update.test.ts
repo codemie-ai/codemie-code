@@ -120,13 +120,4 @@ describe('update the built-in agent', () => {
     expect(seen[0]).toContain('An update is already installing…');
     expect(seen[1]).toContain('Verifying…');
   });
-
-  it('fails the update with the not-writable guidance', async () => {
-    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'not writable', skipped: 'not-writable' });
-
-    await updateAll();
-
-    expect(spinner.fail).toHaveBeenCalledWith(expect.stringContaining('npm install -g @codemieai/code'));
-    expect(npm.installGlobal).not.toHaveBeenCalled();
-  });
 });

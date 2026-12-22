@@ -456,7 +456,9 @@ export async function installToPrefix(
       shell: os.platform() === 'win32', // npm is a .cmd file on Windows
       ...(options.windowsHide !== undefined ? { windowsHide: options.windowsHide } : {})
     };
-    const args = ['install', '--prefix', prefix, '--no-audit', '--no-fund', packageSpec];
+    // Flags win over a `global=true` inherited from .npmrc or npm_config_*, which would ignore the local
+    // layout and make the package's postinstall take this for a global install.
+    const args = ['install', '--global=false', '--location=project', '--prefix', prefix, '--no-audit', '--no-fund', packageSpec];
     const result = await exec('npm', args, execOptions);
     if (result.code !== 0) {
       throw new Error(`npm install exited with code ${result.code}: ${result.stderr || result.stdout}`);

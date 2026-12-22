@@ -17,29 +17,23 @@ import fs from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
 import { logger } from './logger.js';
-import { getLatestVersion, spawnDetached } from './processes.js';
+import { getLatestVersion } from './processes.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
 import { compareVersions, isValidSemanticVersion } from './version-utils.js';
-import { getCodemiePath } from './paths.js';
-import { activeVersion, codeRoot, installIdentity } from './install-identity.js';
+import { activeVersion, installIdentity } from './install-identity.js';
 import { parseBooleanEnv } from './env.js';
 import { SelfUpdateError } from './errors.js';
 import { readLockHolder, isLockLive } from './self-update/update-lock.js';
 import type { InstallResult } from './self-update/installer.js';
 import { describeInstallFailure, runForegroundInstall } from './self-update/foreground.js';
 import { isElevatedProcess } from './self-update/elevation.js';
-import {
-  ELEVATED_UPDATE_ADVICE,
-  UPDATE_BLOCKER_REASONS,
-  isNpmGlobalInstall,
-  updateBlocker
-} from './self-update/update-eligibility.js';
+import { UPDATE_BLOCKER_REASONS, isNpmGlobalInstall } from './self-update/update-eligibility.js';
+import { showElevatedNotice, showFailureNotice, startBackgroundInstall } from './self-update/background-update.js';
+import { readLastCheck, recordUpdateCheck, shouldCheckForUpdate } from './self-update/update-check-time.js';
 import {
   readUpdateState,
   clearUpdateState,
   pendingTarget,
-  shouldShowNotice,
-  markNoticeShown,
   type UpdateState
 } from './self-update/update-state.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
@@ -48,19 +42,6 @@ export const CLI_PACKAGE_NAME = '@codemieai/code';
 
 export const CODEMIE_CONNECT_UPDATE_MESSAGE =
   'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.';
-
-// Rate limiting: Check for updates at most once per interval (default: 24 hours)
-const UPDATE_CHECK_INTERVAL = parseInt(
-  process.env.CODEMIE_UPDATE_CHECK_INTERVAL || '86400000',
-  10
-);
-const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
-
-/**
- * Target version an elevated user was last told about. It lies outside `versions/`: created by root,
- * that folder would lock the user's own commands out of it.
- */
-const ELEVATED_NOTICE_FILE = path.join(getCodemiePath(), '.update-elevated-notice');
 
 /**
  * Get the version of the CLI that is running (the active version, which can be newer than the global package
@@ -86,40 +67,6 @@ export async function isCodemieConnectInstall(): Promise<boolean> {
   } catch (error) {
     logger.debug('CodeMie Connect marker not found:', error);
     return false;
-  }
-}
-
-/**
- * Check if we should perform an update check (rate limiting)
- * Only checks once per UPDATE_CHECK_INTERVAL (default: 24 hours)
- */
-async function shouldCheckForUpdate(): Promise<boolean> {
-  try {
-    const lastCheckStr = await fs.readFile(LAST_CHECK_FILE, 'utf-8');
-    const lastCheck = parseInt(lastCheckStr, 10);
-    const now = Date.now();
-
-    const shouldCheck = (now - lastCheck) > UPDATE_CHECK_INTERVAL;
-    if (!shouldCheck) {
-      logger.debug(`Skipping update check (last checked ${Math.floor((now - lastCheck) / 1000 / 60)} minutes ago)`);
-    }
-    return shouldCheck;
-  } catch {
-    // File doesn't exist or invalid - should check
-    return true;
-  }
-}
-
-/**
- * Record the time of the last update check. The background installer calls it after a success
- * and when a hand install overrode the update.
- */
-export async function recordUpdateCheck(): Promise<void> {
-  try {
-    await fs.writeFile(LAST_CHECK_FILE, Date.now().toString(), 'utf-8');
-    logger.debug('Recorded update check timestamp');
-  } catch (error) {
-    logger.debug('Failed to record update check time:', error);
   }
 }
 
@@ -335,63 +282,6 @@ export async function reportUpdateResult(latestVersion: string, silent: boolean)
   console.log();
 }
 
-/** Epoch ms of the last saved update check, or null when none was saved. */
-async function readLastCheck(): Promise<number | null> {
-  try {
-    const value = parseInt(await fs.readFile(LAST_CHECK_FILE, 'utf-8'), 10);
-    return Number.isFinite(value) ? value : null;
-  } catch {
-    return null;
-  }
-}
-
-/** One stderr line, once per target version, after a background install failed or was interrupted. */
-async function showFailureNotice(state: UpdateState | null, lockLive: boolean): Promise<void> {
-  if (!state || !shouldShowNotice(state, lockLive)) return;
-  console.error(
-    chalk.yellow(`⚠ CodeMie could not update to ${state.target} in the background. Run 'codemie doctor' for details.`)
-  );
-  await markNoticeShown(state.target);
-}
-
-/** One stderr line, once per target version, for an elevated user: CodeMie will not install `target`. */
-async function showElevatedNotice(target: string): Promise<void> {
-  const shownFor = await fs.readFile(ELEVATED_NOTICE_FILE, 'utf-8').catch(() => '');
-  if (shownFor.trim() === target) return;
-  console.error(
-    chalk.yellow(`⚠ CodeMie ${target} is available, but ${UPDATE_BLOCKER_REASONS.elevated}. ${ELEVATED_UPDATE_ADVICE}`)
-  );
-  await fs
-    .writeFile(ELEVATED_NOTICE_FILE, target, 'utf-8')
-    .catch((error) => logger.debug('Failed to record the elevated update notice:', error));
-}
-
-/**
- * Start the detached installer for `target` and return at once; the install runs on in its own
- * process and the next command hands off to the new version. Starts nothing (and saves the check
- * time, so the next command does not ask again) when this install or process must not update itself;
- * only an elevated user is told, because nothing else would say that updates are off. A process that cannot start saves the check time too: it records no attempt, so nothing else would
- * keep the next commands from asking the registry and spawning again.
- */
-async function startBackgroundInstall(target: string): Promise<void> {
-  const blocker = await updateBlocker();
-  if (blocker) {
-    logger.debug(`Not starting the update to ${target}: ${UPDATE_BLOCKER_REASONS[blocker]}`);
-    if (blocker === 'elevated') await showElevatedNotice(target);
-    await recordUpdateCheck();
-    return;
-  }
-  const script = path.join(codeRoot(), 'dist', 'utils', 'self-update', 'installer-main.js');
-  // The global root travels as an argument: run from a version folder, the installer could not tell it.
-  const pid = spawnDetached(process.execPath, [script, target, installIdentity().globalRoot], { windowsHide: true });
-  if (pid > 0) {
-    logger.debug(`Started the background update to ${target} (pid ${pid})`);
-  } else {
-    logger.debug(`Could not start the background update to ${target}`);
-    await recordUpdateCheck();
-  }
-}
-
 /**
  * Returns the state that still applies: null when the running version has already reached its target
  * (a hand install, or an update finished by another route). Such a state is also removed, except
@@ -452,8 +342,9 @@ async function promptAndUpdate(result: CliUpdateCheckResult): Promise<void> {
  *   retries. A declined or aborted prompt waits for the regular check.
  *
  * The check time is saved when no update is found, before a prompt, after a background success (by
- * the installer) or once the retries are used up, so a failed install does not wait for the next
- * check. While another install holds the update lock nothing starts and the registry is not asked.
+ * the installer), when an install could not start or count its attempt, or once the retries are used
+ * up, so any other failed install does not wait for the next check. While another install holds the
+ * update lock nothing starts and the registry is not asked.
  *
  * Non-blocking: failures are logged and never stop the command.
  */
@@ -488,7 +379,9 @@ export async function checkAndPromptForUpdate(): Promise<void> {
       const lastCheck = await readLastCheck();
       const attemptedSinceCheck = lastCheck === null || lastCheck < state.startedAt;
       const pending = pendingTarget(state, false);
-      if (pending && autoUpdate) {
+      // A check time newer than the attempt means that the last start could not count an attempt (or
+      // started nothing): retrying on every command would never end, so the regular check decides.
+      if (pending && autoUpdate && attemptedSinceCheck) {
         logger.debug(`Retrying the background update to ${pending} (attempt ${state.attempts + 1})`);
         await startBackgroundInstall(pending);
         return;

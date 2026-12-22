@@ -1,8 +1,8 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access, constants, readFile, readdir, realpath, stat } from 'node:fs/promises'
+import { access, constants, open, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { delimiter, dirname, join, resolve, sep } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { ProfileError } from './errors.mjs'
@@ -63,23 +63,46 @@ async function packageAt(root) {
   return pkg?.name === packageName ? { root, version: String(pkg.version ?? '') } : null
 }
 
+const exists = path => access(path).then(() => true, () => false)
+
+// Same rule as VERSION_SEGMENT_RE in bin/handoff.js.
+const versionSegment =
+  /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/
+
+// Same rule as isElevated in bin/handoff.js: any answer but a refusal counts as elevated.
+async function isWindowsElevated() {
+  if (process.platform !== 'win32') return false
+  try {
+    await (await open('\\\\.\\PHYSICALDRIVE0', 'r')).close()
+    return true
+  } catch (error) {
+    return error?.code !== 'EACCES' && error?.code !== 'EPERM'
+  }
+}
+
 // The version folder that the entry of the global package at `root` hands its commands to, or null when
 // that package runs itself. Follows the conditions of bin/handoff.js in the CLI package, so the modules
 // imported here come from the version whose commands run.
 async function activeVersion(root, globalVersion) {
   const uid = process.geteuid?.()
-  if (uid === 0) return null
+  if (uid === 0 || await isWindowsElevated()) return null
+  // CodeMie Connect bundles its own CLI and never hands off
+  if (await exists(join(root, 'codemie-connect.json'))) return null
   const versions = join(codemieHome(), 'versions')
   const pointer = await readJson(join(versions, 'active.json'))
   if (pointer?.schema !== 1 || pointer.installedOver !== globalVersion) return null
   if (typeof pointer.globalDir !== 'string' || typeof pointer.version !== 'string') return null
-  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(pointer.version)) return null
+  if (pointer.version.length > 128 || !versionSegment.test(pointer.version)) return null
   const [bound, own] = await Promise.all([pointer.globalDir, root].map(path => realpath(path).catch(() => null)))
   if (!own || bound !== own) return null
   const folder = join(versions, pointer.version)
   if (uid !== undefined && (await stat(folder).catch(() => null))?.uid !== uid) return null
   const active = await packageAt(join(folder, 'node_modules', ...packageName.split('/')))
-  return active?.version === pointer.version ? active : null
+  if (active?.version !== pointer.version) return null
+  const entry = (await readJson(join(active.root, 'package.json')))?.bin?.codemie
+  if (typeof entry !== 'string') return null
+  const file = resolve(active.root, entry)
+  return file.startsWith(active.root + sep) && await exists(file) ? active : null
 }
 
 // Modules are imported from `root`. `executable` stays the entry that was found: it hands off by itself.

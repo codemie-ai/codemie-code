@@ -23,6 +23,8 @@ import { join } from 'path';
 // promisify.custom implementation lets us control the async result deterministically.
 const execAsyncMock = vi.hoisted(() => vi.fn());
 // A checkout never updates itself: cli-updater runs here as a global npm install would
+// GitHub's Windows runners are elevated, and an elevated user gets a notice instead of the prompt
+vi.mock('../self-update/elevation.js', () => ({ isElevatedProcess: vi.fn(() => false) }));
 vi.mock('../self-update/update-eligibility.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../self-update/update-eligibility.js')>()),
   isNpmGlobalInstall: vi.fn(async () => true),

@@ -71,15 +71,16 @@ function readJson(file) {
 
 /**
  * Same rule as isElevatedProcess() in src/utils/self-update/elevation.ts: root outside Windows, an
- * elevated Administrator token on Windows (only it may open the raw disk device).
+ * elevated Administrator token on Windows (only it may open the raw disk device). Any answer but a
+ * refusal, such as a machine without that device, cannot tell and counts as elevated.
  */
 function isElevated() {
   if (process.platform === 'win32') {
     try {
       closeSync(openSync('\\\\.\\PHYSICALDRIVE0', 'r'));
       return true;
-    } catch {
-      return false;
+    } catch (error) {
+      return !(error && (error.code === 'EACCES' || error.code === 'EPERM'));
     }
   }
   return typeof process.geteuid === 'function' && process.geteuid() === 0;

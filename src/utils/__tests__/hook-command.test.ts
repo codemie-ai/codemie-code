@@ -6,8 +6,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 const IDENTITY_KEY = Symbol.for('codemie.install-identity');
 
-/** Makes `stableEntry` the global entry of the install the code runs under. */
+/** Makes `stableEntry` the existing global entry of the install the code runs under. */
 function setStableEntry(stableEntry: string): void {
+  vi.doMock('fs', async (orig) => ({ ...(await orig<typeof import('fs')>()), existsSync: () => true }));
   (globalThis as Record<symbol, unknown>)[IDENTITY_KEY] = {
     stableEntry,
     globalRoot: '/global',
@@ -22,6 +23,7 @@ describe('hook-command resolver', () => {
     vi.resetModules();
   });
   afterEach(() => {
+    vi.doUnmock('fs');
     vi.unstubAllEnvs();
     delete (globalThis as Record<symbol, unknown>)[IDENTITY_KEY];
   });
@@ -181,13 +183,15 @@ describe('hook-command resolver', () => {
       delete (globalThis as Record<symbol, unknown>)[KEY];
     });
 
-    const resolveWithArgv1 = async (argv1: string): Promise<string> => {
+    const resolveWithArgv1 = async (argv1: string, entryExists = true): Promise<string> => {
+      vi.doMock('fs', async (orig) => ({ ...(await orig<typeof import('fs')>()), existsSync: () => entryExists }));
       vi.doMock('../processes.js', () => ({ getCommandPath: vi.fn().mockResolvedValue(null) }));
       const spy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', argv1]);
       try {
         const { resolveCodemieBinary } = await import('../hook-command.js');
         return await resolveCodemieBinary();
       } finally {
+        vi.doUnmock('fs');
         spy.mockRestore();
       }
     };
@@ -197,7 +201,14 @@ describe('hook-command resolver', () => {
       ['an agent bin', '/home/u/.codemie/versions/1.2.3/node_modules/@codemieai/code/bin/codemie-claude.js'],
       ['a test runner', 'vitest'],
     ])('is the global package entry, not the running script, when argv[1] is %s', async (_label, argv1) => {
-      expect(await resolveWithArgv1(argv1)).toBe(`${globalRoot}/bin/codemie.js`);
+      const entry = `${globalRoot}/bin/codemie.js`;
+      // Windows shells cannot run a .js file by itself
+      const expected = process.platform === 'win32' ? `"${process.execPath.replace(/\\/g, '/')}" "${entry}"` : entry;
+      expect(await resolveWithArgv1(argv1)).toBe(expected);
+    });
+
+    it('is the bare name when the global package is gone', async () => {
+      expect(await resolveWithArgv1('vitest', false)).toBe('codemie');
     });
   });
 

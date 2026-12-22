@@ -5,6 +5,7 @@ import { getCodemieHome } from '../../../utils/paths.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { isOwnerAlive, processStartedAt } from '../../../utils/processes.js';
+import { PROXY_DAEMON_STATE_FILE } from '../../../utils/proxy-daemon-state-file.js';
 import { fetchProxyHealth } from './health-check.js';
 import { provenOnWindows, readStateForStop, removeUnprovenStop, terminateGracefully } from './daemon-stop-identity.js';
 import { daemonEntry, launchDaemonProcess } from './daemon-process.js';
@@ -72,7 +73,7 @@ export interface ProxyConnectionRecord {
   telemetryMode?: 'none' | 'claude-desktop';
 }
 
-export const DEFAULT_STATE_FILE = join(getCodemieHome(), 'proxy-daemon.json');
+export const DEFAULT_STATE_FILE = join(getCodemieHome(), PROXY_DAEMON_STATE_FILE);
 export const CONNECTION_FILE = join(getCodemieHome(), 'proxy-connection.json');
 
 /** The `startedAt` a daemon writes into its state: the start of its own process. */

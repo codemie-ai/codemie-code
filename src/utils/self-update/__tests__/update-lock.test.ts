@@ -278,6 +278,25 @@ describe('update lock', () => {
       expect(onWait).toHaveBeenCalledTimes(1);
     });
 
+    it('reports the minutes waited while the holder keeps running', async () => {
+      await plantLock(424242, 'holder', 1_000);
+      const dead = new Set<number>();
+      killPids(dead);
+      const { waitForLockRelease } = await load();
+      const start = Date.now();
+      let waited = 0;
+      vi.spyOn(Date, 'now').mockImplementation(() => start + waited);
+      const onStillWaiting = vi.fn((minutes: number) => { if (minutes === 1) dead.add(424242); });
+
+      const waiting = waitForLockRelease(vi.fn(), 5, onStillWaiting);
+      await new Promise((resolve) => setTimeout(resolve, 30));
+      expect(onStillWaiting).not.toHaveBeenCalled();
+      waited = 61_000;
+      await waiting;
+
+      expect(onStillWaiting.mock.calls).toEqual([[1]]);
+    });
+
     it('resolves when the holder releases the lock', async () => {
       const { acquireUpdateLock, waitForLockRelease } = await load();
       const lock = await acquireUpdateLock();

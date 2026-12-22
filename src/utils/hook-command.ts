@@ -99,7 +99,9 @@ async function resolveBinary(): Promise<string> {
   }
 
   try {
-    return renderCliEntry(stableEntry());
+    const entry = stableEntry();
+    // A hook on a path that is gone never works; the bare name works once codemie is on PATH again
+    return existsSync(entry) ? renderCliEntry(entry) : 'codemie';
   } catch {
     return 'codemie';
   }

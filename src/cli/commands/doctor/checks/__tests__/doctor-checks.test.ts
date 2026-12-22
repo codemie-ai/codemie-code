@@ -140,7 +140,7 @@ import { FrameworksCheck } from '../FrameworksCheck.js';
 import { NpmPrefixOverrideCheck } from '../NpmPrefixOverrideCheck.js';
 import { ProxyCheck } from '../ProxyCheck.js';
 import { SelfUpdateCheck } from '../SelfUpdateCheck.js';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, utimes, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getLegacyNpmPrefixPath } from '@/utils/npm-prefix.js';
@@ -844,7 +844,7 @@ describe('SelfUpdateCheck', () => {
     h.readLockHolderMock.mockResolvedValue(null);
     h.readActiveVersionMock.mockResolvedValue(null);
     h.versionPackageRootMock.mockReturnValue(versionRoot);
-    h.installIdentityMock.mockReturnValue({ globalRoot });
+    h.installIdentityMock.mockReturnValue({ globalRoot, codeRoot: globalRoot, version: '0.17.0' });
     h.isNpmGlobalInstallMock.mockResolvedValue(true);
     h.isElevatedProcessMock.mockReturnValue(false);
   });
@@ -865,6 +865,54 @@ describe('SelfUpdateCheck', () => {
     expect(info?.hint).not.toContain('sudo');
   });
 
+  it('says that an install other than a global npm one does not update itself, without failing the check', async () => {
+    h.isNpmGlobalInstallMock.mockResolvedValue(false);
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details).toEqual([expect.objectContaining({ status: 'info', message: expect.stringMatching(/not a global npm install/) })]);
+  });
+
+  describe('when the active version is not the one that runs', () => {
+    let previousHome: string | undefined;
+
+    beforeEach(async () => {
+      previousHome = process.env.CODEMIE_HOME;
+      process.env.CODEMIE_HOME = root;
+      await writePkg(globalRoot, {}, []);
+      await mkdir(path.join(root, 'versions'));
+      await writeFile(path.join(root, 'versions', 'active.json'), '{}');
+      await utimes(path.join(root, 'versions', 'active.json'), 1000, 1000);
+      h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+    });
+
+    afterEach(() => {
+      if (previousHome === undefined) delete process.env.CODEMIE_HOME;
+      else process.env.CODEMIE_HOME = previousHome;
+    });
+
+    const damaged = async (): Promise<boolean> =>
+      (await new SelfUpdateCheck().run()).details.some((d) => d.status === 'warn' && /0\.18\.0 .*does not start/.test(d.message));
+
+    it('warns that it does not start', async () => {
+      expect(await damaged()).toBe(true);
+    });
+
+    it.each<[string, () => unknown]>([
+      ['this process started before the update', () => writeFile(path.join(root, 'versions', 'active.json'), '{}')],
+      ['a newer hand install won', () => h.installIdentityMock.mockReturnValue({ globalRoot, codeRoot: globalRoot, version: '0.19.0' })],
+      ['the process is elevated', () => h.isElevatedProcessMock.mockReturnValue(true)],
+      ['the pointer belongs to another install', async () => {
+        await mkdir(path.join(root, 'other'));
+        h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: path.join(root, 'other'), installedOver: '0.17.0' });
+      }],
+    ])('says nothing when %s', async (_name, arrange) => {
+      await arrange();
+      expect(await damaged()).toBe(false);
+    });
+  });
+
   it('does not mention elevation for an install that never updates itself', async () => {
     h.isElevatedProcessMock.mockReturnValue(true);
     await mkdir(globalRoot, { recursive: true });
@@ -873,7 +921,7 @@ describe('SelfUpdateCheck', () => {
 
     await rm(path.join(globalRoot, 'codemie-connect.json'));
     h.isNpmGlobalInstallMock.mockResolvedValue(false);
-    expect((await new SelfUpdateCheck().run()).details.some((d) => d.status === 'info')).toBe(false);
+    expect((await new SelfUpdateCheck().run()).details.some((d) => /elevated/.test(d.message))).toBe(false);
   });
 
   it('warns with the target version and reason when an update failed', async () => {

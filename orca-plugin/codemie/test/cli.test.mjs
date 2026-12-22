@@ -112,7 +112,11 @@ async function versionedInstall(codemieHome, pointer = {}) {
   const globalRoot = await fakePackage('global')
   const versionRoot = join(codemieHome, 'versions', '10.0.0', 'node_modules', '@codemieai', 'code')
   await mkdir(join(versionRoot, 'dist'), { recursive: true })
-  await writeFile(join(versionRoot, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: '10.0.0' }))
+  await mkdir(join(versionRoot, 'bin'))
+  await writeFile(join(versionRoot, 'bin', 'codemie.js'), '')
+  await writeFile(join(versionRoot, 'package.json'), JSON.stringify({
+    name: '@codemieai/code', version: '10.0.0', bin: { codemie: './bin/codemie.js' }
+  }))
   await writeFile(join(codemieHome, 'versions', 'active.json'), JSON.stringify({
     schema: 1, version: '10.0.0', globalDir: globalRoot, installedOver: '9.9.9', ...pointer
   }))
@@ -136,6 +140,16 @@ test('the global package itself is used when its entry would not hand off', asyn
     const { globalRoot } = await versionedInstall(await isolate(), pointer)
     assert.equal((await found())[0].root, globalRoot, JSON.stringify(pointer))
   }
+})
+
+test('the global package itself is used for a CodeMie Connect bundle or a version without its entry', async () => {
+  const connect = await versionedInstall(await isolate())
+  await writeFile(join(connect.globalRoot, 'codemie-connect.json'), '{}')
+  assert.equal((await found())[0].root, connect.globalRoot)
+
+  const damaged = await versionedInstall(await isolate())
+  await rm(join(damaged.versionRoot, 'bin', 'codemie.js'))
+  assert.equal((await found())[0].root, damaged.globalRoot)
 })
 
 test('a missing marker falls through to the PATH search', async () => {

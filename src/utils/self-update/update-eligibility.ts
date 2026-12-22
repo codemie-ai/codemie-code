@@ -5,8 +5,6 @@
  */
 
 import fs from 'node:fs/promises';
-import { constants as fsConstants } from 'node:fs';
-import { randomBytes } from 'node:crypto';
 import path from 'node:path';
 import { installIdentity } from '../install-identity.js';
 import { logger } from '../logger.js';
@@ -14,13 +12,12 @@ import { getCodemieNpmPrefix, getNpmBinDir } from '../npm-prefix.js';
 import { isElevatedProcess } from './elevation.js';
 
 /** Why an update must not start. */
-export type UpdateBlocker = 'not-global' | 'elevated' | 'not-writable';
+export type UpdateBlocker = 'not-global' | 'elevated';
 
 /** One reason per blocker, for the debug log and the install result. */
 export const UPDATE_BLOCKER_REASONS: Record<UpdateBlocker, string> = {
   'not-global': 'this CodeMie is not a global npm install',
   elevated: 'CodeMie does not update itself in an elevated process (root or Administrator)',
-  'not-writable': 'the global CodeMie package is not writable by this user',
 };
 
 /** What an elevated user can do instead. */
@@ -55,45 +52,13 @@ export async function isNpmGlobalInstall(): Promise<boolean> {
 }
 
 /**
- * True when this process can create files in `dir`. On Windows `fs.access` ignores the folder's
- * permissions (ACLs), so a uniquely named file is created there and removed again.
- */
-export async function canWriteFolder(dir: string): Promise<boolean> {
-  if (process.platform !== 'win32') {
-    return fs.access(dir, fsConstants.W_OK).then(
-      () => true,
-      () => false
-    );
-  }
-
-  const probe = path.join(dir, `.codemie-write-test-${process.pid}-${randomBytes(6).toString('hex')}`);
-  let handle: fs.FileHandle;
-  try {
-    handle = await fs.open(probe, 'wx');
-  } catch {
-    return false;
-  }
-  try {
-    await handle.close();
-  } catch (error) {
-    logger.debug(`[self-update] Could not close ${probe}:`, error);
-  } finally {
-    // `recursive` turns the retries on: antivirus and indexers hold new files for a moment
-    await fs
-      .rm(probe, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
-      .catch((error) => logger.debug(`[self-update] Could not remove ${probe}:`, error));
-  }
-  return true;
-}
-
-/**
  * Why this process must not install updates, or null when it may. An elevated process is refused
  * because it would leave version folders the user's own commands cannot use or prune, and the
  * hand-off of an elevated process never runs them. The install kind comes first: running a checkout
- * without elevation would not make it updatable.
+ * without elevation would not make it updatable. Write access to the global package does not matter:
+ * updates go to the user's own versions folder, and a failure there is recorded, retried and reported.
  */
 export async function updateBlocker(): Promise<UpdateBlocker | null> {
   if (!(await isNpmGlobalInstall())) return 'not-global';
-  if (isElevatedProcess()) return 'elevated';
-  return (await canWriteFolder(installIdentity().globalRoot)) ? null : 'not-writable';
+  return isElevatedProcess() ? 'elevated' : null;
 }

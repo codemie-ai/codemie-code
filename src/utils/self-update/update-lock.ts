@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { getCodemiePath } from '../paths.js';
 import { logger } from '../logger.js';
+import { isProcessAlive } from '../processes.js';
 
 /**
  * The update lock: one lock for every install, kept in `~/.codemie/.update-lock` (the file the
@@ -21,6 +22,8 @@ export const HEARTBEAT_INTERVAL_MS = 30_000;
 export const STALE_AFTER_MS = 3 * HEARTBEAT_INTERVAL_MS;
 /** How often {@link waitForLockRelease} re-checks the holder. */
 const POLL_INTERVAL_MS = 1_000;
+/** How often {@link waitForLockRelease} reports that it still waits. */
+const STILL_WAITING_INTERVAL_MS = 60_000;
 
 export interface LockHolder {
   /** PID of the process that took the lock (0 when the file carries no readable owner, e.g. an older CodeMie). */
@@ -32,6 +35,11 @@ export interface LockHolder {
 
 export interface UpdateLock {
   token: string;
+  /**
+   * False once another process took the lock over (this one slept through its heartbeats, or lost a
+   * takeover race). Checked before anything that must have one writer.
+   */
+  isHeld(): Promise<boolean>;
   /** Removes the lock file, only when it still holds this lock's token. Never throws. */
   release(): Promise<void>;
   /** Refreshes the lock's mtime on an interval until the returned stop function is called. The timer never keeps the process alive. */
@@ -40,16 +48,6 @@ export interface UpdateLock {
 
 function lockPath(): string {
   return getCodemiePath('.update-lock');
-}
-
-/** Alive means signal 0 is delivered or refused for permissions (a process of another user). */
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException)?.code === 'EPERM';
-  }
 }
 
 function errorCode(error: unknown): string | undefined {
@@ -85,7 +83,7 @@ export async function readLockHolder(): Promise<LockHolder | null> {
 /** True while the holder's PID is alive (when it has one) and its heartbeat is fresh. */
 export function isLockLive(holder: LockHolder): boolean {
   if (Date.now() - holder.heartbeatAt >= STALE_AFTER_MS) return false;
-  return holder.pid <= 0 || isPidAlive(holder.pid);
+  return holder.pid <= 0 || isProcessAlive(holder.pid);
 }
 
 async function tryCreate(): Promise<UpdateLock | null> {
@@ -110,11 +108,13 @@ async function tryCreate(): Promise<UpdateLock | null> {
   }
   await handle.close().catch(() => undefined);
 
+  const isHeld = async (): Promise<boolean> => (await readLockHolder())?.token === token;
+
   return {
     token,
+    isHeld,
     async release(): Promise<void> {
-      const holder = await readLockHolder();
-      if (!holder || holder.token !== token) {
+      if (!(await isHeld())) {
         logger.debug('Update lock not released (gone or owned by another process)');
         return;
       }
@@ -124,8 +124,7 @@ async function tryCreate(): Promise<UpdateLock | null> {
     startHeartbeat(): () => void {
       const timer = setInterval(() => {
         void (async () => {
-          const holder = await readLockHolder();
-          if (!holder || holder.token !== token) return;
+          if (!(await isHeld())) return;
           const now = new Date();
           await fs.utimes(file, now, now);
         })().catch((error) => logger.debug('Update lock heartbeat failed:', error));
@@ -139,7 +138,9 @@ async function tryCreate(): Promise<UpdateLock | null> {
 /**
  * Moves a stale lock out of the way without ever deleting another holder's lock: the shared file is
  * renamed to a unique name first, and only a moved file that still holds `staleToken` is deleted. A
- * moved file with any other token (a contender took over in between) is linked back into place.
+ * moved file with any other token (a contender took over in between) is linked back into place. When yet
+ * another process created a lock meanwhile, that link fails and the moved lock is lost: its owner finds
+ * out through {@link UpdateLock.isHeld} before it activates anything.
  *
  * @returns true when the stale lock is gone and this process may try to create its own
  */
@@ -200,8 +201,14 @@ export async function acquireUpdateLock(): Promise<UpdateLock | null> {
 /**
  * Waits while a live holder owns the lock. Calls `onWait` once at the start when there is one, then
  * polls the holder's liveness every `pollMs` and resolves when the lock is gone or its holder is dead.
+ * `onStillWaiting` gets the minutes waited so far, once a minute. The wait ends by itself: an install is
+ * limited in time, and a dead or sleeping holder goes stale.
  */
-export async function waitForLockRelease(onWait: () => void, pollMs: number = POLL_INTERVAL_MS): Promise<void> {
+export async function waitForLockRelease(
+  onWait: () => void,
+  pollMs: number = POLL_INTERVAL_MS,
+  onStillWaiting?: (minutes: number) => void
+): Promise<void> {
   const held = async (): Promise<boolean> => {
     const holder = await readLockHolder();
     return holder !== null && isLockLive(holder);
@@ -209,7 +216,14 @@ export async function waitForLockRelease(onWait: () => void, pollMs: number = PO
 
   if (!(await held())) return;
   onWait();
+  const startedAt = Date.now();
+  let reported = 0;
   while (await held()) {
+    const intervals = Math.floor((Date.now() - startedAt) / STILL_WAITING_INTERVAL_MS);
+    if (intervals > reported) {
+      reported = intervals;
+      onStillWaiting?.(Math.round((intervals * STILL_WAITING_INTERVAL_MS) / 60_000));
+    }
     await new Promise<void>((resolve) => setTimeout(resolve, pollMs));
   }
 }
