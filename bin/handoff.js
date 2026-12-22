@@ -33,10 +33,13 @@ const IDENTITY_KEY = Symbol.for('codemie.install-identity');
 /** Same key as VERSION_CODE_STARTED_KEY in src/utils/install-identity.ts: set once version code evaluates. */
 const STARTED_KEY = Symbol.for('codemie.version-code-started');
 
+/** Set by loadCommand() when the version could not load its command: the global copy takes over. */
+const LOAD_FAILED_KEY = Symbol.for('codemie.version-load-failed');
+
 /**
  * Errors of a version entry that could not be loaded at all: a module that cannot be found or
- * resolved, or a file that does not parse (a quarantined or truncated file). Raised while the
- * module graph links, before any of its code runs, unless the version code had already started.
+ * resolved, a file that cannot be read (quarantined, or locked by an antivirus), or one that does
+ * not parse. They count only while the version code has not started.
  */
 const LOAD_ERROR_CODES = new Set([
   'ERR_MODULE_NOT_FOUND',
@@ -44,6 +47,10 @@ const LOAD_ERROR_CODES = new Set([
   'ERR_INVALID_PACKAGE_CONFIG',
   'ERR_PACKAGE_PATH_NOT_EXPORTED',
   'ERR_UNKNOWN_FILE_EXTENSION',
+  'MODULE_NOT_FOUND',
+  'EACCES',
+  'EPERM',
+  'EBUSY',
 ]);
 
 /** Same rule as isValidVersionSegment in src/utils/self-update/active-version.ts. */
@@ -135,7 +142,9 @@ function resolveHandoff(name) {
   const pkg = readJson(join(packageRoot, 'package.json'));
   if (!pkg || pkg.version !== pointer.version) return null;
 
-  const entry = binEntry(packageRoot, pkg, name) ?? binEntry(packageRoot, pkg, 'codemie');
+  // The version's codemie answers only for a name the version does not declare (a retired command).
+  // A declared entry that is missing means a damaged folder: the global copy runs.
+  const entry = binEntry(packageRoot, pkg, pkg.bin?.[name] === undefined ? 'codemie' : name);
   if (!entry) return null;
 
   return {
@@ -169,10 +178,38 @@ function writeLease(folder) {
   return lease;
 }
 
-/** True for an error of a version entry that could not load, raised before any version code ran. */
+/** True for an error of a version entry that could not load, raised before its command started. */
 function isLoadFailure(error) {
+  if (globalThis[LOAD_FAILED_KEY]) return true;
   if (globalThis[STARTED_KEY]) return false;
   return error instanceof SyntaxError || LOAD_ERROR_CODES.has(error && error.code);
+}
+
+/**
+ * Load the modules of a command, before the command does any work.
+ *
+ * Under the hand-off every error in `load` is a load failure, whatever has already evaluated: the
+ * entry must let it propagate (see handsBack), and handoff() then runs the global copy. Once `load`
+ * is done the command counts as started, and a later error never runs it a second time.
+ *
+ * @template T
+ * @param {() => Promise<T>} load imports only, one after another; no work of the command
+ * @returns {Promise<T>}
+ */
+export async function loadCommand(load) {
+  try {
+    const modules = await load();
+    globalThis[STARTED_KEY] = true;
+    return modules;
+  } catch (error) {
+    globalThis[LOAD_FAILED_KEY] = true;
+    throw error;
+  }
+}
+
+/** True when a version entry must rethrow `error` instead of reporting it: the global copy takes over. */
+export function handsBack(error) {
+  return globalThis[IDENTITY_KEY] !== undefined && isLoadFailure(error);
 }
 
 /**
@@ -181,9 +218,9 @@ function isLoadFailure(error) {
  * Resolves true when the version folder's entry was imported and ran: the calling stub must stop.
  * Resolves false when the global copy should run, including on any error while deciding, so a
  * broken pointer or folder can never stop CodeMie from starting.
- * A version entry that cannot load at all (a missing or unparsable module, found while its module
- * graph links and before any version code ran) also resolves false, so a damaged version folder
- * never stops CodeMie from starting.
+ * A version entry that cannot load its command (a missing, unreadable or unparsable module, found
+ * before the command did any work) also resolves false, so a damaged version folder never stops
+ * CodeMie from starting.
  * An error thrown by the version code itself (after it started) is not swallowed: the command has
  * already started there, and running it again from the global copy could repeat its side effects.
  *

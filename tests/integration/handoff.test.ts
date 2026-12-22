@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import {
+  chmodSync,
   closeSync,
   openSync,
   copyFileSync,
@@ -317,12 +318,17 @@ describe('bin/handoff.js', () => {
       await expectFallback('codemie-gemini');
     });
 
+    // bin/codemie.js is intact in the next cases: running it would call the command retired.
+    it('when the version declares the name but its file is missing', async () => {
+      rmSync(join(fx.pkgRoot, 'bin', 'codemie-claude.js'));
+      await expectFallback();
+    });
+
     it('when a bin entry points outside the package root', async () => {
       // Inside the version folder but outside the package root.
       writeFileSync(join(fx.folder, 'evil.js'), PROBE_SOURCE);
       const pkg = JSON.parse(readFileSync(join(fx.pkgRoot, 'package.json'), 'utf-8'));
       pkg.bin['codemie-claude'] = '../../../evil.js';
-      pkg.bin.codemie = '../../../evil.js';
       writeFileSync(join(fx.pkgRoot, 'package.json'), JSON.stringify(pkg));
       await expectFallback();
     });
@@ -374,6 +380,31 @@ describe('bin/handoff.js', () => {
 
       expect(runHandoff('codemie-claude').split('\n')[0]).toBe('threw:ERR_MODULE_NOT_FOUND');
     });
+
+    it.skipIf(process.platform === 'win32' || process.geteuid?.() === 0)('runs the global copy when the version entry cannot be read', () => {
+      chmodSync(join(fx.pkgRoot, 'bin', 'codemie-claude.js'), 0o000);
+
+      expect(runHandoff('codemie-claude').split('\n')).toEqual(['false', 'identity:unset']);
+    });
+
+    it.skipIf(WINDOWS_ELEVATED)('runs the global copy when a CommonJS dependency is missing', () => {
+      writeFileSync(join(fx.pkgRoot, 'bin', 'dep.cjs'), `require('./missing-dep.cjs');\n`);
+      fx.writeEntry('codemie-claude', `import './dep.cjs';\n${PROBE_SOURCE}`);
+
+      expect(runHandoff('codemie-claude').split('\n')).toEqual(['false', 'identity:unset']);
+    });
+
+    it.skipIf(WINDOWS_ELEVATED).each(['EACCES', 'EPERM', 'EBUSY', 'MODULE_NOT_FOUND'])(
+      'treats %s as a load failure only until the version code starts',
+      code => {
+        const fail = `throw Object.assign(new Error('failed'), { code: '${code}' });\n`;
+        fx.writeEntry('codemie-claude', fail);
+        expect(runHandoff('codemie-claude').split('\n')).toEqual(['false', 'identity:unset']);
+
+        fx.writeEntry('codemie-claude', `globalThis[Symbol.for('codemie.version-code-started')] = true;\n${fail}`);
+        expect(runHandoff('codemie-claude').split('\n')[0]).toBe(`threw:${code}`);
+      },
+    );
 
     it('runs the global copy in an elevated Windows process', () => {
       const prelude =

@@ -1,12 +1,16 @@
 #!/usr/bin/env node
 
-import { handoff } from './handoff.js';
+import { handoff, handsBack, loadCommand } from './handoff.js';
 
 // The active version folder runs this command when one is installed; else main() below.
 if (!(await handoff('codemie-claude'))) {
   try {
+    // Under the hand-off, load everything before the profile switch does any work: a damaged
+    // version folder is then found while the global copy can still take over.
+    if (globalThis[Symbol.for('codemie.install-identity')]) await loadCommand(loadModules);
     await main();
   } catch (error) {
+    if (handsBack(error)) throw error;
     // No process.exit: the log file is written asynchronously and must flush.
     process.exitCode = 1;
     try {
@@ -22,6 +26,12 @@ if (!(await handoff('codemie-claude'))) {
       console.error(error instanceof Error ? error.message : String(error));
     }
   }
+}
+
+async function loadModules() {
+  await import('./claude-profile-switch.js');
+  await import('../dist/agents/core/AgentCLI.js');
+  await import('../dist/agents/registry.js');
 }
 
 async function main() {

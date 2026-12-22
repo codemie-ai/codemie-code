@@ -8,12 +8,14 @@
  * to avoid Windows npm wrapper detection issues.
  */
 
-import { handoff } from './handoff.js';
+import { handoff, loadCommand } from './handoff.js';
 
 // The active version folder runs this command when one is installed; else the code below.
 if (!(await handoff('codemie-code'))) {
-  const { AgentCLI } = await import('../dist/agents/core/AgentCLI.js');
-  const { AgentRegistry } = await import('../dist/agents/registry.js');
+  const [{ AgentCLI }, { AgentRegistry }] = await loadCommand(async () => [
+    await import('../dist/agents/core/AgentCLI.js'),
+    await import('../dist/agents/registry.js'),
+  ]);
 
   // Load built-in agent (codemie-code)
   const agent = AgentRegistry.getAgent('codemie-code');

@@ -8,12 +8,14 @@
  * Uses Antigravity CLI's native `agy acp` mode for stdio JSON-RPC communication.
  */
 
-import { handoff } from './handoff.js';
+import { handoff, loadCommand } from './handoff.js';
 
 // The active version folder runs this command when one is installed; else the code below.
 if (!(await handoff('codemie-agy-acp'))) {
-  const { AgentCLI } = await import('../dist/agents/core/AgentCLI.js');
-  const { AgentRegistry } = await import('../dist/agents/registry.js');
+  const [{ AgentCLI }, { AgentRegistry }] = await loadCommand(async () => [
+    await import('../dist/agents/core/AgentCLI.js'),
+    await import('../dist/agents/registry.js'),
+  ]);
 
   const agent = AgentRegistry.getAgent('agy-acp');
   if (!agent) {

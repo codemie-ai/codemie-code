@@ -7,7 +7,7 @@
 
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { handoff } from './handoff.js';
+import { handoff, loadCommand } from './handoff.js';
 
 // Loaded only when the global copy runs this command (see the hand-off below).
 let chalk;
@@ -189,12 +189,18 @@ async function handleCopilotOnlyModelUx() {
 
 // The active version folder runs this command when one is installed; else the code below.
 if (!(await handoff('codemie-copilot'))) {
-  ({ default: chalk } = await import('chalk'));
-  ({ default: inquirer } = await import('inquirer'));
-  const { AgentCLI } = await import('../dist/agents/core/AgentCLI.js');
-  const { AgentRegistry } = await import('../dist/agents/registry.js');
-  ({ applySavedCopilotModel, loadCopilotLaunchEnv, resolveCopilotModel } = await import('../dist/agents/plugins/copilot-cli/index.js'));
-  const { getCodemiePath } = await import('../dist/utils/paths.js');
+  const [chalkModule, inquirerModule, { AgentCLI }, { AgentRegistry }, copilotCli, { getCodemiePath }] =
+    await loadCommand(async () => [
+      await import('chalk'),
+      await import('inquirer'),
+      await import('../dist/agents/core/AgentCLI.js'),
+      await import('../dist/agents/registry.js'),
+      await import('../dist/agents/plugins/copilot-cli/index.js'),
+      await import('../dist/utils/paths.js'),
+    ]);
+  chalk = chalkModule.default;
+  inquirer = inquirerModule.default;
+  ({ applySavedCopilotModel, loadCopilotLaunchEnv, resolveCopilotModel } = copilotCli);
   SAVED_MODEL_PATH = getCodemiePath('agents', 'copilot-cli', 'model.json');
 
   try {

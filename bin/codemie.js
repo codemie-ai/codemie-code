@@ -5,7 +5,8 @@
  * Entry point for the codemie executable
  */
 
-import { handoff } from './handoff.js';
+import { readFile } from 'node:fs/promises';
+import { handoff, handsBack, loadCommand } from './handoff.js';
 import { consumeRelaunchMarker } from './relaunch.js';
 
 // The active version folder runs this command when one is installed (bin/handoff.js); else the
@@ -48,8 +49,18 @@ if (!(await handoff('codemie'))) {
     process.exit(1);
   }
 
-  const { logger } = await import('../dist/utils/logger.js');
-  const { getInvocationContext } = await import('../dist/utils/invocation-context.js');
+  // Everything the command needs loads before any start-up work below, so a damaged version folder
+  // is found while the global copy can still take over (bin/handoff.js).
+  const load = modules => loadCommand(modules).catch((error) => {
+    if (handsBack(error)) throw error;
+    console.error('Error:', error.message);
+    process.exit(1);
+  });
+
+  const [{ logger }, { getInvocationContext }] = await load(async () => [
+    await import('../dist/utils/logger.js'),
+    await import('../dist/utils/invocation-context.js'),
+  ]);
 
   // A process an agent runs as a hook: its stdout is the agent's protocol channel
   // (Claude Code adds a hook's stdout to the model's context), so start-up output
@@ -84,8 +95,17 @@ if (!(await handoff('codemie'))) {
   const isMachineOutput = invocation.json;
 
   // Imported after the console switch: their module graph logs at import time.
-  const { MigrationRunner } = await import('../dist/migrations/index.js');
-  const { checkAndPromptForUpdate } = await import('../dist/utils/cli-updater.js');
+  // dist/cli/index.js runs the program when it is imported, so only its own imports load here, and
+  // the file itself is read to prove that it is there.
+  const [{ MigrationRunner }, { checkAndPromptForUpdate }] = await load(async () => [
+    await import('../dist/migrations/index.js'),
+    await import('../dist/utils/cli-updater.js'),
+    await import('../dist/cli/program.js'),
+    await import('../dist/cli/first-time.js'),
+    await import('../dist/utils/system-proxy-dispatcher.js'),
+    await import('../dist/cli/commands/shared/analytics-collection/local-notice.js'),
+    await readFile(new URL('index.js', new URL('../dist/cli/', import.meta.url))),
+  ]);
 
   // Auto-run pending migrations (happens at startup)
   // Migrations are tracked in ~/.codemie/migrations.json and only run once
@@ -118,10 +138,12 @@ if (!(await handoff('codemie'))) {
   // Skip for the unattended scheduled analytics sync job (no user to notify)
   // Non-blocking: failures don't prevent CLI from running
   // Skip in a child the previous release relaunched after its update
+  // Skip for `self-update` and `update`: the background install would hold the update lock, and
+  // the command could not install in the foreground with progress
   const isTestEnvironment = process.env.NODE_ENV === 'test' || process.env.VITEST === 'true';
   // An Orca session export keeps its private identity channel to the parent: no prompt there.
   const isOrcaExport = typeof process.send === 'function' && process.env.CODEMIE_ORCA_SESSION_IPC === '1';
-  if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput && !isCompletion && !isRelaunched && !isOrcaExport) {
+  if (!isTestEnvironment && !isHookProcess && !isScheduledRun && !isMachineOutput && !isCompletion && !invocation.selfUpdate && !isRelaunched && !isOrcaExport) {
     try {
       await checkAndPromptForUpdate();
     } catch (error) {
