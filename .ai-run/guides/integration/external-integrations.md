@@ -142,8 +142,12 @@ CodeMie injects model config via env vars before spawning OpenCode. One owner mo
 
 The user's effective `experimental` is resolved read-only from their config layers
 (`opencode-user-config.ts`). Layer order and replace/merge semantics live in one constants file,
-`opencode-layering.ts`; the values are ASSUMED for OpenCode 2.x, see
+`opencode-layering.ts`; the values were verified against a real OpenCode 2.2.5 build (`opencode debug config`
+and a scripted nested-subagent run), see
 `docs/superpowers/tasks/2026-12-02-epmcdme-16949-opencode-subagent-depth/gate0-findings.md`.
+The depth key is `experimental.subagent_depth` on 2.x. A top-level `subagent_depth` is ignored by 2.x; on 1.18.2 it is
+honored and the CLI-sent `experimental.subagent_depth` is tolerated and dropped, so it never overrides the user's value.
+The guarantee covers user-config layers only: system-dir and macOS managed config outrank inline config.
 Problems (malformed or oversized config, a raised depth) are reported as stderr notices (`opencode-notices.ts`),
 never stdout. `print-config.ts` reads the combined view via `readEffectiveOpenCodeConfig`.
 
