@@ -22,6 +22,7 @@ codemie self-update              # Update CodeMie CLI itself
 codemie doctor [options]         # Health check and diagnostics
 codemie completion <shell>       # Print a bash, zsh or fish completion script (see SHELL-COMPLETIONS.md)
 codemie plugin <command>         # Manage native plugins
+codemie orca-plugin <command>    # Install and update the bundled Orca plugin
 codemie mcp <command>            # Manage MCP servers registered with Claude Code
 codemie mcp-proxy <url>          # Stdio-to-HTTP MCP proxy with OAuth support
 codemie mcp-auth [callback-url]  # Finish an MCP login by pasting the browser's callback URL
@@ -31,6 +32,35 @@ codemie version                  # Show version information
 ```
 
 `codemie setup` ends with an **Analytics privacy** step: it shows what analytics sends and hides, the current setting for all projects and for this project, and asks "Hide prompts in analytics?" with the choices Off, On for all projects, and On for this project only. See [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
+
+## Orca Plugin Commands
+
+The package ships the `codemie` Orca plugin. These commands drive the `orca` CLI to install it; they are separate from `codemie plugin`, which manages native Anthropic-format plugins.
+
+```bash
+codemie orca-plugin install [--yes]   # Install the bundled plugin
+codemie orca-plugin update [--yes]    # Update to the bundled version
+codemie orca-plugin status            # Read-only: installed or not, up to date or not
+node scripts/orca-plugin.mjs <install|update|status> [--yes]   # Same logic from a source checkout (needs a build)
+```
+
+- **Trust and approval.** Updates of the bundled plugin come from the npm package. Orca asks for approval when it needs one (exit code 3 with an `--approve` value); the CLI shows the message and reruns with that value only after you confirm in a terminal. Without a terminal, even with `--yes`, nothing is approved and the command exits 3.
+- **Take-over.** A plugin registered from another source (for example `orca plugin install ./codemie`) is replaced by the bundled copy only after confirmation or `--yes`. Declining exits 0 on a terminal; without a terminal and without `--yes` it exits 1.
+- **Exit codes.** 0 on success, up to date or a declined prompt; 1 when Orca is missing, fails or times out; Orca's own code otherwise (3 for a pending approval). `status` never changes anything.
+- **Package marker.** A successful install or update writes `~/.codemie/orca-plugin.json` (`$CODEMIE_HOME` is respected) with the package root, which the plugin reads to run this CLI version.
+- **Orca lookup.** `ORCA_CLI_COMMAND` overrides the `orca` command found on `PATH`.
+
+### Automatic updates and first installation
+
+Global npm installs and upgrades run an Orca check in `postinstall`. This includes `codemie self-update` and CLI auto-updates. Local dependency installs, CI and npm installs with `--ignore-scripts` skip this step.
+
+- If the bundled plugin is registered and its content changed, CodeMie updates it without a prompt. Orca retains existing approvals. If an update requires new permissions, use `codemie orca-plugin update` in a terminal to review them.
+- If the plugin is missing, one question covers installation and the worker access Orca lists. The CLI records the offer in `~/.codemie/orca-plugin-offered.json` and honors refusals from previous versions. Declining stops future offers across upgrades. Use `codemie orca-plugin install` to opt in later.
+- If the registered source is another folder, automatic updates leave it alone. Run `codemie orca-plugin install` to switch to the bundled source.
+
+When npm has no terminal or Orca is unavailable, the next interactive launch of the same CLI can finish pending work. The initial Orca check has a two-second timeout. Set `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1` to suppress the first-install question. Hooks, scheduled runs, machine-readable output, help, task mode, completion and explicit `orca-plugin` commands skip the prompt.
+
+Shell completion lists `orca-plugin` and its actions automatically: it is generated from the command tree.
 
 ## Codebase Memory Commands
 
