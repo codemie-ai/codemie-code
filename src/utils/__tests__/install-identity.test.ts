@@ -1,7 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import ts from 'typescript';
+import type { InstallIdentity } from '../install-identity.js';
 
 const KEY = Symbol.for('codemie.install-identity');
 const globals = globalThis as unknown as Record<symbol, unknown>;
@@ -106,6 +110,100 @@ describe('install-identity', () => {
       expect(() => mod.codeRoot()).not.toThrow();
       expect(mod.codeRoot()).toBe(packageRoot);
       expect(mod.activeVersion()).toBe('');
+    });
+  });
+
+  // Runs the real module from a real version folder in its own process: `import.meta.url` decides the
+  // root, and nothing else is there to import, so this also proves it needs Node built-ins only.
+  describe('when code is started directly from a version folder', () => {
+    let root: string;
+    let home: string;
+    let globalRoot: string;
+    let versionRoot: string;
+
+    const packageIn = (version: string): string =>
+      path.join(home, 'versions', version, 'node_modules', '@codemieai', 'code');
+    const writePackage = (dir: string, version: string, name = '@codemieai/code'): void => {
+      mkdirSync(path.join(dir, 'dist', 'utils'), { recursive: true });
+      writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name, version, type: 'module' }));
+      const source = readFileSync(path.join(packageRoot, 'src', 'utils', 'install-identity.ts'), 'utf-8');
+      const { outputText } = ts.transpileModule(source, {
+        compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+      });
+      writeFileSync(path.join(dir, 'dist', 'utils', 'install-identity.js'), outputText);
+    };
+    const pointerTo = (globalDir: string, over: Record<string, unknown> = {}): string =>
+      JSON.stringify({ schema: 1, version: '2.0.0', globalDir, installedOver: '1.0.0', ...over });
+    const writePointer = (content: string): void => writeFileSync(path.join(home, 'versions', 'active.json'), content);
+    const identityFrom = (dir: string): InstallIdentity => {
+      const url = pathToFileURL(path.join(dir, 'dist', 'utils', 'install-identity.js')).href;
+      const script = `const m = await import(${JSON.stringify(url)}); console.log(JSON.stringify(m.installIdentity()));`;
+      const stdout = execFileSync(process.execPath, ['--input-type=module', '-e', script], {
+        encoding: 'utf-8',
+        env: { ...process.env, CODEMIE_HOME: home },
+      });
+      return JSON.parse(stdout) as InstallIdentity;
+    };
+
+    beforeEach(() => {
+      root = realpathSync(mkdtempSync(path.join(tmpdir(), 'identity-')));
+      home = path.join(root, 'home');
+      globalRoot = path.join(root, 'global', 'node_modules', '@codemieai', 'code');
+      versionRoot = packageIn('2.0.0');
+      writePackage(globalRoot, '1.0.0');
+      writePackage(versionRoot, '2.0.0');
+    });
+
+    afterEach(() => {
+      rmSync(root, { recursive: true, force: true });
+    });
+
+    it('should take the global package from the pointer and keep the running folder as codeRoot', () => {
+      writePointer(pointerTo(globalRoot));
+      expect(identityFrom(versionRoot)).toEqual({
+        stableEntry: path.join(globalRoot, 'bin', 'codemie.js'),
+        globalRoot,
+        codeRoot: versionRoot,
+        version: '2.0.0',
+        invokedAs: 'codemie',
+      });
+    });
+
+    it('should do the same from a folder that is not the active one', () => {
+      const older = packageIn('1.5.0');
+      writePackage(older, '1.5.0');
+      writePointer(pointerTo(globalRoot));
+      expect(identityFrom(older)).toMatchObject({ globalRoot, codeRoot: older, version: '1.5.0' });
+    });
+
+    it('should ignore the pointer when the code runs outside the versions folder', () => {
+      const checkout = path.join(root, 'checkout');
+      writePackage(checkout, '3.0.0');
+      writePointer(pointerTo(globalRoot));
+      expect(identityFrom(checkout)).toMatchObject({ globalRoot: checkout, codeRoot: checkout });
+    });
+
+    it('should keep its own folder, without throwing, when no pointer names a usable global package', () => {
+      const foreign = path.join(root, 'foreign');
+      const other = packageIn('1.5.0');
+      writePackage(foreign, '1.0.0', 'something-else');
+      writePackage(other, '1.5.0');
+      const own = { globalRoot: versionRoot, codeRoot: versionRoot };
+
+      expect(identityFrom(versionRoot)).toMatchObject(own);
+      for (const pointer of [
+        '{ not json',
+        'null',
+        pointerTo(globalRoot, { schema: 2 }),
+        pointerTo(globalRoot, { globalDir: 42 }),
+        pointerTo('relative/dir'),
+        pointerTo(path.join(root, 'gone')),
+        pointerTo(foreign),
+        pointerTo(other),
+      ]) {
+        writePointer(pointer);
+        expect(identityFrom(versionRoot), pointer).toMatchObject(own);
+      }
     });
   });
 });

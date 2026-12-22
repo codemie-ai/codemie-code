@@ -1,5 +1,6 @@
 /** Orca registration and one-time installation offer, scoped to CODEMIE_HOME. */
 import { mkdir, readFile, rm, writeFile } from 'fs/promises';
+import { installIdentity, isInVersionsFolder } from '@/utils/install-identity.js';
 import { getCodemieHome, getCodemiePath } from '@/utils/paths.js';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { PACKAGE_ROOT } from './bundled.js';
@@ -10,9 +11,15 @@ const MARKER_FILE = 'orca-plugin.json';
 const OFFER_FILE = 'orca-plugin-offered.json';
 const DECLINED_FILE = 'orca-plugin-declined.json';
 
-/** Records where this package is installed; the plugin's cli.mjs reads `packageRoot` from it. */
+/**
+ * Records where this package is installed; the plugin's cli.mjs reads `packageRoot` from it. A version
+ * folder is recorded as the global package it belongs to: a later update prunes the folder, and
+ * cli.mjs finds the active version from the global package.
+ */
 export async function writePackageRootMarker(packageRoot: string = PACKAGE_ROOT): Promise<void> {
-  await writeJsonFileAtomic(getCodemiePath(MARKER_FILE), { packageRoot });
+  await writeJsonFileAtomic(getCodemiePath(MARKER_FILE), {
+    packageRoot: isInVersionsFolder(packageRoot) ? installIdentity().globalRoot : packageRoot,
+  });
 }
 
 // Older releases stored a declined bundle hash. Any such refusal is permanent,

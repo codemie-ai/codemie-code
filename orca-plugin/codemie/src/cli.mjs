@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
-import { access, constants, readFile, readdir, realpath } from 'node:fs/promises'
+import { access, constants, readFile, readdir, realpath, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
@@ -53,18 +53,47 @@ export async function analyticsNode() {
   throw new ProfileError('CodeMie analytics requires Node.js 20 or later.')
 }
 
-async function install(root, executable) {
+const readJson = path => readFile(path, 'utf8').then(JSON.parse).catch(() => null)
+const codemieHome = () => process.env.CODEMIE_HOME || join(homedir(), '.codemie')
+
+async function packageAt(root) {
   const built = await access(join(root, 'dist'), constants.R_OK).then(() => true, () => false)
   if (!built) return null
-  const pkg = await readFile(join(root, 'package.json'), 'utf8').then(JSON.parse).catch(() => null)
-  return pkg?.name === packageName ? { root, executable, version: String(pkg.version ?? '') } : null
+  const pkg = await readJson(join(root, 'package.json'))
+  return pkg?.name === packageName ? { root, version: String(pkg.version ?? '') } : null
+}
+
+// The version folder that the entry of the global package at `root` hands its commands to, or null when
+// that package runs itself. Follows the conditions of bin/handoff.js in the CLI package, so the modules
+// imported here come from the version whose commands run.
+async function activeVersion(root, globalVersion) {
+  const uid = process.geteuid?.()
+  if (uid === 0) return null
+  const versions = join(codemieHome(), 'versions')
+  const pointer = await readJson(join(versions, 'active.json'))
+  if (pointer?.schema !== 1 || pointer.installedOver !== globalVersion) return null
+  if (typeof pointer.globalDir !== 'string' || typeof pointer.version !== 'string') return null
+  if (!/^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.+-]+)?$/.test(pointer.version)) return null
+  const [bound, own] = await Promise.all([pointer.globalDir, root].map(path => realpath(path).catch(() => null)))
+  if (!own || bound !== own) return null
+  const folder = join(versions, pointer.version)
+  if (uid !== undefined && (await stat(folder).catch(() => null))?.uid !== uid) return null
+  const active = await packageAt(join(folder, 'node_modules', ...packageName.split('/')))
+  return active?.version === pointer.version ? active : null
+}
+
+// Modules are imported from `root`. `executable` stays the entry that was found: it hands off by itself.
+async function install(root, executable) {
+  const own = await packageAt(root)
+  if (!own) return null
+  const active = await activeVersion(root, own.version)
+  return { root: (active ?? own).root, executable, version: (active ?? own).version }
 }
 
 // The package root the CLI recorded for this plugin in `<CODEMIE_HOME or ~/.codemie>/orca-plugin.json`
 // (`{ "packageRoot": "..." }`). A missing, unparsable or malformed marker is no marker.
 async function markedRoot() {
-  const home = process.env.CODEMIE_HOME || join(homedir(), '.codemie')
-  const marker = await readFile(join(home, 'orca-plugin.json'), 'utf8').then(JSON.parse).catch(() => null)
+  const marker = await readJson(join(codemieHome(), 'orca-plugin.json'))
   return typeof marker?.packageRoot === 'string' && marker.packageRoot ? marker.packageRoot : null
 }
 
@@ -75,9 +104,9 @@ export async function* codeMieInstalls() {
   const bundled = dirname(fileURLToPath(new URL('../../../package.json', import.meta.url)))
   const local = join(bundled, 'orca-plugin', 'codemie', 'src', 'cli.mjs') === fileURLToPath(import.meta.url)
   for (const root of [process.env.CODEMIE_PACKAGE_ROOT, await markedRoot(), local && bundled]) {
-    if (!root || seen.has(root)) continue
+    if (!root) continue
     const found = await install(root, join(root, 'bin', 'codemie.js'))
-    if (found) {
+    if (found && !seen.has(found.root)) {
       seen.add(found.root)
       yield found
     }

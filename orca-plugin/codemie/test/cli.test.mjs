@@ -107,6 +107,37 @@ test('the marker comes before the PATH search', { skip: process.platform === 'wi
   assert.deepEqual((await found()).map(install => install.root), [fromMarker, onPath])
 })
 
+// A global package with an active version folder, as a self-update leaves them.
+async function versionedInstall(codemieHome, pointer = {}) {
+  const globalRoot = await fakePackage('global')
+  const versionRoot = join(codemieHome, 'versions', '10.0.0', 'node_modules', '@codemieai', 'code')
+  await mkdir(join(versionRoot, 'dist'), { recursive: true })
+  await writeFile(join(versionRoot, 'package.json'), JSON.stringify({ name: '@codemieai/code', version: '10.0.0' }))
+  await writeFile(join(codemieHome, 'versions', 'active.json'), JSON.stringify({
+    schema: 1, version: '10.0.0', globalDir: globalRoot, installedOver: '9.9.9', ...pointer
+  }))
+  await writeMarker(codemieHome, { packageRoot: globalRoot })
+  return { globalRoot, versionRoot }
+}
+
+test('a global package runs through its stable entry and imports from the active version', async () => {
+  const codemieHome = await isolate()
+  const { globalRoot, versionRoot } = await versionedInstall(codemieHome)
+  assert.deepEqual((await found())[0], {
+    root: versionRoot, executable: join(globalRoot, 'bin', 'codemie.js'), version: '10.0.0'
+  })
+})
+
+test('the global package itself is used when its entry would not hand off', async () => {
+  const pointers = [
+    { schema: 2 }, { version: '../10.0.0' }, { version: '11.0.0' }, { installedOver: '9.9.8' }, { globalDir: tmpdir() }
+  ]
+  for (const pointer of pointers) {
+    const { globalRoot } = await versionedInstall(await isolate(), pointer)
+    assert.equal((await found())[0].root, globalRoot, JSON.stringify(pointer))
+  }
+})
+
 test('a missing marker falls through to the PATH search', async () => {
   await isolate()
   assert.deepEqual(await found(), [])

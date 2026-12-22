@@ -138,6 +138,10 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
         return;
       }
     }
+    // Moving the source is an `orca plugin install`, for which Orca may want approval. Only a terminal
+    // can give it: ask there, and keep the sync pending until one could.
+    const repoint = assessment.decision.action === 'update' && assessment.decision.repoint === true;
+    const canAsk = deps.isTTY && (action === 'install' || repoint);
     let asked = false;
     let completed = false;
     try {
@@ -146,7 +150,7 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
         deps: {
           runner: deps.makeRunner(cmd),
           automatic: true,
-          isTTY: action === 'install' && deps.isTTY,
+          isTTY: canAsk,
           confirm: question => {
             asked = true;
             return deps.confirm(question);
@@ -155,7 +159,7 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
         },
       });
       completed = result.exitCode === 0;
-      if (completed || result.declined || asked) await deps.finish();
+      if (completed || asked || (result.declined && !repoint)) await deps.finish();
     } finally {
       if (action === 'install' && !asked && !completed) await deps.release();
     }

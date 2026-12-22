@@ -22,6 +22,12 @@ import { join } from 'path';
 // child_process.exec is wrapped via util.promisify at module load. Providing a
 // promisify.custom implementation lets us control the async result deterministically.
 const execAsyncMock = vi.hoisted(() => vi.fn());
+// A checkout never updates itself: cli-updater runs here as a global npm install would
+vi.mock('../self-update/update-eligibility.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../self-update/update-eligibility.js')>()),
+  isNpmGlobalInstall: vi.fn(async () => true),
+}));
+
 vi.mock('child_process', async (importOriginal) => {
   const actual = await importOriginal<typeof import('child_process')>();
   const execFn = ((): void => undefined) as unknown as typeof actual.exec;

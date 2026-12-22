@@ -2,7 +2,7 @@
  * Orca plugin state: package-root marker and one-time offers, under a temp CODEMIE_HOME.
  * @group unit
  */
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, readFile, readdir, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
@@ -49,6 +49,30 @@ describe('writePackageRootMarker', () => {
     const { packageRoot } = await readMarker();
     const pkg = JSON.parse(await readFile(join(packageRoot, 'package.json'), 'utf8'));
     expect(pkg.name).toBe('@codemieai/code');
+  });
+
+  it('records the stable global package instead of a version folder', async () => {
+    const KEY = Symbol.for('codemie.install-identity');
+    const globals = globalThis as unknown as Record<symbol, unknown>;
+    const versionRoot = (version: string) => join(home, 'versions', version, 'node_modules', '@codemieai', 'code');
+    globals[KEY] = {
+      stableEntry: '/global/code/bin/codemie.js',
+      globalRoot: '/global/code',
+      codeRoot: versionRoot('1.2.3'),
+      version: '1.2.3',
+      invokedAs: 'codemie',
+    };
+    try {
+      vi.resetModules();
+      const fresh = await import('../state.js');
+      await fresh.writePackageRootMarker();
+      expect(await readMarker()).toEqual({ packageRoot: '/global/code' });
+      // The installer names the folder it just activated, which is not the one its own code runs from.
+      await fresh.writePackageRootMarker(versionRoot('1.2.4'));
+      expect(await readMarker()).toEqual({ packageRoot: '/global/code' });
+    } finally {
+      delete globals[KEY];
+    }
   });
 
   it('leaves no temp files behind', async () => {
