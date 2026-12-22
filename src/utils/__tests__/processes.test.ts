@@ -15,6 +15,7 @@ vi.mock('../logger.js', () => ({
 }));
 
 vi.mock('@/utils/npm-prefix.js', () => ({
+  getNpmGlobalConfigArgs: vi.fn().mockResolvedValue(['--globalconfig', '/etc/npmrc']),
   getNpmPrefixArgs: vi.fn().mockResolvedValue([])
 }));
 
@@ -50,6 +51,19 @@ describe('npm utility', () => {
       );
       expect(logger.success).toHaveBeenCalledWith(
         'test-package installed successfully'
+      );
+    });
+
+    it('keeps the global npm config when installing into a given prefix', async () => {
+      execSpy.mockResolvedValue({ code: 0, stdout: '', stderr: '' });
+
+      const { installGlobal } = await import('../processes.js');
+      await installGlobal('test-package', { prefix: '/work/next' });
+
+      expect(execSpy).toHaveBeenCalledWith(
+        'npm',
+        ['install', '-g', '--prefix', '/work/next', '--globalconfig', '/etc/npmrc', 'test-package'],
+        expect.anything()
       );
     });
 

@@ -11,6 +11,7 @@ import { readFile } from 'fs/promises';
 import { homedir } from 'os';
 import { getDirname, isSamePath } from '@/utils/paths.js';
 import { getPathModule, isWindows } from '@/utils/platform.js';
+import { NpmError, NpmErrorCode } from '@/utils/errors.js';
 import { exec } from '@/utils/exec.js';
 
 const WIN32_LAYOUT = ['node_modules', '@codemieai', 'code'];
@@ -108,10 +109,12 @@ export function getLegacyNpmPrefixPath(platform: NodeJS.Platform = process.platf
 }
 
 const NPM_LOOKUP_TIMEOUT_MS = 5000;
+/** For a lookup an install cannot go on without: a cold npm on a busy machine can need more than 5 seconds. */
+export const NPM_CONFIG_TIMEOUT_MS = 30 * 1000;
 
-async function readNpmValue(args: string[]): Promise<string | null> {
+async function readNpmValue(args: string[], timeout = NPM_LOOKUP_TIMEOUT_MS): Promise<string | null> {
   try {
-    const result = await exec('npm', args, { shell: isWindows(), timeout: NPM_LOOKUP_TIMEOUT_MS });
+    const result = await exec('npm', args, { shell: isWindows(), timeout });
     if (result.code !== 0) {
       return null;
     }
@@ -167,6 +170,31 @@ export async function getUserNpmrcPrefix(): Promise<string | null> {
  */
 export async function getCodemieOrGlobalNpmPrefix(): Promise<string | null> {
   return getCodemieNpmPrefix() ?? getGlobalNpmPrefix();
+}
+
+/**
+ * `--globalconfig` args for an npm run with a `--prefix` of its own. npm looks for its global config
+ * file inside the prefix, so without them the registry, proxy and CA settings kept there are lost.
+ * The file of the prefix CodeMie runs from comes first, as in an install into that prefix; when there is
+ * none, the file of the npm on PATH is used.
+ *
+ * @throws {NpmError} If npm does not name the file: an install without those settings could use another registry
+ */
+export async function getNpmGlobalConfigArgs(): Promise<string[]> {
+  const lookup = ['config', 'get', 'globalconfig'];
+  const codemiePrefix = getCodemieNpmPrefix();
+  if (codemiePrefix) {
+    const ownConfig = await readNpmValue([...lookup, '--prefix', codemiePrefix], NPM_CONFIG_TIMEOUT_MS);
+    if (ownConfig && existsSync(ownConfig)) {
+      return ['--globalconfig', ownConfig];
+    }
+  }
+
+  const globalConfig = await readNpmValue(lookup, NPM_CONFIG_TIMEOUT_MS);
+  if (!globalConfig) {
+    throw new NpmError('npm did not report the path of its global config file', NpmErrorCode.UNKNOWN);
+  }
+  return ['--globalconfig', globalConfig];
 }
 
 /**
