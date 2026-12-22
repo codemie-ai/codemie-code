@@ -113,9 +113,14 @@ describe('scripts/postinstall.mjs pointer handling', () => {
     expect(existsSync(orcaMarker)).toBe(false);
   });
 
-  it('still runs the Orca sync and the PATH step on a plain global install', () => {
+  it('still runs the Orca sync on a plain global install', () => {
     runPostinstall({ npm_config_global: 'true' });
     expect(existsSync(orcaMarker)).toBe(true);
+  });
+
+  // The npm stub is a shell script, and the step edits a POSIX shell's rc file
+  it.skipIf(process.platform === 'win32')('still runs the PATH step on a plain global install', () => {
+    runPostinstall({ npm_config_global: 'true' });
     expect(existsSync(join(home, '.zshrc'))).toBe(true);
   });
 });

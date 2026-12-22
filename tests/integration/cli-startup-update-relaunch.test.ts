@@ -15,11 +15,14 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { isElevatedProcess } from '../../src/utils/self-update/elevation.js';
 import { createFakeNpmUpdate, FAKE_NEW_VERSION, type FakeNpmUpdate } from '../helpers/fake-npm-update.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const REPO_VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')) as { version: string }).version;
 const WAIT_MS = 30_000;
+/** An elevated process never installs updates (GitHub's Windows runners are elevated). */
+const ELEVATED = isElevatedProcess();
 
 interface StateFile {
   target: string;
@@ -60,7 +63,7 @@ describe('startup auto-update in the background', () => {
     throw new Error(`the background installer did not record attempt ${attempts} within ${WAIT_MS}ms`);
   }
 
-  it('runs the command on the installed version and installs in a detached process (AC1)', async () => {
+  it.skipIf(ELEVATED)('runs the command on the installed version and installs in a detached process (AC1)', async () => {
     const res = await fixture.run(['--version']);
 
     expect(res.code).toBe(0);
@@ -79,7 +82,7 @@ describe('startup auto-update in the background', () => {
     expect(manifest.version).toBe(REPO_VERSION);
   }, 60_000);
 
-  it('retries a failed install on the next command without asking the registry, with one notice (AC6)', async () => {
+  it.skipIf(ELEVATED)('retries a failed install on the next command without asking the registry, with one notice (AC6)', async () => {
     await fixture.run(['--version']);
     await waitForFailedAttempt(1);
     const viewsBefore = fixture.npmCalls().filter(args => args[0] === 'view').length;

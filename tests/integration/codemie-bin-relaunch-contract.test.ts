@@ -40,7 +40,7 @@ describe('bin/codemie.js update wiring', () => {
   const check = body.indexOf('await checkAndPromptForUpdate()');
 
   it('imports only the marker from the relay', () => {
-    expect(body).toMatch(/^import\s*\{\s*consumeRelaunchMarker\s*\}\s*from\s*'\.\/relaunch\.js';/m);
+    expect(body).toMatch(/^import\s*\{\s*RELAUNCH_MARKER,\s*consumeRelaunchMarker\s*\}\s*from\s*'\.\/relaunch\.js';/m);
     expect(body).not.toMatch(/\brelaunch\s*\(/);
   });
 

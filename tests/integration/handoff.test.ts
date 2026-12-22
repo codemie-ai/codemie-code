@@ -87,7 +87,8 @@ interface Fixture {
 }
 
 function createFixture(): Fixture {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'codemie-handoff-')));
+  // The native form: on Windows vitest imports handoff.js under it, and a temp folder can have a short name too
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'codemie-handoff-')));
   const home = join(root, 'home');
   const globalDir = join(root, 'global');
   const versionsRoot = join(home, 'versions');
