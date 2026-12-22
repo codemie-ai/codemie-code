@@ -19,7 +19,6 @@ All notable changes to this project are documented in this file, following [Keep
 
 - `codemie proxy connect` with a background connector (such as `--claude-otlp`) and no `--profile` asks in a terminal which profile to use when the recorded one is not the active SSO profile, with the active profile preselected; without a terminal it keeps the recorded profile and prints where it came from and how to switch
 - The held-sessions finding of `codemie proxy status`, `start`, `restart`, `connect`, `analytics status` and `doctor` gives one fix everywhere, `codemie profile login --url <login URL>` (sign in as the destination's owner); a session held for an earlier account or destination says that the current destination cannot send it and when it is deleted, in place of a `codemie proxy connect` that cannot send it
-- The package no longer installs `codemie-code` binaries that are never run, so installs and updates are smaller: about 160 MB less on Windows x64, 110 MB on Intel Macs, 140 MB on Linux arm64 and 440 MB on Linux x64
 
 ### Fixed
 
