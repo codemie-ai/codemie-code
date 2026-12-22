@@ -47,6 +47,8 @@ async function processLocatedTranscripts(record: Session | null, sessionId: stri
       const result = await adapter.processSession(transcript, sessionId, {
         sessionId,
         agentSessionId: basename(transcript, '.jsonl'),
+        // Each chat's own file: its sub-agent transcripts sit next to it
+        agentSessionFile: transcript,
         apiBaseUrl: sendPathApiUrl(env) || '',
         cookies: '',
         clientType: env.CODEMIE_CLIENT_TYPE || 'codemie-claude-acp',
