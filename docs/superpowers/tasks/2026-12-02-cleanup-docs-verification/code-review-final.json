@@ -1,0 +1,740 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Proceed to the pull request under the user's standing instruction of 2026-12-02 (apply best-guess decisions, finish, open the PR for review). CR-001 stays open as a merge condition in the PR; no security sign-off is claimed"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "24 findings, 9 blocking; confidence low"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "8 of 9 blocking findings resolved; CR-001 (no security-review sign-off for the analytics attribution change) unresolved: no code change is asked, the sign-off is a merge condition"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Proceed to the pull request under the user's standing instruction of 2026-12-02 (apply best-guess decisions, finish, open the PR for review). CR-001 stays open as a merge condition in the PR; no security sign-off is claimed"
+    }
+  ],
+  "reviewed_head": "487f0ab0786421aff0270a4aa1350f09d6fb6008",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 9 blocking findings in the fix set: CR-002 to CR-009 are resolved on source read at the working tree over dc0fac68f (CR-006 on its mapped evidence), and CR-001 is unresolved: its mapped decision was recorded by the orchestrator while the user was away, not by a human, and its outcome states that the security-review sign-off still does not exist and is left as an open merge condition. No advisory id was in the fix set; nothing new was looked for on this round.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "public-api",
+    "high-blast-radius",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 8,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "CHANGELOG.md",
+      "line": 26,
+      "title": "Attribution change lacks security-review sign-off",
+      "problem": "security-practices.md, 'CRITICAL: Project & User Attribution Headers' rule 1 and its reviewer checklist, requires a recorded security-review sign-off for any change to the derivation source of project or user attribution. The range changes that derivation (src/agents/core/event-fields/identity-fields.ts:166-204, analytics project resolution; src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts:118-126, the owner-bound destination segment), and CHANGELOG.md:26 itself states that no sign-off is recorded.",
+      "impact": "The guide and the git-workflow review checklist make the sign-off a condition of merge, because these identifiers back audit trails, tenant isolation and per-user accounting. Only a human security reviewer can supply it.",
+      "recommendation": "Obtain the security-review sign-off for the attribution change and record it (pull request description, and the CHANGELOG.md:26 entry that says none is recorded) before merge. No code change is needed.",
+      "status": "wont-fix",
+      "check_notes": "fix_evidence maps a decision with an outcome and a rationale, but the rationale says the orchestrator recorded it under a standing best-guess instruction while the user was away: no human decision is recorded. The outcome itself says no sign-off exists; it is carried as an open merge condition for the pull request. CHANGELOG.md:26 is unchanged.",
+      "fix": {
+        "change": "No code or doc change: the security-review sign-off stays an open merge condition carried by the pull request; CHANGELOG.md:26 still says none is recorded (decision recorded in code-review-fix-evidence.local.json).",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "No security-review sign-off exists and none is claimed. The sign-off is obtained in the pull request: its description will carry a \"security review sign-off required before merge\" item for the analytics attribution-source change, and the CHANGELOG CRITICAL call-out keeps saying that no sign-off is recorded yet. No code change.",
+        "rationale": "The orchestrator's recorded choice under the user's standing best-guess instruction (the user is away). Only a human security reviewer can give the sign-off, so it stays an open merge condition carried by the pull request; CHANGELOG.md line 26 is left unchanged and no document says a sign-off was given."
+      },
+      "disposition": {
+        "rationale": "Not a code defect: the finding asks for a security-review sign-off before merge. The user is away and left a standing instruction (2026-12-02: \"apply best guess decisions w/o me. I won't be available. finish work, create pr and send for review\"). No sign-off is claimed. The pull request description carries \"security-review sign-off for the analytics attribution-source change required before merge\" as an open item, and CHANGELOG.md keeps stating that none is recorded. The orchestrator does not merge.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/ANALYTICS-SYNC.md",
+      "line": 842,
+      "title": "Listed docs still contradict the code",
+      "problem": "Spec section 3 (listed docs made consistent with the code) is partial. docs/ANALYTICS-SYNC.md:842-843 still says that with sync settings that do not load 'Claude Code's hooks gather nothing', while the same file's new 'One mode per machine' text and follow-ups.md (S3a CR-021) say the hooks then take the backend collection and may start a recorded profile's proxy. Further stale sentences in the same set of files: ANALYTICS-SYNC.md:836-838 still calls `codemie analytics sync install` 'the one command that writes the clients' settings there' in place of `proxy connect`, although the file now documents `proxy connect` on a local machine; the `localSwitchTried` sentence near line 312 describes an install on a machine with a profile that the new install rule no longer produces; AGENTS.md describes the local mode as turned on by `sync install` only, without the one-time switch by a scheduled run; CHANGELOG.md:12 says `codemie doctor` shows one line per session while the per-session documentation in docs/COMMANDS.md and the local-mode command table name no session lines for it.",
+      "impact": "A required spec requirement ships partly unmet: a reader of the analytics docs is told a broken settings file stops Claude Code's collection when it in fact sends through the backend path, and is pointed at the wrong command on a local machine. Only lines 836-846 of ANALYTICS-SYNC.md and CHANGELOG.md:12 were read here; the other sentences are as the lenses reported them.",
+      "recommendation": "Correct each sentence to what the code does: ANALYTICS-SYNC.md:842-843 (with settings that do not load the hooks take the backend collection, see follow-ups.md S3a CR-021), ANALYTICS-SYNC.md:836-838 (`proxy connect` now works on a local machine), the `localSwitchTried` sentence near line 312, the AGENTS.md OTel sentence that names `sync install` alone, and name `codemie doctor` in the per-session documentation or drop it from CHANGELOG.md:12.",
+      "status": "resolved",
+      "check_notes": "All five sentences corrected at the working tree: ANALYTICS-SYNC.md 'Settings that do not load' (hooks take the project-backed collection), 'The hints' (proxy connect runs there too), the localSwitchTried sentence (machine connected to a project), the AGENTS.md OTel sentence (one-time switch by a scheduled run), and CHANGELOG.md:12 no longer names codemie doctor.",
+      "fix": {
+        "change": "Corrected docs/ANALYTICS-SYNC.md (settings that do not load take the project-backed collection; the hints sentence names proxy connect on a local machine; the localSwitchTried sentence names an install on a connected machine), the AGENTS.md OTel sentence (one-time switch by a scheduled run) and CHANGELOG.md (session lines are shown by codemie proxy doctor, not codemie doctor).",
+        "test": "n/a (documentation); npx vitest run src/utils/__tests__/tips-validator.test.ts src/utils/__tests__/whatsnew.test.ts --maxWorkers=4"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/ARCHITECTURE-OTLP-PLUGIN.md",
+      "line": 121,
+      "title": "Architecture doc states two cold-start orders",
+      "problem": "The flow diagram (lines 66-68) says a hook restarts the daemon 'from its last state, else on the profile proxy-connection.json records, never the cwd profile; with neither nothing starts and the batch is held'. The `codemie_project_name` bullet at line 121, edited in the same change, still ends `coldStartTarget()` with 'else the cwd's active profile' and says `ensureOtlpProxy` goes through `startTargetOf(state, cwd)` and 'falls to the record, then the cwd'. The same bullet still calls `resolveAnalyticsProject` the one source for 'the work-consent default', and line 123 still explains that 'a folder consent granted for any project covers it', although this change deletes consent-project.ts and the user docs replace folder consent with one answer per project.",
+      "impact": "This file is the contract a developer follows to add an adapter or change the cold start; two orders in one document, one of them naming a cwd fallback, invite code that reads the wrong profile for attribution. It also falls under spec section 3 (docs consistent with the code), which is already partial. Which of the two orders the code implements was not re-read here; the contradiction itself is confirmed.",
+      "recommendation": "Make the `codemie_project_name` bullet (line 121) state the same cold-start order as the flow diagram (lines 66-68) and as `coldStartTarget()` in the code; remove 'the work-consent default' from the resolver's description and rewrite the folder-consent sentence of line 123 to the per-project answer.",
+      "status": "resolved",
+      "check_notes": "ARCHITECTURE-OTLP-PLUGIN.md codemie_project_name bullet now ends coldStartTarget() at the connection record with no cwd fallback and names startTargetOf(state), matching cold-start-target.ts:29-44; 'the work-consent default' is removed and both folder-consent sentences are rewritten to the per-project answer.",
+      "fix": {
+        "change": "docs/ARCHITECTURE-OTLP-PLUGIN.md: the codemie_project_name bullet states the cold-start order of coldStartTarget()/startTargetOf(state) (state, else record, never the cwd), drops the work-consent default, and the legacy-metrics and consent bullets describe the per-project answer as consent-store.ts implements it.",
+        "test": "n/a (documentation)"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/COMMANDS.md",
+      "title": "Topics restated outside their owning file",
+      "problem": "Spec section 3 (target state described once per topic in its owning file; every other file gets one sentence and a link) is partial. docs/COMMANDS.md restates local-folder coexistence in two paragraphs under `proxy` and again in the sync 'Local analytics mode' paragraph (owner docs/ANALYTICS-SYNC.md), and restates the background destination's states in the `proxy status` paragraph (owner docs/PROXY-AND-ANALYTICS.md); docs/ANALYTICS-REPORT.md restates the install rule.",
+      "impact": "A required spec requirement ships partly unmet, and the duplicated descriptions are where the contradictions of CR-002 come from. The cited paragraphs were not opened here (reachability unconfirmed), so the grading is capped at major.",
+      "recommendation": "In docs/COMMANDS.md reduce the local-mode paragraphs under `proxy`, the sync \"Local analytics mode\" paragraph and the `proxy status` background-destination paragraph to one sentence and a link to the owning file (docs/ANALYTICS-SYNC.md, docs/PROXY-AND-ANALYTICS.md); do the same for the install paragraph of docs/ANALYTICS-REPORT.md.",
+      "status": "resolved",
+      "check_notes": "docs/COMMANDS.md local-mode paragraphs under proxy, the sync 'Local analytics mode' paragraph and the proxy status background-destination paragraph are each one sentence and a link; the printed lines moved to the owner (PROXY-AND-ANALYTICS.md, 'What the commands print'); the ANALYTICS-REPORT.md install paragraph is one sentence and a link.",
+      "fix": {
+        "change": "docs/COMMANDS.md local-mode paragraphs (under proxy and under sync) and the proxy status background-destination paragraph, and the install paragraph of docs/ANALYTICS-REPORT.md, reduced to one sentence and a link; the proxy status lines moved into their owner, docs/PROXY-AND-ANALYTICS.md (What the commands print).",
+        "test": "n/a (documentation)"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/superpowers/tasks/2026-12-02-cleanup-docs-verification/follow-ups.md",
+      "line": 111,
+      "title": "Three candidates carry a disposition outside the triage rule",
+      "problem": "Spec section 2 allows five reasons for a candidate that is not fixed (moot, already fixed, not reproducible, needs a product decision, needs a new mechanism). follow-ups.md gives S3a CR-034 (line 111), S3b CR-051 (line 148) and S3b CR-059 (line 156) a sixth, `unfixed (hypothetical)`; the acceptance audit places all three in the spec's candidate list.",
+      "impact": "The triage-rule requirement is partly unmet, so the claim that every candidate was either fixed or declined for an allowed reason does not hold for these three. The three lines were read; their membership in the spec's candidate list was not re-read (reachability unconfirmed), so the grading is capped at major.",
+      "recommendation": "Give S3a CR-034, S3b CR-051 and S3b CR-059 one of the five reasons spec section 2 allows for a candidate (moot, already fixed, not reproducible, needs a product decision, needs a new mechanism), or fix them when the rule's conditions hold.",
+      "status": "resolved",
+      "check_notes": "follow-ups.md at its path: S3a CR-034 and S3b CR-051 are 'not reproducible', S3b CR-059 is 'needs a new mechanism' — each one of the five reasons, with the reason stated.",
+      "fix": {
+        "change": "follow-ups.md: S3a CR-034 and S3b CR-051 are now not reproducible, S3b CR-059 needs a new mechanism (three of the five reasons the triage rule allows).",
+        "test": "n/a (documentation)"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "docs/superpowers/tasks/2026-12-02-cleanup-docs-verification/verification-report.md",
+      "title": "Verification report omits three ac17 gaps",
+      "problem": "AC8 is partial. Requirements item 4 names slice 2's ac17-gaps.local.md as a whole, and verification-report.md covers its gaps 1, 2 and 4 only: items 3 (AC6 step 1, the interactive consent answer), 5 (`proxy start --profile` refused while the daemon ran) and 6 (real `~/.claude/settings.json` mtime changed) are neither shown nor listed as not verified with commands.",
+      "impact": "The task's 'test on real sessions' evidence has three open scenarios that a reader cannot tell apart from covered ones. The report was not opened here (reachability unconfirmed), so the grading is capped at major.",
+      "recommendation": "Add items 3 (AC6 step 1, the interactive consent answer), 5 (`proxy start --profile` refused while the daemon ran) and 6 (real `~/.claude/settings.json` mtime changed) of slice 2's ac17-gaps.local.md to verification-report.md, each as shown on a real run or as not verified with the commands to run.",
+      "status": "resolved",
+      "check_notes": "Evidence finding: the mapped artifact verification-report.md lists S2 gap 3, gap 5 and gap 6 in section 6, each as not verified with the reason and the commands to run; the mapped command has exit_code 0 and the evidence file's reviewed_head equals HEAD. No signature was supplied.",
+      "fix": {
+        "change": "verification-report.md section 6 lists slice 2's ac17 gaps 3, 5 and 6 as not verified, each with its reason and the commands to run.",
+        "test": "n/a (evidence; see code-review-fix-evidence.local.json)"
+      },
+      "evidence": {
+        "artifacts": [
+          {
+            "path": "docs/superpowers/tasks/2026-12-02-cleanup-docs-verification/verification-report.md"
+          }
+        ],
+        "commands": [
+          {
+            "command": "grep -c -e 'S2 gap 3' -e 'S2 gap 5' -e 'S2 gap 6' docs/superpowers/tasks/2026-12-02-cleanup-docs-verification/verification-report.md",
+            "exit_code": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/index.ts",
+      "line": 149,
+      "title": "Stale help texts neither fixed nor listed",
+      "problem": "The spec intent (no known user-facing defect left unfixed or unlisted) is partial. verification-report.md section 10 records defects still present at head that follow-ups.md does not list: the `analytics sync` description (src/cli/commands/analytics/index.ts:149) and the `sync install` description (:201) still say 'on a machine with no CLI profile', while the install now chooses the mode by a connected client; the `--include-personal-subscriptions` help (src/cli/commands/proxy/index.ts:402) still says 'for this repository (--scope project) or any repository (--scope user)', against one consent answer per project; and `sync install --task-name` boots out the default job label.",
+      "impact": "A user reading `--help` is told the old rule for when the local mode turns on and the old folder scope of consent. The spec requires each such defect to be fixed or listed; three are neither. The two help texts and the absence from follow-ups.md were confirmed by reading; the `--task-name` bootout is as the report records it.",
+      "recommendation": "Either correct the three texts to the behaviour at head (the mode follows a connected client, not a CLI profile; consent is one answer per project) and the `--task-name` bootout of the default job label, or list each in follow-ups.md with a disposition and a reason, as the spec intent requires for every known user-facing defect.",
+      "status": "resolved",
+      "check_notes": "analytics/index.ts sync and sync install descriptions and the proxy/index.ts --include-personal-subscriptions help are corrected (mode follows a connected client; one consent answer per project), with the install description pinned in analytics-sync-cli.test.ts; the --task-name bootout is listed in follow-ups.md as 'needs a product decision' with its reason.",
+      "fix": {
+        "change": "Help texts of analytics sync, analytics sync install and proxy connect --include-personal-subscriptions corrected to the behaviour at head (wording only); the --task-name bootout of the default job label is listed in follow-ups.md as needs a product decision.",
+        "test": "src/cli/commands/analytics/__tests__/analytics-sync-cli.test.ts (install description)"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 292,
+      "title": "Login URL printed unsanitized in connect hint",
+      "problem": "`loginUrl` is taken from the profile config (`codeMieUrl`, else `baseUrl`), only trimmed (line 283), and interpolated into the ConfigurationError text as a suggested command, `codemie profile login --url <loginUrl>` (line 292, a line this change rewrites). The profile name in the same message goes through `sanitizeDisplayText` (line 275) to strip control characters and ANSI escapes; the URL does not, and the hint renderer does no escaping.",
+      "impact": "A profile whose address carries control characters or ANSI escapes can rewrite what the terminal shows, including the command the user is told to run. Whether a profile address can come from an untrusted source such as a repository-local config was not established (reachability unconfirmed), so the grading is capped at major.",
+      "recommendation": "Pass loginUrl through sanitizeDisplayText before interpolating it into the hint, as is already done for the profile name at line 275.",
+      "status": "resolved",
+      "check_notes": "connect-destination.ts:292 passes loginUrl through sanitizeDisplayText before the hint; a test in connect-destination.test.ts feeds ESC, BEL and C1 CSI characters. The test was read, not run.",
+      "fix": {
+        "change": "connect-destination.ts passes the login address through sanitizeDisplayText before it is put into the sign-in hint.",
+        "test": "src/cli/commands/proxy/__tests__/connect-destination.test.ts \"CR-008: the login address in the sign-in hint is printed without control characters\""
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.ts",
+      "line": 57,
+      "title": "CR-047 fix drops the record where links fail",
+      "problem": "AC4 (a fixed finding changes behaviour only as its finding describes, and met the triage rule's conditions) is partial. The S1 CR-047 fix records the destination with `publish(..., { strict: true })`. Where the spool root's filesystem refuses a hard link (EPERM, ENOTSUP, ENOSYS), `publish` rethrows (src/agents/core/evidence/record-store.ts:266), the catch at session-destination.ts:59-64 only logs at debug and answers the configured destination, and no record is ever written; the exclusive create it replaces did record it there. The follow-ups.md line for CR-047 describes an atomic write, not this. In addition, no `fixed` line in follow-ups.md names the slice spec, proposal or released behaviour that states the correct outcome, which the triage rule requires, and S2 CR-034, CR-036 and CR-047 introduce new message texts while other candidates are declined in the same file for needing a new message no spec states.",
+      "impact": "On such a filesystem every post claims again: the 'recorded once, kept for every later post' guarantee of the file header is lost with no user-visible sign, a session resumed under another proxy lands in a different destination segment, and the record's readers (OtlpAgentAdapter, session-lines, classification) get null. A required acceptance criterion ships partly unmet. The trigger is narrow (a home on a filesystem without hard links); the criterion is not.",
+      "recommendation": "Decide the contract for a filesystem without hard links and make the record match it: either keep the record there (after a failed link, re-read, then write a temp file and rename it into place only when no record exists) or keep `strict` and say in the S1 CR-047 line of follow-ups.md that no destination is recorded there. In both cases add to every `fixed` line of follow-ups.md the spec, proposal or released behaviour that states its outcome, as the triage rule requires (S2 CR-034, CR-036 and CR-047 add new message texts).",
+      "status": "resolved",
+      "check_notes": "session-destination.ts:78-85 catches the no-hard-link codes from the strict publish and records by temp file + rename only when no record file exists (recordByRename, :42-51); two tests wrap link() to reject with EPERM. The S1 CR-047 line of follow-ups.md describes this, and every 'fixed' line now carries 'Outcome stated by:'; the four 'fixed in Task N / in docs' lines, fixed in advance by the spec, carry none. Tests were read, not run.",
+      "fix": {
+        "change": "session-destination.ts keeps the record on a filesystem without hard links: after a refused link the temp file is renamed into place, only when no record file exists; follow-ups.md says so in the S1 CR-047 line and every fixed line now names the spec or released behaviour that states its outcome.",
+        "test": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/session-destination.test.ts \"CR-009: a spool root without hard links still records the destination once\" and \"CR-009: without hard links an unreadable record is left as it is\""
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/BaseAgentAdapter.ts",
+      "line": 1353,
+      "title": "Inherited JWT off marker survives other launch branches",
+      "problem": "The S1 CR-032 fix deletes `CODEMIE_SESSION_ANALYTICS_OFF` only inside `if (config.analyticsKey && config.analyticsDestination)` (line 1394-1396). Two launches started from a JWT launch's shell still inherit `OFF=jwt`: an SSO launch with no stored login or no verified owner, whose destination is deleted at lines 1369-1373 and whose auth method is not jwt, so neither branch runs; and a non-proxy launch (LiteLLM, Bedrock, subscription), for which `setupProxy` returns at line 1353-1355 before either branch.",
+      "impact": "The marker stops every hook of that launch, the connector's included, so the session is silently not reported although the comment at line 1368 says the connector / background path keeps it. Trigger: a launch started from inside a JWT launch's shell, an uncommon sequence; workaround: start the launch from a fresh shell.",
+      "recommendation": "Clear the marker for every non-JWT launch before the early return: `if (env.CODEMIE_AUTH_METHOD !== 'jwt') delete env.CODEMIE_SESSION_ANALYTICS_OFF;` ahead of `if (!this.shouldUseProxy(env)) return;`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 83,
+      "title": "Local-mode guard misses record and stopped daemon",
+      "problem": "The new guard is `if (stored.kind !== 'none' && state.mode === 'local') return []`. With a local-mode daemon, no stored file and a leftover connection record or `opts.profile`, line 91 still runs `recordFindings` and prints background destination lines; only the last branch (line 94) checks the mode again. The guard also keys on the daemon's state file: after `proxy stop` removes that state, or before the first hook starts the local proxy, a leftover `background-destination.json` is reported again, although the changelog says the lines are gone on a local-mode machine.",
+      "impact": "`proxy analytics status` and the doctor can show background destination lines on a machine in the local mode. Display only. Reachability unconfirmed: line 80 requires an active analytics connector, and whether a local machine with a leftover record passes it was not traced. Trigger: a leftover record or file from an earlier connect.",
+      "recommendation": "Decide the local mode from the machine's mode rather than from the running daemon's state, and return before the stored/record branching whatever `stored.kind` is.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 102,
+      "title": "Released-wins rule of onePerSession is untested",
+      "problem": "regression-gap: the only test of the dedupe feeds two identical `released` results for one id, so the preference rule ('a released verdict wins, else the first one is kept') is never observed. Mixed outcomes appear in the test file only across different session ids.",
+      "impact": "Consumer: `resendHeld` at lines 120 (dry run) and 139 (release). Reducing the rule to first-wins would make a session releasable in one place read as not releasable and no test would fail. Trigger: one session id held in the spool root and the signed-in segment with different verdicts, a rare state.",
+      "recommendation": "Add a case with `kept` then `released` for one id and assert the prompt asks to release 1 held session and the output has no 'Not released' line for it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-resend-command.ts",
+      "line": 106,
+      "title": "Released verdict hides a copy still held",
+      "problem": "`onePerSession` lets a `released` verdict replace any other verdict for the same id. In the real release pass (line 139), when a session is held in the spool root and in the segment and one copy releases while the other answers kept, busy or unavailable, the output counts the session as released and the copy still held is never printed. In the dry run two places with different project or folder show whichever came first.",
+      "impact": "The summary can say a session was released while part of it stays held. Trigger: one session held in two places with different outcomes, a rare state; workaround: run `codemie proxy analytics resend` again, which lists the copy that is left. Related: S3b CR-047 in follow-ups.md.",
+      "recommendation": "For the release pass let a non-released verdict win (`if (!seen || (seen.outcome === 'released' && r.outcome !== 'released'))`), keeping released-wins for the dry run only.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 199,
+      "title": "Closed-prompt detection matches the error name",
+      "problem": "A closed profile list is recognised by `error.name === 'ExitPromptError' || 'AbortPromptError'` (line 199), a string a prompt-library upgrade can change without a type error; the cancel is then reported as a ConfigurationError (an error exit). The other prompts of the same connect flow are not covered by this change.",
+      "impact": "If the library renames the error, Ctrl+C at the profile list surfaces the raw prompt error again. Reachability unconfirmed: no input was built that produces another name today.",
+      "recommendation": "Match with the library's exported error classes where it exports them (`instanceof`), keeping the name check as a fallback.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/__tests__/local.test.ts",
+      "line": 858,
+      "title": "Tests require a line this diff does not add",
+      "problem": "Two tests (here and src/cli/commands/proxy/__tests__/index.test.ts near line 3590) now require 'Nothing was connected: this machine stays in the local analytics mode.' after `restore()`, but no source hunk in the diff adds or moves that string (`restore: () => restoreSettings(before)` is unchanged).",
+      "impact": "If the string already existed, these assertions are not evidence of this change. Reachability unconfirmed: the source of the line was not located.",
+      "recommendation": "Confirm where the line is printed and keep the assertion only in the test whose behaviour this change alters; assert the absence of the 'replaced' line for the S3a CR-028 case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-doctor.ts",
+      "line": 215,
+      "title": "Every folder-read error is swallowed silently",
+      "problem": "`recentFolderSessionsOrNone` catches every error, not only an unreadable folder, and writes a debug entry only. The doc comment of `localSessionReport` still separates 'an unreadable folder' from 'any other failure', which the code no longer does for this call; a failing `localSpoolSessionIds()` still drops every line.",
+      "impact": "The doctor shows a healthy-looking session list while the analytics folder the daily job delivers from cannot be read, with nothing said to the user. Trigger: an unreadable or failing analytics folder, an uncommon state; `CODEMIE_DEBUG` shows the cause.",
+      "recommendation": "Catch only the unreadable-folder codes (EACCES, EPERM) here and let other errors reach the outer handler, or add a visible line saying the folder could not be read.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 326,
+      "title": "Failing cleanup in finish prints no closing line",
+      "problem": "With `--yes` the 'replaced' line is printed last in `finish` (line 330), after `removeLocalLeftovers()` and `removeLocalEntries()`. If `removeLocalLeftovers()` throws, the settings are already no longer local and neither the 'replaced' line nor the 'Nothing was connected' line is printed.",
+      "impact": "An unattended connect that hits a cleanup error ends without stating that the local folder was replaced. Reachability unconfirmed: `removeLocalEntries` catches per client (lines 291-295); whether `removeLocalLeftovers` can throw was not read.",
+      "recommendation": "Print the `--yes` line in a `finally` of `finish`, or before the removals once a client is known to be wired.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "line": 330,
+      "title": "No completion line after an interactive Confirm",
+      "problem": "The 'Local analytics folder replaced by the project connection.' line is printed for `--yes` only. A user who answered Confirm at the prompt gets no statement that the local folder was replaced.",
+      "impact": "Correct only if the author meant the question itself to be the statement for an interactive run; the doc comment at line 309 says `--yes` prints its one line and names no interactive counterpart.",
+      "recommendation": "Question: is it intended that an interactive, confirmed connect on a local-mode machine prints no completion line? If not, print the same line for both forms once a client is wired.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/session-destination.test.ts",
+      "title": "No test fails link() for a destination record",
+      "problem": "regression-gap: the new test wraps only `writeFile`, on a temp root where `link()` succeeds. No test runs `claimSessionDestination` with the hard link refused, so dropping or keeping `strict: true` makes no test fail. Same root cause as CR-009.",
+      "impact": "Consumer: the intake's two claim sites (otlp-intake.ts:203 and :226) and the record's readers. The contract CR-009 asks to decide is pinned by nothing. Trigger: a spool root on a filesystem without hard links, an uncommon setup.",
+      "recommendation": "Wrap `node:fs/promises` `link` to reject with a non-EEXIST code (for example EPERM) and assert the chosen contract: the claim's answer, `readSessionDestination`, and that no partial record file exists.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.ts",
+      "line": 57,
+      "title": "Interrupted publish leaves temp files in the spool root",
+      "problem": "`publish` writes its temp file before the try/finally that unlinks it (src/agents/core/evidence/record-store.ts:259-261). A temp write that fails part-way (ENOSPC), or a process killed between the write and the unlink, leaves `<id>.destination.json.<hex>.tmp` in the spool root, where destination records now go through this path on every first post. The CR-047 test asserts the record reads back, not the directory contents.",
+      "impact": "Orphan temp files holding owner and project accumulate; deleting a session removes only the final record. Trigger: a crash or a full disk during the first post of a session, a rare event. Whether anything else removes stray .tmp files from the spool root was not read.",
+      "recommendation": "Move the temp write inside the try so the finally always unlinks it, have the sweep remove spool-root `*.destination.json.<hex>.tmp` files past a grace period, and assert in the CR-047 test that no `.tmp` file remains.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.ts",
+      "line": 58,
+      "title": "Lost-race branch of the claim is untested",
+      "problem": "regression-gap: the rewritten lost-race return (`publish(...) === 'won' ? own : (await readSessionDestination(sessionId)) ?? own`) is reached by no test. All claims in the new tests are awaited one after another, so the second claim is answered by the read at line 45, never by the branch after `publish`.",
+      "impact": "Consumer: the session proxy intake (otlp-intake.ts:203 and :226), which spools each post into the segment of the destination the claim answers. If the branch answered `own`, two concurrent first posts would spool one session into two segments and no test would fail. The code as read answers the recorded destination. Trigger: two proxies with different destinations posting the same session's first batch at once, a rare race.",
+      "recommendation": "Add a concurrent case: `Promise.all` of two claims with different destinations for one id, asserting both answers are equal and equal to `readSessionDestination`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/sweep.ts",
+      "line": 57,
+      "title": "Pending-session walk is unbounded per record",
+      "problem": "`pendingSpoolSessionIds()` now walks every destination segment and reads every session's status there, with no bound or cache. Its doc and the new test place it on a new record's eviction pass; segments are kept up to 90 days and there is one per environment and owner pair.",
+      "impact": "More file reads on that path as segments accumulate; no behaviour consequence today. Reachability unconfirmed: the caller (owner-pending-replay.ts) was not read, so how often the walk runs was not established.",
+      "recommendation": "Call it only when an eviction is actually due (the record count at the cap), or cache the result for the pass.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/sweep.ts",
+      "line": 57,
+      "title": "Spool root skipped inside a segment",
+      "problem": "When `pendingSpoolSessionIds()` is called inside `withSpoolSegment` (reported at owner-pending-replay.ts:120 through `replayDir`), `addPendingHere` reads the current segment, the loop at lines 61-63 visits every other segment, and the spool root is never visited, although the doc comment says 'here and in every other destination segment' protects every undelivered session.",
+      "impact": "Undelivered sessions of the spool root are absent from the pending set, so their evidence records can be evicted. Trigger: the evidence store at its file cap while the call runs inside a segment. Reachability unconfirmed: the call site was not read.",
+      "recommendation": "When a segment is current, also collect the root's pending sessions (run `addPendingHere` outside the segment scope).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 120,
+      "title": "Empty owner on one tick drops the daemon's segment",
+      "problem": "`ownerChanged` is `!analyticsDestination && !!creds && owner !== this.segmentOwner`. When a tick's credentials resolve to an empty owner after a known owner was set, `'' !== segmentOwner` is true and line 122 computes the segment again for an empty owner, possibly to none.",
+      "impact": "The background daemon stops walking its own segment and the sweep treats it as another proxy's until a later tick resolves the owner again. Trigger: credentials without a verified email for one tick after a known owner; it heals on the next tick with an owner. Reachability unconfirmed: `ownSpoolSegment` and `resolveEmailFromCredentials` were not read.",
+      "recommendation": "Compute again only for a known owner: `const ownerChanged = !this.config?.analyticsDestination && !!creds && owner !== '' && owner !== this.segmentOwner;`.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Intent: no known user-facing defect left unfixed or unlisted; no new behaviour",
+      "status": "partial",
+      "notes": "Stale help texts (analytics/index.ts:149,201; proxy/index.ts:402) and the --task-name bootout are in verification-report section 10 but not in follow-ups.md. See CR-007."
+    },
+    {
+      "kind": "spec",
+      "item": "S1 Delete consent-project.ts, its test and mock; delete resolveProfileAnalyticsProject and the profile parameter",
+      "status": "pass",
+      "notes": "Files and mock deleted; function and parameter dropped in identity-fields.ts."
+    },
+    {
+      "kind": "spec",
+      "item": "S1 Delete countPendingOwnerSessions and its test mocks; correct test seeds naming analytics-destination.json",
+      "status": "pass",
+      "notes": "Removed; seeds now name background-destination.json."
+    },
+    {
+      "kind": "spec",
+      "item": "S1 No connection-record read removed; the three homes keep today's outcome except where a section-2 fix says otherwise",
+      "status": "pass",
+      "notes": "No record reader deleted; only the local-mode home changes, by the S2 CR-046 fix."
+    },
+    {
+      "kind": "spec",
+      "item": "S1 Other caller-less exports, parameters and imports removed only in files the four slices changed",
+      "status": "pass",
+      "notes": "Removed symbols have no reference left under src/; file membership rests on task-1-report.md."
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Triage rule: a candidate is fixed only when all conditions hold, otherwise listed with one of five reasons",
+      "status": "partial",
+      "notes": "S3a CR-034, S3b CR-051 and S3b CR-059 are listed as unfixed (hypothetical), outside the five reasons. See CR-005."
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Fixed in advance: S3a CR-020 docs, S3b CR-023 wording, listed items, mootness checks; p95 rerun only if CR-046 is on the hook path",
+      "status": "pass",
+      "notes": "follow-ups.md carries each as specified; the CR-046 fix is on the status path."
+    },
+    {
+      "kind": "spec",
+      "item": "S2 Question findings answered keep released behaviour; style, test-only, hypothetical ones listed unfixed",
+      "status": "pass",
+      "notes": "Question lines carry keep released behaviour; S2 CR-023 and S3b CR-025 fixed in Task 1."
+    },
+    {
+      "kind": "spec",
+      "item": "S3 Listed docs made consistent with the code",
+      "status": "partial",
+      "notes": "docs/ANALYTICS-SYNC.md:842-843 still says Claude Code's hooks gather nothing beside new text saying they take the backend path. See CR-002, CR-003."
+    },
+    {
+      "kind": "spec",
+      "item": "S3 Target state described once per topic in its owning file; other files get one sentence and a link",
+      "status": "partial",
+      "notes": "docs/COMMANDS.md and docs/ANALYTICS-REPORT.md restate topics owned by ANALYTICS-SYNC and PROXY-AND-ANALYTICS. See CR-004."
+    },
+    {
+      "kind": "spec",
+      "item": "S3 CHANGELOG: four deprecated forms in a marked table under Unreleased; 0.17.0 table as released; date 2026-12-31",
+      "status": "pass",
+      "notes": "CHANGELOG.md:46-53 holds the four rows; PROXY-AND-ANALYTICS keeps the complete table."
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Precondition: signed-out proof recorded before the first leg",
+      "status": "pass",
+      "notes": "verification-report.md section 3."
+    },
+    {
+      "kind": "spec",
+      "item": "S4 SSO launcher/daemon legs use a closed loopback address or are listed not verified with commands",
+      "status": "pass",
+      "notes": "verification-report.md sections 1 and 5."
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Daemon scenarios use a free port; each daemon stopped with proxy stop under the isolated home; pids listed before and after",
+      "status": "pass",
+      "notes": "verification-report.md sections 1, 2, 7 and 11."
+    },
+    {
+      "kind": "spec",
+      "item": "S4 Report carries the isolated-home setup and the launchctl wrapper verbatim; every command runs through the wrapper",
+      "status": "pass",
+      "notes": "verification-report.md sections 1 and 11."
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: No file under src/ imports or mocks consent-project; the two removed functions do not exist",
+      "status": "pass",
+      "notes": "No match under src/."
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: A home with a connection record and no stored destination still cold-starts from a hook with the recorded profile's destination",
+      "status": "pass",
+      "notes": "No cold-start code in the diff; new AC2 tests pin the three outcomes."
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: follow-ups.md accounts for each of the 113 findings once with a disposition and a reason; first section lists the checklist items",
+      "status": "pass",
+      "notes": "25 + 33 + 16 + 39 = 113 lines; first section holds the checklist items."
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: Every fixed finding changes behaviour only as described; every fixed finding met the triage rule's conditions",
+      "status": "partial",
+      "notes": "S1 CR-047's strict publish also stops recording where hard links fail; no fixed line cites the spec stating its outcome. See CR-009."
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: No doc sentence outside a deprecation table says proxy connect is refused on a local machine or a profile decides the mode",
+      "status": "pass",
+      "notes": "No such sentence found; the doctor local-mode row matches the code's text."
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: Unreleased has at least one entry per slice and the CRITICAL call-out without a sign-off claim",
+      "status": "pass",
+      "notes": "CHANGELOG.md:9-31; line 26 carries the call-out."
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: The four forms are under Unreleased and in the PROXY-AND-ANALYTICS table; the tips-validator checks pass",
+      "status": "pending-stage-7",
+      "notes": "Both tables hold the four rows; the validator run is Stage 7's."
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: verification-report.md covers every proposal case and known open scenario, each shown or not verified with commands",
+      "status": "partial",
+      "notes": "Of slice 2's ac17-gaps only 1, 2 and 4 appear; items 3, 5 and 6 are neither shown nor listed. See CR-006."
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: Every flag and command of v0.17.5 still parses and runs; the four deprecated forms work and print their notice",
+      "status": "pending-stage-7",
+      "notes": "No command, flag or deprecation entry removed; two forms shown on real runs, two by unit test."
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: Lint, typecheck, build and the unit suite pass; no file under openwiki/ changes",
+      "status": "pending-stage-7",
+      "notes": "No openwiki/ path changed; gate results are execution evidence."
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: Each of the six topics is described in its owning file; both ARCHITECTURE docs name the stored destination as attribution source",
+      "status": "pass",
+      "notes": "ARCHITECTURE-PROXY 6.15 and the owning sections are present."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new feature, flag, prompt, store or notice; no migration of upgraded homes",
+      "status": "pass",
+      "notes": "Only replacement error texts added."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the hook cold start or to the connection record's fields",
+      "status": "pass",
+      "notes": "No cold-start or record code in the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to the source of model-request attribution headers",
+      "status": "pass",
+      "notes": "Header-injection plugin not in the diff."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no removal of a deprecated form before the release gate removes it",
+      "status": "pass",
+      "notes": "The four registry entries are still in src/."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no fix for style-only, test-only, performance or hypothetical findings",
+      "status": "pass",
+      "notes": "Only the two section-1 removals changed from that group."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no hand-edit of openwiki/; no repo-wide dead-code sweep",
+      "status": "pass",
+      "notes": "No openwiki/ path changed; removals limited to two further files."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no copied credentials, no real analytics, no touch of the real homes, daemons or launchctl, no global install",
+      "status": "pass",
+      "notes": "verification-report.md sections 2 and 11."
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no push and no pull request",
+      "status": "na",
+      "notes": "A process constraint on the run, not something a diff can show."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "8 subjects in a6675b169..HEAD use an allowed type and scope, under 100 chars, imperative."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Added lines in 13 non-test source files conform; 18 test files checked by pattern search only. BaseAgentAdapter.ts size predates the range."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "Attribution derivation changed (identity-fields.ts:166-204, otlp.plugin.ts:118-126); CHANGELOG.md:26 has the CRITICAL call-out but no security-review sign-off. Login URL unsanitized at connect-destination.ts:292."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; six spec rows are partial (intent, triage rule, both section 3 doc rules, AC4, AC8), the security standard is partial because no security-review sign-off is recorded for the attribution change (CR-001, decision_needed), and a login URL is printed unsanitized (CR-008). 24 findings: 9 blocking and 15 advisory; 0 deferred; 20 dismissed (code-review-dismissed.local.md). Confidence is low because a human decision is open and several candidates stayed reachability-unconfirmed (verification-report.md, the spec text and some call sites were not opened).",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api",
+      "high-blast-radius",
+      "security"
+    ]
+  }
+}

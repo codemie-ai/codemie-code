@@ -351,6 +351,16 @@ export function resolveHomeDir(relativePath: string=""): string {
   return path.join(homedir(), relativePath);
 }
 
+/**
+ * `filePath` as `~/<relative>` with `/` separators when it lies under the home directory; the home itself, or a path
+ * outside it, as it is. A name under the home that begins with `..` (`~/..x`) is inside.
+ */
+export function pathUnderHome(filePath: string): string {
+  const relativeToHome = path.relative(homedir(), filePath);
+  const outside = relativeToHome === '' || relativeToHome === '..' || relativeToHome.startsWith(`..${path.sep}`) || path.isAbsolute(relativeToHome);
+  return outside ? filePath : `~/${relativeToHome.split(path.sep).join('/')}`;
+}
+
 // ============================================================================
 // CodeMie Home Directory Resolution
 // ============================================================================
@@ -385,12 +395,11 @@ export function resolveHomeDir(relativePath: string=""): string {
  * getCodemieHome() // => '/tmp/codemie-test-12345'
  */
 export function getCodemieHome(): string {
-  return codemieHomeOverride() ?? path.join(homedir(), '.codemie');
-}
+  if (process.env.CODEMIE_HOME) {
+    return process.env.CODEMIE_HOME;
+  }
 
-/** The value of `CODEMIE_HOME` when it is set and not empty, else `undefined`. */
-export function codemieHomeOverride(): string | undefined {
-  return process.env.CODEMIE_HOME || undefined;
+  return path.join(homedir(), '.codemie');
 }
 
 /**

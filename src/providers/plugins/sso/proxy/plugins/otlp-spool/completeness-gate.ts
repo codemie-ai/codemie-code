@@ -20,17 +20,40 @@ import type { SessionStatus } from './session-status.js';
 
 export type GateDecision = 'send' | 'hooks-only-force' | 'wait' | 'skip' | 'noop';
 
+/** How the tick that asks is running. Absent: a normal tick. */
+export interface GateContext {
+  /** The proxy's final flush on stop: no later tick of this proxy will come back to the session. */
+  final?: boolean;
+  /** The session's end event is in its hooks spool. */
+  ended?: boolean;
+}
+
 /**
  * Case A (HOOKS and OTEL groups both present) -> 'send'
- * Case B (hooks only, waited long enough)     -> 'hooks-only-force'
- *        (hooks only, not waited enough)      -> 'wait'
+ * Case B (hooks only, OTEL not expected)      -> 'hooks-only-force' at once
+ *        (hooks only, waited long enough)     -> 'hooks-only-force'
+ *        (hooks only, ended, on the final flush) -> 'hooks-only-force' (no OTEL will come: no wait)
+ *        (hooks only, OTEL expected, not waited enough) -> 'wait'
+ *        (hooks only, forwarding disabled)    -> 'wait'
  * Case C (OTEL only, not waited enough)       -> 'wait'
  *        (OTEL only, waited long enough)      -> 'skip' (cursors advanced, never sent)
  * Case D (neither group)                      -> 'noop'
  *
+ * Accepted: the OTEL expectation is read per tick. A session that first shows only non-OTEL hook
+ * lines is forwarded at once; if a claude-code-otlp line arrives later, the later batches wait
+ * on their own, so such a mixed session may be split but nothing is lost.
+ *
+ * The other no-wait route to a hooks-only forward is the sealed prefix, handled in tick-processor
+ * before this gate (see `policy.sealed`).
+ *
  * 'send' and 'hooks-only-force' are reachable ONLY with hooks data present.
  */
-export function gateDecision(spool: SpoolState, status: SessionStatus): GateDecision {
+export function gateDecision(
+  spool: SpoolState,
+  status: SessionStatus,
+  otelExpected: boolean,
+  context: GateContext = {}
+): GateDecision {
   const hooks = hooksGroupPresent(spool);
   const otel = otelGroupPresent(spool);
 
@@ -43,7 +66,9 @@ export function gateDecision(spool: SpoolState, status: SessionStatus): GateDeci
   }
 
   if (hooks) {
-    return status.waitTicks >= hooksOnlyWaitTicks() && hooksOnlyForwardAllowed()
+    const waited =
+      !otelExpected || status.waitTicks >= hooksOnlyWaitTicks() || (context.final === true && context.ended === true);
+    return waited && hooksOnlyForwardAllowed()
       ? 'hooks-only-force'
       : 'wait';
   }

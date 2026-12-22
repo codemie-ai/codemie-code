@@ -4,6 +4,8 @@ import { AgentRegistry } from '@/agents/registry.js';
 import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSION_ORIGIN_ENV_KEY, type Session } from '@/agents/core/session/types.js';
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
 import { resolveCollection } from './shared/analytics-collection/resolve.js';
+import { destinationFromEnv, intakeFromEnv } from './shared/analytics-collection/destination.js';
+import { localSender } from './shared/analytics-collection/local-sender.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -22,6 +24,7 @@ import type { PidLock } from '@/utils/pid-lock.js';
 import { isSessionFileLockTimeout } from '@/utils/errors.js';
 import { buildProcessingContext } from './hook/processing-context.js';
 import { loadAnalyticsAuth } from './hook/analytics-auth.js';
+import { forwardSwitchRequest } from './hook/switch-prompt.js';
 import { analyticsAuthFields, hasAnalyticsAuth } from '@/providers/plugins/sso/session/analytics-auth.js';
 import { deliverSessionRecord, liveWrapperDelivering, nativeSessionId } from './hook/delivery.js';
 import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, moveUnclosedGeneration, runCloseAttempt, sendsThroughThisLaunch, setGenerationAside } from './hook/generation-close.js';
@@ -641,6 +644,8 @@ async function accumulateActiveDuration(sessionId: string, upTo?: number): Promi
  */
 async function handleUserPromptSubmit(event: BaseHookEvent, sessionId: string, config?: HookProcessingConfig): Promise<void> {
   logger.info(`[hook:UserPromptSubmit] ${JSON.stringify(event)}`);
+  // A profile switch request is answered first: it never waits on, or races, the sign-in gate below.
+  if (!config && await forwardSwitchRequest(event, process.env.CODEMIE_CLAUDE_SWITCH_SOCKET)) return;
   await enforceAnalyticsAuthGate(config);
   // A prompt never waits on the reconcile lock: the next Stop establishes this generation's record
   const { SessionStore } = await import('../../agents/core/session/SessionStore.js');
@@ -904,14 +909,13 @@ async function routeHookEvent(event: BaseHookEvent, rawInput: string, sessionId:
  * leaves the legacy path on the launcher's project.
  */
 async function launchAnalyticsProject(
-  cwd: string,
   nativeSessionId: string | undefined,
   launchProject: string | undefined
 ): Promise<{ project: string; fromProxy: boolean } | undefined> {
   try {
     const { resolveLaunchAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
     const pinId = nativeSessionId && nativeSessionId !== 'unknown' ? nativeSessionId : undefined;
-    const resolved = await resolveLaunchAnalyticsProject(cwd, pinId, launchProject);
+    const resolved = await resolveLaunchAnalyticsProject(pinId, launchProject);
     const project = resolved.project.trim();
     return project ? { project, fromProxy: resolved.origin === 'proxy' } : undefined;
   } catch (error) {
@@ -1046,7 +1050,7 @@ async function createSessionRecord(event: SessionStartEvent, sessionId: string, 
 
     // Project and work consent for the legacy /v1/metrics gate, frozen once at start (anthropic-subscription only)
     const { freezeLegacyMetricsConsent, isLegacyGatedProvider } = await import('../../agents/core/session/legacy-metrics-gate.js');
-    const analytics = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(workingDirectory, event.session_id, project) : undefined;
+    const analytics = isLegacyGatedProvider(provider) ? await launchAnalyticsProject(event.session_id, project) : undefined;
     const analyticsProject = analytics?.project;
     const frozenConsent = await freezeLegacyMetricsConsent(provider, analyticsProject ?? project, workingDirectory, analytics?.fromProxy === true);
 
@@ -1636,6 +1640,32 @@ export async function processEvent(event: BaseHookEvent, config?: HookProcessing
   }
 }
 
+/** `--source` value of the OTLP entries in the CodeMie Claude plugin's own hooks.json. */
+const SHIPPED_PLUGIN_HOOK_SOURCE = 'plugin';
+/** Agents whose launch also installs a marked entry, so their connector's unmarked entry yields to it. */
+const SESSION_PROXY_MARKED_AGENTS: ReadonlySet<string> = new Set(['claude-code-otlp', 'copilot-cli-otlp']);
+
+/**
+ * Whether this OTLP hook invocation leaves the event to the other entry, so each event is sent once. A Claude Code
+ * or Copilot CLI launch with a session proxy fires both the launch's marked entry (the shipped Claude plugin's, the
+ * Copilot launcher's hook file) and, on a connected home, the connector's unmarked entry: the marked one sends only
+ * with a session proxy, the connector's only without one.
+ * Decided before any destination is resolved, so a stood-down hook reads no daemon state and starts no daemon.
+ */
+function otlpHookStandsDown(opts: { agent?: string; source?: string }, env: NodeJS.ProcessEnv): boolean {
+  // The marked entry sends only when the launch confirmed it is installed for this agent (`CODEMIE_SESSION_ANALYTICS_HOOKS`,
+  // set by the launcher once the Copilot hook file is written or the Claude plugin is known to load). Without that
+  // confirmation the connector's entry keeps sending (to the session proxy, when the launch has one), so a failed
+  // hook-file write or a plugin that is not loaded never leaves the launch with no sender. One predicate for both
+  // entries: exactly one of them sends.
+  const marked =
+    intakeFromEnv(env) !== null &&
+    opts.agent !== undefined &&
+    SESSION_PROXY_MARKED_AGENTS.has(opts.agent) &&
+    env.CODEMIE_SESSION_ANALYTICS_HOOKS?.trim() === opts.agent;
+  return opts.source === SHIPPED_PLUGIN_HOOK_SOURCE ? !marked : marked;
+}
+
 /**
  * Create unified hook command
  * Routes to appropriate handler based on hook_event_name in JSON payload
@@ -1645,7 +1675,8 @@ export function createHookCommand(): Command {
     .description('Unified hook event handler (called by agent plugins)')
     .option('--agent <name>', 'Agent name for hook attribution')
     .option('--event <name>', 'Event name for hosts whose hook payload carries none (e.g. Copilot CLI)')
-    .action(async (opts: { agent?: string; event?: string }) => {
+    .option('--source <name>', `Which entry invoked the hook: '${SHIPPED_PLUGIN_HOOK_SOURCE}' for the CodeMie Claude plugin's own entry`)
+    .action(async (opts: { agent?: string; event?: string; source?: string }) => {
       const hookStartTime = Date.now();
       let event: BaseHookEvent | null = null;
 
@@ -1686,14 +1717,34 @@ export function createHookCommand(): Command {
           process.exit(2); // Blocking error
         }
 
+        if (otlpHookStandsDown(opts, process.env)) {
+          logger.debug(`[hook] ${opts.agent} entry (source: ${opts.source ?? 'connector'}) stands down for this launch`);
+          await logger.close();
+          process.exitCode = 0;
+          return;
+        }
+
         const analyticsAgent = AgentRegistry.getAnalyticsAgent(opts.agent!);
         if (analyticsAgent) {
           const otlpInput = opts.event ? injectEventName(input, opts.event) : input;
           const collection = await resolveCollection();
+          // The launch's own destination (a session proxy's, or a JWT launch's do-not-send one) is built from the env and
+          // reads nothing, so it is handed over as a value. The background one reads daemon state and stored credentials:
+          // the adapter resolves it itself, once, only after its tracked gate passed.
+          const launch = destinationFromEnv(process.env);
+          // The session proxy's intake (address and per-launch key) is a credential: bound into the sender here, never
+          // part of the destination and never handed to the adapter.
+          const intake = launch?.source === 'session-proxy' ? intakeFromEnv(process.env) : null;
+          const localIntake = collection.intake;
           await analyticsAgent.processOtlpEvent(otlpInput, {
             ensureOtlpProxy: collection.launcher,
             policy: collection.hookPolicy(),
-            forwardOtlpEventsToSpool,
+            ...(launch ? { destination: launch } : { resolveDestination: () => collection.destination() }),
+            forwardOtlpEventsToSpool: intake
+              ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
+              : localIntake
+                ? localSender(localIntake)
+                : forwardOtlpEventsToSpool,
           });
           await logger.close();
           process.exitCode = 0;
@@ -1707,32 +1758,33 @@ export function createHookCommand(): Command {
           return;
         }
 
+        // Initialize logger context using CODEMIE_SESSION_ID from environment
+        // This ensures consistent session ID across all hooks
+        const { sessionId, agentName } = initializeHookContext();
+
+        // Apply hook transformation if agent provides a transformer.
+        // Some agents do not send the internal event shape: Kimi emits no
+        // transcript_path, and Antigravity CLI sends camelCase fields
+        // (conversationId, hookEventName). The transformer maps them before
+        // the required fields are checked.
+        const transformedEvent = applyHookTransformation(event, agentName);
+
         // Validate required fields from hook input schema
-        if (!event.session_id) {
+        if (!transformedEvent.session_id) {
           logger.error('[hook] Missing required field: session_id');
           logger.debug(`[hook] Received event: ${JSON.stringify(event)}`);
           console.error('codemie hook: missing required field in hook input: session_id');
           process.exit(2); // Blocking error
         }
 
-        if (!event.hook_event_name) {
+        if (!transformedEvent.hook_event_name) {
           logger.error('[hook] Missing required field: hook_event_name');
           logger.debug(`[hook] Received event: ${JSON.stringify(event)}`);
           console.error('codemie hook: missing required field in hook input: hook_event_name');
           process.exit(2); // Blocking error
         }
 
-        // Initialize logger context using CODEMIE_SESSION_ID from environment
-        // This ensures consistent session ID across all hooks
-        const { sessionId, agentName } = initializeHookContext();
-
-        // Apply hook transformation if agent provides a transformer.
-        // Some agents (e.g. Kimi) do not emit a transcript_path in their raw
-        // hook payload; the transformer computes it from agent-specific session
-        // layout before we validate the internal event shape.
-        const transformedEvent = applyHookTransformation(event, agentName);
-
-        // Validate required fields after transformation so agent-specific
+        // Validate the remaining fields after transformation so agent-specific
         // transformers can populate fields such as transcript_path.
         validateHookEvent(transformedEvent);
         if (process.exitCode === 2) {
@@ -1748,7 +1800,7 @@ export function createHookCommand(): Command {
         // Log successful completion
         const totalDuration = Date.now() - hookStartTime;
         logger.info(
-          `[hook] Completed ${event.hook_event_name} event successfully (${totalDuration}ms)`
+          `[hook] Completed ${transformedEvent.hook_event_name} event successfully (${totalDuration}ms)`
         );
 
         // Flush logger before exit to ensure write completes

@@ -16,6 +16,7 @@ const runtimeStart = vi.fn();
 const runtimeStop = vi.fn();
 const writeFileSpy = vi.fn();
 const proxyStart = vi.fn();
+const proxyStop = vi.fn();
 const cliVersion = vi.fn();
 /** The config each CodeMieProxy was built with, and each runtime's options. */
 const proxyConfigs: Array<Record<string, unknown>> = [];
@@ -26,6 +27,7 @@ const resolversAtStart: unknown[] = [];
 const resolveSSOAuth = vi.fn();
 const loginListeners: AwaitingLoginListener[] = [];
 let watcherCallbacks: WatcherCallbacks;
+let watcherOpts: unknown;
 
 vi.mock('../../providers/plugins/sso/auth/index.js', () => ({ resolveSSOAuth }));
 const startSignIn = vi.fn();
@@ -67,7 +69,7 @@ vi.mock('../../providers/plugins/sso/index.js', () => ({
       resolversAtStart.push(this.config.desktopRepositoryResolver);
       return proxyStart(...args);
     };
-    stop = async () => undefined;
+    stop = async () => proxyStop();
   },
 }));
 // The package.json read: the boundary that gives the daemon its version
@@ -94,13 +96,16 @@ vi.mock('../../utils/system-proxy-dispatcher.js', () => ({
 }));
 vi.mock('../../cli/commands/proxy/watcher.js', () => ({
   ProxyWatcher: class {
-    constructor(_opts: unknown, callbacks: WatcherCallbacks) { watcherCallbacks = callbacks; }
+    constructor(opts: unknown, callbacks: WatcherCallbacks) {
+      watcherOpts = opts;
+      watcherCallbacks = callbacks;
+    }
     start = () => undefined;
     stop = () => undefined;
   },
 }));
 
-import { isDaemonAlive, type DaemonState } from '../../cli/commands/proxy/daemon-manager.js';
+import { DAEMON_CONSENT_PROTOCOL, isDaemonAlive, type DaemonState } from '../../cli/commands/proxy/daemon-manager.js';
 
 /** Waits (real time) until `condition` holds; fails the test after ~5 s. */
 async function waitFor(condition: () => boolean): Promise<void> {
@@ -123,14 +128,17 @@ describe('proxy-daemon entry point', () => {
   beforeEach(async () => {
     vi.resetModules();
     proxyStart.mockReset().mockResolvedValue({ port: 47999, url: 'http://127.0.0.1:47999' });
+    proxyStop.mockReset();
     resolveSSOAuth.mockReset().mockResolvedValue(toSSOAuth({ type: 'cookie', record: { cookies: { test: 'synthetic' }, apiUrl: 'https://codemie.test' } }, 'https://codemie.test'));
     runtimeStart.mockReset();
     runtimeStop.mockReset();
+    writeFileSpy.mockReset();
     cliVersion.mockReset().mockResolvedValue('1.2.3');
     proxyConfigs.length = 0;
     runtimeConfigs.length = 0;
     resolversBuilt.length = 0;
     resolversAtStart.length = 0;
+    watcherOpts = undefined;
     tempDir = await mkdtemp(join(tmpdir(), 'proxy-daemon-'));
     stateFile = join(tempDir, 'proxy-daemon.json');
     codemieHome = join(tempDir, '.codemie');
@@ -170,7 +178,14 @@ describe('proxy-daemon entry point', () => {
 
     expect(existsSync(stateFile)).toBe(true);
     const state = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState;
-    expect(state).toMatchObject({ pid: process.pid, port: 47999, model: 'claude-sonnet-5', version: '1.2.3', clientType: 'codemie-daemon' });
+    expect(state).toMatchObject({
+      pid: process.pid,
+      port: 47999,
+      model: 'claude-sonnet-5',
+      version: '1.2.3',
+      consentProtocol: DAEMON_CONSENT_PROTOCOL,
+      clientType: 'codemie-daemon'
+    });
     expect(state).not.toHaveProperty('telemetryMode');
     expect(await isDaemonAlive(state)).toBe(true);
 
@@ -241,6 +256,14 @@ describe('proxy-daemon entry point', () => {
     const state = JSON.parse(await readFile(stateFile, 'utf-8')) as Record<string, unknown>;
     expect(state).toMatchObject({ pid: process.pid, clientType: 'codemie-daemon' });
     expect(state).not.toHaveProperty('telemetryMode');
+  });
+
+  it('a start with --mode local builds a watcher that checks liveness alone', async () => {
+    process.argv = ['node', 'proxy-daemon', '--mode', 'local', '--gateway-key', 'codemie-proxy', '--state-file', stateFile];
+
+    await import('../proxy-daemon.js');
+
+    expect(watcherOpts).toMatchObject({ port: 47999, deep: false });
   });
 
   it('edge: an unreadable package version gives version 0.0.0 in the state and to the proxy', async () => {
@@ -333,8 +356,16 @@ describe('proxy-daemon entry point', () => {
     expect(await signedRequest.json()).toMatchObject({
       error: { message: expect.stringContaining('A browser sign-in window has been opened automatically') },
     });
-    expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com');
+    expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com', 'user');
     expect(markAuthInvalid).toHaveBeenCalledTimes(1);
+
+    // Model discovery is background traffic: it asks for the sign-in subject to the backoff.
+    startSignIn.mockClear();
+    await fetch(`${state.url}/v1/llm_models`, {
+      headers: { Authorization: `Bearer ${state.gatewayKey}` },
+      signal: AbortSignal.timeout(5000),
+    });
+    expect(startSignIn).toHaveBeenCalledWith('https://upstream.example.com', 'background');
 
     // Once the real proxy is back the watcher goes back to deep checks.
     proxyStart.mockResolvedValueOnce({ port: state.port, url: state.url });
@@ -363,146 +394,77 @@ describe('proxy-daemon entry point', () => {
     expect(JSON.parse(await readFile(stateFile, 'utf-8'))).toMatchObject({ port: before.port, pid: before.pid, health: 'ok' });
   });
 
+  it('a restart marks the state in progress before the proxy stops; a restart that succeeds leaves no reason', async () => {
+    await import('../proxy-daemon.js');
+    const atStop: unknown[] = [];
+    proxyStop.mockImplementation(async () => { atStop.push(JSON.parse(await readFile(stateFile, 'utf-8'))); });
+
+    await watcherCallbacks.restart();
+
+    expect(atStop[0]).toMatchObject({ pid: process.pid, health: 'unhealthy', healthReason: 'the in-process restart is in progress' });
+    const after = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState;
+    expect(after).toMatchObject({ pid: process.pid, health: 'ok' });
+    expect(after).not.toHaveProperty('healthReason');
+  });
+
+  describe('an in-process restart that ends with no listener', () => {
+    const reason = 'the in-process restart failed: listen EADDRINUSE: address already in use 127.0.0.1:47999';
+
+    it('a restart whose start rejects with no sign-in listener held: the state marked unhealthy with the reason', async () => {
+      await import('../proxy-daemon.js');
+      proxyStart.mockRejectedValueOnce(new Error('listen EADDRINUSE: address already in use 127.0.0.1:47999'));
+
+      await expect(watcherCallbacks.restart()).rejects.toThrow('listen EADDRINUSE');
+
+      expect(JSON.parse(await readFile(stateFile, 'utf-8'))).toMatchObject({ pid: process.pid, health: 'unhealthy', healthReason: reason });
+    });
+
+    it('the sign-in listener\'s own restart rejecting: the mark names both failures', async () => {
+      const { AuthenticationError } = await import('../../providers/plugins/sso/proxy/proxy-errors.js');
+      const { startAwaitingLoginListener } = await import('../../cli/commands/proxy/awaiting-login-listener.js');
+      proxyStart.mockRejectedValueOnce(new AuthenticationError('SSO credentials not found; run codemie profile login'));
+      await import('../proxy-daemon.js');
+      proxyStart.mockRejectedValueOnce(new Error('listen EADDRINUSE: address already in use 127.0.0.1:47999'));
+      vi.mocked(startAwaitingLoginListener).mockRejectedValueOnce(new Error('the port is taken'));
+
+      await expect(watcherCallbacks.onUnauthorized!()).rejects.toThrow('the port is taken');
+
+      expect(JSON.parse(await readFile(stateFile, 'utf-8'))).toMatchObject({
+        pid: process.pid,
+        health: 'unhealthy',
+        healthReason:
+          'the in-process restart failed: listen EADDRINUSE: address already in use 127.0.0.1:47999; the sign-in listener failed: the port is taken',
+      });
+    });
+
+    it('a state file that names another process: not written', async () => {
+      await import('../proxy-daemon.js');
+      const successor = JSON.stringify({ pid: process.pid + 1, port: 47999 });
+      await writeFile(stateFile, successor);
+      proxyStart.mockRejectedValueOnce(new Error('listen EADDRINUSE: address already in use 127.0.0.1:47999'));
+
+      await expect(watcherCallbacks.restart()).rejects.toThrow('listen EADDRINUSE');
+
+      expect(await readFile(stateFile, 'utf-8')).toBe(successor);
+    });
+
+    it('a mark that cannot be written: the start\'s own error is rethrown', async () => {
+      await import('../proxy-daemon.js');
+      proxyStart.mockRejectedValueOnce(new Error('listen EADDRINUSE: address already in use 127.0.0.1:47999'));
+      // Both marks fail: the in-progress one before the stop and the failed one after the start.
+      writeFileSpy.mockImplementation(() => {
+        throw Object.assign(new Error('ENOSPC: no space left on device, write'), { code: 'ENOSPC' });
+      });
+
+      await expect(watcherCallbacks.restart()).rejects.toThrow('listen EADDRINUSE');
+
+      expect(JSON.parse(await readFile(stateFile, 'utf-8'))).not.toHaveProperty('healthReason');
+    });
+  });
+
   it('does not register SSO sign-in recovery for a JWT daemon', async () => {
     process.argv.push('--auth-method', 'jwt');
     await import('../proxy-daemon.js');
     expect(watcherCallbacks.onUnauthorized).toBeUndefined();
-  });
-
-  it('the watcher\'s check reaches the upstream through the gateway with the state\'s gateway key', async () => {
-    const { createServer } = await import('node:http');
-    const authorizations: Array<string | undefined> = [];
-    const server = createServer((req, res) => {
-      if (req.url?.startsWith('/v1/llm_models')) authorizations.push(req.headers.authorization);
-      res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
-    });
-    await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-    try {
-      const { port } = server.address() as { port: number };
-      // The proxy is mocked: the port it answers is where the watcher looks, and this server stands in for it.
-      proxyStart.mockResolvedValue({ port, url: `http://127.0.0.1:${port}` });
-      process.argv.push('--gateway-key', 'codemie-proxy-test');
-      await import('../proxy-daemon.js');
-      const state = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState;
-
-      expect(await watcherCallbacks.check()).toMatchObject({ healthy: true, level: 'deep' });
-      expect(authorizations).toEqual([`Bearer ${state.gatewayKey}`]);
-      expect(state.gatewayKey).toBe('codemie-proxy-test');
-    } finally {
-      server.closeAllConnections();
-      await new Promise<void>(resolve => server.close(() => resolve()));
-    }
-  });
-  // Last in the file: these cases load the real proxy and the real plugin set, which stay unmocked for what follows.
-  describe('--mode local', () => {
-    beforeEach(() => {
-      vi.doUnmock('../../providers/plugins/sso/index.js');
-      vi.doUnmock('../../providers/plugins/sso/proxy/plugins/index.js');
-    });
-
-    /** A port nothing listens on, so no case binds the default 4001. */
-    async function freePort(): Promise<number> {
-      const { createServer } = await import('node:net');
-      const server = createServer();
-      await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-      const { port } = server.address() as { port: number };
-      await new Promise<void>(resolve => server.close(() => resolve()));
-      return port;
-    }
-
-    async function terminate(): Promise<void> {
-      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
-      process.emit('SIGTERM');
-      await waitFor(() => exit.mock.calls.length > 0);
-    }
-
-    async function enabledPluginIds(): Promise<string[]> {
-      const { getPluginRegistry } = await import('../../providers/plugins/sso/proxy/plugins/registry.js');
-      const registry = getPluginRegistry();
-      return registry.getAll().filter(plugin => registry.getConfig(plugin.id)?.enabled).map(plugin => plugin.id).sort();
-    }
-
-    it('binds the real proxy with no target URL and no credentials, serving the local plugin set alone', async () => {
-      const port = await freePort();
-      process.argv = ['node', 'proxy-daemon', '--mode', 'local', '--state-file', stateFile, '--port', String(port)];
-
-      await import('../proxy-daemon.js');
-      try {
-        const state = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState;
-        expect(state).toMatchObject({ pid: process.pid, port, mode: 'local', profile: '', version: '1.2.3' });
-        expect(state).not.toHaveProperty('targetUrl');
-        expect(state).not.toHaveProperty('provider');
-        expect(resolveSSOAuth).not.toHaveBeenCalled();
-        expect(loginListeners).toEqual([]);
-        expect(runtimeConfigs).toEqual([]);
-        expect(runtimeStart).not.toHaveBeenCalled();
-        expect(await enabledPluginIds()).toEqual(['@codemie/local-analytics', '@codemie/no-upstream', '@codemie/proxy-gateway-key']);
-
-        const response = await fetch(`${state.url}/v1/messages`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${state.gatewayKey}` },
-          signal: AbortSignal.timeout(5000),
-        });
-        expect(response.status).toBe(404);
-        expect(await watcherCallbacks.check()).toMatchObject({ healthy: true, level: 'shallow' });
-      } finally {
-        await terminate();
-      }
-    });
-
-    it('the watcher\'s restart brings the proxy back on its port and records the recovery; its give-up records the reason', async () => {
-      const port = await freePort();
-      process.argv = ['node', 'proxy-daemon', '--mode', 'local', '--state-file', stateFile, '--port', String(port)];
-
-      await import('../proxy-daemon.js');
-      try {
-        await watcherCallbacks.restart();
-        const state = JSON.parse(await readFile(stateFile, 'utf-8')) as DaemonState & Record<string, unknown>;
-        expect(state).toMatchObject({
-          url: `http://127.0.0.1:${port}`,
-          health: 'ok',
-          lastHealthyAt: expect.any(String),
-          lastRecoveryAt: expect.any(String),
-        });
-        expect(state).not.toHaveProperty('healthReason');
-        const response = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${state.gatewayKey}` },
-          signal: AbortSignal.timeout(5000),
-        });
-        expect(response.status).toBe(404);
-
-        await watcherCallbacks.onGiveUp('health check failed 3 times');
-        expect(JSON.parse(await readFile(stateFile, 'utf-8'))).toMatchObject({ health: 'unhealthy', healthReason: 'health check failed 3 times' });
-      } finally {
-        await terminate();
-      }
-    });
-
-    it('without --mode and --target-url exits 1 as before', async () => {
-      process.argv = ['node', 'proxy-daemon', '--state-file', stateFile];
-      const exit = vi.spyOn(process, 'exit').mockImplementation(((code?: number) => {
-        throw new Error(`exit ${code}`);
-      }) as never);
-
-      await expect(import('../proxy-daemon.js')).rejects.toThrow('exit 1');
-      expect(exit).toHaveBeenCalledWith(1);
-    });
-
-    it('without --mode the plugin set is every registered plugin but the local daemon\'s two', async () => {
-      // The proxy itself stays a stand-in here: a real one would start the backend plugins.
-      vi.doMock('../../providers/plugins/sso/index.js', () => ({
-        CodeMieProxy: class {
-          start = async () => ({ port: 47999, url: 'http://127.0.0.1:47999' });
-          stop = async () => undefined;
-        },
-      }));
-      await import('../proxy-daemon.js');
-      const { getPluginRegistry } = await import('../../providers/plugins/sso/proxy/plugins/registry.js');
-      const all = getPluginRegistry().getAll().map(plugin => plugin.id);
-
-      expect(await enabledPluginIds()).toEqual(all.filter(id => id !== '@codemie/local-analytics' && id !== '@codemie/no-upstream').sort());
-      expect(all).toEqual(expect.arrayContaining(['@codemie/otlp', '@codemie/proxy-gateway-key']));
-    });
   });
 });

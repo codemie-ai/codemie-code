@@ -1,0 +1,86 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 fix verified by user; approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 fix-now chosen by user; one-line docs wording fix"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 fix verified by user; approved"
+    }
+  ],
+  "reviewed_head": "532d949d11e70b7b501e6f3c3eb9468c381212ed",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens ran; acceptance skipped (no spec), so confidence is low. One advisory: docs/AGENTS.md note tells phone-pairing users to use native claude outside CodeMie, which is ambiguous next to the supported subscription path. 0 deferred, 0 dismissed.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "docs/AGENTS.md",
+      "line": 89,
+      "title": "Native claude note contradicts subscription support",
+      "problem": "The note 'For sessions that must pair with a phone, use native `claude` outside CodeMie' is unqualified, yet the section says Remote Control is supported with anthropic-subscription inside CodeMie.",
+      "impact": "Narrow trigger: a reader on an anthropic-subscription profile may wrongly skip CodeMie. Docs only; no runtime effect.",
+      "recommendation": "Qualify it: 'For gateway profiles that must pair with a phone, use native `claude` outside CodeMie.'",
+      "status": "not-rechecked",
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens ran; acceptance skipped (no spec), so confidence is low. One advisory: docs/AGENTS.md note tells phone-pairing users to use native claude outside CodeMie, which is ambiguous next to the supported subscription path. 0 deferred, 0 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

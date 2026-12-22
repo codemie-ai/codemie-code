@@ -115,6 +115,24 @@ describe('encodeHookRecord — shape', () => {
     expect(decoded.resourceLogs[0].scopeLogs[0].scope).toEqual({ name: 'codemie.hooks' });
   });
 
+  it('encodes a fixed event to these exact bytes', () => {
+    expect(
+      encodeHookRecord(
+        { type: 'agent.prompt.submit', session_id: 's1', event_id: 'e1', count: 2, ratio: 0.5, gone: null, timestamp: '2026-11-25T10:00:00.000Z' },
+        { evidenceV: 1, lineId: 's1.hooks.jsonl:0123456789abcdef0123456789abcdef', nowMs: 0 }
+      )
+    ).toBe(
+      '{"resourceLogs":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":"codemie-cli"}},' +
+        '{"key":"codemie.line_id","value":{"stringValue":"s1.hooks.jsonl:0123456789abcdef0123456789abcdef"}}]},' +
+        '"scopeLogs":[{"scope":{"name":"codemie.hooks","attributes":[{"key":"codemie.evidence_v","value":{"intValue":"1"}}]},' +
+        '"logRecords":[{"timeUnixNano":"1795600800000000000","eventName":"agent.prompt.submit","attributes":[' +
+        '{"key":"event_type","value":{"stringValue":"agent.prompt.submit"}},{"key":"session_id","value":{"stringValue":"s1"}},' +
+        '{"key":"event_id","value":{"stringValue":"e1"}},{"key":"count","value":{"intValue":"2"}},' +
+        '{"key":"ratio","value":{"doubleValue":0.5}},{"key":"gone","value":{}},' +
+        '{"key":"timestamp","value":{"stringValue":"2026-11-25T10:00:00.000Z"}}]}]}]}]}'
+    );
+  });
+
   it('puts the evidence marker on the scope and the line id on the resource only when given', () => {
     const line = encodeHookRecord({ type: 't' }, { evidenceV: 1, lineId: 's1.hooks.jsonl:120', nowMs: NOW });
     const decoded = decode(line);
@@ -176,12 +194,36 @@ describe('decodeHookRecord', () => {
     expect(decodeHookRecord(encodeHookRecord({ type: 't', timestamp: 'x' }, { nowMs: NOW })!)).toEqual({ type: 't', timestamp: 'x' });
   });
 
+  it('a final summary answers its is_final and ended_at too', () => {
+    const summary = {
+      type: 'agent.session.summary',
+      timestamp: '2026-10-20T06:25:05.000Z',
+      event_id: 'e-2',
+      is_final: true,
+      ended_at: '2026-10-20T06:25:05.000Z',
+    };
+
+    expect(decodeHookRecord(encodeHookRecord(summary, { nowMs: NOW })!)).toEqual(summary);
+  });
+
   it('a torn line, a line that is no hook record → null', () => {
     const line = encodeHookRecord({ type: 't', timestamp: 'x', event_id: 'e' }, { nowMs: NOW })!;
 
     expect(decodeHookRecord(line.slice(0, line.length / 2))).toBeNull();
     expect(decodeHookRecord('{"resourceSpans":[{"resource":{},"scopeSpans":[]}]}')).toBeNull();
     expect(decodeHookRecord('')).toBeNull();
+  });
+
+  it('answers analytics_reduction for a record stamped at the top level or under raw (EPMCDME-19108)', () => {
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', analytics_reduction: true }, { nowMs: NOW })!)).toMatchObject({ analytics_reduction: true });
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', raw: { analytics_reduction: true, x: 1 } }, { nowMs: NOW })!)).toMatchObject({ analytics_reduction: true });
+  });
+
+  it('an unstamped record, or one stamped anything but true, holds no analytics_reduction', () => {
+    expect(decodeHookRecord(encodeHookRecord({ type: 't' }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', analytics_reduction: false }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', analytics_reduction: 'true' }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
+    expect(decodeHookRecord(encodeHookRecord({ type: 't', raw: { analytics_reduction: false } }, { nowMs: NOW })!)).not.toHaveProperty('analytics_reduction');
   });
 });
 

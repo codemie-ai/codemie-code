@@ -5,8 +5,10 @@ import chalk from 'chalk';
 import { createProgram } from './program.js';
 import { FirstTimeExperience } from './first-time.js';
 import { installSystemProxyDispatcher } from '../utils/system-proxy-dispatcher.js';
+import { printLocalNotice } from './commands/shared/analytics-collection/local-notice.js';
 
 installSystemProxyDispatcher();
+printLocalNotice(process.argv, process.stderr);
 const program = createProgram();
 
 // Check for --task option before parsing commands
@@ -14,8 +16,15 @@ const taskIndex = process.argv.indexOf('--task');
 if (taskIndex !== -1 && taskIndex < process.argv.length - 1) {
   (async () => {
     try {
-      const { launchAgent } = await import('./launch-agent.js');
-      await launchAgent('codemie-code', process.argv, 'CodeMie Code agent not found. Run: codemie doctor');
+      const { AgentRegistry } = await import('../agents/registry.js');
+      const { AgentCLI } = await import('../agents/core/AgentCLI.js');
+      const agent = AgentRegistry.getAgent('codemie-code');
+      if (!agent) {
+        console.error('CodeMie Code agent not found. Run: codemie doctor');
+        process.exit(1);
+      }
+      const cli = new AgentCLI(agent);
+      await cli.run(process.argv);
       process.exit(0);
     } catch (error) {
       console.error('Failed to run task:', error);

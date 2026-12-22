@@ -43,9 +43,9 @@ import { logger } from '@/utils/logger.js';
 import { isPathWithinDirectory } from '@/utils/paths.js';
 import { detectGitBranch, detectGitRemoteRepo, resolveRepositoryName } from '@/utils/processes.js';
 import { coworkCursorPath, emptyCoworkCursor, loadCoworkCursor, saveCoworkCursor, type CoworkCursor } from './cowork-cursor.js';
-import { coworkFundingSource, loadCoworkAttribution, saveCoworkAttribution, type CoworkAttribution } from './cowork-attribution.js';
+import { backgroundAttribution, coworkFundingSource, loadCoworkAttribution, saveCoworkAttribution, type CoworkAttribution } from './cowork-attribution.js';
 import { coworkServedMarkPath, forgetCoworkServedMark, listCoworkServedMarks } from './cowork-served-mark.js';
-import { buildCoworkEvents, stampCoworkEvent, type CoworkEnvelope, type CoworkSubagentInput } from './cowork-events.js';
+import { buildCoworkEvents, resolveCoworkReduction, stampCoworkEvent, type CoworkEnvelope, type CoworkSubagentInput } from './cowork-events.js';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const DEFAULT_BACKFILL_DAYS = 7;
@@ -351,8 +351,9 @@ export class CoworkEventProducer {
       }
     }
     progress.step = end ? 'session-end-events' : 'events';
+    const reduced = await resolveCoworkReduction(envelope);
     if (own.length > 0) {
-      await appendSpool(cliSessionId, 'hooks', spoolLines(own.map((event) => stampCoworkEvent(event, envelope, next.events.lastLineAt))), project);
+      await appendSpool(cliSessionId, 'hooks', spoolLines(own.map((event) => stampCoworkEvent(event, envelope, next.events.lastLineAt, { reduced }))), project, { reduced });
     }
     if (end) next.lastEndedAt = next.events.lastLineAt;
     progress.step = 'cursor-save';
@@ -387,14 +388,14 @@ export class CoworkEventProducer {
   }
 
   /**
-   * The daemon profile's analytics project (its global record only, `ConfigLoader.analyticsProjectOf`; the profile comes
-   * from the spawn args, never from the daemon's state file), else the existing working-directory, config and
-   * profile-fallback rules, plus where the project came from.
+   * The background destination's project (`backgroundAttribution`: the stored one, else the daemon profile's analytics
+   * project; the profile comes from the spawn args, never from the daemon's state file), else the existing
+   * working-directory, config and profile-fallback rules, plus where the project came from.
    */
   private async resolveProject(workingDirectory: string): Promise<CoworkAttribution> {
     const profile = this.options.profile;
-    const analyticsProject = await ConfigLoader.analyticsProjectOf(profile);
-    if (analyticsProject) return { project: analyticsProject, projectSource: 'profile' };
+    const background = await backgroundAttribution(profile);
+    if (background) return background;
     const config = await ConfigLoader.load(workingDirectory, profile ? { name: profile } : undefined);
     const project = config.codeMieProject ?? '';
     if (!project) throw new AnalyticsSourceError('Session project is unresolved; retrying before pinning or appending');
@@ -418,6 +419,7 @@ export class CoworkEventProducer {
       repository,
       repoRemote,
       ...(branch && { branch }),
+      workingDirectory,
       cliVersion: cliVersion ?? '',
       entrypoint: cursor.events.entrypoint,
       clientVersion: cursor.events.clientVersion,
@@ -435,8 +437,9 @@ async function appendPass(pass: TranscriptPass, envelope: CoworkEnvelope, cursor
     return;
   }
   try {
-    const events = pass.events.map((event) => stampCoworkEvent(event, envelope, cursor.events.lastLineAt));
-    await appendSpool(envelope.sessionId, 'hooks', spoolLines(events), project);
+    const reduced = await resolveCoworkReduction(envelope);
+    const events = pass.events.map((event) => stampCoworkEvent(event, envelope, cursor.events.lastLineAt, { reduced }));
+    await appendSpool(envelope.sessionId, 'hooks', spoolLines(events), project, { reduced });
   } catch (error) {
     await pass.finalize(false);
     throw error;
@@ -444,8 +447,9 @@ async function appendPass(pass: TranscriptPass, envelope: CoworkEnvelope, cursor
   await pass.finalize(true);
 }
 
+/** Cowork has no OTEL stream, so its lines carry `otel: false`: the proxy forwards them without waiting. */
 function spoolLines(events: Record<string, unknown>[]): string {
-  return events.map((event) => JSON.stringify({ agentName: CLAUDE_CODE_OTLP_AGENT_NAME, hookEvent: JSON.stringify(event) }) + '\n').join('');
+  return events.map((event) => JSON.stringify({ agentName: CLAUDE_CODE_OTLP_AGENT_NAME, otel: false, hookEvent: JSON.stringify(event) }) + '\n').join('');
 }
 
 /** `size:mtime` of a readable regular file; throws for anything else, so a broken session is reported. */

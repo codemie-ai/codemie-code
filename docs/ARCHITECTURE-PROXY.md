@@ -58,7 +58,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 ```
 ┌─────────────────────────────────────────────────────────────────┐
 │                         AI Coding Agent                         │
-│              (claude, codex, gemini, kimi, vscode-byok, ...)    │
+│           (claude, codex, agy, gemini, kimi, vscode-byok, ...)  │
 └────────────────────────────┬────────────────────────────────────┘
                              │ HTTP Request
                              ▼
@@ -259,8 +259,6 @@ Note: priorities 14-17 do request-_body_ normalization/sanitization, not header 
 - **Full Request Bypass**: `handleRequest` — optional hook checked in priority order _before_ the standard pipeline; if a plugin returns `true`, it has fully handled the request (response written) and the entire onRequest → forward → onResponseHeaders → stream → onResponseComplete pipeline is skipped. Used for traffic that doesn't go to the configured `targetApiUrl` at all (e.g. MCP Auth's `/mcp_auth` and `/mcp_relay/...` routes to arbitrary MCP servers). The handling plugin owns all security guarantees (SSRF checks etc.) for its own traffic.
 - **Request Lifecycle**: `onRequest`, `onUpstreamResponse`, `onResponseHeaders`, `onResponseChunk`, `onResponseStreamEnd`, `onResponseComplete`, `onError`
 
-**The analytics intake is a part, not a plugin.** `createOtlpIntake` (`plugins/otlp-intake.ts`) answers `/v1/analytics/hooks` and `/v1/analytics/otlp` and appends to the spool; two plugins build it: `OtlpPlugin` (the backend daemon's, with its project names, the Copilot usage enrichment, the stamp-loss record, the send tick and the sweep) and `LocalAnalyticsPlugin` (`plugins/local-analytics.plugin.ts`, the local daemon's: no project names, no tick, no credentials, the sweep that moves sessions into `~/.codemie/analytics/sessions/`). `NoUpstreamPlugin` (`plugins/no-upstream.plugin.ts`, the last in priority order) answers every other request 404 in a daemon that has no upstream. Both are registered disabled.
-
 `onResponseChunk` may return `null` to hold a chunk back. `onResponseStreamEnd(context)` runs once the upstream stream has ended — also when it fails mid-stream — and before the downstream ends: an interceptor returns the bytes it still holds and the proxy writes them to the client, in priority order. It is skipped when the client has already disconnected. The routing header injector (`routing-header-injector.plugin.ts`) uses both: it holds the unfinished last line of a chunk until the first whole `data:` line of the stream, so a `message_start` event cut by a chunk boundary still gets the upstream's `x-litellm-*` / `x-codemie-routing-*` fields; a stream that carries a `content-encoding` is not held or rewritten. For a non-streaming JSON answer it decompresses a `br`, `gzip` or `deflate` body (up to 16 MiB), adds the fields and sends it on uncompressed; a body it cannot decode passes as received.
 
 `onUpstreamResponse(context, upstreamResponse, tools)` runs immediately after the upstream call and before header/streaming hooks. `tools` gives a plugin `readBody()` (buffer the full response), `retry()` (re-issue the same request, e.g. after stripping now-rejected state), and `fromBuffer()` (turn a buffered `Buffer` back into a stream-shaped `IncomingMessage`). Only the Copilot encrypted-content sanitizer uses this hook (see §6.8) — the Codex one instead watches `onResponseChunk` and flips a permanent `onRequest`-time flag; see §6.8 for why these two plugins differ.
@@ -327,8 +325,6 @@ Note: priorities 14-17 do request-_body_ normalization/sanitization, not header 
 **Opt-Out via createInterceptor()**:
 
 - A plugin opts itself out for a given session by throwing `ConfigurationError` from `createInterceptor()` (e.g. SSO Session Sync throws if there's no session ID, credentials aren't SSO, or sync is disabled by config/env var) rather than through a separate enable/disable flag
-
-**A host picks its plugin set** through Layer 2's `register(plugin, { enabled: false })` and `setEnabled(id, enabled)`, beside a plugin's own opt-out: the daemon's entry (`src/bin/proxy-daemon.ts`, through `DaemonComponents` of `src/bin/daemon-components.ts`) enables, for `--mode local`, the gateway key, the local analytics and the no-upstream plugins and disables every other; the backend daemon and the agent wrappers leave the two local plugins disabled.
 
 ### 4.4 Error Handling
 
@@ -586,13 +582,14 @@ It implements `handleRequest`, not `onRequest`: clients send these requests with
 ### 6.6 Per-Agent Request Normalizers
 
 **Priority**: 14
-**Files**: `claude-request-normalizer.plugin.ts`, `kimi-request-normalizer.plugin.ts`, `codex-request-normalizer.plugin.ts`
+**Files**: `claude-request-normalizer.plugin.ts`, `kimi-request-normalizer.plugin.ts`, `codex-request-normalizer.plugin.ts`, `tools-guard.plugin.ts` (helper: `claude-tools-guard.ts`)
 
 **Purpose**: Fix up agent-specific request body quirks before the request reaches upstream. A normalizer runs for the requests of its own clients; in the daemon a request's client is the one its gateway key names (§6.3):
 
 - **Claude**: normalizes `thinking` params for Claude models
 - **Kimi**: caps Kimi output-token requests to stay within upstream limits
 - **Codex**: maps the Codex app's undated model names onto dated CodeMie deployments
+- **Tools Guard** (clients: `codemie-code`, `codemie-claude`, `codemie-claude-acp`, `codemie-opencode`, `codemie-opencode-acp`, `codemie-copilot`, Claude Desktop, VS Code Claude Code; generation endpoints only — `/messages`, `/chat/completions`, `/responses`, so `count_tokens` is untouched): when a body carries tool history (Anthropic `tool_use`/`tool_result` blocks, OpenAI Chat `role: "tool"`/`tool_calls`, or OpenAI Responses `function_call`/`function_call_output` input items) but `tools` is absent or empty, injects one inert placeholder tool in the matching wire shape and drops any `tool_choice` that would force a tool call. The trigger is body shape only (no model or Bedrock detection), deliberately: the proxy sees client-side model aliases and cannot reliably tell Bedrock from other upstreams, and a request with tool history but no `tools` is invalid on most providers anyway, so a placeholder tool is low-risk there. "Non-Bedrock requests stay unchanged" therefore holds for requests that already define `tools`; the shape-only behavior for a non-Bedrock model is pinned by a test. The rejecting layer is LiteLLM's Bedrock Converse transformation. `modify_params: true` was added to the `codemie` repo's `litellm_config.yaml` for this same error (EPMCDME-13136) and the symptom was reported again (EPMCDME-13808). The reviewer's unconfirmed claim is that in LiteLLM 1.99.2 this error is raised only in `converse_transformation.py` `_transform_request_helper` when `litellm.modify_params` is false, so the failing request hit a LiteLLM process with the flag off (a deployed config or version issue, not Claude aliases or check order). Checked 2026-11-30 in a sibling `codemie` checkout: `litellm_config.yaml` sets `litellm_settings.modify_params: true` and `docker-compose.yml` pins `ghcr.io/berriai/litellm:1.99.4`; still to check are the live deployment's effective `modify_params` and image tag. Owner: `codemie` repo (deployment config). Remove this plugin and `claude-tools-guard.ts` once the live LiteLLM deployment is confirmed to run `modify_params` true. Details: the header of `tools-guard.plugin.ts`.
 
 ### 6.7 Request Sanitizer Plugin
 
@@ -639,7 +636,7 @@ In short: Codex = detect-in-stream, no retry, permanent latch for later requests
 On `/v1/metrics` the proxy does not inject `X-CodeMie-Client`, `X-CodeMie-Repository`, `X-CodeMie-Branch` or `X-CodeMie-Project`, because a metric can belong to another session or agent than the running launch: `MetricsApiClient` sets them, the client from its sender's client type, the other three from the metric's attributes (the end metric detects the branch only when the record has none), and a request without one stays without it. The entries below for these four headers describe every other path; the remaining entries also apply to `/v1/metrics`.
 
 - `X-CodeMie-Session-ID`: Session UUID for correlation, only `if (context.sessionId && context.sessionId !== 'unknown')`
-- `X-CodeMie-Client`: Agent identifier (e.g., `codemie-claude`, `codemie-gemini`, `codemie-code`), set when a client is known: in-process the launching agent's client type; in the daemon the client the request's gateway key names (the default client for the bare key)
+- `X-CodeMie-Client`: Agent identifier (e.g., `codemie-claude`, `codemie-agy`, `codemie-code`), set when a client is known: in-process the launching agent's client type; in the daemon the client the request's gateway key names (the default client for the bare key)
 - `X-CodeMie-Integration`: Integration ID (only when provider requires integration via `requiresIntegration` flag)
 - `X-CodeMie-CLI-Model`: Model name from config (if configured) — this fires for `vscode-byok` too whenever the active profile has a `model` set, since the daemon receives `--model` for every target (see §6.13)
 - `X-CodeMie-CLI-Timeout`: Timeout value from config (if configured)
@@ -944,13 +941,13 @@ sequenceDiagram
 
 The OTLP plugin (`otlp.plugin.ts`) receives Claude Code OTel data and hook events into a disk spool (`otlp-spool/`). Which projects are tracked is decided by the allowlist `CODEMIE_ANALYTICS_PROJECT_FILTER` (JSON array of absolute paths, stored as a string in `env` of `~/.claude/settings.json`). An absent or empty list tracks every project; a `cwd` inside any entry (nested directories included) is tracked; an invalid value tracks nothing. `codemie proxy connect --claude-otlp` writes it (`--scope user` resets it to `[]`; `--scope project` adds the current project root; an omitted `--scope` keeps an existing list of projects). The deprecated per-client flag writes it as before (an omitted `--scope` means `user`) until its removal on 2026-12-31. See [COMMANDS.md](COMMANDS.md#claude-code-otlp-analytics).
 
-**Filtering is hook-side only.** The daemon has no allowlist logic because OTLP carries no `cwd`. The Claude Code OTLP plugin (`src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts`) reads the allowlist on every hook event. For an untracked project it returns early: no daemon start (`ensureOtlpProxy` is not called), no SSO check, no forward to the spool.
+**Filtering is hook-side only.** The daemon has no allowlist logic because OTLP carries no `cwd`. The Claude Code OTLP plugin (`src/agents/plugins/claude-code-otlp/claude-code-otlp.plugin.ts`) reads the allowlist on every hook event. For an untracked project it returns early: no daemon start (`ensureOtlpProxy` is not called), no SSO check, no forward to the spool. The one rule the daemon does apply itself is the team lead's `--include-external` of a local-folder machine (§6.15): the local daemon accepts a hooks batch and a telemetry export of a platform that value leaves out (it answers 200) and writes nothing of it, so the rule holds whichever CLI's hook sent the event.
 
 **OTEL-only invariant.** The OTel environment is global, so untracked sessions still export OTEL data to the daemon, but they never receive hooks data. The completeness gate (`otlp-spool/completeness-gate.ts`) only sends sessions that have hooks data; an OTEL-only session gets `wait` and, once `waitTicks >= OTLP_SEND_MAX_ATTEMPTS` (limit resolved by `hooksOnlyWaitTicks()` in `otlp-spool/spool-config.ts`), `skip`. On `skip` the tick processor advances the OTEL cursors to EOF without sending. No code path may send OTEL-only data without first adding daemon-side project filtering. A Claude Desktop Cowork session is not such a session: the Desktop daemon writes its plugin events into the `hooks` stream itself (§6.12.3), gated by the analytics switch and the excluded folders instead of the hook-time allowlist.
 
-**Who stamps what.** The hook process (`OtlpAgentAdapter`) stamps every event field: type, truncation, common, agent and context fields (identity, project, CLI version), `schema_version`, `event_id`, `timestamp`. The daemon spool (`otlp.plugin.ts`) only stores the line. The forwarder (`otlp-spool/forwarder.ts`) only forwards it: it owns `baseUrl` and the credentials, and reads nothing from an event except `type` to detect a session end. See [ARCHITECTURE-OTLP-PLUGIN.md](ARCHITECTURE-OTLP-PLUGIN.md). Restart the daemon after upgrading.
+**Hooks-only forwarding.** The gate takes an `otelExpected` input. It is false when every hook line names an `agentName` outside `OTEL_EXPECTING_AGENT_NAMES` (`src/agents/plugins/claude-code-otlp/claude-code-otlp.constants.ts`, currently `claude-code-otlp` only); the tick processor computes it with `sessionOtelExpected` (`otlp-spool/session-otel-expected.ts`), which reads the whole hooks file, complete lines only (an unterminated last line may be another process's append in flight, so it is ignored, and a file holding only such a line keeps the wait for that tick, uncached). A hook line with no readable `agentName` (bare or unparseable) counts as OTEL-expected, which keeps the wait (fail-safe, a deliberate spec amendment); a line marked `otel: false` (written by the Cowork producer, which has no OTEL stream) is not expected. A read error other than a missing file also keeps the wait and is never cached; a not-expected result is cached per hooks file size and mtime. A mixed session that first shows only non-OTEL lines is forwarded at once, and a later claude-code-otlp line makes the next batches wait on their own (accepted split). A hooks-only session with `otelExpected=false` is forwarded on the first tick (no `waitTicks`) when `OTLP_ALLOW_HOOKS_ONLY_FORWARD` is on; an OTEL-expecting one still waits `hooksOnlyWaitTicks()` ticks. The other no-wait route is the hooks prefix sealed while the session was bound. OTEL-only sessions are still never forwarded.
 
-In the local analytics mode the local daemon's spool is `~/.codemie/analytics/spool/` (named by `useSpoolRoot` at the plugin's start), and nothing is sent: a session past its grace (`OTLP_ENDED_SESSION_GRACE_MINUTES` after `SessionEnd`, which the local intake marks itself, `OTLP_ABANDONED_SESSION_GRACE_MINUTES` after the last write) is moved into `~/.codemie/analytics/sessions/` by the sweep every `OTLP_SWEEP_INTERVAL_MINUTES`; before each sweep the daemon recovers the end of a Copilot CLI session whose `sessionEnd` hook never came (`recoverMissingSessionEnds`); a session with no hook event is deleted, and one with an exclusion mark is dropped at every sweep.
+**Who stamps what.** The hook process (`OtlpAgentAdapter`) stamps every event field: type, truncation, common, agent and context fields (identity, project, CLI version), `schema_version`, `event_id`, `timestamp`. The daemon spool (`otlp.plugin.ts`) only stores the line. The forwarder (`otlp-spool/forwarder.ts`) only forwards it: it owns `baseUrl` and the credentials, and reads nothing from an event except `type` to detect a session end. See [ARCHITECTURE-OTLP-PLUGIN.md](ARCHITECTURE-OTLP-PLUGIN.md). Restart the daemon after upgrading.
 
 **Deletion timeline for untracked data**
 
@@ -961,6 +958,22 @@ In the local analytics mode the local daemon's spool is `~/.codemie/analytics/sp
 | Swept   | Drained and idle longer than `OTLP_ABANDONED_SESSION_GRACE_MINUTES` (measured from last write)  | Spool deleted by the sweeper                   |
 
 The decision is per hook event: a session that starts outside and later enters a tracked project becomes sendable from then on, but a tracked session whose first hook arrives after the wait limit loses the OTEL bytes received before that.
+
+
+### 6.15 Session Proxy Analytics
+
+Two kinds of proxy carry analytics, and each session is reported by exactly one of them.
+
+**The session proxy (one per SSO launch).** A `codemie-<agent>` launch on CodeMie inference (an SSO profile) starts its own `CodeMieProxy` inside the launching process (`BaseAgentAdapter.setupProxy`, §9.1 step 3a). Its config carries the launch's **analytics destination** — the launch profile's project, the environment address (the profile's sync API URL, else the login's API base) and the login owner, no credentials — and a random per-launch **analytics key** (`ProxyConfig.analyticsDestination`, `analyticsKey`). The launcher hands them to the agent and its hooks through the environment (`CODEMIE_SESSION_ANALYTICS_URL`, `_KEY`, `_OWNER`, `_ENV_URL`); `destinationFromEnv()` (`src/cli/commands/shared/analytics-collection/destination.ts`) turns them back into the destination, and `resolveCollection()` then answers it under `SessionProxyPolicy`, reading no daemon state. The key guards only the session proxy's `/v1/analytics/*` routes (model routes stay open); it is never part of the destination and never logged. Claude Code's OTel and hooks and Copilot CLI's hooks go to that proxy: Claude's OTel through the per-launch `--settings` file (never `~/.claude/settings.json`, whose `env` would win over the process environment), its hooks from the plugin the launcher ships, Copilot's from the hook file the launcher writes into its managed `$COPILOT_HOME`. A connector's hooks installed by `proxy connect` stand down in such a process (`codemie hook --source`), so each event is sent once. A launch of a user with their own collector — Claude Code telemetry on, an `otlp` exporter and an OTLP address in the launch environment, the user settings or the managed settings (file, drop-ins, macOS managed preferences) (`hasOwnCollector`, `src/agents/plugins/claude/own-collector.ts`), and user settings that do not hold CodeMie's own local-daemon endpoint and header — writes no OTel settings: Claude Code exports to that collector, and the hooks still go to the session proxy. The folder exclusions, `--scope project` and `proxy analytics disable` do not apply to these sessions. A launch whose login has no owner carries no destination and stays on the background path; a JWT launch sets `CODEMIE_SESSION_ANALYTICS_OFF=jwt`, prints one notice and reports no analytics (session sync is unchanged).
+
+**The background proxy (the daemon).** Every other session — native Claude Code, the VS Code extension, Claude Desktop, Copilot CLI and Copilot Chat, and launches with no session proxy (LiteLLM, Bedrock, API key, a personal subscription) — is reported by the daemon to the **background destination**, which `proxy connect` saves by value in `~/.codemie/background-destination.json` (`stored-destination.ts`; the user-facing rules are in [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#the-background-destination)). That file is the analytics attribution source of background sessions: the hook's stamp and project (`backgroundDestination()`), the daemon's sync API URL and the login it forwards with (`daemonAnalyticsOf()`, `usableLoginFor`), the Cowork producer and the held-batch replay all read it. The daemon's own project, sent on proxied model requests by the header-injection plugin (§6.10), stays the profile's and never follows it. Only a home upgraded from an earlier version, with a connection record (`proxy-connection.json`) and no stored destination, still builds the background destination from the recorded profile (`coldStartTarget`); the hook's daemon cold start keeps reading that record for its start target either way. A recorded profile that lives in a repository's config is loaded from the folder the connection record keeps for it (`profileDir`, written by the command that read the profile from that folder), a destination stored or not. With a destination stored, a cold start does not depend on the recorded profile: when no restartable state is left and that profile is gone — found neither from the working folder nor in the recorded one — or has no `baseUrl`, the daemon is started from the stored destination — its environment as the target, the SSO provider, no request project.
+
+**The local folder (the daemon in `--mode local`).** The stored record has a second kind, `{ version: 2, kind: 'local-folder', savedAt }`: the background proxy then has no project and no backend. `readStoredDestination` answers `none` for it, so every reader of a project destination sees a machine with none; one reader tells the kind (`readBackgroundChoice`), for the two resolvers of `src/cli/commands/shared/analytics-collection/resolve.ts`, for the commands that replace one kind by the other (`sync install`, `proxy connect`, `proxy start | restart --profile`), which ask it at the top of the function their action calls, and for the steps that hold the daemon lock, which read it again under the lock before they start, stop or replace a daemon. `backgroundCollection()` picks the local or the backend collection from the record alone and is what a command calls; `resolveCollection()` lays the launch's own destination over it for a hook and a launch.
+The local daemon is the same entry (`src/bin/proxy-daemon.ts`) started with `--mode local --gateway-key … --state-file …`: a second path beside the backend lifecycle, chosen by the argument at the top. It enables three plugins — `GatewayKeyPlugin`, `LocalAnalyticsPlugin` and `NoUpstreamPlugin` — so it holds no provider, no credentials and no upstream: `POST /v1/analytics/hooks` and `/v1/analytics/otlp/v1/{logs,metrics,traces}` are taken, and every other route answers 404 `This proxy has no upstream`. Its state file carries `mode: 'local'` and no `targetUrl`; a process that meets another process's daemon reads that mode as it reads its version — a backend cold start never adopts a local daemon and replaces it when it has a target, and a local cold start (`ensureLocalOtlpProxy`) adopts a live local daemon of its own version or newer and replaces anything else. Every local start (`spawnLocalDaemon`) sends the child's stderr to `~/.codemie/logs/proxy-daemon-start.log` (mode 600, rewritten at each start); one that does not come up writes the failed-start record `proxy-daemon-start-failure.json` beside the state (the time, the reason — the log's last `[proxy-daemon]` line, else its first `…Error` line, else the start's own error — and the log's path when the start opened it; temp file and rename, mode 600, `daemon-process.ts`) and rethrows. While that record is younger than 30 s a hook's cold start starts nothing; `proxy start | restart` ignore it. A daemon found or started removes it, `sync uninstall` removes it and the log, and `proxy doctor` with no daemon state prints it as an error on a local-folder machine; the profile daemon's spawn keeps its stderr ignored and never writes the record.
+The intake writes into the local spool (`~/.codemie/analytics/spool/`); a telemetry export is divided by the session each record names, so a session's file holds that session's records alone. The sweep — at the daemon's start and every `OTLP_SWEEP_INTERVAL_MINUTES` (15) — moves a session past its grace (`OTLP_ENDED_SESSION_GRACE_MINUTES`, 15, after an end; `OTLP_ABANDONED_SESSION_GRACE_MINUTES`, 60, with none) into the analytics folder (`~/.codemie/analytics/sessions/`, `otlp-spool/analytics-folder.ts`): JSON lines read in 1 MiB chunks, a hook event rewritten as one OTLP log record, every resource stamped with `codemie.line_id` = `<file name>:<32 hex of the line's SHA-256>`, a hook event whose `event_id` is already there dropped. A move writes `<session>.moving` first and is resumed from it after a kill; a session with that marker is not delivered. `analytics sync run` makes the same move itself only when no local daemon is alive, inside one hold of the daemon lock.
+The daemon and the record change inside one hold of that lock (`proxy-daemon.lock`), the record last: the install's plan, both replacements and the uninstall's last stop. A failure before the record is written leaves the machine where it was.
+
+**Spool segments.** A session with a destination is spooled in a segment of the spool root named by its environment and owner (`spoolSegment()`: `dest-<32 hex>` of a hash of the pair), and its destination record (`<sessionId>.destination.json` at the spool root) is written once, atomically, by the proxy from its own config, never from a request body. A proxy walks the spool root and its own segment only: a session proxy the segment of its destination, the background daemon the segment of its owner on its environment, recomputed when its login changes owner. A segment no proxy matches is kept until its evidence record's idle limit (90 days by default), and a proxy never applies that idle removal to its own segment. A session proxy sends an ended hooks-only session without the completeness wait on stop; whatever it leaves is sent by the next proxy of the same environment and owner, session or background. Records written before segments existed stay in the spool root and are sent as before. The per-session lines of `proxy analytics status` and `proxy doctor` read the root, every segment and the owner-pending queue ([COMMANDS.md](COMMANDS.md#per-session-lines)).
 
 ---
 
@@ -1001,7 +1014,7 @@ The decision is per hook event: a session that starts outside and later enters a
 - Final sync operations complete
 - Force-drain keep-alive sockets, then close the HTTP server
 
-**Self-Healing (daemon mode)**: `ProxyWatcher` (`src/cli/commands/proxy/watcher.ts`) deep-checks the daemon every 30s via `/health`; on failure it restarts the proxy in-process on the same pinned port (up to 3 attempts) before giving up and recording `health: 'unhealthy'` in the daemon state file. See §9.1.
+**Self-Healing (daemon mode)**: `ProxyWatcher` (`src/cli/commands/proxy/watcher.ts`) deep-checks the daemon every 30s via `/health`; on failure it restarts the proxy in-process on the same pinned port (up to 3 attempts) before giving up and recording `health: 'unhealthy'` in the daemon state file. The daemon also records `health: 'unhealthy'` with a `healthReason` while an in-process restart runs (`the in-process restart is in progress`) and when one ends with no listener (`the in-process restart failed: …`); a successful start clears it. See §9.1.
 
 **Error Recovery**: Structured error responses
 
@@ -1038,6 +1051,8 @@ src/providers/plugins/sso/proxy/
     ├── claude-request-normalizer.plugin.ts            # priority 14
     ├── kimi-request-normalizer.plugin.ts               # priority 14
     ├── codex-request-normalizer.plugin.ts              # priority 14
+    ├── tools-guard.plugin.ts                           # priority 14
+    ├── claude-tools-guard.ts                           # helper for tools-guard
     ├── request-sanitizer.plugin.ts                     # priority 15
     ├── codex-encrypted-content-sanitizer.plugin.ts      # priority 16
     ├── copilot-encrypted-content-sanitizer.plugin.ts    # priority 16
@@ -1086,7 +1101,6 @@ src/providers/plugins/sso/session/
 
 - **onProxyStart**: Initialization tasks, background services
 - **handleRequest**: Full request bypass for traffic that doesn't target the main upstream (rare — use only when the standard pipeline genuinely doesn't apply)
-- **A part several plugins build**: e.g. the analytics intake `createOtlpIntake`, which `OtlpPlugin` and `LocalAnalyticsPlugin` build with their own parts; a host enables the plugins it needs (`setEnabled`)
 - **onRequest**: Request modification, authentication, validation
 - **onUpstreamResponse**: Inspect/replace the raw upstream response before header/streaming hooks run (buffer-and-retry patterns)
 - **onResponseHeaders**: Header inspection, caching decisions
@@ -1165,36 +1179,43 @@ src/providers/plugins/sso/session/
 
 3b. Daemon usage (src/bin/proxy-daemon.ts, detached process, e.g. for Claude
     Desktop or VS Code BYOK, spawned via src/cli/commands/proxy/daemon-manager.ts):
-   ├─ Parse CLI args (--target-url, --state-file, --gateway-key, --port, ...)
+   ├─ Parse CLI args (--target-url, --state-file, --gateway-key, --port, ...);
+   │  with --mode local: no target, the local analytics intake alone (§6.15)
    ├─ new CodeMieProxy(config) and await proxy.start()
    ├─ Persist state file atomically (pid, port, url, health, timestamps); the CLI
    │   reads the daemon alive when its pid runs and started within 60 s of the
    │   state's `startedAt` (Windows: the pid alone), or, failing that start check,
    │   when the shallow `/health` on the state's port answers with that port and
-   │   the state's pid
+   │   the state's pid. On Windows a stop signals only a daemon its `/health`
+   │   proves, asked before each signal (5 s deadline): a pid that is not the
+   │   daemon is a stale state, cleared with no signal; one not proven (no
+   │   answer within 5 s, a failed request named in the error, the port
+   │   refusing while the state records a restart in progress or a failed
+   │   restart, or, after the SIGTERM, refusing, no answer or a failed request
+   │   while the pid is still alive) gets no signal, keeps its state and
+   │   makes the stop fail with an error naming the pid and the cause; after
+   │   two refusals the stop re-reads the state: a missing state is stale, a
+   │   state it cannot read is not proven; a pid
+   │   gone after the SIGTERM ends the stop; a hook repeats such a failure
+   │   for 30 s from `proxy-daemon-unproven.json` instead of asking again
    ├─ Start DesktopTelemetryRuntime, which also runs the Cowork event producer
    │   (§6.12.3); it takes sessions while Claude Desktop's applied config points at
    │   this daemon and finishes the ones it is collecting either way. A daemon started anew asks for the port the clients were connected
    │   with; the restart of a running daemon keeps the port that daemon holds. A
    │   daemon of an older CLI is replaced on its port by connect, start, restart
-   │   and a hook's cold start
+   │   and a hook's cold start (on Windows only once its `/health` proves it; a
+   │   daemon not proven is not replaced and the command fails). A daemon whose
+   │   state lacks the consent protocol marker (`consentProtocol`), or has a
+   │   lower one, counts as older even at the same version
    ├─ Start ProxyWatcher: deep-checks /health every 30s, restarts the proxy
    │   in-process on the SAME pinned port (up to 3 attempts) on failure,
-   │   records health: 'unhealthy' in the state file if it gives up
+   │   records health: 'unhealthy' in the state file if it gives up (the
+   │   daemon also records it while a restart runs and when one leaves no
+   │   listener)
    └─ Register SIGTERM/SIGINT handlers that stop the watcher, telemetry
-       runtime, and proxy, then delete the state file
-
-3c. Local daemon (`--mode local`, the local analytics mode of `codemie analytics sync`):
-   ├─ Parse --state-file, --gateway-key, --port; no --target-url, no profile
-   ├─ Plugins: gateway key, local analytics, no-upstream (every other disabled)
-   ├─ No credentials, no Desktop telemetry runtime; the watcher checks /health
-   │   shallowly every 30s and restarts in-process (up to 3 attempts)
-   └─ State holds mode: 'local' and no targetUrl or provider. A hook's cold start
-       (`ensureLocalOtlpProxy`, `src/cli/commands/proxy/local-daemon.ts`) adopts a
-       live local daemon that is not older, else, under the daemon lock and while
-       the sync settings hold `local: true`, stops whatever runs and spawns the
-       local one; on Claude Code's UserPromptSubmit / PostCompact an older one is
-       adopted as it is
+       runtime, and proxy, then delete the state file; on Windows a SIGTERM
+       from `process.kill` ends the process without running them (Node's
+       `process` docs), so the stop clears the state itself
 
 4. Proxy returns URL
    └─ http://localhost:PORT or http://127.0.0.1:PORT (daemon binds 127.0.0.1
@@ -1324,7 +1345,7 @@ src/providers/plugins/sso/session/
 
 **Problem**: Daemon restarts repeatedly / marked unhealthy
 **Diagnosis**: Check `ProxyWatcher` log lines and the daemon state file's `healthReason`
-**Solution**: After 3 failed restarts the watcher gives up rather than looping forever — investigate the underlying upstream/auth failure before forcing another daemon start
+**Solution**: After 3 failed restarts the watcher gives up rather than looping forever — investigate the underlying upstream/auth failure before forcing another daemon start. A `healthReason` of `the in-process restart failed: …` is written at the first restart that leaves no listener; on Windows such a daemon is not stopped by `proxy stop` / `restart` (its identity is not proven): end its `node.exe` in Task Manager or restart Windows, then run the command again
 
 **Problem**: Plugin error breaking proxy
 **Diagnosis**: Check logs for plugin name

@@ -137,23 +137,65 @@ describe('npm utility', () => {
   });
 
   describe('uninstallGlobal', () => {
-    it('should uninstall package successfully', async () => {
+    it('resolves { removed: true } when present, without a success log', async () => {
       execSpy.mockResolvedValue({ code: 0, stdout: '', stderr: '' });
 
       const { uninstallGlobal } = await import('../processes.js');
-      await uninstallGlobal('test-package');
+      await expect(uninstallGlobal('test-package')).resolves.toEqual({ removed: true });
 
       expect(execSpy).toHaveBeenCalledWith(
         'npm',
         ['uninstall', '-g', 'test-package'],
         expect.objectContaining({ timeout: 30000 })
       );
-      expect(logger.info).toHaveBeenCalledWith(
-        'Uninstalling test-package globally...'
+      expect(logger.info).toHaveBeenCalledWith('Uninstalling test-package globally...');
+      expect(logger.success).not.toHaveBeenCalledWith('test-package uninstalled successfully');
+    });
+
+    it('resolves { removed: false } when npm ls exits 1 with empty stdout, uninstall still runs', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 1, stdout: '', stderr: '' }
+          : { code: 0, stdout: '', stderr: '' }
       );
-      expect(logger.success).toHaveBeenCalledWith(
-        'test-package uninstalled successfully'
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).resolves.toEqual({ removed: false });
+
+      expect(execSpy).toHaveBeenCalledWith('npm', ['uninstall', '-g', 'test-package'], expect.anything());
+    });
+
+    it('resolves { removed: true } when npm ls exits 1 but names the package in stdout', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 1, stdout: '/x\n`-- test-package@1.0.0 UNMET\n', stderr: '' }
+          : { code: 0, stdout: '', stderr: '' }
       );
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).resolves.toEqual({ removed: true });
+    });
+
+    it('throws NpmError when npm ls exits above 1', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 2, stdout: '', stderr: 'boom' }
+          : { code: 0, stdout: '', stderr: '' }
+      );
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).rejects.toThrow(NpmError);
+    });
+
+    it('throws when npm uninstall exits non-zero', async () => {
+      execSpy.mockImplementation(async (_cmd: string, args?: string[]) =>
+        args?.[0] === 'list'
+          ? { code: 0, stdout: '', stderr: '' }
+          : { code: 1, stdout: '', stderr: 'EACCES' }
+      );
+
+      const { uninstallGlobal } = await import('../processes.js');
+      await expect(uninstallGlobal('test-package')).rejects.toThrow(NpmError);
     });
 
     it('should throw NpmError on failure', async () => {
@@ -926,70 +968,5 @@ describe('isOwnerAlive', () => {
 
     expect(await isOwnerAlive({ pid: 4242, startedAt: NOW })).toBe(false);
     expect(execSpy).not.toHaveBeenCalled();
-  });
-});
-
-describe('resolveRecordedNode', () => {
-  let root: string;
-
-  beforeEach(async () => {
-    const { mkdtemp, realpath } = await import('node:fs/promises');
-    const { tmpdir } = await import('node:os');
-    const { join } = await import('node:path');
-    // The system temp folder lies behind a link on macOS and under a short name on Windows.
-    root = await mkdtemp(join(await realpath(tmpdir()), 'recorded-node-'));
-  });
-
-  afterEach(async () => {
-    vi.restoreAllMocks();
-    const { rm } = await import('node:fs/promises');
-    await rm(root, { recursive: true, force: true });
-  });
-
-  /** `which node` answers `path`, or finds nothing for `null`. */
-  function pathNode(path: string | null): void {
-    vi.spyOn(exec, 'exec').mockResolvedValue(path === null ? { code: 1, stdout: '', stderr: '' } : { code: 0, stdout: `${path}\n`, stderr: '' });
-  }
-
-  it('records a PATH node that is a link in a real folder to the running binary by its own path', async () => {
-    const { mkdir, symlink } = await import('node:fs/promises');
-    const { join } = await import('node:path');
-    await mkdir(join(root, 'bin'));
-    const link = join(root, 'bin', 'node');
-    await symlink(process.execPath, link, 'file');
-    pathNode(link);
-
-    const { resolveRecordedNode } = await import('../processes.js');
-    expect(await resolveRecordedNode()).toBe(link);
-  });
-
-  it('records the running binary for the same link reached through a folder that is a link', async () => {
-    const { mkdir, symlink } = await import('node:fs/promises');
-    const { join } = await import('node:path');
-    await mkdir(join(root, 'bin'));
-    await symlink(process.execPath, join(root, 'bin', 'node'), 'file');
-    await symlink(join(root, 'bin'), join(root, 'shell-bin'), 'junction');
-    pathNode(join(root, 'shell-bin', 'node'));
-
-    const { resolveRecordedNode } = await import('../processes.js');
-    expect(await resolveRecordedNode()).toBe(process.execPath);
-  });
-
-  it('records the running binary when the PATH node is another binary', async () => {
-    const { writeFile } = await import('node:fs/promises');
-    const { join } = await import('node:path');
-    const other = join(root, 'node');
-    await writeFile(other, '');
-    pathNode(other);
-
-    const { resolveRecordedNode } = await import('../processes.js');
-    expect(await resolveRecordedNode()).toBe(process.execPath);
-  });
-
-  it('records the running binary when PATH holds no node', async () => {
-    pathNode(null);
-
-    const { resolveRecordedNode } = await import('../processes.js');
-    expect(await resolveRecordedNode()).toBe(process.execPath);
   });
 });

@@ -1,0 +1,535 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Approved by the owner: the check round resolved CR-001, CR-002 and the fixed advisory findings; the other advisory findings are accepted as recorded"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "CR-001 needed a test and CR-002 a product-owner decision; CR-004, CR-006 and CR-007 fixed beside them"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Approved by the owner: the check round resolved CR-001, CR-002 and the fixed advisory findings; the other advisory findings are accepted as recorded"
+    }
+  ],
+  "reviewed_head": "269e28442d1bc9ed9879cdb9d476e853aa1df25c",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of fix set CR-001, CR-002, CR-004, CR-006, CR-007: both blocking findings resolved (CR-001 by the new rejecting-resolveIdentity case in status.test.ts at HEAD, against the .catch at status.ts:260; CR-002 by a mapped product-owner decision with rationale) and all three advisory ids resolved in source. No new findings, by contract; business_review and standards_review carried forward from the final round.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/sync/status.ts",
+      "line": 260,
+      "title": "Sync status identity fallback is untested",
+      "problem": "Regression gap: runStatus now calls deps.resolveIdentity().catch(() => null) to compare with the email marker. No status test passes a rejecting resolveIdentity. Every runStatus test uses the harness default that resolves (status.test.ts:55), and the 'a change of the sync email' block overrides only readEmailMarker.",
+      "impact": "If the catch is dropped or narrowed, `codemie analytics sync status` breaks with SyncIdentityMissingError on a machine that has an earlier analytics-sync-email but no userEmail and no global git user.email (identity.ts:50 throws). Before this change, status never resolved the identity, so this is a new way for it to fail, and the suite would not catch it.",
+      "recommendation": "In status.test.ts 'runStatus — a change of the sync email', add a case with makeDeps({ readEmailMarker: async () => ({ email: 'old@example.com' }), resolveIdentity: async () => { throw new SyncIdentityMissingError(); } }); expect runStatus to return 0 and no 'sync email changed' line to be printed.",
+      "status": "decided",
+      "check_notes": "status.test.ts:572 (in changed_files) adds the rejecting resolveIdentity case the recommendation asked for; status.ts:260 .catch(() => null) unchanged at HEAD",
+      "decision": {
+        "outcome": "fixed in code (commit 269e2844, fix(proxy): keep the clients in the failed-start row, close a start log whose chmod fails)",
+        "rationale": "src/cli/commands/analytics/sync/__tests__/status.test.ts, block 'runStatus — a change of the sync email', case 'no sync email resolves now → no note, status still answers 0': readEmailMarker answers old@example.com and resolveIdentity rejects with SyncIdentityMissingError; runStatus answers 0 and prints no Note / sync email changed line. Dropping the .catch(() => null) at status.ts:260 makes the case fail (SyncIdentityMissingError rejects runStatus). The four changed test files: 143 passed; tsc --noEmit clean."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/copilot-usage-enrichment.ts",
+      "title": "One summary per session narrowed to final only",
+      "problem": "EPMCDME-18994 asks for one agent.session.summary per session. The change stops only the final summary (is_final) from repeating: repeatedRunEnd/summarized check is_final summaries, and the incremental summaries agentStop writes still go out. The narrower reading comes from the implementer's ticket comment and PR text ('We decided to narrow'), not from a product owner.",
+      "impact": "If shipped as is, a story criterion is only partly met: a session can still hold more than one agent.session.summary, and nobody with authority has accepted the narrower scope.",
+      "recommendation": "Get a product-owner decision: either accept the narrowed criterion (only the final agent.session.summary is de-duplicated, incremental agentStop summaries stay) and record it on EPMCDME-18994, or de-duplicate every agent.session.summary of a session.",
+      "status": "decided",
+      "check_notes": "fix_evidence decision: product owner accepted the narrowed criterion (final summary not repeated; incremental agentStop summaries stay), recorded on EPMCDME-18994",
+      "decision": {
+        "outcome": "Accepted by the product owner: the criterion is narrowed to: no final agent.session.summary is repeated and a late end adds none; the incremental agentStop summaries stay.",
+        "rationale": "No reader sums or counts summaries: the control plane keeps one summary per session, the final one over any incremental one (harvest/cp_harvest/sources/codemie_otlp.py ranks by is_final, then ended_at); CLI Analytics keeps the session's latest summary and marks its figures provisional unless it is final (rollups.py latest-summary pick, summary_state); a Copilot CLI final summary carries the run's end time (copilot-cli-otlp.usage.ts timestamp = endedAt). QA's two-summary case was not reproduced on main; the tests pin one end and one final summary for both of QA's cases. The decision is stated in the EPMCDME-18994 comment."
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/collection-policy.ts",
+      "line": 26,
+      "title": "Project mode still blocks Copilot on analytics failure",
+      "problem": "EPMCDME-18995 leaves open whether Copilot should fail open like Claude when only analytics is broken. The change lets the event through in local mode (LocalPolicy.onBatchNotTaken 'pass') and keeps blocking in CodeMie-project mode (BackendPolicy 'block'). The project-mode behaviour is unchanged, and the original task scopes the work to local mode.",
+      "impact": "No behaviour change today. The project-mode answer is still an implementer's choice, with no recorded product-owner answer.",
+      "recommendation": "Question for the product owner: should CodeMie-project mode keep blocking a Copilot prompt or tool call when only analytics is broken? Record the answer on EPMCDME-18995.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The mode with a CodeMie project keeps its block: there it protects the delivery to the project, and that mode is not part of these bugs; stated in the EPMCDME-18995 comment",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/doctor/stopped-sections.ts",
+      "line": 10,
+      "title": "Failed-start row hides the clients error row",
+      "problem": "stoppedSections returns only the failed-start error row while a failure record exists. It replaces the existing error that names the clients set up to use a stopped proxy. The doc comment says this is deliberate, but no story or spec clause says so.",
+      "impact": "While a failure record exists on a local machine, doctor does not list the clients set up to use the proxy. The failure row still has a fix hint, so the effect is less detail, not a wrong outcome.",
+      "recommendation": "Question: is dropping the 'set up to use it: <clients>' row intended while the failed-start row shows, or should both rows print?",
+      "status": "resolved",
+      "check_notes": "stopped-sections.ts:14-19 appends '; set up to use it: <clients>' to the failed-start row; doctor-compose test and docs updated",
+      "fix": {
+        "change": "commit 269e2844: stopped-sections.ts appends '; set up to use it: <clients>' to the failed-start row when clients that need a running proxy are set up",
+        "test": "doctor-compose.test.ts 'a record and a connected client that needs the proxy → the one error row also names that client' (fails on b99e91d5)"
+      },
+      "disposition": {
+        "rationale": "Fixed in 269e2844",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/local-daemon.ts",
+      "line": 59,
+      "title": "Start log outlives the start",
+      "problem": "openStartLog opens proxy-daemon-start.log with 'w', and its fd becomes the detached daemon's stderr (daemon-process.ts:36) for the daemon's whole lifetime. A slow child left running after a timed-out start still holds the path, so the next start's 'w' truncates under it and the two processes' output can interleave.",
+      "impact": "Narrow trigger: only what a live daemon writes to stderr, which is failure and fatal lines (src/bin/proxy-daemon.ts), so growth is small. Interleaving needs a timed-out start followed by another start while the slow child lives. The workaround is the next start's truncation.",
+      "recommendation": "Document the log as the daemon's stderr, or have the daemon point stderr elsewhere once it is ready, so the log holds only the start's output.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The start log is the local proxy's stderr for its whole run, rewritten at each start; a live proxy writes only failure lines there; stated in the EPMCDME-18995 comment",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/local-daemon.ts",
+      "line": 60,
+      "title": "Start log handle leaks when chmod fails",
+      "problem": "In openStartLog, open() succeeds and then chmod(startLogPath(), 0o600) throws, for example EPERM on a log file owned by another user. The catch returns undefined without closing the handle.",
+      "impact": "Narrow trigger: a writable but foreign-owned log file. The fd leaks in a short-lived hook process, and the start runs with stderr ignored and no log named in the failure record.",
+      "recommendation": "Close the handle when chmod throws: const handle = await open(...); try { await chmod(...); } catch (e) { await handle.close().catch(() => {}); throw e; }",
+      "status": "resolved",
+      "check_notes": "local-daemon.ts openStartLog closes the handle via closeStartLog in the catch; local-cold-start test pins fd -1",
+      "fix": {
+        "change": "commit 269e2844: openStartLog closes the opened handle through closeStartLog when chmod fails",
+        "test": "local-cold-start.test.ts 'a start log whose chmod fails → its handle is closed, the daemon starts without it and the record names no log' (fails on b99e91d5: fd 15, not -1)"
+      },
+      "disposition": {
+        "rationale": "Fixed in 269e2844",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-lines.ts",
+      "line": 300,
+      "title": "Count row hint names a failing command",
+      "problem": "When unread is true, localSessionCountRow still prints the hint 'Run `codemie proxy analytics status` for the list.' In that state, showLocalStatus throws a ConfigurationError (exit 1, no list).",
+      "impact": "Narrow trigger: one part of the local sessions cannot be read. The command the hint names still reports which part failed, so the user gets a reason, but not the list the hint promises.",
+      "recommendation": "When unread is true, print the unread message, or a hint that names the failing part, instead of 'for the list'.",
+      "status": "resolved",
+      "check_notes": "local-lines.ts:303 unread hint now 'to see which part cannot be read'",
+      "fix": {
+        "change": "commit 269e2844: with unread sessions the count row's hint is 'Run codemie proxy analytics status to see which part cannot be read.'",
+        "test": "local-lines.test.ts 'a part that could not be read …' and doctor-compose.test.ts 'a local spool that cannot be listed …' (fail on b99e91d5)"
+      },
+      "disposition": {
+        "rationale": "Fixed in 269e2844",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-lines.ts",
+      "line": 300,
+      "title": "Count row includes sessions outside lookback",
+      "problem": "The row is labelled 'Sessions of the last <N> days', but localSessionLines applies the lookback only to moved folder sessions. Every spooled session and every session with a move marker is added whatever its age.",
+      "impact": "Narrow trigger: only a move marker or spooled session older than the lookback, such as a stuck move. Spooled sessions are normally recent, so the count is rarely off.",
+      "recommendation": "Filter spooled and marked sessions by the same lookback, or reword the label so it does not promise one.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The row counts as the list does: moved sessions of the lookback, and every spooled or unfinished-move session whatever its age; stated in the EPMCDME-18995 comment",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/local-lines.ts",
+      "title": "No delivery target reads as backlog",
+      "problem": "With no delivery target in settings (targetsOf returns []), deliveries is empty, so every moved session becomes moved_not_delivered.",
+      "impact": "Reachability unconfirmed: install refuses without a target (local-lines.ts:4-5), so the trigger needs settings that are missing or carry no target. In that case the row reports a pending backlog that has nowhere to go.",
+      "recommendation": "Treat a session with no targets as moved, not as not-delivered, or show a separate 'no delivery target' row.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Delivered means delivered to every configured target, so with no target a moved session is not delivered yet; install refuses without a target; stated in the EPMCDME-18995 comment",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/local-analytics.plugin.ts",
+      "line": 62,
+      "title": "Late-end usage pass mixes id and time",
+      "problem": "The late-end usage pass is scheduled with { ...batchEvents[0], timestamp: heldEnd.timestamp }. It keeps the late end's event_id and other fields but takes the earlier end's timestamp.",
+      "impact": "Reachability unconfirmed: the synthetic event is only the usage pass's input. A wrong result needs enrichment to derive an id or summary key from event_id together with the timestamp, and that was not confirmed.",
+      "recommendation": "Investigate local-analytics.plugin.ts:62: pass the held end itself, or confirm the enrichment keys only on the timestamp and session.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "By design: the pass reads the shutdown after the run's first end under the late end's identity (local-analytics.plugin.ts afterHooksWrite)",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/copilot-usage-enrichment.ts",
+      "line": 302,
+      "title": "Transcript parsed under lock per end batch",
+      "problem": "repeatedRunEnd calls readEvents(sessionId) to read and parse the whole Copilot transcript, under the session lock, on every Copilot CLI end-only batch the local intake receives.",
+      "impact": "Low likelihood: end-only batches come about once per run, so the cost is one transcript parse per session end. The extra latency grows with transcript size, and there is no realistic user impact today.",
+      "recommendation": "Read the transcript only when the held records hold no run start, as recoveredEndCovers does, or cache the starts.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The transcript gives the runs of resumes whose hook never came, so it is read for each end batch; one parse per run end",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/copilot-usage-enrichment.ts",
+      "line": 305,
+      "title": "Late duplicate end may join the resumed run",
+      "problem": "runOf assigns an end to the latest run start at or before its timestamp. A duplicate end of run 1 that carries a timestamp after the transcript's session.resume counts as run 2's end, is written early, and then run 2's real end is skipped as a repeat.",
+      "impact": "Reachability unconfirmed: it needs a run-1 end whose timestamp is after the resume. A hook's timestamp is set when Copilot fires the hook, which normally comes before any resume. No such trigger was built.",
+      "recommendation": "Attribute an end whose event_id matches an end already held, or that predates the next shutdown, to the earlier run.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "A hook's time is when Copilot fires it, before the resume; no trigger reaches it",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/copilot-usage-enrichment.ts",
+      "line": 381,
+      "title": "Unsafe recovered id warns every sweep",
+      "problem": "When an end read back from the folder gets no safe session id from the run template, recoverRun logs a warning and returns without recording anything. The same session is retried, and warns again, on every sweep tick. It also uses runTemplate['session_id'] instead of the sessionId it already holds.",
+      "impact": "Narrow trigger: spooled records have already passed isSafeSessionId at intake, so an unsafe template id is unlikely. If it happens, the result is repeated warn lines in the log, with no data effect.",
+      "recommendation": "Fall back to the sessionId the function already holds, or record the skip, so the session is not retried and logged again on every tick.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Intake ids already pass the safe-id guard; a repeated warn line has no data effect",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: a sessionEnd after the session was moved is dropped or stored without repeating the summary",
+      "status": "pass",
+      "notes": "repeatedRunEnd + skipHooksWrite; test pins 1 end, 1 final summary"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: one agent.session.summary per session",
+      "status": "partial",
+      "notes": "only the final summary is de-duplicated; incremental agentStop summaries stay; narrowing by implementer, not product owner (CR-002)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: a moved, normally ended session then a duplicate sessionEnd leaves one end and one summary",
+      "status": "pass",
+      "notes": "local-analytics.plugin.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: a skipped end whose run has no final summary schedules the usage pass, summary written once",
+      "status": "pass",
+      "notes": "lateEndPasses + afterHooksWrite; tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: rows rebuilt from a folder end carry session_id and identity; empty or unsafe id writes nothing",
+      "status": "pass",
+      "notes": "recoverRun template fill + isSafeSessionId"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: runs from transcript session.start/resume and held start hooks; with none the session is one run",
+      "status": "pass",
+      "notes": "windows = records + transcriptStarts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18994: backend daemon and owner-pending replay keep their rule and code path",
+      "status": "pass",
+      "notes": "repeatedRunEnd called only from local-analytics.plugin.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: Copilot internal-error text names the log file path and what to run",
+      "status": "pass",
+      "notes": "whereToLook() in both Copilot plugins; exact-text tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: proxy doctor reports that the proxy failed to start, and why",
+      "status": "pass",
+      "notes": "stoppedSections failure row"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995 open PO question: should Copilot fail open like Claude when only analytics is broken",
+      "status": "partial",
+      "notes": "local passes, project mode blocks; original task scopes local mode only (CR-003, advisory question)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: local mode drops an enforced event not taken by the intake with a warn line; the call goes on",
+      "status": "pass",
+      "notes": "OtlpAgentAdapter onBatchNotTaken 'pass'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: evidence and scope failures block as before in both modes",
+      "status": "pass",
+      "notes": "batch.failure bypasses the pass branch"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: local proxy stderr to ~/.codemie/logs/proxy-daemon-start.log, rewritten each start, mode 600",
+      "status": "pass",
+      "notes": "openStartLog 'w' 0o600 + chmod"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: a failed local start writes the failed-start record; a start or adopted daemon removes it",
+      "status": "pass",
+      "notes": "writeStartFailure / forgetStartFailure; tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: reason = last [proxy-daemon] line, else first Error line, else the start's error, secrets masked",
+      "status": "pass",
+      "notes": "startFailureReason + maskSecretsInText"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: doctor prints 'Proxy failed to start at <time>: <reason>. Log: <path>' with hints",
+      "status": "pass",
+      "notes": "stopped-sections.ts; doctor-checks test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: 30 s pause after a failed start for hooks; proxy start/restart ignore it",
+      "status": "pass",
+      "notes": "startFailedRecently before and inside the lock"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: sync uninstall removes record and log; a failed removal warns and goes on",
+      "status": "pass",
+      "notes": "removeLocalLeftovers; teardown tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: doctor and proxy status print one count row with hint in place of per-session rows",
+      "status": "pass",
+      "notes": "localSessionCountRow"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: an unreadable part gives 'could not be counted', never 0; analytics status fails naming it",
+      "status": "pass",
+      "notes": "unread flag; ConfigurationError"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18995: proxy doctor --verbose adds per-session rows; analytics status and --json keep the list",
+      "status": "pass",
+      "notes": "verbose threaded through compose"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18996: unreadable ~/.codemie/sessions gives a failure line with folder and error, exit 1, marker kept",
+      "status": "pass",
+      "notes": "loadSessions rethrows non-ENOENT; run-sync test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18996: holds for --include-external never and always",
+      "status": "pass",
+      "notes": "SessionsSource.load calls loadSessions first"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18996: a missing folder reads as no sessions; OTLP files still delivered",
+      "status": "pass",
+      "notes": "ENOENT -> []"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18996: codemie analytics fails with the error, exit 1",
+      "status": "pass",
+      "notes": "existing catch sets exitCode 1"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18992: one or more of setup warns / status and run flag the change / no re-delivery",
+      "status": "pass",
+      "notes": "flag option implemented"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18992: email of last delivery kept in ~/.codemie/analytics-sync-email, mode 600",
+      "status": "pass",
+      "notes": "writeSyncEmailMarker"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18992: a differing email logs the 'sync email changed from <old> to <new>' warn line",
+      "status": "pass",
+      "notes": "sameSyncEmail + syncEmailChangeSentence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18992: sync status prints the sentence as a note until a run under the new email delivers",
+      "status": "pass",
+      "notes": "status.ts:258-263"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18992: marker written after the run's first successful delivery; failed write is a warning",
+      "status": "pass",
+      "notes": "saveEmailMarker; tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-18992: no stored email is not flagged on first change",
+      "status": "pass",
+      "notes": "stored === null -> no warn"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: CollectionPolicy.onBatchNotTaken optional; 'block' for backend, 'pass' for local",
+      "status": "pass",
+      "notes": "default '?? block'"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: a start log that fails to close changes no outcome; profile daemon spawn unchanged",
+      "status": "pass",
+      "notes": "closeStartLog swallows; stderrFd optional"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: counter by state moved to session-state.ts and made generic",
+      "status": "pass",
+      "notes": "sessionCountsByState<S>"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: analytics-exclusion-mark.ts moves to src/agents/core/ unchanged",
+      "status": "pass",
+      "notes": "100% rename"
+    },
+    {
+      "kind": "spec",
+      "item": "PR: docs and CHANGELOG [Unreleased] updated",
+      "status": "pass",
+      "notes": "all files changed"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 subjects in range use allowed types (test, fix) and allowed scopes (proxy, analytics) per commitlint.config.cjs type-enum/scope-enum, imperative, under the 100-char subject-max-length"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "added non-test src lines checked against code-quality.md Rules: no relative imports missing .js, no require/__dirname, no console.log, exported functions carry explicit return types (incl. multi-line repeatedRunEnd in copilot-usage-enrichment.ts), all changed files under the 500-line file limit (largest copilot-usage-enrichment.ts at 499), new logs use logger with sanitizeLogArgs"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "new private files (analytics-sync-email marker in sync/marker.ts, failed-start record in daemon-process.ts, start log in local-daemon.ts) written with mode 0o600 plus chmod; new log paths go through sanitizeLogArgs; analytics-folder reads keyed by sessionId are reached only after isSafeSessionId in otlp-intake.ts and the recovered-end path in copilot-usage-enrichment.ts re-checks isSafeSessionId; no attribution header touched; no hardcoded secrets seen"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 13 findings (2 blocking, 11 advisory), 0 deferred, 13 dismissed (see code-review-dismissed.local.md). Blocking: CR-002 decision_needed, since EPMCDME-18994's 'one agent.session.summary per session' was narrowed to the final summary without a recorded product-owner decision, and CR-001, a missing test for sync status when the identity no longer resolves. Confidence is low because a decision_needed item remains.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

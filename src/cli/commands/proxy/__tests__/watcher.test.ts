@@ -30,7 +30,6 @@ function makeCallbacks(): WatcherCallbacks & {
   onGiveUp: ReturnType<typeof vi.fn>;
 } {
   return {
-    check: () => checkProxyHealth({ port: 4001, gatewayKey: 'k', deep: true }),
     restart: vi.fn().mockResolvedValue(undefined),
     onHealthy: vi.fn().mockResolvedValue(undefined),
     onGiveUp: vi.fn().mockResolvedValue(undefined),
@@ -212,16 +211,34 @@ describe('ProxyWatcher', () => {
     expect(mockedHealth).not.toHaveBeenCalled();
   });
 
-  it('runs the check it was given, not a check of its own', async () => {
-    const shallow: ProxyHealthResult = { healthy: true, level: 'shallow', code: 'ok' };
-    const cb = { ...makeCallbacks(), check: vi.fn().mockResolvedValue(shallow) };
-    const watcher = new ProxyWatcher({ port: 4001, intervalMs: 1000 }, cb);
+  it.each([
+    ['deep: false', { deep: false }, false],
+    ['no deep option', {}, true],
+  ] as const)('a tick checks the proxy with the deep check the watcher was built with (%s)', async (_case, extra, deep) => {
+    mockedHealth.mockResolvedValue(HEALTHY);
+    const watcher = new ProxyWatcher({ port: 4001, gatewayKey: 'k', intervalMs: 1000, ...extra }, makeCallbacks());
 
     watcher.start();
     await vi.advanceTimersByTimeAsync(1000);
     watcher.stop();
 
-    expect(cb.onHealthy).toHaveBeenCalledWith(shallow);
-    expect(mockedHealth).not.toHaveBeenCalled();
+    expect(mockedHealth).toHaveBeenCalledWith({ port: 4001, gatewayKey: 'k', deep, noSignIn: true });
+  });
+
+  it('marks its checks so an expired session starts no browser sign-in', async () => {
+    mockedHealth.mockResolvedValue(UNAUTHORIZED);
+    const watcher = new ProxyWatcher(
+      { port: 4001, gatewayKey: 'k', intervalMs: 1000 },
+      { ...makeCallbacks(), onUnauthorized: vi.fn().mockResolvedValue(undefined) }
+    );
+
+    watcher.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    watcher.stop();
+
+    expect(mockedHealth).toHaveBeenCalledTimes(2);
+    for (const [opts] of mockedHealth.mock.calls) {
+      expect(opts).toMatchObject({ noSignIn: true });
+    }
   });
 });

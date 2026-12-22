@@ -6,15 +6,25 @@
 
 import ora from 'ora';
 import chalk from 'chalk';
-import { CodeMieClient } from 'codemie-sdk';
+import type { CodeMieClient } from 'codemie-sdk';
 import type { CodeMieConfigOptions } from '../env/types.js';
 import { getPlatformUrl } from '../providers/core/codemie-auth-helpers.js';
 import { resolveSSOAuth, toSdkAuthOptions } from '../providers/plugins/sso/auth/index.js';
 import { ConfigLoader } from './config.js';
-import { ConfigurationError } from './errors.js';
+import { ConfigurationError, SignInRequiredError } from './errors.js';
 import { logger } from './logger.js';
 import { applySystemProxyEnvironment } from './system-proxy.js';
 import { installNetworkErrorCapture } from './network-error-capture.js';
+
+/**
+ * Value of the `X-CodeMie-Client` header on hosted application writes.
+ *
+ * The backend's SSO hosted-write contract accepts a hosted write only when the
+ * request carries exactly one `X-CodeMie-Client: codemie-cli` header. The SDK
+ * sends it on hosted writes only. This is a fixed marker for every client
+ * CodeMie Code builds, not the per-agent client type (CODEMIE_CLIENT_TYPE).
+ */
+export const HOSTED_WRITE_CLIENT_MARKER = 'codemie-cli';
 
 /**
  * Get authenticated CodeMieClient instance
@@ -72,8 +82,9 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
       credentials: auth ? 'exists but incomplete' : 'not found',
       baseUrl: config.baseUrl
     });
-    throw new ConfigurationError(
-      'SSO authentication required. Please run "codemie setup" with SSO provider first.'
+    throw new SignInRequiredError(
+      'SSO authentication required. Please run "codemie setup" with SSO provider first.',
+      'missing',
     );
   }
 
@@ -95,11 +106,24 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
   // Must precede the constructor: axios.create() copies the default adapter.
   installNetworkErrorCapture();
 
+  // Imported here: the SDK is heavy and most modules that reach this file never build a client. A load failure
+  // (broken or partial install, module resolution) is not a setup problem, so it keeps its own error and stack.
+  let SdkClient: typeof CodeMieClient;
   try {
-    const client = new CodeMieClient({
+    ({ CodeMieClient: SdkClient } = await import('codemie-sdk'));
+  } catch (error) {
+    if (spinner) {
+      spinner.fail(chalk.red('Failed to load CodeMie SDK'));
+    }
+    throw error;
+  }
+
+  try {
+    const client = new SdkClient({
       codemie_api_domain: auth.apiUrl,
       ...toSdkAuthOptions(auth),
-      verify_ssl: process.env.CODEMIE_INSECURE !== '1'
+      verify_ssl: process.env.CODEMIE_INSECURE !== '1',
+      clientMarker: HOSTED_WRITE_CLIENT_MARKER
     });
 
     logger.debug('CodeMieClient created', { apiUrl: auth.apiUrl, authType: auth.type });

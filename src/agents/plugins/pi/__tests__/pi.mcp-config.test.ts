@@ -4,7 +4,7 @@ import { join } from 'path';
 import { tmpdir } from 'os';
 import { PiPluginMetadata } from '../pi.plugin.js';
 import { getMCPConfigSummary } from '@/utils/mcp-config.js';
-import { redirectHomeDir } from './home-redirect.js';
+import { redirectHomeDir } from '../../../../../tests/helpers/home-redirect.js';
 
 /**
  * Pi's built-in MCP support reads two files: `<agentDir>/mcp.json` and `<cwd>/.pi/mcp.json`.

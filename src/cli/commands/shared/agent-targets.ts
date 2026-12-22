@@ -6,23 +6,33 @@ import { buildTopLine, buildButtons, buildSelectionRow } from '@/cli/commands/sh
 import { ANSI, KEY } from '@/cli/commands/shared/selection/constants.js';
 import type { BaseSelectionState } from '@/cli/commands/shared/selection/types.js';
 
-export type TargetAgent = 'claude' | 'codex' | 'gemini';
+export type TargetAgent = 'claude' | 'codex' | 'gemini' | 'agy';
 export type AgentSetupTarget = TargetAgent[];
 
-const SUPPORTED_TARGETS: readonly TargetAgent[] = ['claude', 'codex', 'gemini'];
-const VALID_TARGETS = new Set<TargetAgent>(SUPPORTED_TARGETS);
+const SUPPORTED_TARGETS: readonly TargetAgent[] = ['claude', 'codex', 'gemini', 'agy'];
+const VALID_TARGETS = new Set<string>(SUPPORTED_TARGETS);
+const SUPPORTED_TARGETS_LIST = SUPPORTED_TARGETS.join(', ');
+
+export const AGENT_TARGET_OPTION_DESCRIPTION = `Target agent(s), comma-separated: ${SUPPORTED_TARGETS_LIST}`;
 
 const TARGET_LABELS: Record<TargetAgent, string> = {
   claude: 'Claude Code',
   codex: 'Codex',
   gemini: 'Gemini CLI',
+  agy: 'Antigravity CLI',
 };
 
+// Antigravity CLI exposes each skill as a `/<name>` slash command.
 const TARGET_INVOCATION_PREFIXES: Record<TargetAgent, string> = {
   claude: '@',
   codex: '$',
   gemini: '@',
+  agy: '/',
 };
+
+export function isTargetAgent(value: string): value is TargetAgent {
+  return VALID_TARGETS.has(value);
+}
 
 export async function resolveAgentSetupTargets(
   value: string | string[] | undefined,
@@ -40,7 +50,7 @@ export async function resolveAgentSetupTargets(
 
   if (detectedTargets.length === 0) {
     throw new ConfigurationError(
-      'No supported agent is installed. Install at least one of: claude, codex, gemini.'
+      `No supported agent is installed. Install at least one of: ${SUPPORTED_TARGETS_LIST}.`
     );
   }
 
@@ -65,15 +75,14 @@ export function parseAgentSetupTarget(value: string | string[]): AgentSetupTarge
   const targets: TargetAgent[] = [];
 
   for (const item of normalized) {
-    if (!VALID_TARGETS.has(item as TargetAgent)) {
+    if (!isTargetAgent(item)) {
       throw new ConfigurationError(
-        `Invalid agent target "${item}". Expected one or more of: ${SUPPORTED_TARGETS.join(', ')}.`
+        `Invalid agent target "${item}". Expected one or more of: ${SUPPORTED_TARGETS_LIST}.`
       );
     }
 
-    const target = item as TargetAgent;
-    if (!targets.includes(target)) {
-      targets.push(target);
+    if (!targets.includes(item)) {
+      targets.push(item);
     }
   }
 
@@ -90,6 +99,10 @@ export function targetsCodex(target: AgentSetupTarget): boolean {
 
 export function targetsGemini(target: AgentSetupTarget): boolean {
   return target.includes('gemini');
+}
+
+export function targetsAgy(target: AgentSetupTarget): boolean {
+  return target.includes('agy');
 }
 
 export function formatAgentSetupTarget(target: AgentSetupTarget): string {

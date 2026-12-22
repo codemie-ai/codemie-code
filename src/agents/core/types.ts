@@ -4,6 +4,8 @@
 
 import type { SessionAdapter } from './session/BaseSessionAdapter.js';
 import type { ShadowVerdict } from '../../utils/path-shadow.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import type { PendingFields } from './evidence/owner-pending.js';
 
 /**
  * Post-install hint - simple text lines shown after installation
@@ -217,6 +219,15 @@ export interface AgentMetadata {
   displayName: string;             // 'Claude Code'
   description: string;
 
+  /**
+   * Set when CodeMie is retiring this agent: its launcher runs the `replacedBy`
+   * agent in its place and says so on stderr on every invocation.
+   */
+  deprecation?: {
+    replacedBy: string;            // Agent the launcher runs instead: 'agy'
+    removeOn: string;              // Removal date of the launcher (YYYY-MM-DD)
+  };
+
   // === Installation ===
   npmPackage: string | null;       // '@anthropic-ai/claude-code' or null for built-in
   cliCommand: string | null;       // 'claude' or null for built-in
@@ -242,6 +253,13 @@ export interface AgentMetadata {
    * flags it. Default: only an exact match is supported.
    */
   acceptsSupportedMajor?: boolean;
+
+  /**
+   * Command the version notices and `codemie doctor` name to reach a supported version.
+   * Default: `codemie install <name> --supported`. An agent CodeMie cannot pin to a
+   * version names its own updater instead, and `codemie update <name>` names it too.
+   */
+  upgradeCommand?: string;
 
   /**
    * Oldest version that still works with CodeMie. Versions below this are
@@ -304,6 +322,12 @@ export interface AgentMetadata {
    * own subcommands (e.g. opencode's `init`).
    */
   ownedSubcommands?: string[];
+
+  /**
+   * The agent's own subcommands that run a task with nobody to answer (codex `exec`, opencode `run`). A launch with
+   * one counts as unattended, as `--task` does, so `codemie msgraph` refuses `--yes` writes in it.
+   */
+  batchSubcommands?: readonly string[];
 
   // === Runtime Behavior ===
   /** Declarative mapping for multiple CLI flags */
@@ -768,6 +792,22 @@ export interface CollectionPolicy {
   onUntracked(sessionId: string | undefined, byFilter: boolean, stopMarker: () => Promise<void>): Promise<void>;
   /** The block reason of an enforced event when the connector scope file is corrupt: what to do, in this mode's words. */
   scopeCorruptReason(): string;
+  /**
+   * True when the mode tracks every session without asking the developer's filters (excluded folder, project scope,
+   * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
+   */
+  alwaysTracked?(): boolean;
+  /**
+   * The project of every event of this collection, the working folder's config and the session pin not asked. Absent:
+   * the event's project is resolved as for any hook.
+   */
+  eventProject?(): string;
+  /**
+   * What an enforced event does when the analytics intake did not take its batch: `'block'` stops the prompt or the
+   * tool call, `'pass'` lets it go on with the event dropped. The mode's answer, chosen at the hook's entry with the
+   * policy. Absent means `'block'`.
+   */
+  onBatchNotTaken?(): 'block' | 'pass';
 }
 
 export interface OtlpAdapterDeps {
@@ -775,6 +815,17 @@ export interface OtlpAdapterDeps {
   ensureOtlpProxy: (agentName: string, event?: string) => Promise<void>;
   /** The collection policy this hook runs under. */
   policy: CollectionPolicy;
+  /**
+   * Where this hook's analytics go, when the launch's own env names it (a session-proxy or do-not-send destination:
+   * built without reading anything). Absent or `null`, or `source: 'background'`: the background daemon, whose state
+   * each site reads as before. A session-proxy destination is read instead of daemon state. It carries no credentials.
+   */
+  destination?: AnalyticsDestination | null;
+  /**
+   * The background destination, resolved lazily: called at most once per hook, only after the adapter's tracked gate
+   * passed (its lookup reads daemon state and stored credentials, which an untracked project must not pay for).
+   */
+  resolveDestination?: () => Promise<AnalyticsDestination | null>;
   /**
    * Sends one hook invocation's events as a single batch; true only for a 2xx response. A batch the adapter holds in the
    * owner-pending queue instead counts as accepted for the adapter's `finalize`, not for this function's result.
@@ -791,6 +842,10 @@ export interface OtlpAdapterDeps {
        * or a 401 answered before any spool. A timeout, a reset or another status leaves it false: the batch may be spooled.
        */
       undelivered?: { value: boolean };
+      /** The hook's destination: a session-proxy one is posted to its intake, `none` is never sent. */
+      destination?: AnalyticsDestination | null;
+      /** A session-proxy batch the hook could not stamp: its session proxy holds it for the destination's owner. */
+      ownerPending?: { fields: PendingFields; cwd: string; project_at_cwd: string };
     }
   ) => Promise<boolean>;
 }
@@ -842,6 +897,15 @@ export type ProviderSettingsCheckOutcome =
   | { kind: 'stop'; guidance: string };
 
 /**
+ * Result of a verified uninstall. `removed` is whether the npm package was present;
+ * `foreign` lists PATH matches that belong to another install and were left alone.
+ */
+export interface UninstallOutcome {
+  removed: boolean;
+  foreign: string[];
+}
+
+/**
  * Agent adapter interface - implemented by BaseAgentAdapter
  */
 export interface AgentAdapter {
@@ -851,12 +915,18 @@ export interface AgentAdapter {
   description: string;
   readonly metadata: AgentMetadata;
   install(): Promise<void>;
-  uninstall(): Promise<void>;
+  uninstall(): Promise<UninstallOutcome | void>;
   isInstalled(): Promise<boolean>;
   /** Whether another install of this agent shadows the CodeMie-managed one on PATH (win32 only). */
   checkPathShadow?(opts?: { resolvePrefix?: boolean }): Promise<ShadowVerdict>;
   run(args: string[], env?: Record<string, string>, options?: { dryRun?: boolean }): Promise<void>;
   getVersion(): Promise<string | null>;
+  /**
+   * The upgrade command for this installation, when the agent resolves it itself (e.g. through its
+   * binary's path when the command is not on PATH). Default: `metadata.upgradeCommand` or
+   * `codemie install <name> --supported`; read it through `resolveAgentUpgradeCommand`.
+   */
+  getUpgradeCommand?(): Promise<string>;
   getMetricsConfig(): AgentMetricsConfig | undefined;
   readonly ownedSubcommands?: string[];
 

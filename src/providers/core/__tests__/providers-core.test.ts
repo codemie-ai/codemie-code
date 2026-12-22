@@ -10,7 +10,7 @@
  * abstract bases without any real HTTP.
  */
 
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -400,6 +400,57 @@ describe('defaultAgentHooks', () => {
       else process.env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = originalPickerSettings;
     });
 
+    describe('a user --settings flag on a launch whose per-launch file carries telemetry env (CR-023)', () => {
+      let dir: string;
+      let launchFile: string;
+      const launchEnv = { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:47003/v1/analytics/otlp', CLAUDE_CODE_ENABLE_TELEMETRY: '1' };
+      const readJson = (file: string): Record<string, unknown> => JSON.parse(readFileSync(file, 'utf-8')) as Record<string, unknown>;
+
+      beforeEach(() => {
+        delete process.env.CODEMIE_CLAUDE_EXTENSION_DIR;
+        dir = mkdtempSync(join(tmpdir(), 'codemie-launch-settings-'));
+        launchFile = join(dir, 'launch.json');
+        writeFileSync(launchFile, JSON.stringify({ availableModels: ['m1'], env: launchEnv }), { mode: 0o600 });
+        process.env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = launchFile;
+      });
+      afterEach(() => {
+        rmSync(dir, { recursive: true, force: true });
+      });
+
+      it('merges the user settings file into the per-launch file and points the flag at it, the launch env winning', () => {
+        const userFile = join(dir, 'user.json');
+        writeFileSync(userFile, JSON.stringify({ model: 'opus', env: { MY_VAR: '1', CLAUDE_CODE_ENABLE_TELEMETRY: '0' } }));
+
+        const result = claudeHooks.enrichArgs!(['--settings', userFile, 'chat'], {} as AgentConfig);
+
+        expect(result).toEqual(['--settings', launchFile, 'chat']);
+        expect(readJson(launchFile)).toEqual({
+          model: 'opus',
+          availableModels: ['m1'],
+          env: { MY_VAR: '1', ...launchEnv },
+        });
+      });
+
+      it('takes inline JSON and the --settings= form the same way', () => {
+        const result = claudeHooks.enrichArgs!(['chat', '--settings={"model":"sonnet"}'], {} as AgentConfig);
+
+        expect(result).toEqual(['chat', `--settings=${launchFile}`]);
+        expect(readJson(launchFile)).toMatchObject({ model: 'sonnet', env: launchEnv });
+      });
+
+      it('leaves user settings that cannot be read as they are', () => {
+        const args = ['--settings', join(dir, 'missing.json')];
+        expect(claudeHooks.enrichArgs!(args, {} as AgentConfig)).toEqual(args);
+      });
+
+      it('a per-launch file with no telemetry env keeps the old rule: the user flag wins untouched', () => {
+        writeFileSync(launchFile, JSON.stringify({ availableModels: ['m1'] }));
+        const args = ['--settings', '{"model":"sonnet"}'];
+        expect(claudeHooks.enrichArgs!(args, {} as AgentConfig)).toEqual(args);
+        expect(readJson(launchFile)).toEqual({ availableModels: ['m1'] });
+      });
+    });
+
     it('returns args unchanged when the extension dir env var is unset', () => {
       delete process.env.CODEMIE_CLAUDE_EXTENSION_DIR;
       const args = ['chat', '--foo'];
@@ -426,6 +477,27 @@ describe('defaultAgentHooks', () => {
         expect(result).toEqual(['--plugin-dir', '/plugins/here', ...args]);
       } finally {
         rmSync(userPlugin, { recursive: true, force: true });
+      }
+    });
+
+    it('passes the extension once next to a launcher plugin named codemie-cli', () => {
+      const extDir = mkdtempSync(join(tmpdir(), 'codemie-ext-'));
+      const tmp = mkdtempSync(join(tmpdir(), 'codemie-launcher-plugin-'));
+      process.env.CODEMIE_CLAUDE_EXTENSION_DIR = extDir;
+      try {
+        const pluginDir = join(tmp, 'plugin');
+        mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true });
+        writeFileSync(join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'codemie-cli' }));
+
+        const result = claudeHooks.enrichArgs!(['--plugin-dir', pluginDir, 'chat'], {} as AgentConfig);
+
+        const pluginDirs = result.flatMap((arg, i) => (result[i - 1] === '--plugin-dir' ? [arg] : []));
+        expect(pluginDirs.filter(d => d === extDir)).toHaveLength(1);
+        expect(pluginDirs.filter(d => d === pluginDir)).toHaveLength(1);
+        expect(result).toContain('chat');
+      } finally {
+        rmSync(extDir, { recursive: true, force: true });
+        rmSync(tmp, { recursive: true, force: true });
       }
     });
 
@@ -493,6 +565,17 @@ describe('defaultAgentHooks', () => {
       process.env.CODEMIE_MODEL = '   ';
       const args = ['-p', 'hi'];
       expect(claudeHooks.enrichArgs!(args, {} as AgentConfig)).toBe(args);
+    });
+
+    // A launch started inside another launch empties the per-launch settings path it inherited — an empty value
+    // must never become `--settings ''`, and a user --settings stays as passed.
+    it('ignores an empty per-launch settings path', () => {
+      delete process.env.CODEMIE_CLAUDE_EXTENSION_DIR;
+      process.env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = '';
+      const plain = ['-p', 'hi'];
+      const own = ['--settings', '/u/own.json', '-p', 'hi'];
+      expect(claudeHooks.enrichArgs!(plain, {} as AgentConfig)).toBe(plain);
+      expect(claudeHooks.enrichArgs!(own, {} as AgentConfig)).toBe(own);
     });
   });
 });

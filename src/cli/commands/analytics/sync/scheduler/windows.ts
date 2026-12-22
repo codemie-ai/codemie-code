@@ -5,9 +5,9 @@ import { tmpdir } from 'os';
 
 import { SyncSchedulerRegisterError } from '@/utils/errors.js';
 
-import { commandOutput, succeeded } from './exec.js';
+import { attempt, boundedOptions, commandOutput, isTimeout } from './exec.js';
 import { taskSchedulerXml, type JobCommand } from './generators.js';
-import type { JobState, RegisterResult, SchedulerDeps, TaskPresence } from './index.js';
+import type { JobState, RegisterResult, SchedulerDeps, TaskPresence, UnregisterResult } from './index.js';
 
 /** Temp file schtasks reads the task XML from. Not injected: it is write-then-read within
  * a single `register()` call and the real OS tmpdir is always writable. */
@@ -36,7 +36,7 @@ function windowsTaskCommand(cmd: JobCommand): { cmd: JobCommand; envWarning?: st
     cmd: { ...cmd, env },
     envWarning:
       `${left.join(', ')} holds % or " and is not passed to the Windows job: the job runs without it; ` +
-      'choose a value without them and run `codemie analytics sync install` again',
+      'choose a value without them and run the `codemie analytics sync install` line your team lead shared again',
   };
 }
 
@@ -65,15 +65,15 @@ export async function registerWindows(deps: SchedulerDeps, name: string, cmd: Jo
 }
 
 /** Whether the task `name` is enabled; a task that is missing or a query that fails answers `disabled`. Never throws. */
-export async function queryWindows(deps: SchedulerDeps, name: string): Promise<JobState> {
+export async function queryWindows(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   try {
-    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V']);
+    const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/FO', 'LIST', '/V'], boundedOptions(timeoutMs));
     if (result.code !== 0) {
       return 'disabled';
     }
     return /Status:\s*Disabled/i.test(result.stdout) ? 'disabled' : 'enabled';
-  } catch {
-    return 'disabled';
+  } catch (err) {
+    return isTimeout(err) ? 'unchecked' : 'disabled';
   }
 }
 
@@ -81,10 +81,10 @@ export async function queryWindows(deps: SchedulerDeps, name: string): Promise<J
 const SCHTASKS_FIRST_FIELD = /^"((?:[^"]|"")*)"/;
 
 /** Whether the top-level task `name` is in the user's task listing; a listing that fails answers `unknown`. Never throws. */
-export async function existsWindows(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+export async function existsWindows(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<TaskPresence> {
   try {
     // The full listing is locale-independent, unlike the error text of `/Query /TN <name>`.
-    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH']);
+    const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH'], boundedOptions(timeoutMs));
     if (result.code !== 0) {
       return 'unknown';
     }
@@ -99,24 +99,31 @@ export async function existsWindows(deps: SchedulerDeps, name: string): Promise<
   }
 }
 
-/** Deletes the task `name`; answers whether `schtasks /Delete` exited 0 (a missing task answers `false`). Never throws. */
-export async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<boolean> {
+/** Deletes the task `name`; `removed` when `schtasks /Delete` exited 0, else its output as the reason (a missing task
+ * answers `removed: false` too: schtasks cannot tell it from a refused one). Never throws. */
+export async function unregisterWindows(deps: SchedulerDeps, name: string): Promise<UnregisterResult> {
   // Deletes the task whether it is enabled or was disabled outside the CLI.
-  return succeeded(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
+  const deleted = await attempt(deps, 'schtasks', ['/Delete', '/F', '/TN', name]);
+  return deleted.ok ? { removed: true } : { removed: false, reason: deleted.reason, command: 'schtasks' };
 }
 
-/** The bound of each query of the search of the sync jobs: a `schtasks` that hangs rejects instead of holding the search. */
-const SEARCH_EXEC_OPTIONS = { timeout: 30_000, closeStdin: true, killGraceMs: 500 };
+/** The bound of a `schtasks` query, and of the whole search of the sync jobs: what hangs rejects instead of holding it. */
+export const SEARCH_TIMEOUT_MS = 30_000;
 
-/** The XML of the task of this name, `null` when the query fails; rejects when it times out. */
-export async function windowsTaskXml(deps: SchedulerDeps, name: string): Promise<string | null> {
-  const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], SEARCH_EXEC_OPTIONS);
+/** A `schtasks` query bounded to `timeoutMs`, its stdin closed. */
+function boundedQuery(timeoutMs: number): { timeout: number; closeStdin: boolean; killGraceMs: number } {
+  return { timeout: Math.max(1, timeoutMs), closeStdin: true, killGraceMs: 500 };
+}
+
+/** The XML of the task of this name, `null` when the query fails; rejects when it times out after `timeoutMs`. */
+export async function windowsTaskXml(deps: SchedulerDeps, name: string, timeoutMs = SEARCH_TIMEOUT_MS): Promise<string | null> {
+  const result = await deps.exec('schtasks', ['/Query', '/TN', name, '/XML'], boundedQuery(timeoutMs));
   return result.code === 0 ? result.stdout : null;
 }
 
-/** The names of the user's top-level tasks; rejects when the listing times out. */
-export async function windowsJobNames(deps: SchedulerDeps): Promise<string[]> {
-  const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH'], SEARCH_EXEC_OPTIONS);
+/** The names of the user's top-level tasks; rejects when the listing times out after `timeoutMs`. */
+export async function windowsJobNames(deps: SchedulerDeps, timeoutMs: number): Promise<string[]> {
+  const result = await deps.exec('schtasks', ['/Query', '/FO', 'CSV', '/NH'], boundedQuery(timeoutMs));
   if (result.code !== 0) return [];
   return result.stdout.split(/\r?\n/).flatMap((line) => {
     const field = SCHTASKS_FIRST_FIELD.exec(line.trim())?.[1]?.replace(/""/g, '"');

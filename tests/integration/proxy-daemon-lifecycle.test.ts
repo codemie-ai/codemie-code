@@ -98,6 +98,28 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
   const startedPids: number[] = [];
 
   /**
+   * A hook's cold start in this process. A loaded Windows runner can take longer than the start's own readiness wait
+   * (DAEMON_READY_TIMEOUT_MS, 5 s) to bring the new daemon up: the start then throws its timeout and leaves the slow
+   * child running for the next start to adopt. There the test waits up to 15 s more for that child's state, a pid
+   * other than `previousPid` that is alive, and the assertions after it check that state; elsewhere the timeout fails.
+   */
+  async function hookColdStart(previousPid: number): Promise<void> {
+    const { ensureOtlpProxy }: ColdStart = await import('../../src/cli/commands/proxy/otlp-cold-start.js');
+    try {
+      await ensureOtlpProxy('claude-code-otlp', 'PostToolUse');
+    } catch (error) {
+      const slowStart = error instanceof Error && error.message.includes('Daemon failed to start within');
+      if (process.platform !== 'win32' || !slowStart) throw error;
+      for (let i = 0; i < 150; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const state = await dm.readState(stateFile);
+        if (state && state.pid !== previousPid && isProcessAlive(state.pid)) return;
+      }
+      throw error;
+    }
+  }
+
+  /**
    * A hook's cold start in a process of its own: the built cold start on `PostToolUse`, then the pid its state
    * names, on a line of its own (outside a hook the logger prints its status lines to stdout too). With no such
    * line it rejects with the child's stdout and stderr.
@@ -348,8 +370,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
   // writes its state, which is all a start waits for.
   it('a replacement cut between the stop and the spawn leaves the dead daemon\'s state, from which a hook brings it back with its project', async () => {
     const port = await freeLoopbackPort();
-    const { spawnDaemon } = await import('../../src/cli/commands/proxy/daemon-spawn.js');
-    const first = await spawnDaemon({
+    const first = await dm.spawnDaemon({
       targetUrl: upstreamUrl, provider: 'ai-run-sso', profile: 'lifecycle-sso', port, project: 'lifecycle-project', writeRecord: false,
     });
     startedPids.push(first.pid);
@@ -361,8 +382,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
     expect(isProcessAlive(first.pid)).toBe(false);
     expect((await dm.readState(stateFile))?.pid).toBe(first.pid);
 
-    const { ensureOtlpProxy }: ColdStart = await import('../../src/cli/commands/proxy/otlp-cold-start.js');
-    await ensureOtlpProxy('claude-code-otlp', 'PostToolUse');
+    await hookColdStart(first.pid);
 
     const back = await dm.readState(stateFile);
     startedPids.push(back?.pid ?? -1);
@@ -377,8 +397,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
     writeFileSync(join(testHome, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: live.profile, port: recordedPort }), 'utf-8');
     await dm.writeState({ ...live, version: '0.0.1' });
 
-    const { ensureOtlpProxy }: ColdStart = await import('../../src/cli/commands/proxy/otlp-cold-start.js');
-    await ensureOtlpProxy('claude-code-otlp', 'PostToolUse');
+    await hookColdStart(live.pid);
 
     const replaced = await dm.readState(stateFile);
     startedPids.push(replaced?.pid ?? -1);

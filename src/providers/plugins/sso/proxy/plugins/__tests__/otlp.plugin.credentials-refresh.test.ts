@@ -30,7 +30,15 @@ vi.mock('../otlp-spool/spool-paths.js', async (importOriginal) => ({
 }));
 vi.mock('../otlp-spool/tick-processor.js', () => ({
   processSessionTick: processSessionTickMock,
+  applyConsentRefusals: async () => 0,
+  applyStoredDestinationRefusals: async () => 0,
 }));
+// No stored background destination: the daemon forwards with its own login, and no file is read under fake timers.
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readStoredDestination: vi.fn(async () => ({ kind: 'none' })),
+}));
+// The owner check returns the login as it is: no `/v1/user` call.
+vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: async (auth: unknown) => auth }));
 vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
@@ -162,12 +170,13 @@ describe('OtlpInterceptor — credential refresh', () => {
 
     expect(resolveFreshCredentialsMock).toHaveBeenCalledWith(config);
     expect(clearCredentialsStaleMock).toHaveBeenCalledTimes(1);
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds, { final: true });
   });
 });
 
 describe('OtlpInterceptor — bounded shutdown flush', () => {
-  const credentials = cookieAuth({ session: 'c' });
+  // A login with no owner: the tick walks the spool root only, so no segment is read under fake timers.
+  const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { session: 'c' }, apiUrl: 'https://api' } }, 'https://api');
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -190,7 +199,7 @@ describe('OtlpInterceptor — bounded shutdown flush', () => {
     await vi.advanceTimersByTimeAsync(10);
     await stopped;
 
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials);
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials, { final: true });
     expect(vi.getTimerCount()).toBe(0);
   });
 

@@ -1,0 +1,256 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fix-up for CR-001 and CR-002"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix set CR-001, CR-002 (fix-now); CR-006 accepted; rest fix-later"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fix-up for CR-001 and CR-002"
+    }
+  ],
+  "reviewed_head": "5e900a831df3cddc5d61cef419799feb7ef5c8a7",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Two major blocking findings: no test asserts a real daemon start persists the consentProtocol marker (CR-001), and daemon-manager.ts grows past the documented 500-line limit (CR-002, code-quality partial). Acceptance did not run (no spec), so confidence is low; 10 findings total including 8 advisory (consent-refusal edge paths in connect-consent.ts, one intent question on the non-restartable branch), 0 deferred, 8 dismissed (see code-review-dismissed.local.md).",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/bin/proxy-daemon.ts",
+      "line": 288,
+      "title": "Daemon consentProtocol persistence is untested",
+      "problem": "Regression gap: proxy-daemon.ts:288 is the only writer of consentProtocol, and isOlderDaemon (daemon-manager.ts:366) treats a state without it as older. proxy-daemon.test.ts:173 asserts the written state with toMatchObject({pid, port, model, version, clientType}) and no consentProtocol; every consumer test hand-writes consentProtocol: 1 and consent-revoke-incompatible-daemon mocks startFromState to return it.",
+      "impact": "If the marker is dropped or misnamed in the daemon's persisted state, every daemon this CLI starts reads as older: connect, start, restart and hook cold starts replace a healthy daemon each time and consent revoke stops/restarts it on every refusal, and no test fails. Consumer: isOlderDaemon via daemonRefusalStep and the replace-older-daemon paths.",
+      "recommendation": "In src/bin/__tests__/proxy-daemon.test.ts 'writes a live state while the runtime start is still pending', add consentProtocol: DAEMON_CONSENT_PROTOCOL to the toMatchObject at line 173 (or assert expect(await isOlderDaemon(state)).toBe(false) on the state the daemon wrote).",
+      "status": "fixed",
+      "fix": {
+        "change": "proxy-daemon entry-point test now asserts the real daemon start writes consentProtocol: DAEMON_CONSENT_PROTOCOL into proxy-daemon.json (shown RED with the production line removed)",
+        "test": "src/bin/__tests__/proxy-daemon.test.ts > writes a live state while the runtime start is still pending"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/daemon-manager.ts",
+      "line": 364,
+      "title": "daemon-manager.ts exceeds the 500-line limit",
+      "problem": "code-quality.md:97 requires files under 500 lines; this change adds DAEMON_CONSENT_PROTOCOL, the consentProtocol field and the isOlderDaemon marker check, pushing daemon-manager.ts from 495 to 506 lines. No eslint max-lines rule enforces it.",
+      "impact": "A documented code-quality standard is newly broken by this change (standards code-quality partial), and the module keeps accreting daemon lifecycle and consent-protocol concerns.",
+      "recommendation": "Move DAEMON_CONSENT_PROTOCOL and the version/protocol comparison (isOlderDaemon) into a small sibling module (e.g. daemon-compat.ts) imported by daemon-manager.ts and connect-consent.ts (or re-exported from daemon-manager.ts), bringing daemon-manager.ts back under 500 lines (code-quality.md:97).",
+      "status": "fixed",
+      "fix": {
+        "change": "DAEMON_CONSENT_PROTOCOL and isOlderDaemon moved verbatim into new src/cli/commands/proxy/daemon-compat.ts and re-exported from daemon-manager.ts (506 -> 484 lines); no importer or mock changed",
+        "test": "src/cli/commands/proxy/__tests__/daemon-manager.test.ts plus the consent/orchestrator suites, unchanged and green"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/connect-consent.test.ts",
+      "title": "Non-restartable refusal branch has no test",
+      "problem": "restartAfterRefusal's branch for a state without targetUrl/provider (connect-consent.ts:90-96: daemon stopped, 'codemie proxy start' hint printed) is not exercised; every older-daemon test seeds targetUrl and provider, and the earlier bare {pid, startedAt, port} case was rewritten.",
+      "impact": "If the hint were dropped or the branch called startFromState with an incomplete state, no test fails. Trigger is narrow: an older daemon state lacking targetUrl/provider. Consumers: consent revoke (analytics-consent-command.ts:131) and recordConnectConsent.",
+      "recommendation": "Add a case with a live older daemon whose state is {pid, startedAt, port}: expect stopDaemon once, startFromState not called, held session deleted, result.ok as decided for CR-006, and printed output containing 'codemie proxy start'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 194,
+      "title": "Older-daemon warning misnames same-version daemon",
+      "problem": "olderDaemonFinding uses isOlderDaemon, which now returns true for a same-version daemon lacking consentProtocol, but the message still says 'started by an older CLI (<version>)'.",
+      "impact": "In exactly the ticket's scenario (both builds 0.17.5) the report says the daemon was started by an older CLI (0.17.5), naming this CLI's own version; the diagnosis is misleading, though the suggested codemie proxy restart is the right workaround.",
+      "recommendation": "Word the message by cause: when state.consentProtocol is missing or below DAEMON_CONSENT_PROTOCOL, say the daemon cannot enforce consent answers instead of 'older CLI (version)'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 76,
+      "title": "Post-stop liveness check can never fire",
+      "problem": "stopIncompatibleDaemon re-reads state after stopDaemon(), but stopDaemon always clears the state file (daemon-manager.ts:466/477/484/505), so readState returns null and the 'could not be stopped' throw is dead code.",
+      "impact": "A daemon that survives SIGTERM+SIGKILL is not detected. Trigger is narrow (an unkillable process); on the restartable path startFromState's spawn on the occupied port would likely fail and throw, but on the non-restartable path the withdrawal is confirmed while the old daemon keeps running.",
+      "recommendation": "Capture the pid before stopping: const before = await readState(); await stopDaemon(); if (before && isDaemonPidAlive(before.pid)) throw new ToolExecutionError(...).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 90,
+      "title": "Non-restartable branch confirms with daemon stopped",
+      "problem": "When the incompatible daemon's state is not restartable, restartAfterRefusal prints a yellow hint and returns normally; the command confirms 'Consent withdrawn' with exit code 0 while the proxy stays down. The refusal itself is enforced (old daemon stopped, held sessions deleted).",
+      "impact": "Connected clients (Claude Code, Desktop, VS Code) lose their proxy with only a hint. Trigger is narrow: an older daemon state without targetUrl/provider. The task decision says failures must not report success, but it is ambiguous whether 'cannot restart' counts as a failure here.",
+      "recommendation": "Question: is a confirmed withdrawal with the daemon left stopped intended? If not, return a not-ok result / non-zero exit when the daemon was stopped and not restarted, keeping the 'codemie proxy start' hint.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 98,
+      "title": "Restarted daemon's marker is not verified",
+      "problem": "restartAfterRefusal ignores startFromState's returned state and never checks that the restarted daemon carries consentProtocol >= DAEMON_CONSENT_PROTOCOL.",
+      "impact": "Only reachable with a stale or mismatched daemon build (e.g. unrebuilt dist); then the refusal is confirmed while the restarted daemon still reads as older, and later starts keep replacing it. Narrow trigger; reachability unconfirmed beyond development installs.",
+      "recommendation": "Check the returned state with isOlderDaemon and throw a ToolExecutionError if it still cannot enforce the answer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 140,
+      "title": "Refusal failure after stop leaves daemon down",
+      "problem": "Inside the withDaemonLock callback, if applyRefusals throws after stopIncompatibleDaemon ran, restartAfterRefusal is never reached; the error propagates but carries no 'run codemie proxy start' hint (only the start-failure branch has it).",
+      "impact": "The command fails (no false success), but the user's proxy daemon is left stopped with no instruction to restart it. Trigger is narrow: applyRefusals failing (spool/lock error) on the incompatible-daemon path.",
+      "recommendation": "Wrap applyRefusals so a failure after the stop still attempts restartAfterRefusal (or at least appends the 'run codemie proxy start' hint) before rethrowing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 144,
+      "title": "Race swallows stop/restart errors",
+      "problem": "applyRefusalWithoutDaemon decides whether to rethrow from first.step, read before the lock. If first is 'none' but an older daemon is alive when re-read under the lock (current.step === 'older'), stopIncompatibleDaemon/applyRefusals/restartAfterRefusal run inside the best-effort try/catch and their errors are only debug-logged, contradicting the doc-comment 'On that path nothing is swallowed'. No test covers first=none, current=older with a failing stop or start.",
+      "impact": "Withdrawal is confirmed while the daemon was stopped and not restarted (or the refusal not applied). Trigger is a rare sequence: an incompatible daemon starting in the window between the unlocked read and taking the lock.",
+      "recommendation": "Record current.step inside run() and rethrow from the catch when the in-lock step was 'older' (or always rethrow from the older branch inside the lock); add a test arranging isOlderDaemon false then true with a failing stop/start.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 177,
+      "title": "Connect misreports a stored no as unrecorded",
+      "problem": "recordConnectConsent's catch covers both writeAnswer and applyRefusalWithoutDaemon; now that the latter throws on daemon stop/restart failure, it prints 'Could not record the answer' and the hint 'the answer was not recorded' with the revoke command although the no is already stored.",
+      "impact": "On a daemon replacement failure during connect the user is told the answer was not recorded, alongside the error text saying the refusal was applied; contradictory guidance, though rerunning revoke is harmless. Narrow trigger: replacement failure on connect.",
+      "recommendation": "Distinguish a write failure from a replacement failure: for the latter say the no is stored and suggest codemie proxy start, keeping ok: false.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 subjects in range both match <type>(<scope>): <subject>: type fix and scope proxy are in commitlint type-enum/scope-enum, imperative mood, under 100 chars, no ticket key in subject"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "new exports (DAEMON_CONSENT_PROTOCOL, consentProtocol field) and changed exports (isOlderDaemon, applyRefusalWithoutDaemon, recordConnectConsent) carry JSDoc and explicit return types, imports use .js, new helpers in connect-consent.ts stay under 50 lines, errors use ToolExecutionError, logs go through sanitizeLogArgs; but code-quality.md Code Structure Guidelines says files under 500 lines and src/cli/commands/proxy/daemon-manager.ts grows from 495 to 506 lines in this change"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no attribution header, Responses user field or JWT claim touched; no secrets or credential logging added (error messages logged via sanitizeLogArgs in connect-consent.ts:151-152,175); no user-supplied paths; consentProtocol is a local daemon state field compared numerically with a typeof guard in daemon-manager.ts:366"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Two major blocking findings: no test asserts a real daemon start persists the consentProtocol marker (CR-001), and daemon-manager.ts grows past the documented 500-line limit (CR-002, code-quality partial). Acceptance did not run (no spec), so confidence is low; 10 findings total including 8 advisory (consent-refusal edge paths in connect-consent.ts, one intent question on the non-restartable branch), 0 deferred, 8 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

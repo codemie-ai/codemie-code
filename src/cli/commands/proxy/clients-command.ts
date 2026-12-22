@@ -9,7 +9,6 @@ import { Command } from 'commander';
 import chalk from 'chalk';
 
 import { printNext } from '../../related-commands.js';
-import { resolveCollection } from '../shared/analytics-collection/resolve.js';
 import { logger } from '@/utils/logger.js';
 import { readDaemonStatus } from './daemon-manager.js';
 import {
@@ -17,6 +16,8 @@ import {
   analyticsClientHint,
   collectAnalyticsClients,
 } from './analytics-clients.js';
+import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
+import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
 import {
   describeConfigLocation,
   readClientTargetStates,
@@ -66,16 +67,15 @@ async function readAnalyticsClientInfo(): Promise<Map<string, AnalyticsClientInf
     const daemon = running ? state : null;
     const commands = daemon === null || Boolean(daemon.version);
     const rows = await collectAnalyticsClients(daemon);
-    const { remedies } = (await resolveCollection()).doctor;
     return new Map(rows.map((row) => {
-      // The extension's analytics ride on hooks, apart from the route this table row is about; others judge the row's own state.
-      const extension = row.client === 'vscode-claude-code';
+      // The extension's analytics ride on hooks, apart from the route this table row is about (each edition's row is judged on its own route); others judge the row's own state.
+      const extension = row.client.startsWith('vscode-claude-code');
       return [
         ANALYTICS_CLIENT_TARGET_IDS[row.client],
         {
           found: row.found,
-          hint: analyticsClientHint(extension ? row : { ...row, connected: false }, commands, remedies),
-          ...(extension && row.routed && { note: analyticsClientHint({ ...row, connected: true }, commands, remedies) }),
+          hint: analyticsClientHint(extension ? row : { ...row, connected: false }, commands),
+          ...(extension && row.routed && { note: analyticsClientHint({ ...row, connected: true }, commands) }),
         },
       ];
     }));
@@ -156,7 +156,9 @@ export function createProxyClientsCommand(): Command {
         console.log(JSON.stringify({ clients: rows }, null, 2));
         return;
       }
-      console.log(formatRows(rows).join('\n'));
+      const text = formatRows(rows).join('\n');
+      // On the local folder the steps that name `codemie proxy connect` name the lead's install line.
+      console.log((await backgroundCollection()).doctorSections ? localHint(text) : text);
       printNext('proxy clients');
     });
 }

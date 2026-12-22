@@ -8,6 +8,14 @@
  * Uses OpenCode's native `acp` subcommand for stdio JSON-RPC communication.
  */
 
-import { launchAgent } from '../dist/cli/launch-agent.js';
+import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
+import { AgentRegistry } from '../dist/agents/registry.js';
 
-await launchAgent('opencode-acp', process.argv, '✗ OpenCode ACP agent not found in registry');
+const agent = AgentRegistry.getAgent('opencode-acp');
+if (!agent) {
+  console.error('✗ OpenCode ACP agent not found in registry');
+  process.exit(1);
+}
+
+const cli = new AgentCLI(agent);
+await cli.run(process.argv);

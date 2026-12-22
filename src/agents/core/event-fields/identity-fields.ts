@@ -9,10 +9,13 @@ import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
 import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
+import { readStoredDestination, type StoredDestinationRead } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
+import { spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readsDaemonState } from '../destination-source.js';
 import {
   resolveCodemieCliEmail,
   resolveEmailFromCredentials,
@@ -42,17 +45,20 @@ export interface IdentityCandidateFields {
  * daemon will use (see `resolveHookCredentials`); without them identity falls through to
  * the git, codemie_cli and os tiers. Each of the three is resolved independently, so a failed
  * lookup yields that field's empty value only, never a dropped event and never a wider blank-out.
+ * A given `eventProject` is the project as it is: nothing is looked up and no pin is read or written.
  */
 export async function resolveIdentityFields(
-  { cwd, sessionId }: OtlpHookContext,
+  { cwd, sessionId, destination }: OtlpHookContext,
   record?: EvidenceRecord,
   policy: ProjectPolicy = {},
   /** The login the session was stamped with: used as is, so the events and the record name the same owner. */
-  stampedCredentials?: SSOAuth
+  stampedCredentials?: SSOAuth,
+  /** The collection's own project of every event (`CollectionPolicy.eventProject`). */
+  eventProject?: string
 ): Promise<IdentityFields> {
   const [identityResult, projectName, version] = await Promise.all([
-    resolveIdentityTier(cwd, stampedCredentials),
-    resolveProjectName(cwd, sessionId, record, policy),
+    resolveIdentityTier(cwd, stampedCredentials, destination),
+    eventProject ?? resolveProjectName(cwd, sessionId, record, policy, destination),
     getCurrentCliVersion().catch(() => null),
   ]);
   return {
@@ -64,13 +70,14 @@ export async function resolveIdentityFields(
 
 async function resolveIdentityTier(
   cwd: string,
-  stampedCredentials?: SSOAuth
+  stampedCredentials?: SSOAuth,
+  destination?: AnalyticsDestination | null
 ): Promise<Pick<IdentityFields, 'user_email' | 'developer_name' | 'identity_source'>> {
   try {
-    const auth = stampedCredentials ?? (await resolveHookCredentials());
-    const identity = await resolveIdentity(auth, cwd);
+    const credentials = stampedCredentials ?? (await (destination ? resolveHookCredentials({ destination }) : resolveHookCredentials()));
+    const identity = await resolveIdentity(credentials, cwd);
     return {
-      user_email: resolveEmailFromCredentials(auth),
+      user_email: resolveEmailFromCredentials(credentials),
       developer_name: identity.developerName,
       identity_source: identity.identitySource,
     };
@@ -88,34 +95,60 @@ async function resolveProjectName(
   cwd: string,
   sessionId: string | undefined,
   record?: EvidenceRecord,
-  policy: ProjectPolicy = {}
+  policy: ProjectPolicy = {},
+  destination?: AnalyticsDestination | null
 ): Promise<string> {
   // A stamped session's durable record is the single source: event project, spool binding and
   // headers must agree, so env/pin/config are never consulted again (nor is a pin written).
   if (record) {
     return record.project ?? '';
   }
-  return (await resolveAnalyticsProject(cwd, sessionId, policy)).project;
+  return (await resolveAnalyticsProject(cwd, sessionId, policy, destination)).project;
 }
 
 /**
  * The CodeMie project an OTLP analytics session is attributed to, with its origin. The one source for the stamp,
  * the project of unstamped events and the work-consent default. The first of:
  * 1. the session pin (`session-project-pin.ts`), with the origin stored in it — so a resumed session, a
- *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it;
- * 2. the analytics project of the profile the proxy runs on (`coldStartTarget(cwd)` → `ConfigLoader.analyticsProjectOf`,
- *    global record only), pinned with origin `proxy`;
+ *    `codemie profile switch`, a `cwd` move or a proxy restart on another profile cannot change it. A pin is bound to
+ *    the stored destination it was taken under: it survives a project change on the same environment and login only,
+ *    and once either differs the rest of the session takes the new destination's project (step 2);
+ * 2. the stored destination's project (`proxy connect`), else — with none stored — the analytics project of the profile
+ *    the proxy runs on (`coldStartTarget()` → `ConfigLoader.analyticsProjectOf`, global record only), pinned with
+ *    origin `proxy`; an unreadable stored destination is a failed lookup;
  * 3. today's chain (`CODEMIE_PROJECT` → the hook's config, see `fallbackProject`), pinned with no origin.
  * A failed proxy lookup (an unreadable global config included) is not an absent project: step 3 is used for this call
  * but not pinned, and the result carries `unresolved`, so a caller that freezes the project (the evidence stamp) can
  * refuse it and a later hook retries. Without a `sessionId` nothing is read from or written to the pin. Never throws.
+ *
+ * A hook whose `destination` is not the background daemon's takes no step that reads the daemon: a session-proxy
+ * destination's project is the session's (origin `proxy`: the project the session's proxy runs with) — and when the
+ * launch profile set none, step 3 (`fallbackProject`, which reads the hook's env and config, never the daemon), unpinned;
+ * a do-not-send destination has none.
  */
 export async function resolveAnalyticsProject(
   cwd: string,
   sessionId: string | undefined,
-  policy: ProjectPolicy = {}
+  policy: ProjectPolicy = {},
+  destination?: AnalyticsDestination | null
 ): Promise<ResolvedAnalyticsProject> {
-  return analyticsProjectOr(cwd, sessionId, () => fallbackProject(cwd, policy));
+  if (!readsDaemonState(destination)) return destinationProject(destination, cwd, policy);
+  return analyticsProjectOr(sessionId, () => fallbackProject(cwd, policy));
+}
+
+/**
+ * The project of a destination that is not the daemon's. The hook's destination is already the session's recorded one
+ * (`OtlpAgentAdapter` reads it per session id), so it is the single source and no pin is read or written.
+ */
+async function destinationProject(
+  destination: AnalyticsDestination | null | undefined,
+  cwd: string,
+  policy: ProjectPolicy
+): Promise<ResolvedAnalyticsProject> {
+  if (destination?.source !== 'session-proxy') return { project: '' };
+  if (destination.project) return { project: destination.project, origin: 'proxy' };
+  // The launch profile named no project: the chain every hook used before the destination existed, not an empty stamp.
+  return { project: await fallbackProject(cwd, policy) };
 }
 
 /**
@@ -124,38 +157,30 @@ export async function resolveAnalyticsProject(
  * launcher's `CODEMIE_PROJECT` (`launchProject`), the value the stamp's chain takes in that launch.
  */
 export async function resolveLaunchAnalyticsProject(
-  cwd: string,
   sessionId: string | undefined,
   launchProject: string | undefined
 ): Promise<ResolvedAnalyticsProject> {
-  return analyticsProjectOr(cwd, sessionId, async () => launchProject?.trim() ?? '');
-}
-
-/**
- * The analytics project `cwd` would get with the proxy on `profile` (steps 2 and 3, no pin): for `proxy connect --profile`,
- * whose consent is checked before the daemon moves to that profile.
- */
-export async function resolveProfileAnalyticsProject(cwd: string, profile: string): Promise<ResolvedAnalyticsProject> {
-  return analyticsProjectOr(cwd, undefined, () => fallbackProject(cwd, {}), profile);
+  return analyticsProjectOr(sessionId, async () => launchProject?.trim() ?? '');
 }
 
 /** A resolved analytics project; `unresolved`: the proxy lookup failed, so `project` is a fallback that must not be frozen. */
 export type ResolvedAnalyticsProject = PinnedProject & { unresolved?: true };
 
 async function analyticsProjectOr(
-  cwd: string,
   sessionId: string | undefined,
-  fallback: () => Promise<string>,
-  profile?: string
+  fallback: () => Promise<string>
 ): Promise<ResolvedAnalyticsProject> {
-  const pinned = sessionId ? await readPinnedProjectName(sessionId) : undefined;
+  const stored = await readStoredDestination().catch((): StoredDestinationRead => ({ kind: 'unreadable' }));
+  // A pin taken under another environment or login than the stored destination's is not the session's project any more.
+  const binding = stored.kind === 'stored' ? spoolSegment(stored.value) : undefined;
+  const pinned = sessionId ? await readPinnedProjectName(sessionId, binding) : undefined;
   if (pinned) {
     return pinned;
   }
 
-  const proxy = await proxyAnalyticsProject(cwd, profile);
+  const proxy = await proxyAnalyticsProject(stored);
   if (proxy.kind === 'found') {
-    return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy') : { project: proxy.project, origin: 'proxy' };
+    return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy', binding) : { project: proxy.project, origin: 'proxy' };
   }
 
   const resolved = await fallback();
@@ -167,12 +192,13 @@ async function analyticsProjectOr(
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The analytics project of `profile`, else of the proxy's target profile for `cwd`; `none` for a local-mode daemon or a
- * profile without one.
+ * The stored destination's project, else (none stored) the analytics project of the proxy's target profile; `none` for a profile without one; `failed` for an unreadable stored destination.
  */
-async function proxyAnalyticsProject(cwd: string, profile?: string): Promise<ProxyAnalyticsProject> {
+async function proxyAnalyticsProject(stored: StoredDestinationRead): Promise<ProxyAnalyticsProject> {
   try {
-    const project = await ConfigLoader.analyticsProjectOf(profile ?? (await coldStartTarget(cwd))?.profile);
+    if (stored.kind === 'unreadable') return { kind: 'failed' };
+    if (stored.kind === 'stored') return stored.value.project ? { kind: 'found', project: stored.value.project } : { kind: 'none' };
+    const project = await ConfigLoader.analyticsProjectOf((await coldStartTarget())?.profile);
     return project ? { kind: 'found', project } : { kind: 'none' };
   } catch (error) {
     logger.debug(`[event-fields] proxy analytics project unavailable (${errorName(error)})`);
@@ -344,6 +370,32 @@ export async function findNearestConfigDir(startDir: string): Promise<string> {
     if (dir === root || !root) return startDir;
     dir = path.dirname(dir);
   }
+}
+
+/**
+ * Every directory holding a project config from `startDir` up to the git worktree root, nearest first. A nested
+ * `.codemie` (a monorepo package with its own profile) must not shadow the repository's own settings, so a setting
+ * that is "on if any layer is on" reads all of them. Returns `[startDir]` when none is found.
+ *
+ * Only for the prompt-reduction setting, which a config can turn on but never off: outside a git worktree (or when
+ * the boundary is unknown) the walk continues to the filesystem root, so an opted-in non-git project is seen from
+ * its subfolders. A config planted in a parent directory can only add reduction, never weaken it. Profile and
+ * identity lookups use `findNearestConfigDir`, which keeps the worktree boundary.
+ */
+export async function findAllConfigDirs(startDir: string): Promise<string[]> {
+  const root = await gitWorktreeRoot(startDir);
+  const dirs: string[] = [];
+  let dir = startDir;
+  for (;;) {
+    if (await ConfigLoader.hasLocalConfig(dir) && (dir === startDir || !isGlobalConfigFile(dir))) {
+      dirs.push(dir);
+    }
+    if (dir === root) break;
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return dirs.length > 0 ? dirs : [startDir];
 }
 
 /**

@@ -94,6 +94,15 @@ describe.skipIf(!existsSync(DAEMON_DIST))('OTLP endpoint after a daemon respawn 
       },
     }, null, 2), 'utf-8');
 
+    // The connection `proxy connect` recorded: a hook cold start brings the daemon up on its profile, never on
+    // the working directory's.
+    writeFileSync(join(codemieHome, 'proxy-connection.json'), JSON.stringify({
+      version: 1,
+      profile: PROFILE,
+      clientType: AGENT,
+      updatedAt: new Date().toISOString(),
+    }, null, 2), 'utf-8');
+
     // Held for the whole test, so the daemon can never bind it: no other process can take it in
     // between, as it could with a fixed port another daemon releases.
     const configuredHold = await holdPort(0);

@@ -1,17 +1,19 @@
 /**
- * The hooks' decisions in the local mode: no sign-in, no evidence stamp; a session is gathered when the
- * `--include-external` answer allows it, and never once it fired a hook in a folder the developer's filters leave out.
+ * The hooks' decisions under the local folder: no sign-in, no evidence stamp, no project; a session is gathered when
+ * the team lead's `--include-external` admits this platform, and never once it fired a hook in a folder the
+ * developer's filters leave out.
  */
 import { getCopilotConnectorsConfigPath } from '@/agents/core/copilot-connector-scope.js';
 import type { CollectionPolicy } from '@/agents/core/types.js';
 import {
   isSessionExcluded,
   markSessionExcluded,
-} from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-exclusion-mark.js';
+} from '@/agents/core/analytics-exclusion-mark.js';
+import { leadAdmits } from '../../analytics/sync/policy.js';
 
 export class LocalPolicy implements CollectionPolicy {
-  /** `includeExternalNow` — the `--include-external` answer for this platform: every session may be gathered. */
-  constructor(private readonly includeExternalNow: boolean) {}
+  /** `admits` — the lead's rule, read at each hook; settings that do not load admit nothing. */
+  constructor(private readonly admits: () => Promise<boolean> = leadAdmits) {}
 
   /** The adapter's own gate is never run: a stop writes nothing and starts no daemon. */
   async admit(
@@ -19,7 +21,7 @@ export class LocalPolicy implements CollectionPolicy {
     _gate: () => Promise<'continue' | 'stop' | 'retry-after-proxy-start'>
   ): Promise<'continue' | 'stop'> {
     if (await isSessionExcluded(sessionId)) return 'stop';
-    return this.includeExternalNow ? 'continue' : 'stop';
+    return (await this.admits()) ? 'continue' : 'stop';
   }
 
   /** No evidence inputs: nothing is stamped, held for an owner or checked against a record. */
@@ -44,8 +46,18 @@ export class LocalPolicy implements CollectionPolicy {
     }
   }
 
-  /** Names the install, not a reconnect: the local mode refuses `proxy connect`. */
+  /** Names the install line the team lead shared, the one that set the local folder up. */
   scopeCorruptReason(): string {
-    return `connector scope configuration is corrupt; fix or delete ${getCopilotConnectorsConfigPath()} and run \`codemie analytics sync install\``;
+    return `connector scope configuration is corrupt; fix or delete ${getCopilotConnectorsConfigPath()} and run the \`codemie analytics sync install\` line your team lead shared`;
+  }
+
+  /** No event of the local folder names a project: the working folder's config and the pin are not asked. */
+  eventProject(): string {
+    return '';
+  }
+
+  /** An enforced event whose batch the local intake did not take goes on, the event dropped: no sign-in to protect. */
+  onBatchNotTaken(): 'block' | 'pass' {
+    return 'pass';
   }
 }

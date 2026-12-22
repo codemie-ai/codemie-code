@@ -4,9 +4,10 @@
  * Tests for platform-agnostic path operations
  */
 
-import { afterEach, describe, it, expect, vi } from 'vitest';
+import { describe, it, expect } from 'vitest';
 import { fileURLToPath } from 'url';
-import { dirname } from 'path';
+import { dirname, join } from 'path';
+import { homedir } from 'os';
 import {
   normalizePathSeparators,
   splitPath,
@@ -16,6 +17,7 @@ import {
   getDirname,
   extractRepository,
   isSamePath,
+  pathUnderHome,
 } from '../paths.js';
 
 // Test-only helper functions
@@ -372,34 +374,6 @@ describe('Path Utilities - Cross-Platform', () => {
   });
 });
 
-describe('codemieHomeOverride', () => {
-  afterEach(() => {
-    vi.unstubAllEnvs();
-  });
-
-  it('is the value of CODEMIE_HOME when it is set', async () => {
-    vi.stubEnv('CODEMIE_HOME', '/data/codemie');
-    const { codemieHomeOverride, getCodemieHome } = await import('../paths.js');
-    expect(codemieHomeOverride()).toBe('/data/codemie');
-    expect(getCodemieHome()).toBe('/data/codemie');
-  });
-
-  it('is undefined for an empty CODEMIE_HOME, and the home is the default', async () => {
-    vi.stubEnv('CODEMIE_HOME', '');
-    const { codemieHomeOverride, getCodemieHome } = await import('../paths.js');
-    const { homedir } = await import('os');
-    const { join } = await import('path');
-    expect(codemieHomeOverride()).toBeUndefined();
-    expect(getCodemieHome()).toBe(join(homedir(), '.codemie'));
-  });
-
-  it('is undefined when CODEMIE_HOME is unset', async () => {
-    vi.stubEnv('CODEMIE_HOME', undefined);
-    const { codemieHomeOverride } = await import('../paths.js');
-    expect(codemieHomeOverride()).toBeUndefined();
-  });
-});
-
 describe('isSamePath', () => {
   it('is case-insensitive and ignores a trailing separator on win32', () => {
     expect(isSamePath('C:/Users/Foo/', 'c:/users/foo', 'win32')).toBe(true);
@@ -415,6 +389,30 @@ describe('isSamePath', () => {
 
   it('returns false for different paths', () => {
     expect(isSamePath('/usr/local', '/opt/codemie', 'linux')).toBe(false);
+  });
+});
+
+describe('pathUnderHome', () => {
+  it('a path under the home → ~/ with / separators', () => {
+    expect(pathUnderHome(join(homedir(), '.codemie', 'logs', 'debug.log'))).toBe('~/.codemie/logs/debug.log');
+  });
+
+  it('the home itself → as it is', () => {
+    expect(pathUnderHome(homedir())).toBe(homedir());
+  });
+
+  it('a path outside the home → as it is', () => {
+    const outside = join(homedir(), '..', 'other', 'debug.log');
+    expect(pathUnderHome(outside)).toBe(outside);
+  });
+
+  it('a name under the home that begins with `..` → inside', () => {
+    expect(pathUnderHome(join(homedir(), '..codemie', 'debug.log'))).toBe('~/..codemie/debug.log');
+  });
+
+  it('a sibling directory whose name starts with the home\'s name → outside', () => {
+    const sibling = `${homedir()}-other${join('/', 'debug.log')}`;
+    expect(pathUnderHome(sibling)).toBe(sibling);
   });
 });
 

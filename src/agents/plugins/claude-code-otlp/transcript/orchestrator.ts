@@ -51,6 +51,7 @@ import {
 } from '../event-fields/session-env-fields.js';
 import { readNewLines } from './transcript-reader.js';
 import { parseUsageLine, mergeUsageRequest, buildUsageRequestEvent, usageRequestKey } from './usage-request.js';
+import { attachPriceMetaToUsage, refreshSummaryPriceMeta } from './price-meta-attach.js';
 import { isSyntheticModel } from './synthetic-model.js';
 import {
   updateBranchCounts,
@@ -731,6 +732,7 @@ async function deriveMainEvents(
         events.push(buildUsageRequestEvent(sessionId, request));
       }
     }
+    attachPriceMetaToUsage(events, state);
   }
 
   if (trigger === 'Stop' || trigger === 'SessionEnd') {
@@ -762,6 +764,7 @@ async function deriveMainEvents(
       (r) => (r.scopeKind === 'main' || r.scopeKind === 'skill') && !r.agentId && !r.isApiError
     ).length;
     events.push(summaryEvent);
+    refreshSummaryPriceMeta(events, state);
   }
 
   return events;
@@ -1214,6 +1217,8 @@ export async function openMainTranscriptPass(
     const idle = isReopenedIdle(state);
     if (!idle && (trigger === 'Stop' || trigger === 'StopFailure' || trigger === 'PreCompact')) {
       events.push(...(await settleDeferredSubagents(state, sessionId, transcriptPath, pass, envCheck?.cwd)));
+      // A settled subagent may bring a model the summary built above did not know yet.
+      refreshSummaryPriceMeta(events, state);
     }
 
     if (envCheck && !idle) {
@@ -1511,6 +1516,7 @@ async function deriveSubagentEvents(
       events.push(buildUsageRequestEvent(sessionId, request));
     }
   }
+  attachPriceMetaToUsage(events, state);
 
   // Cumulative usage for this agent — every record of its own scope_kind ('skill' for a forked
   // skill, 'agent' otherwise) known for it so far, not just the ones touched this pass
@@ -1650,6 +1656,8 @@ export async function openSessionEndPass(
         logger.debug('[claude-code-otlp] SessionEnd subagent backstop failed', ...sanitizeLogArgs({ sessionId, agentId: file.agentId, err: msg }));
       }
     }
+    // The final summary's meta must also cover the models the backstop just derived.
+    refreshSummaryPriceMeta(events, state);
 
     if (envCheck && !idle) {
       const updated = await computeSessionEnvUpdate(state, envCheck);

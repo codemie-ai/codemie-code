@@ -1,0 +1,43 @@
+{
+  "schema": 1,
+  "generated": "2026-12-03T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 53,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Six-plus components across four subsystems: the proxy CLI commands (analytics status, resend, connect destination and orchestrator, disconnect orchestrator), the proxy doctor (plan, backend plan, compose, groups, delivery sections), the shared analytics-collection local mode and its doctor, the provider core (CodeMie auth helpers with the project access check, launch project prompt), the OTLP spool plugin (forwarder, session status, delivery summary, hold release, consent releaser, spool paths) and the agent evidence owner-pending queue. New abstractions were introduced: the shared reason-to-state table (session-state), the per-session line builder (session-lines), a shared confirm-action gate and an OTLP record counter. Single repo and no cross-service contract, so XL rather than XXL."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base M: most of the work follows established patterns (deprecation registry, renderHint, the hold-releaser interface, sanitizeDisplayText). Bumped to L because the connect path gains a project access check against the backend user info (authorization), and the forwarder's delivery decision now depends on a new hand-written protobuf/JSON OTLP record counter used to tell a partly accepted batch from a fully rejected one, which has no precedent in the spool plugin and sits on the path where a wrong answer loses or resends analytics data. Resend and disconnect also changed from act-immediately to show-then-confirm, softened by deprecation entries for unattended runs."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Diffstat reports 53 files changed (3204 insertions, 213 deletions): 29 source files, three of them new (session-lines, session-state, otlp-record-count), CHANGELOG, and 24 unit test files, spread over src/cli/commands/proxy, its doctor subfolder, src/cli/commands/shared/analytics-collection, src/providers/core, the otlp-spool plugin folder and src/agents/core/evidence. Far past the 16+ threshold."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "Four layers: the CLI presentation and command surface (status text and --json sessions, doctor sections, new --yes option on resend and disconnect), the service logic (session state resolution, hold release dry run, connect destination rules), file persistence (the spooled session status record gains lastDeliveryAt and the readers walk root, segments and the owner-pending queue) and the external backend (user info for the access check, OTLP partial-success answers). The persisted record only gains an optional field with no migration, so L rather than XL."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "Scored from implementation evidence only, since planning artifacts are excluded in actual mode. The code refers to a spec state table and implements it as exhaustive typed records, which points to well-defined core rules; a follow-up commit applying code-review findings to these same rules indicates some details were settled late. Lower confidence than the other dimensions."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M (3) to L (4): affects authorization, the connect path adds a project membership access check."
+  ],
+  "split_recommendation": null
+}

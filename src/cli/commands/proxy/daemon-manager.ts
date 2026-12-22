@@ -1,12 +1,15 @@
 import { writeFile, readFile, unlink, rename } from 'node:fs/promises';
 import type { ProjectBindingState } from '../../../utils/project-binding.js';
-import { join } from 'node:path';
-import { getCodemieHome } from '@/utils/paths.js';
+import { isAbsolute, join } from 'node:path';
+import { getCodemieHome } from '../../../utils/paths.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
-import { isOwnerAlive, processStartedAt } from '@/utils/processes.js';
-import { comparePrereleaseVersions } from '../../../utils/version-utils.js';
+import { isOwnerAlive, processStartedAt } from '../../../utils/processes.js';
 import { fetchProxyHealth } from './health-check.js';
+import { provenOnWindows, readStateForStop, removeUnprovenStop, terminateGracefully } from './daemon-stop-identity.js';
+import { daemonEntry, launchDaemonProcess } from './daemon-process.js';
+
+export { DAEMON_CONSENT_PROTOCOL, isOlderDaemon, isOlderVersionDaemon, lacksConsentProtocol } from './daemon-compat.js';
 
 /**
  * Upper bound on how long `spawnDaemon` waits for the daemon to become ready. Exported so
@@ -35,10 +38,14 @@ export interface DaemonState {
   syncCodeMieUrl?: string;
   /** Version of the CLI that started the daemon (absent in state files from older CLIs). */
   version?: string;
-  /** `local` for the daemon of the local mode, which has no upstream; absent for a daemon that serves a backend. */
-  mode?: 'local';
+  /** Consent protocol the daemon enforces; absent in state files from older daemons. */
+  consentProtocol?: number;
+  /** The held-retention window (ms) the daemon enforces, read from its own start env; absent in older state files. */
+  heldRetentionMs?: number;
   /** When the daemon noticed Claude Desktop connected to it; absent while it is not. Written by the daemon alone. */
   desktopConnectedSince?: string;
+  /** `'local'` for the daemon of the local folder (no upstream, no profile); absent for a daemon of a profile. */
+  mode?: 'local';
   startedAt: string;
   // Health tracking (written by the daemon's watcher; all optional and
   // backward-compatible — absent means "unknown / assume ok").
@@ -51,7 +58,8 @@ export interface DaemonState {
 
 /**
  * The last daemon start, persisted in proxy-connection.json (no secrets, URL, model, provider or project): its
- * profile and the port the clients were connected with. The legacy identity fields are kept as an older CLI left them,
+ * profile, the port the clients were connected with and `profileDir`, the absolute path of the folder whose own config
+ * holds that profile (absent for a global profile). The legacy identity fields are kept as an older CLI left them,
  * read for the daemon's default client and never written.
  */
 export interface ProxyConnectionRecord {
@@ -59,13 +67,13 @@ export interface ProxyConnectionRecord {
   profile: string;
   updatedAt: string;
   port?: number;
+  profileDir?: string;
   clientType?: string;
   telemetryMode?: 'none' | 'claude-desktop';
 }
 
-/** The daemon's state file: written by the daemon, read by every start, stop and status. */
 export const DEFAULT_STATE_FILE = join(getCodemieHome(), 'proxy-daemon.json');
-const CONNECTION_FILE = join(getCodemieHome(), 'proxy-connection.json');
+export const CONNECTION_FILE = join(getCodemieHome(), 'proxy-connection.json');
 
 /** The `startedAt` a daemon writes into its state: the start of its own process. */
 export function daemonStartedAt(): string {
@@ -187,6 +195,12 @@ function normalizeConnectionRecord(data: Record<string, unknown>): ProxyConnecti
     logger.warn('[daemon-manager] Dropping proxy-connection.json field "port": not a valid port');
   }
 
+  if (typeof data.profileDir === 'string' && data.profileDir !== '' && isAbsolute(data.profileDir)) {
+    record.profileDir = data.profileDir;
+  } else if (data.profileDir !== undefined) {
+    logger.warn('[daemon-manager] Dropping proxy-connection.json field "profileDir": not an absolute path');
+  }
+
   return record;
 }
 
@@ -217,19 +231,27 @@ async function readExistingRecord(file: string): Promise<Record<string, unknown>
   return {};
 }
 
-/** Merges the daemon's profile (and `port`, when given) over the existing record, keeping every other field. */
+/**
+ * Merges the daemon's profile (and `port`, when given) over the existing record, keeping every other field.
+ * `profileDir`: a string is written, `null` removes it, absent keeps the existing one — unless the profile changes, which
+ * drops it.
+ */
 function buildConnectionRecord(
   existing: Record<string, unknown>,
   state: DaemonState,
-  port: number | undefined
+  port: number | undefined,
+  profileDir: string | null | undefined
 ): Record<string, unknown> {
-  return {
+  const record: Record<string, unknown> = {
     ...existing,
     version: 1,
     profile: state.profile,
     ...(port !== undefined ? { port } : {}),
     updatedAt: new Date().toISOString()
   };
+  if (typeof profileDir === 'string') record.profileDir = profileDir;
+  else if (profileDir === null || existing.profile !== state.profile) delete record.profileDir;
+  return record;
 }
 
 /** Replaces the record file by tmp + rename; false (with a warning) when that fails. Never throws. */
@@ -251,13 +273,14 @@ async function replaceRecordFile(record: Record<string, unknown>, file: string):
 }
 
 /**
- * Records a daemon start: the daemon's profile, and `options.port` when given (else the record's port stays).
- * `profile` is what the caller asked for; the write is refused (false) when the daemon state disagrees. Never throws.
+ * Records a daemon start: the daemon's profile, and `options.port` when given (else the record's port stays);
+ * `options.profileDir` as `buildConnectionRecord` takes it. `profile` is what the caller asked for; the write is refused
+ * (false) when the daemon state disagrees. Never throws.
  */
 export async function writeConnectionRecord(
   state: DaemonState,
   profile: string,
-  options: { port?: number } = {},
+  options: { port?: number; profileDir?: string | null } = {},
   file: string = CONNECTION_FILE
 ): Promise<boolean> {
   if (state.profile !== profile) {
@@ -266,7 +289,7 @@ export async function writeConnectionRecord(
     );
     return false;
   }
-  return replaceRecordFile(buildConnectionRecord(await readExistingRecord(file), state, options.port), file);
+  return replaceRecordFile(buildConnectionRecord(await readExistingRecord(file), state, options.port, options.profileDir), file);
 }
 
 /** Sets the port of an existing valid record and nothing else; with no record nothing is written. Never throws. */
@@ -297,6 +320,12 @@ export async function hasLegacyClientIdentity(file: string = CONNECTION_FILE): P
   return 'clientType' in record || 'telemetryMode' in record;
 }
 
+/** The port a start records: the one it asked for, once the daemon runs on it, when the record has none. */
+async function startPortToRecord(asked: number | undefined, state: DaemonState): Promise<number | undefined> {
+  if (asked === undefined || state.port !== asked) return undefined;
+  return (await readConnectionRecord())?.port === undefined ? asked : undefined;
+}
+
 /** Creates the connection record from a running daemon when none (valid) exists yet. */
 export async function seedConnectionRecord(
   state: DaemonState,
@@ -308,12 +337,14 @@ export async function seedConnectionRecord(
   }
 }
 
+/** Removes the state file; for the default state file the record of a not-proven stop goes with it. */
 export async function clearState(stateFile: string = DEFAULT_STATE_FILE): Promise<void> {
   try {
     await unlink(stateFile);
   } catch {
     // Already gone — no-op
   }
+  if (stateFile === DEFAULT_STATE_FILE) await removeUnprovenStop();
 }
 
 /** The daemon's status; the state of a daemon that is no longer alive is deleted. Called under the daemon lock only. */
@@ -339,64 +370,132 @@ export async function readDaemonStatus(
   return state && (await isDaemonAlive(state)) ? { running: true, state } : { running: false, state: null };
 }
 
-/**
- * Whether the daemon was started by an older CLI than this one: a state without `version` is; one with a
- * version is not when this CLI's own version is unreadable or either version is not `x.y.z` with an optional
- * pre-release suffix and build metadata; otherwise it is when its version is lower by semantic-version precedence.
- */
-export async function isOlderDaemon(state: Pick<DaemonState, 'version'>): Promise<boolean> {
-  if (state.version === undefined) return true;
-  // Loaded on first use: the many importers of this module need none of the updater's dependencies.
-  const { getCurrentCliVersion } = await import('../../../utils/cli-updater.js');
-  const own = await getCurrentCliVersion();
-  if (!own || typeof state.version !== 'string') return false;
-  return comparePrereleaseVersions(state.version, own) === -1;
+export interface SpawnOptions {
+  targetUrl: string;
+  provider: string;
+  profile: string;
+  port?: number;
+  gatewayKey?: string;
+  model?: string;
+  project?: string;
+  projectBinding?: ProjectBindingState;
+  syncApiUrl?: string;
+  syncCodeMieUrl?: string;
+  /** Record this start's profile in proxy-connection.json (default true). Not passed to the daemon. */
+  writeRecord?: boolean;
+  /** The record's `profileDir`, as `writeConnectionRecord` takes it; ignored with `writeRecord: false`. Not passed to the daemon. */
+  profileDir?: string | null;
+  /**
+   * With `writeRecord: false`: still record `port` as the record's port once the daemon runs on it, when the
+   * record has none (default true). Not passed to the daemon.
+   */
+  recordPort?: boolean;
 }
 
-export async function stopDaemon(): Promise<void> {
+export async function spawnDaemon(opts: SpawnOptions): Promise<DaemonState> {
+  const stateFile = DEFAULT_STATE_FILE;
+  const gatewayKey = opts.gatewayKey ?? DEFAULT_GATEWAY_KEY;
+  const daemonBin = daemonEntry();
+
+  const args = [
+    '--target-url', opts.targetUrl,
+    '--provider', opts.provider,
+    '--profile', opts.profile,
+    '--gateway-key', gatewayKey,
+    ...(opts.model ? ['--model', opts.model] : []),
+    ...(opts.project ? ['--project', opts.project] : []),
+    ...(opts.projectBinding ? ['--project-binding', opts.projectBinding] : []),
+    '--state-file', stateFile,
+    ...(opts.port ? ['--port', String(opts.port)] : []),
+    ...(opts.syncApiUrl ? ['--sync-api-url', opts.syncApiUrl] : []),
+    ...(opts.syncCodeMieUrl ? ['--sync-codemie-url', opts.syncCodeMieUrl] : []),
+  ];
+
+  // The gateway key is deliberately absent: sanitizeLogArgs redacts by key name and `gatewayKey` matches none of its patterns.
+  logger.debug(
+    '[daemon-manager] Spawning daemon',
+    ...sanitizeLogArgs({
+      daemonBin,
+      targetUrl: opts.targetUrl,
+      provider: opts.provider,
+      profile: opts.profile,
+      port: opts.port,
+      model: opts.model,
+      project: opts.project,
+      syncApiUrl: opts.syncApiUrl,
+      syncCodeMieUrl: opts.syncCodeMieUrl
+    })
+  );
+
+  const state = await launchDaemonProcess(args);
+  const port = await startPortToRecord(opts.port, state);
+  if (opts.writeRecord !== false) {
+    await writeConnectionRecord(state, opts.profile, { port, profileDir: opts.profileDir });
+  } else if (opts.recordPort !== false && port !== undefined) {
+    await writeConnectionPort(port);
+  }
+  return state;
+}
+
+export interface StopDaemonOptions {
+  /** False: SIGKILL at once, so an older daemon's last spool flush never sends under rules this CLI no longer applies; a Windows SIGTERM runs no shutdown work either. */
+  graceful?: boolean;
+  /** A hook's stop on Windows: a not-proven stop of the same daemon within 30 s is repeated from its record, no `/health` asked. */
+  unprovenPause?: boolean;
+}
+
+/**
+ * Stops the running daemon: SIGTERM first, SIGKILL after 5 s. Answers false only when its pid is still alive after the
+ * SIGKILL wait. The state is cleared once the daemon is gone; when it is not, a graceful stop that sent its SIGKILL clears
+ * it anyway (a wedged daemon never blocks the next connect) and `graceful: false` keeps it, so a retry finds that daemon.
+ * On Windows a signal goes only to a daemon its `/health` proves, asked before each signal: a pid not the daemon is a
+ * stale state, cleared (true); one not proven is not signalled, its state kept; after SIGTERM a pid gone ends the stop (true).
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
+ */
+export async function stopDaemon(options: StopDaemonOptions = {}): Promise<boolean> {
   const stateFile = DEFAULT_STATE_FILE;
   const state = await readState(stateFile);
-  if (!state) return;
+  if (!state) {
+    await removeUnprovenStop();
+    return true;
+  }
 
   if (!(await isDaemonAlive(state))) {
     await clearState(stateFile);
-    return;
+    return true;
   }
-
-  // 1. Graceful: SIGTERM, wait up to 5s.
-  try {
-    process.kill(state.pid, 'SIGTERM');
-  } catch (error) {
-    // ESRCH: gone since the check; EPERM: the pid now belongs to another user — not our daemon either way
-    const code = (error as NodeJS.ErrnoException).code;
-    if (code !== 'ESRCH' && code !== 'EPERM') throw error;
+  const readCurrent = () => readStateForStop(stateFile);
+  if (process.platform === 'win32' && !(await provenOnWindows(state, readCurrent, options.unprovenPause === true))) {
     await clearState(stateFile);
-    return;
-  }
-  // The identity is confirmed above; the waits watch the pid alone, with no `ps` per tick.
-  for (let i = 0; i < 50; i++) {
-    await new Promise<void>(r => setTimeout(r, 100));
-    if (!isDaemonPidAlive(state.pid)) {
-      await clearState(stateFile);
-      return;
-    }
+    return true;
   }
 
-  // 2. Escalate: SIGKILL so a wedged daemon can never block the next connect.
-  logger.warn(
-    '[daemon-manager] Daemon ignored SIGTERM; escalating to SIGKILL',
-    ...sanitizeLogArgs({ pid: state.pid })
-  );
+  if (options.graceful !== false && (await terminateGracefully(state, readCurrent, isDaemonPidAlive))) {
+    await clearState(stateFile);
+    return true;
+  }
   try {
     process.kill(state.pid, 'SIGKILL');
   } catch {
     // Already gone between the check and the signal — fine.
   }
-  for (let i = 0; i < 20; i++) {
+  let gone = false;
+  for (let i = 0; i < 20 && !gone; i++) {
     await new Promise<void>(r => setTimeout(r, 100));
-    if (!isDaemonPidAlive(state.pid)) break;
+    gone = !isDaemonPidAlive(state.pid);
   }
 
-  // 3. Always clear state — the SIGKILL'd process won't run its own cleanup.
+  if (!gone && options.graceful === false) {
+    // Exit is not established: the state is kept, so the next command still finds this daemon and does not take its
+    // absence for a stop (a consent refusal stored then would be ignored by a daemon that can still send).
+    logger.warn(
+      '[daemon-manager] Daemon still alive after SIGKILL; its state is kept',
+      ...sanitizeLogArgs({ pid: state.pid })
+    );
+    return false;
+  }
+
+  // 3. Clear state — the SIGKILL'd process won't run its own cleanup.
   await clearState(stateFile);
+  return gone;
 }

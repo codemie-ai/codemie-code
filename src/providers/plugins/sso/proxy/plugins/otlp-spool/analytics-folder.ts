@@ -1,15 +1,20 @@
 /**
- * The move of the local mode: a session past its grace leaves the local spool for the analytics folder, its hook
- * events as OTLP hook records and its JSON telemetry as it came, every line carrying its line id — the folder file's
+ * The move into the analytics folder: a session past its grace leaves the local spool for the analytics folder, its hook
+ * events as OTLP hook records and its JSON telemetry as it came (reduced by the native keep-list when the session's hooks
+ * bound reduction on, as the forwarder sends it), every line carrying its line id — the folder file's
  * name and a hash of the spool line, the same at every move of that line. A move is written down first
  * (`<sessionId>.moving` in the folder), so a move cut at any step repeats to the same files. The folder is only
  * appended to.
  */
-import { appendFile, open, readFile, readdir, stat, truncate, unlink } from 'node:fs/promises';
-import { join } from 'node:path';
+import { appendFile, mkdir, readFile, readdir, stat, truncate, unlink } from 'node:fs/promises';
+import { dirname, join } from 'node:path';
+import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { writeJsonFileAtomic } from '@/utils/atomic-write.js';
+import { getCodemiePath } from '@/utils/paths.js';
+import { acquirePidLock } from '@/utils/pid-lock.js';
+import { forEachChunk } from '@/utils/line-chunks.js';
 import {
   FOLDER_STREAMS,
   MOVING_SUFFIX,
@@ -18,13 +23,16 @@ import {
   folderFileName,
   type FolderStream,
 } from './analytics-folder-paths.js';
-import { isSessionExcluded } from './analytics-exclusion-mark.js';
+import { isSessionExcluded } from '@/agents/core/analytics-exclusion-mark.js';
 import { encodeHookRecord, addLineId, decodeHookRecord, hookRecordEventId, lineIdOf, parseHookEnvelope } from './hook-record-format.js';
-import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile } from './spool-paths.js';
+import { OTEL_STREAMS, SPOOL_STREAMS, listSessionIds, streamFile, withSpoolRoot } from './spool-paths.js';
 import { withSessionLock } from './session-lock.js';
-import { createStatus, readStatus, writeStatus } from './session-status.js';
-import { isSessionDrained, lastActivityMs, readSpoolState } from './spool-state.js';
+import { createStatus, readStatus, writeStatus, type SessionStatus } from './session-status.js';
+import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
+import { readHookReduction } from './spool-files.js';
+import { holdOrSettleReductionLocked } from './spool-io.js';
 import { deleteSession, isPastGrace } from './sweep.js';
+import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
 /** The spool streams a move copies, each into its folder stream; the `.bin` streams are not copied. */
 const MOVED_STREAMS = ['hooks', 'logsJson', 'metricsJson', 'tracesJson'] as const;
@@ -36,10 +44,6 @@ const FOLDER_STREAM_OF: Record<MovedStream, FolderStream> = {
   tracesJson: 'traces',
 };
 
-/** Input bytes a copy reads, converts and appends before it yields to the event loop. */
-const CHUNK_BYTES = 1024 * 1024;
-const NEWLINE = 0x0a;
-
 /** A move written down before its first write to the folder. */
 interface MoveMarker {
   /** Each folder file's size before the move (0 when absent): a repeated move starts by cutting it back to this. */
@@ -49,6 +53,8 @@ interface MoveMarker {
   upto: Record<MovedStream, number>;
   /** The time of an event whose own `timestamp` does not parse. */
   nowMs: number;
+  /** The session's hooks bound reduction on (EPMCDME-17748): its JSON telemetry is reduced as it is copied. */
+  reduced?: boolean;
 }
 
 let sweeping = false;
@@ -66,8 +72,8 @@ async function fileSize(path: string): Promise<number> {
   }
 }
 
-/** Session ids with a move marker in the folder. */
-async function markedSessionIds(): Promise<string[]> {
+/** Session ids with a move marker in the folder; none when the folder is missing. */
+export async function markedSessionIds(): Promise<string[]> {
   let entries: string[];
   try {
     entries = await readdir(analyticsFolderRoot());
@@ -92,7 +98,14 @@ const isSizeRecord = (value: unknown): value is Record<string, number> =>
 const isStreamRange = (value: unknown): value is Record<MovedStream, number> =>
   isSizeRecord(value) && MOVED_STREAMS.every((stream) => isSize(value[stream]));
 
-/** The session's marker; a read error is thrown as it is, content that is no marker as a `NotAMarkerError`. */
+/** A size for the folder file of every stream of the session. */
+const hasFolderLengths = (value: Record<string, number>, sessionId: string): boolean =>
+  FOLDER_STREAMS.every((stream) => isSize(value[folderFileName(sessionId, stream)]));
+
+/**
+ * The session's marker; a read error is thrown as it is, content that is no marker — a length missing for a folder
+ * file included — as a `NotAMarkerError`.
+ */
 async function readMarker(sessionId: string): Promise<MoveMarker> {
   const raw = await readFile(markerPath(sessionId), 'utf-8');
   let value: unknown;
@@ -104,7 +117,8 @@ async function readMarker(sessionId: string): Promise<MoveMarker> {
   const marker = value as Partial<MoveMarker> | null;
   if (
     typeof marker !== 'object' || marker === null ||
-    !isSizeRecord(marker.lengths) || !isStreamRange(marker.from) || !isStreamRange(marker.upto) ||
+    !isSizeRecord(marker.lengths) || !hasFolderLengths(marker.lengths, sessionId) ||
+    !isStreamRange(marker.from) || !isStreamRange(marker.upto) ||
     !Number.isFinite(marker.nowMs)
   ) {
     throw new NotAMarkerError(`the move marker of ${sessionId} is not a move marker`);
@@ -118,47 +132,9 @@ async function readMarker(sessionId: string): Promise<MoveMarker> {
  */
 async function cutToLengths(sessionId: string, marker: MoveMarker): Promise<void> {
   for (const stream of FOLDER_STREAMS) {
-    const length = marker.lengths[folderFileName(sessionId, stream)] ?? 0;
+    const length = marker.lengths[folderFileName(sessionId, stream)];
     const path = folderPath(sessionId, stream);
     if ((await fileSize(path)) > length) await truncate(path, length);
-  }
-}
-
-/**
- * Calls `onLines` with the lines of `[start, end)` of `path`, at most `CHUNK_BYTES` of input per call (a longer
- * line is one call of its own), and yields to the event loop after each call. Bytes after the last newline are the
- * last line.
- */
-async function forEachChunk(
-  path: string,
-  start: number,
-  end: number,
-  onLines: (lines: string[]) => Promise<void>
-): Promise<void> {
-  if (end <= start) return;
-  const handle = await open(path, 'r');
-  try {
-    let position = start;
-    let carry = Buffer.alloc(0);
-    while (position < end) {
-      const length = Math.min(end - position, carry.length < CHUNK_BYTES ? CHUNK_BYTES - carry.length : CHUNK_BYTES);
-      const buffer = Buffer.alloc(length);
-      const { bytesRead } = await handle.read(buffer, 0, length, position);
-      if (bytesRead === 0) break;
-      position += bytesRead;
-      const data = carry.length > 0 ? Buffer.concat([carry, buffer.subarray(0, bytesRead)]) : buffer.subarray(0, bytesRead);
-      const lastNewline = data.lastIndexOf(NEWLINE);
-      if (lastNewline < 0) {
-        carry = data;
-        continue;
-      }
-      carry = data.subarray(lastNewline + 1);
-      await onLines(data.subarray(0, lastNewline).toString('utf-8').split('\n'));
-      await new Promise<void>((resolve) => setImmediate(resolve));
-    }
-    if (carry.length > 0) await onLines([carry.toString('utf-8')]);
-  } finally {
-    await handle.close();
   }
 }
 
@@ -208,7 +184,7 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
   await cutToLengths(sessionId, marker);
 
   const hooksName = folderFileName(sessionId, 'hooks');
-  const seen = await eventIdsBelow(folderPath(sessionId, 'hooks'), marker.lengths[hooksName] ?? 0);
+  const seen = await eventIdsBelow(folderPath(sessionId, 'hooks'), marker.lengths[hooksName]);
   await copyStream(sessionId, 'hooks', marker, (line, lineId) => {
     const envelope = parseHookEnvelope(line);
     if (!envelope) return null;
@@ -224,8 +200,15 @@ async function copy(sessionId: string, marker: MoveMarker): Promise<void> {
     });
   });
   if ((await fileSize(folderPath(sessionId, 'hooks'))) === 0) return;
+  // A marker written before it carried the decision takes it from the session's status.
+  const reduced = marker.reduced ?? (await readStatus(sessionId))?.reduction === true;
   for (const stream of ['logsJson', 'metricsJson', 'tracesJson'] as const) {
-    await copyStream(sessionId, stream, marker, (line, lineId) => addLineId(line, lineId));
+    await copyStream(sessionId, stream, marker, (line, lineId) => {
+      if (!reduced) return addLineId(line, lineId);
+      // Fail closed, as the forwarder: a record that cannot be reduced is not copied.
+      const reducedLine = reduceOtlpJsonRecord(line);
+      return reducedLine === undefined ? null : addLineId(reducedLine, lineId);
+    });
   }
 }
 
@@ -242,6 +225,50 @@ async function finish(sessionId: string, marker: MoveMarker): Promise<void> {
     await unlink(markerPath(sessionId));
     if (isSessionDrained(await readSpoolState(sessionId, status))) await deleteSession(sessionId);
   });
+}
+
+/**
+ * The reduction decision of a session about to be moved (EPMCDME-19108). `on` first, so a stamp wins over a later
+ * unstamped batch: the status's bound decision, a one-time scan of spool hooks left unscanned (persisted), or the
+ * stamp on a hook record already in the folder (native data that arrived after its hooks were moved, the spool status
+ * gone with them); the folder is read only when neither of the first two answered. A folder hooks file that cannot be
+ * read answers `unbound`, so the session waits in the spool for the next sweep. Then `off` when the hooks were scanned
+ * (in local mode, a project bind, or a settled hold) and no folder line failed to decode, or when the folder hooks
+ * decoded to records and no line failed to decode, or when the hold settled. Otherwise nothing has decided yet (a
+ * folder line that does not decode may have been the stamped one): the bounded hold answers `unbound` until it
+ * settles. Caller holds the session lock.
+ */
+async function folderReductionLocked(
+  sessionId: string,
+  status: SessionStatus,
+  spool: SpoolState,
+  now: number
+): Promise<'on' | 'off' | 'unbound'> {
+  if (status.reduction) return 'on';
+  const scanned = Boolean(status.reductionScanned || status.projectScanned || status.reductionSettled);
+  if (!scanned && spool.streams.hooks.size > 0) {
+    const reduced = await readHookReduction(sessionId);
+    if (reduced) status.reduction = true;
+    status.reductionScanned = true;
+    await writeStatus(sessionId, status);
+    if (reduced) return 'on';
+  }
+  const folder = await readFolderHookFile(sessionId);
+  if (folder === 'unreadable') {
+    // A read error is no evidence that the folder holds no stamp: never answer `off` on it.
+    logger.debug('[analytics-folder] move held: the folder hook records cannot be read', ...sanitizeLogArgs({ sessionId }));
+    return 'unbound';
+  }
+  if (folder.records.some((record) => record['analytics_reduction'] === true)) return 'on';
+  // A folder line that does not decode may have been the stamped one, so the scanned flags do not answer `off` over it;
+  // only a settled hold does, so a session is not held twice.
+  const undecided = folder.undecodable > 0 && !status.reductionSettled;
+  if (!undecided && (status.reductionScanned || status.projectScanned || status.reductionSettled)) return 'off';
+  if (folder.records.length > 0 && folder.undecodable === 0) return 'off';
+  // EPMCDME-19108: nothing decided yet (a folder hooks file with a line that does not decode, which may have been the
+  // stamped one). The session is held, bounded like the forwarder's unbound hold, and settled fail-closed past it,
+  // never copied unreduced meanwhile.
+  return holdOrSettleReductionLocked(sessionId, status, now);
 }
 
 /** A session found in the spool with no marker: dropped when excluded, else moved when past its grace. */
@@ -272,7 +299,13 @@ async function startMove(sessionId: string): Promise<void> {
       upto[stream] = spool.streams[stream].size;
       from[stream] = Math.min(status.cursors[stream], upto[stream]);
     }
-    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs };
+    const decision = await folderReductionLocked(sessionId, status, spool, Date.now());
+    if (decision === 'unbound') {
+      // EPMCDME-19108: no marker, the session stays in the spool until a hook decides or the hold settles.
+      logger.debug('[analytics-folder] move held: the reduction decision is unbound', ...sanitizeLogArgs({ sessionId }));
+      return null;
+    }
+    const written: MoveMarker = { lengths, from, upto, nowMs: spool.streams.hooks.mtimeMs ?? activityMs, reduced: decision === 'on' };
     await writeJsonFileAtomic(markerPath(sessionId), written, { directoryMode: 0o700 });
     return written;
   });
@@ -311,23 +344,39 @@ async function guarded(sessionId: string, step: string, fn: () => Promise<void>)
   try {
     await fn();
   } catch (err) {
-    logger.warn(`[analytics-folder] ${step} failed`, ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
+    logger.warn(`[analytics-folder] ${step} failed`, ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+  }
+}
+
+/** The lock of a sweep, held across processes: the local daemon's sweep and a `sync run`'s never run at once. */
+const sweepLockPath = (): string => getCodemiePath('analytics', 'sweep.lock');
+
+async function sweepOnce(): Promise<void> {
+  for (const sessionId of await markedSessionIds()) await guarded(sessionId, 'resume', () => resumeMove(sessionId));
+  const marked = new Set(await markedSessionIds());
+  for (const sessionId of await listSessionIds()) {
+    if (marked.has(sessionId)) continue;
+    await guarded(sessionId, 'move', () => startMove(sessionId));
   }
 }
 
 /**
- * Moves every session of the spool that is past its grace into the analytics folder; a call while one runs returns
- * at once. Moves left half-done are finished first. A failure of one session is logged and the sweep goes on.
+ * Moves every session of the spool that is past its grace into the analytics folder; a call while one runs, in this
+ * process or another, returns at once. Moves left half-done are finished first. A failure of one session is logged
+ * and the sweep goes on. `root` names the spool to sweep (a CLI process passes the local spool's); without it, the
+ * process's own spool root.
  */
-export async function sweepToFolder(): Promise<void> {
+export async function sweepToFolder(root?: string): Promise<void> {
   if (sweeping) return;
   sweeping = true;
   try {
-    for (const sessionId of await markedSessionIds()) await guarded(sessionId, 'resume', () => resumeMove(sessionId));
-    const marked = new Set(await markedSessionIds());
-    for (const sessionId of await listSessionIds()) {
-      if (marked.has(sessionId)) continue;
-      await guarded(sessionId, 'move', () => startMove(sessionId));
+    await mkdir(dirname(sweepLockPath()), { recursive: true, mode: 0o700 });
+    const lock = await acquirePidLock(sweepLockPath(), { mode: 'try' });
+    if (!lock) return;
+    try {
+      await (root === undefined ? sweepOnce() : withSpoolRoot(root, sweepOnce));
+    } finally {
+      await lock.release();
     }
   } finally {
     sweeping = false;
@@ -335,39 +384,63 @@ export async function sweepToFolder(): Promise<void> {
 }
 
 /**
- * Undoes every move left half-done: the folder files cut back to the marker's lengths, the marker removed. A marker
- * file that does not parse or is no marker is warned of and removed, its session's folder files left as they are.
+ * Settles every move left half-done, outside a sweep: a move whose session is still in the spool is finished from its
+ * marker, one whose session left the spool is undone (the folder files cut back to the marker's lengths), and a
+ * marker that cannot be settled — not a marker, or its move failed — is warned of and removed, its session's folder
+ * files left as they are. Runs in the spool root of the caller's scope.
  */
 export async function resolveMarkers(): Promise<void> {
   for (const sessionId of await markedSessionIds()) {
-    let marker: MoveMarker;
     try {
-      marker = await readMarker(sessionId);
+      await resumeMove(sessionId);
     } catch (err) {
-      if (!(err instanceof NotAMarkerError)) throw err;
-      logger.warn('[analytics-folder] a move marker that is no marker was removed', ...sanitizeLogArgs({ sessionId }));
-      await unlink(markerPath(sessionId));
-      continue;
+      logger.warn(
+        '[analytics-folder] a move marker that could not be settled was removed',
+        ...sanitizeLogArgs({ sessionId, err: err instanceof NotAMarkerError ? 'not a marker' : getErrorMessage(err) })
+      );
+      await unlink(markerPath(sessionId)).catch((error: NodeJS.ErrnoException) => {
+        if (error.code !== 'ENOENT') throw error;
+      });
     }
-    await cutToLengths(sessionId, marker);
-    await unlink(markerPath(sessionId));
   }
 }
 
 /**
- * The `type`, `timestamp` and `event_id` of each hook record in the session's hooks file of the analytics folder; a
+ * The `type`, `timestamp`, `event_id`, `is_final`, `ended_at` and `analytics_reduction` of each hook record in the
+ * session's hooks file of the analytics folder (each of the last four only when the record holds it); a
  * line that does not decode is skipped, a file that is missing or cannot be read answers none. Takes no session lock;
  * never throws.
  */
 export async function readFolderHookRecords(sessionId: string): Promise<Record<string, unknown>[]> {
+  const folder = await readFolderHookFile(sessionId);
+  return folder === 'unreadable' ? [] : folder.records;
+}
+
+/** The folder hook file's decoded records and count of non-empty lines that do not decode. */
+interface FolderHookFile {
+  records: Record<string, unknown>[];
+  undecodable: number;
+}
+
+/**
+ * The session's folder hooks file, decoded: a missing file holds no record, a file that exists but cannot be read
+ * answers `unreadable`. Takes no session lock; never throws.
+ */
+async function readFolderHookFile(sessionId: string): Promise<FolderHookFile | 'unreadable'> {
   let text: string;
   try {
     text = await readFile(folderPath(sessionId, 'hooks'), 'utf-8');
   } catch (err) {
-    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
-      logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.message : String(err) }));
-    }
-    return [];
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') return { records: [], undecodable: 0 };
+    logger.debug('[analytics-folder] folder hook records not read', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
+    return 'unreadable';
   }
-  return text.split('\n').flatMap((line) => decodeHookRecord(line) ?? []);
+  const folder: FolderHookFile = { records: [], undecodable: 0 };
+  for (const line of text.split('\n')) {
+    if (line.trim().length === 0) continue;
+    const record = decodeHookRecord(line);
+    if (record) folder.records.push(record);
+    else folder.undecodable += 1;
+  }
+  return folder;
 }

@@ -6,7 +6,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { synthesizeRawSession, loadNativeSessions, transcriptPathKey, type NativeLoaderDeps } from '../native-loader.js';
+import { synthesizeRawSession, synthesizeCodexRawSession, loadNativeSessions, transcriptPathKey, type NativeLoaderDeps } from '../native-loader.js';
 import type { RawSessionData } from '../data-loader.js';
 import { enrichCosts } from '../cost/cost-enricher.js';
 import { AgentRegistry } from '../../../../agents/registry.js';
@@ -555,6 +555,26 @@ describe('loadNativeSessions — ownership gate for managed Copilot CLI', () => 
   });
 });
 
+describe('realNativeDeps.discover — agy', () => {
+  it('discovers native agy conversations, but not agy-acp, which shares the same transcripts', async () => {
+    const { realNativeDeps } = await import('../native-loader.js');
+    const descriptor = { sessionId: 'conv-1', filePath: '/brain/conv-1/transcript_full.jsonl', createdAt: 1000, agentName: 'agy' };
+    const discoverSessions = vi.fn(async () => [descriptor]);
+    const spy = vi
+      .spyOn(AgentRegistry, 'getAgent')
+      .mockImplementation((name: string) => (name === 'agy' ? ({ getSessionAdapter: () => ({ discoverSessions }) } as never) : undefined));
+
+    try {
+      const found = await realNativeDeps.discover(30);
+
+      expect(found).toEqual([{ agentName: 'agy', descriptor }]);
+      expect(spy).not.toHaveBeenCalledWith('agy-acp');
+    } finally {
+      spy.mockRestore();
+    }
+  });
+});
+
 describe('realNativeDeps.parse — copilot-desktop', () => {
   it('parses a copilot-desktop session with the copilot-cli session adapter', async () => {
     const { AgentRegistry } = await import('../../../../agents/registry.js');
@@ -726,6 +746,93 @@ describe('synthesizeCodexRawSession', () => {
     const raw = synthesizeRawSession('codemie-codex', desc, p);
     expect(raw.startEvent.agentName).toBe('codemie-codex');
     expect(raw.deltas[0].skillInvocations).toEqual({ qa: 1 });
+  });
+
+  describe('models', () => {
+    const desc = { sessionId: 'cxm', filePath: '/rollout.jsonl', createdAt: 1000, updatedAt: 2000, agentName: 'codex' };
+    const turnContext = (model: unknown) => ({ timestamp: '2026-06-08T10:00:00Z', type: 'turn_context', payload: { cwd: '/repo', model } });
+    const tokenCount = { timestamp: '2026-06-08T10:00:10Z', type: 'event_msg', payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 10, output_tokens: 5 } } } };
+    const complete = { timestamp: '2026-06-08T10:00:20Z', type: 'event_msg', payload: { type: 'task_complete' } };
+    const models = (messages: unknown[], model?: string, subagents?: unknown[]): string[] | undefined =>
+      synthesizeCodexRawSession('codex', desc, {
+        sessionId: 'cxm',
+        agentName: 'codex',
+        metadata: { projectPath: '/repo', ...(model && { model }) },
+        messages,
+        ...(subagents && { subagents }),
+      } as never).deltas[0].models;
+    const sessionMeta = { timestamp: '2026-06-08T09:59:00Z', type: 'session_meta', payload: { id: 'cxm', cwd: '/repo', model_provider: 'openai' } };
+
+    it('lists every model of a switched session in first-use order', () => {
+      expect(models([
+        sessionMeta,
+        turnContext('gpt-5.5'), tokenCount, complete,
+        turnContext('gpt-6-sol'), tokenCount, complete,
+        turnContext('gpt-6-sol'), tokenCount, complete,
+      ], 'gpt-6-sol')).toEqual(['gpt-5.5', 'gpt-6-sol']);
+    });
+
+    it('lists one model when the session never switched', () => {
+      expect(models([sessionMeta, turnContext('gpt-5.5'), complete, turnContext('gpt-5.5'), complete], 'gpt-5.5')).toEqual(['gpt-5.5']);
+    });
+
+    it('lists the turn_context model when the session_meta names none', () => {
+      expect(models([{ ...sessionMeta, payload: { id: 'cxm', cwd: '/repo' } }, turnContext('gpt-6-sol'), complete], 'gpt-6-sol')).toEqual(['gpt-6-sol']);
+    });
+
+    it('keeps the resolved model, or none, without a turn_context record', () => {
+      expect(models([sessionMeta, complete], 'openai')).toEqual(['openai']);
+      expect(models([sessionMeta, complete])).toEqual([]);
+    });
+
+    it('skips a blank model and trims a padded one', () => {
+      expect(models([turnContext(''), turnContext('  '), turnContext(' gpt-5.5 '), complete], 'gpt-5.5')).toEqual(['gpt-5.5']);
+    });
+
+    it('skips a non-string model without throwing', () => {
+      expect(models([turnContext('gpt-5.5'), turnContext(42), turnContext({}), turnContext('gpt-6-sol'), complete], 'gpt-6-sol'))
+        .toEqual(['gpt-5.5', 'gpt-6-sol']);
+    });
+
+    it('leaves the models of child rollouts out', () => {
+      const child = { sessionId: 'child', messages: [turnContext('gpt-4.1'), complete] };
+      expect(models([turnContext('gpt-5.5'), complete], 'gpt-5.5', [child])).toEqual(['gpt-5.5']);
+    });
+  });
+});
+
+describe('synthesizeRawSession — agy', () => {
+  const desc = { sessionId: 'conv-1', filePath: '/brain/conv-1/transcript_full.jsonl', createdAt: 1000, updatedAt: 2000, agentName: 'agy' };
+
+  function agySession(messages: unknown[]): never {
+    return { sessionId: 'conv-1', agentName: 'Antigravity CLI', agentSessionId: 'conv-1', messages, metrics: { tools: {} } } as never;
+  }
+
+  it('counts a turn per prompt, names the reply models once each, and titles the session by its first prompt', () => {
+    const raw = synthesizeRawSession('agy', desc, agySession([
+      { step_index: 0, type: 'USER_INPUT', created_at: '2026-12-01T10:00:00Z', content: '<USER_REQUEST>\nadd tests\n</USER_REQUEST>\n<ADDITIONAL_METADATA>x</ADDITIONAL_METADATA>' },
+      { step_index: 1, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T10:00:05Z', model: 'gw-a' },
+      { step_index: 2, type: 'GENERIC', status: 'DONE', created_at: '2026-12-01T10:00:06Z' },
+      { step_index: 3, type: 'USER_INPUT', created_at: '2026-12-01T10:05:00Z', content: '<USER_REQUEST>thanks</USER_REQUEST>' },
+      { step_index: 4, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T10:05:02Z', model: 'gw-a' },
+      { step_index: 5, type: 'PLANNER_RESPONSE', status: 'DONE', created_at: '2026-12-01T10:05:04Z', model: 'gw-b' },
+    ]));
+
+    expect(raw.deltas).toHaveLength(2);
+    expect(raw.deltas[0].models).toEqual(['gw-a', 'gw-b']);
+    expect(raw.deltas[0].userPrompts).toEqual([{ count: 1, text: 'add tests' }]);
+    expect(raw.startEvent.timestamp).toBe(Date.parse('2026-12-01T10:00:00Z'));
+    expect(raw.endEvent?.timestamp).toBe(Date.parse('2026-12-01T10:05:04Z'));
+  });
+
+  it('falls back to one untitled turn and the descriptor times for a transcript without prompts or times', () => {
+    const raw = synthesizeRawSession('agy', desc, agySession([{ step_index: 0, type: 'SYSTEM_MESSAGE' }]));
+
+    expect(raw.deltas).toHaveLength(1);
+    expect(raw.deltas[0].models).toEqual([]);
+    expect(raw.deltas[0].userPrompts).toBeUndefined();
+    expect(raw.startEvent.timestamp).toBe(1000);
+    expect(raw.endEvent?.timestamp).toBe(2000);
   });
 });
 

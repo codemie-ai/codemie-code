@@ -6,6 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 // Real SDK, real credential store and real SSO lookup; only the config and the terminal output are replaced.
+// No OS keychain: a fresh keytar build makes macOS ask for keychain access and the test hangs
+// until someone answers. Credentials go to the file store instead.
+vi.mock('keytar', () => {
+  throw new Error('no keychain in this test');
+});
 const mockConfigLoad = vi.fn();
 vi.mock('ora', () => ({ default: () => ({ start: () => ({ text: '', succeed: vi.fn(), fail: vi.fn() }) }) }));
 vi.mock('../config.js', () => ({ ConfigLoader: { load: () => mockConfigLoad() } }));

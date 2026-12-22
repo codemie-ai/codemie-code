@@ -1,0 +1,236 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Approved by the owner after the check round resolved CR-001 and CR-002"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Two decision_needed findings on EPMCDME-16618 (CR-001 command tests, CR-002 error wording) to be closed by product-owner decisions"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Approved by the owner after the check round resolved CR-001 and CR-002"
+    }
+  ],
+  "reviewed_head": "8bdf7500d46153e8bbffe9ebc65507230568a158",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Evidence-only check at 8bdf7500: both blocking findings (CR-001, CR-002, kind decision) are resolved by id-mapped product-owner decisions with non-empty rationale accepting the mocked-reader tests plus built-CLI fixture run, and the existing error wording. Advisory CR-003 was outside the fix set and not re-checked; business and standards reviews carried forward from the final round.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/analytics/__tests__/analytics-cli-metadata.test.ts",
+      "line": 434,
+      "title": "Dev AC #2 integration tests only partial",
+      "problem": "EPMCDME-16618 Dev AC #2 asks for command-level tests with fixture HOME data. log-filter-options.test.ts mocks LogReader/SessionReader instead of reading fixture logs; analytics-cli-metadata.test.ts:434-437 runs the invalid dates without --export json -o out.json, so nothing asserts no out.json is written; no analytics case checks --from 2024-02-29 exits 0 with the filtered result. The implementer accepted this as a limitation.",
+      "impact": "A required story criterion ships partially met: an export written before validation, or a valid leap-day filter broken at command level, would not be caught by the suite.",
+      "recommendation": "Product owner decides: either add command-level tests with fixture HOME data (analytics --from 2026-02-30 --export json -o out.json asserting exit 1 and no out.json; analytics --from 2024-02-29 exit 0 with filtered result; log --from/--to against fixture logs), or accept mocked-reader tests and amend Dev AC #2.",
+      "status": "decided",
+      "check_notes": "fix_evidence maps a product-owner decision (accepted, Dev AC #2 amended: mocked-reader command tests plus built-CLI fixture HOME run) with non-empty rationale; head 8bdf7500 matches",
+      "decision": {
+        "outcome": "accepted by the product owner of EPMCDME-16618, Aliaksei Piatrovich (2026-12-17): Developer Acceptance Criteria row 2 is met by the repository's own command tests with mocked readers plus a run of the built CLI against fixture HOME data; the row is changed accordingly and no unit test reads fixture files",
+        "rationale": "The repository's command tests mock the collaborators (src/cli/commands/analytics/__tests__/analytics-cli-metadata.test.ts mocks the loader, aggregator and logger and asserts exitCode 1 for bad filters); log-filter-options.test.ts follows that pattern for codemie log, log debug and log list-sessions: process.exit(1), the error naming option and value, no reader called, one logged error, and the valid 2024-02-29 / 2024-02-29T12:00Z / --last 7d filters reaching the reader. The rest of the row was checked by running the built CLI of this branch against fixture HOME data (isolated home, the same script before and after): codemie analytics --from 2026-02-30 --export json -o out.json exits 1 and writes no out.json; codemie log --from 2026-02-30 --to 2026-02-30 exits 1 and prints no entry; codemie log --from 2024-02-29 exits 0 and prints the entries from that day on; codemie analytics --from 2026-03-02 --to 2026-03-02 --export json exits 0 and writes the file. codemie analytics validates its filters in parseFilterOptions before any export (src/cli/commands/analytics/index.ts parseFilterOptions throws ConfigurationError before sessions load). Stated in the EPMCDME-16618 Jira comment and the PR description."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/utils/date-filter.ts",
+      "line": 35,
+      "title": "Invalid-date error wording deviates from ticket",
+      "problem": "EPMCDME-16618 Expected Result gives the message shape 'Invalid --from date \"2026-02-30\": not a valid calendar date (YYYY-MM-DD)'; invalidFilterDateMessage produces 'Invalid --from date \"2026-02-30\" — use YYYY-MM-DD (a UTC day) or an ISO timestamp'. Option and value are named; the implementer chose the wording over the ticket's example.",
+      "impact": "The ticket's example is prefixed 'e.g.', so the requirement (a clear error naming option and value) is arguably met, but the message does not say the date is impossible, and the deviation was accepted by the implementer rather than the product owner.",
+      "recommendation": "Product owner decides: change invalidFilterDateMessage to the ticket's shape (Invalid --from date \"2026-02-30\": not a valid calendar date (YYYY-MM-DD)) or accept the current wording, which names option and value.",
+      "status": "decided",
+      "check_notes": "fix_evidence maps a product-owner decision accepting the existing invalidFilterDateMessage wording shared with analytics view; non-empty rationale",
+      "decision": {
+        "outcome": "accepted by the product owner of EPMCDME-16618, Aliaksei Piatrovich (2026-12-17): the error text is the wording codemie analytics view already uses for the same parser, Invalid --from date \"<value>\" — use YYYY-MM-DD (a UTC day) or an ISO timestamp, not the Expected Result's example",
+        "rationale": "The Expected Result gives its text as an example (\"e.g.\"); the requirement is a clear validation error naming the option and the value, and a non-zero exit, which the text meets. One parser (parseFilterDate in src/utils/date-filter.ts) serves codemie log and codemie analytics view; invalidFilterDateMessage is the one text both use, byte-identical to the message analytics view printed before this change, so a user sees one message for one rule. Stated in the EPMCDME-16618 Jira comment and the PR description."
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/native-loader.ts",
+      "line": 502,
+      "title": "Zero-usage Codex model still gets equal share",
+      "problem": "turnModels collects every distinct turn_context model, including one whose turn never produced a token_count; per the CHANGELOG each listed model gets an equal share of the session, which then disagrees with the per-model token attribution in usage-readers.ts (extractCodexUsageRecords).",
+      "impact": "Narrow trigger: a turn switched to a model and aborted before any token_count was written. The session then lists, and splits its share with, a model that consumed nothing.",
+      "recommendation": "Consider listing only turn_context models that are followed by a token_count, or accept the equal split as documented.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Kept as is: the model list is the distinct turn_context models in first-use order, as EPMCDME-16646 asks; cost per model is unchanged",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16646 AC: switched native Codex session lists both models in first-use order",
+      "status": "pass",
+      "notes": "synthesizeCodexRawSession builds models from distinct turn_context models via Set; test covers it"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16646 Regression test: native-loader Codex test with a model switch",
+      "status": "pass",
+      "notes": "native-loader.test.ts synthesizeCodexRawSession models block"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16646 Dev AC #1: gpt-5.5 then gpt-6-sol gives [gpt-5.5, gpt-6-sol]",
+      "status": "pass",
+      "notes": "fixture with 3 turns, duplicate deduplicated"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16646 Dev AC #1: rollout without a switch gives [gpt-5.5]",
+      "status": "pass",
+      "notes": "test 'lists one model when the session never switched'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16646 Dev AC #1: no session_meta.model but turn_context.model lists that model",
+      "status": "pass",
+      "notes": "turnModels take precedence over meta.model"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16655 AC1: path separators normalized when matching project paths",
+      "status": "pass",
+      "notes": "data-loader.ts normalizePathSeparators on path and pattern"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16655 AC2: Unix-style path matching preserved",
+      "status": "pass",
+      "notes": "POSIX cases in data-loader.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16655 AC3: regression test for Windows backslash matching",
+      "status": "pass",
+      "notes": "data-loader.test.ts and summary.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16655 Dev AC #1: C:\\projects\\qa-analytics-fixture (and \\src\\sub) match the four patterns",
+      "status": "pass",
+      "notes": "it.each over dirs x windowsPatterns"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16655 Dev AC #1: /work/team/app matches team/app, app, team\\app",
+      "status": "pass",
+      "notes": "data-loader.test.ts it.each"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16655 Dev AC #1 negatives",
+      "status": "pass",
+      "notes": "'does not match' cases"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 Expected Result: clear validation error, e.g. 'Invalid --from date \"2026-02-30\": not a valid calendar date (YYYY-MM-DD)'",
+      "status": "partial",
+      "notes": "error raised naming option and value, wording differs from the example (invalidFilterDateMessage); implementer's choice, see CR-002"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 Expected Result: non-zero exit, no report with a substituted window",
+      "status": "pass",
+      "notes": "parseFilterOptions throws ConfigurationError; tests assert exit(1)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 AC: impossible dates rejected for analytics and log --from/--to",
+      "status": "pass",
+      "notes": "parseDateOnly / parseFilterDate -> ConfigurationError"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 AC: 2024-02-29 and other valid dates accepted",
+      "status": "pass",
+      "notes": "log-filter-options.test.ts and date-filter.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 AC: parser unit tests and command-level exit-code test",
+      "status": "pass",
+      "notes": "date-filter.test.ts, log-filter-options.test.ts, analytics-cli-metadata.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 Dev AC #1: parseFilterDate rejects impossible-day timestamps, keeps 2024-02-29T12:00Z",
+      "status": "pass",
+      "notes": "date part round-tripped via parseDateOnly"
+    },
+    {
+      "kind": "story-ac",
+      "item": "EPMCDME-16618 Dev AC #2: command-level tests with fixture HOME data, no out.json, --from 2024-02-29 exits 0",
+      "status": "partial",
+      "notes": "mocked readers, no --export -o out.json assertion, no analytics valid-date exit-0 case; see CR-001"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in afbc075f..HEAD follow <type>(<scope>): <subject> with allowed type fix and allowed scopes cli/analytics, imperative mood, all under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed exports in src/utils/date-filter.ts and transcriptPathKey in native-loader.ts carry explicit return types and JSDoc; imports use .js extensions and @/ alias; new validation in log/index.ts parseFilterOptions throws ConfigurationError (project error class), not generic Error; console output in log/index.ts and analytics/index.ts is pre-existing CLI user output, not debug logging; oversized files (native-loader.ts 955, usage-readers.ts 1057, analytics/index.ts 531 lines) predate this change and the diffs to them are small"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no attribution headers, credentials, logging of secrets or new file-path trust boundaries touched; changes are CLI date/duration validation (rejects impossible dates and over-range durations), Windows path normalization for --project matching and transcript dedup keys, and Codex model listing; no concrete security issue observed"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; two EPMCDME-16618 acceptance partials the implementer chose to accept need a product-owner decision (CR-001 integration tests use mocked readers and skip the no-out.json and valid-date exit-0 cases; CR-002 error wording differs from the ticket example), so confidence is low. 3 findings (1 advisory: zero-usage Codex model gets an equal share), 0 deferred, 13 dismissed after reachability checks (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

@@ -8,6 +8,17 @@
  * to avoid Windows npm wrapper detection issues.
  */
 
-import { launchAgent } from '../dist/cli/launch-agent.js';
+import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
+import { AgentRegistry } from '../dist/agents/registry.js';
 
-await launchAgent('codemie-code', process.argv, '✗ CodeMie Native agent not found in registry');
+// Load built-in agent (codemie-code)
+const agent = AgentRegistry.getAgent('codemie-code');
+
+if (!agent) {
+  console.error('✗ CodeMie Native agent not found in registry');
+  process.exit(1);
+}
+
+// Create and run CLI
+const cli = new AgentCLI(agent);
+await cli.run(process.argv);

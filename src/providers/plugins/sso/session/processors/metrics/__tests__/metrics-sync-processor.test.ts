@@ -13,7 +13,8 @@ import { MetricsSyncProcessor } from '../metrics-sync-processor.js';
 import * as metricsApiClient from '../metrics-api-client.js';
 import { logger } from '../../../../../../../utils/logger.js';
 import type { ParsedSession } from '../../../BaseSessionAdapter.js';
-import { connectFolder, disconnectFolder, resolveConsent } from '@/agents/core/evidence/consent-store.js';
+import { disconnectFolder, resolveConsent } from '@/agents/core/evidence/consent-store.js';
+import { connectFolder } from '@/agents/core/evidence/__tests__/work-consent-seed.js';
 import type { ProcessingContext } from '../../../BaseProcessor.js';
 
 const SESSION_ID = 'sync-model-session';
@@ -99,6 +100,23 @@ describe('MetricsSyncProcessor', () => {
       context
     );
   }
+
+  describe('working directory pass-through for prompt reduction (CR-028)', () => {
+    let folder: string;
+    beforeEach(() => { folder = mkdtempSync(join(tmpdir(), 'metrics-sync-wd-')); });
+    afterEach(() => { rmSync(folder, { recursive: true, force: true }); });
+
+    it('hands the session working directory to sendSessionMetric, so the sender can read the project setting', async () => {
+      const send = vi.spyOn(metricsApiClient.MetricsSender.prototype, 'sendSessionMetric');
+      try {
+        await syncDeltas([delta('wd-1', 'pending')], {}, { workingDirectory: folder });
+        expect(send).toHaveBeenCalled();
+        expect(send.mock.calls[0][1]).toBe(folder);
+      } finally {
+        send.mockRestore();
+      }
+    });
+  });
 
   describe('EPMCDME-17054 legacy work-consent gate', () => {
     const scope = { api_identity: 'api-x', owner_hash: 'owner-x', project: 'test321' };

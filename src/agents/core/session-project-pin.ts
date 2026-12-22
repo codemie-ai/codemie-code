@@ -18,6 +18,16 @@ interface PinEntry {
   project: string;
   pinnedAt: number;
   origin?: PinOrigin;
+  /**
+   * The destination a `proxy`-origin pin was taken under (its environment and login, as `spoolSegment` names them).
+   * Absent on pins of older CLIs and on pins taken with no stored destination: those are bound to none.
+   */
+  dest?: string;
+}
+
+/** A pin taken under another destination (environment or login) than `binding` no longer names the session's project. */
+function boundElsewhere(entry: PinEntry, binding: string | undefined): boolean {
+  return binding !== undefined && entry.dest !== undefined && entry.dest !== binding;
 }
 
 /** A session's pinned project and, for a proxy-profile project, its origin. */
@@ -95,14 +105,28 @@ async function removeOrphanTemps(file: string): Promise<void> {
 /**
  * The project pinned for this session's first hook, with its origin, if any and not past its TTL
  * (a `proxy`-origin pin refreshes its TTL on a read once it is an hour old). An origin other than `proxy` reads as absent.
- * `undefined` when unpinned (first hook of the session, or an expired/corrupt pin).
+ * `undefined` when unpinned (first hook of the session, or an expired/corrupt pin), and when the pin was taken under
+ * another destination than `binding` (the stored destination's environment and login now): the session keeps its
+ * project only across a project change on the same environment and login.
  */
-export async function readPinnedProjectName(sessionId: string): Promise<PinnedProject | undefined> {
+export async function readPinnedProjectName(sessionId: string, binding?: string): Promise<PinnedProject | undefined> {
   if (!sessionId) {
     return undefined;
   }
   const entry = await readPin(sessionId);
-  return entry ? toPinned(entry) : undefined;
+  return entry && !boundElsewhere(entry, binding) ? toPinned(entry) : undefined;
+}
+
+/** Replaces the pin (temp file, then rename), so a concurrent hook of the session never reads a truncated one. */
+async function replacePin(file: string, entry: PinEntry): Promise<void> {
+  const tmp = `${file}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+  try {
+    await writeFile(tmp, JSON.stringify(entry));
+    await rename(tmp, file);
+  } catch (err) {
+    await unlink(tmp).catch(() => undefined);
+    logger.debug(`[session-project-pin] pin replace failed: ${err instanceof Error ? err.message : String(err)}`);
+  }
 }
 
 /**
@@ -113,9 +137,10 @@ export async function readPinnedProjectName(sessionId: string): Promise<PinnedPr
  * Hooks of one session can run concurrently, so the write is exclusive (`wx`): the first
  * hook to get here wins and every later/concurrent one, including this call's own loser,
  * reads back and returns the winner's value (project and origin) instead of its own — one
- * project per session, regardless of write order. `origin` is stored only for `proxy`.
+ * project per session, regardless of write order. `origin` is stored only for `proxy`. `binding` (the destination the
+ * project was taken under) is stored with a `proxy` pin; a pin found under another destination is replaced by this one.
  */
-export async function pinProjectName(sessionId: string, project: string, origin?: PinOrigin): Promise<PinnedProject> {
+export async function pinProjectName(sessionId: string, project: string, origin?: PinOrigin, binding?: string): Promise<PinnedProject> {
   const own: PinnedProject = origin === 'proxy' ? { project, origin } : { project };
   if (!sessionId || !project) {
     return own;
@@ -123,7 +148,11 @@ export async function pinProjectName(sessionId: string, project: string, origin?
   const file = pinFile(sessionId);
   try {
     await mkdir(dirname(file), { recursive: true });
-    const entry: PinEntry = { project, pinnedAt: Date.now(), ...(own.origin ? { origin: own.origin } : {}) };
+    const entry: PinEntry = {
+      project,
+      pinnedAt: Date.now(),
+      ...(own.origin ? { origin: own.origin, ...(binding ? { dest: binding } : {}) } : {}),
+    };
     await writeFile(file, JSON.stringify(entry), { flag: 'wx' });
     return own;
   } catch (err) {
@@ -131,6 +160,10 @@ export async function pinProjectName(sessionId: string, project: string, origin?
       // One more read when the first sees no usable pin (e.g. the winner's `wx` file created but
       // not yet written): the winner's value, not ours, is the session's project.
       const existing = (await readPin(sessionId)) ?? (await readPin(sessionId));
+      if (existing && own.origin && boundElsewhere(existing, binding)) {
+        await replacePin(file, { project, pinnedAt: Date.now(), origin: own.origin, dest: binding });
+        return own;
+      }
       if (existing) {
         return toPinned(existing);
       }

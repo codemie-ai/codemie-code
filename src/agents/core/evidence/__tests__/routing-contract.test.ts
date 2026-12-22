@@ -37,7 +37,7 @@ vi.mock('../../hook-credentials.js', async () => {
       ),
   };
 });
-// This contract covers the launcher-exported inputs: the proxy has no target profile (as in the local mode), so its
+// This contract covers the launcher-exported inputs: the proxy has no target profile (no daemon state, no connection record), so its
 // analytics project never decides; otherwise the cwd tier of the target would pick the test folder's active profile.
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: async () => undefined }));
 vi.mock('../../session-project-pin.js', () => ({

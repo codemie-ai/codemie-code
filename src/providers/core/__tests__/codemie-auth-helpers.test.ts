@@ -64,6 +64,9 @@ import {
   getPlatformUrlFromEnv,
   getPlatformUrlCandidatesFromEnv,
   resolveProjectListAuth,
+  projectMembership,
+  CodeMieUserInfoError,
+  type CodeMieUserInfo,
 } from '../codemie-auth-helpers.js';
 import {
   resolveSSOAuth,
@@ -161,9 +164,43 @@ describe('buildAuthHeaders', () => {
   });
 });
 
+describe('projectMembership', () => {
+  const info = (fields: Partial<CodeMieUserInfo>): CodeMieUserInfo => ({ userId: '1', name: 'n', username: 'u', ...fields }) as CodeMieUserInfo;
+
+  it('member: the project is among the member or the admin projects', () => {
+    expect(projectMembership(info({ applications: ['a'], applications_admin: [] }), 'a')).toBe('member');
+    expect(projectMembership(info({ applications: [], applications_admin: ['b'] }), 'b')).toBe('member');
+  });
+
+  it('not_member: the arrays are there and the project is in neither', () => {
+    expect(projectMembership(info({ applications: ['a'], applications_admin: ['b'] }), 'c')).toBe('not_member');
+    expect(projectMembership(info({ applications: [], applications_admin: [] }), 'a')).toBe('not_member');
+  });
+
+  it('unknown: the answer carries no project arrays', () => {
+    expect(projectMembership(info({}), 'a')).toBe('unknown');
+  });
+});
+
 describe('fetchCodeMieUserInfo', () => {
   beforeEach(() => {
     mockGetRaw.mockReset();
+  });
+
+  it.each([
+    [401, 'Unauthorized', 'Authentication failed - invalid or expired credentials'],
+    [403, 'Forbidden', 'Authentication failed - invalid or expired credentials'],
+    [302, 'Found', 'Failed to fetch user info: 302 Found'],
+    [500, 'Internal Server Error', 'Failed to fetch user info: 500 Internal Server Error'],
+  ])('a %i answer throws a CodeMieUserInfoError (a ConfigurationError) carrying the status, message unchanged', async (statusCode, statusMessage, message) => {
+    mockGetRaw.mockResolvedValue({ statusCode, statusMessage, data: '' });
+
+    const error = await fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(CodeMieUserInfoError);
+    expect(error).toBeInstanceOf(ConfigurationError);
+    expect((error as CodeMieUserInfoError).statusCode).toBe(statusCode);
+    expect((error as Error).message).toBe(message);
   });
 
   it('throws ConfigurationError on 401 response', async () => {
@@ -210,20 +247,30 @@ describe('fetchCodeMieUserInfo', () => {
     ).rejects.toThrow('Failed to fetch user info: 500 Internal Server Error');
   });
 
-  it('throws ConfigurationError when response is missing applications arrays', async () => {
-    mockGetRaw.mockResolvedValue({
-      statusCode: 200,
-      statusMessage: 'OK',
-      data: JSON.stringify({ userId: '1', name: 'Test', username: 'test' }),
-    });
+  it.each(['null', '"x"', '[]', '7'].flatMap((data) => [[data, false], [data, true]] as const))(
+    'a 2xx answer %s is no user record (emailOnly %s): a CodeMieUserInfoError with no status',
+    async (data, emailOnly) => {
+      mockGetRaw.mockResolvedValue({ statusCode: 200, statusMessage: 'OK', data });
 
-    await expect(
-      fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' })
-    ).rejects.toThrow(ConfigurationError);
+      const error = await fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' }, { emailOnly }).catch((e: unknown) => e);
 
-    await expect(
-      fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' })
-    ).rejects.toThrow('Invalid user info response: missing applications arrays');
+      expect(error).toBeInstanceOf(CodeMieUserInfoError);
+      expect((error as CodeMieUserInfoError).statusCode).toBeUndefined();
+      expect((error as Error).message).toBe('Invalid user info response: not a user record');
+    }
+  );
+
+  it.each([
+    JSON.stringify({ userId: '1', name: 'Test', username: 'test' }),
+    '{}',
+  ])('throws ConfigurationError, not a CodeMieUserInfoError, when the record %s is missing applications arrays', async (data) => {
+    mockGetRaw.mockResolvedValue({ statusCode: 200, statusMessage: 'OK', data });
+
+    const error = await fetchCodeMieUserInfo('https://api.example.com', { session: 'abc' }).catch((e: unknown) => e);
+
+    expect(error).toBeInstanceOf(ConfigurationError);
+    expect(error).not.toBeInstanceOf(CodeMieUserInfoError);
+    expect((error as Error).message).toBe('Invalid user info response: missing applications arrays');
   });
 
   it('normalizes applicationsAdmin to applications_admin', async () => {

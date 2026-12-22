@@ -446,7 +446,7 @@ describe('ConfigLoader — per-profile CodeMie identity (EPMCDME-15411)', () => 
       expect(env.CODEMIE_PROJECT).not.toBe('workspace-proj');
 
       // Hook side: the stamped project is the active profile's own project.
-      // No proxy target profile here (local mode), so the env → cwd fallback applies.
+      // No proxy target profile here, so the env → cwd fallback applies.
       const { resolveAnalyticsProject } = await import('../../agents/core/event-fields/identity-fields.js');
       expect((await resolveAnalyticsProject(WORKING_DIR, undefined)).project).toBe('epm-cdme-cp');
       // And the launcher's exported project wins when present.

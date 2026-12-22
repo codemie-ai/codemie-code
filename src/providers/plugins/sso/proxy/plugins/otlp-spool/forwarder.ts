@@ -19,7 +19,7 @@ import {
   readStatus,
   type Discard,
 } from './session-status.js';
-import { parseHookEnvelope } from './hook-record-format.js';
+import { OtlpHookSpoolData } from '../otlp.plugin.js';
 import { holdForIdleReopen } from './reopen-hold.js';
 import { deliveryGate, ENDED_MARKER_UNWRITTEN, recordUnacknowledged, type HoldExpiry } from './delivery-state.js';
 import {
@@ -31,10 +31,13 @@ import {
 } from './spool-io.js';
 import { areCredentialsStale, markCredentialsStale } from './auth-state.js';
 import { withSessionLock } from './session-lock.js';
-import { authHeadersFor, resolveAnalyticsEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
+import { authHeadersFor, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import { advertisesContract } from './policy-cache.js';
 import { MAX_SNAPSHOT_BYTES, proveHookLines, proveRange, type ProofReason } from './otlp-reader.js';
 import { proveJsonRecord } from './otlp-json-reader.js';
+import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
+import { noteProtobufDropped } from './protobuf-drop.js';
+import { countOtlpRecords } from './otlp-record-count.js';
 import { PROJECT_HEADER, producerAttributionHeaders, evidenceContext, evidenceHeaders, reclassify, sendGuard, type EvidenceContext } from './evidence-send.js';
 import { BOUND_PROJECT_HEADER, CONTRACT_HEADER, DESTINATION_HEADER, PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contract.js';
 import { writeNotice, writeStop } from '@/agents/core/evidence/stop-marker.js';
@@ -164,6 +167,8 @@ interface SendRequest {
   evidence?: EvidenceContext;
   /** The recorded session's privacy guard for every attempt, whatever the wire headers (an evidence context is one too). */
   guard?: RecordGuard;
+  /** A segment session's recorded destination project: its wire project, in place of the spool's. */
+  recordedProject?: string;
 }
 
 /** A recorded session's key and frozen record: all  needs. */
@@ -172,12 +177,13 @@ export interface RecordGuard { key: string; record: EvidenceRecord }
 async function requestHeaders(req: SendRequest): Promise<Record<string, string>> {
   if (req.evidence && req.evidence.wireMode !== 'legacy') return evidenceHeaders(req.sessionId, req.evidence);
   // Unrecorded producers may supply durable spool metadata; a recorded session always answers to its record.
+  const wireProject = req.recordedProject ?? req.project;
   if (!req.evidence && !req.guard) {
-    const funded = await producerAttributionHeaders(req.sessionId, req.project);
+    const funded = await producerAttributionHeaders(req.sessionId, wireProject);
     if (funded) return funded;
   }
   // Legacy request: no Session-Id or evidence header; no project = no Project header (AC8).
-  const project = rawProjectHeader(req.project);
+  const project = rawProjectHeader(wireProject);
   return project ? { [PROJECT_HEADER]: project } : {};
 }
 
@@ -296,10 +302,30 @@ const acknowledged = (o: SendOutcome): boolean => o.kind === 'ok' || o.kind === 
  * Advance exactly the acknowledged range. A final discard / rejection reason (e.g. the backend's
  * `session_project_conflict`) is persisted with it as `lastDiscard` (AC18), never an accepted send.
  */
-function acknowledge(sessionId: string, stream: SpoolStream, end: number, bytes: number, o: SendOutcome): Promise<void> {
-  if (!o.reason) return advanceCursor(sessionId, stream, end);
-  const discard: Discard = { reason: o.reason, stream, bytes, at: Date.now() };
-  return advanceCursor(sessionId, stream, end, discard);
+function acknowledge(
+  sessionId: string,
+  stream: SpoolStream,
+  end: number,
+  bytes: number,
+  o: SendOutcome,
+  records: number | undefined
+): Promise<void> {
+  const acceptedAt = acceptedSome(o, records) ? Date.now() : undefined;
+  const discard: Discard | undefined = o.reason ? { reason: o.reason, stream, bytes, at: Date.now() } : undefined;
+  return acceptedAt === undefined
+    ? discard ? advanceCursor(sessionId, stream, end, discard) : advanceCursor(sessionId, stream, end)
+    : advanceCursor(sessionId, stream, end, discard, acceptedAt);
+}
+
+/**
+ * Whether the backend accepted at least one record of the batch — the explicit accepted time, never "no discard". An
+ * accepted answer counts unless it states that it accepted none (a hooks `accepted: 0`); an OTLP partial success, which
+ * is decoded as a discard, counts when it rejected fewer records than the `records` the batch carried. A batch whose
+ * record count is unknown is not stamped on a partial success.
+ */
+function acceptedSome(o: SendOutcome, records: number | undefined): boolean {
+  if (o.kind === 'ok') return o.accepted !== 0;
+  return o.kind === 'discarded' && o.rejected !== undefined && records !== undefined && o.rejected < records;
 }
 
 /** Head-of-line proof hold: `reason` past the verified prefix, `null` when fully verified. */
@@ -331,18 +357,25 @@ export function unwrapHookRecords(records: string[]): HookPayload {
   let malformed = 0;
 
   for (const record of records) {
-    const envelope = parseHookEnvelope(record);
-    if (!envelope) {
+    let serialized: string;
+    let wireEvent: Record<string, unknown>;
+    let historicalEnd: boolean;
+    try {
+      const envelope = JSON.parse(record) as OtlpHookSpoolData;
+      serialized = envelope.hookEvent;
+      historicalEnd = envelope.historicalEnd === true;
+      wireEvent = JSON.parse(serialized) as Record<string, unknown>;
+    } catch {
       // Complete but unusable record: dropped deliberately. Its bytes are still
       // acknowledged with the batch so the cursor can never get stuck on it.
       malformed += 1;
       continue;
     }
 
-    if (envelope.event['type'] === SESSION_END_EVENT_TYPE && !envelope.historicalEnd) {
+    if (wireEvent['type'] === SESSION_END_EVENT_TYPE && !historicalEnd) {
       containsSessionEnd = true;
     }
-    unwrapped.push(envelope.raw);
+    unwrapped.push(serialized);
   }
 
   return {
@@ -385,7 +418,8 @@ async function forwardHooks(
   baseUrl: string,
   credentials: SSOAuth,
   evidence?: EvidenceContext,
-  guard?: RecordGuard
+  guard?: RecordGuard,
+  recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   if ((await deliveryGate(sessionId, 'hooks', Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return 'idle';
   const batch = await snapshotPendingHookRecords(sessionId);
@@ -426,14 +460,14 @@ async function forwardHooks(
     sessionId, stream: 'hooks', url: `${baseUrl}${CODEMIE_ENDPOINTS.CLI_ANALYTICS_EVENT_HOOKS}`,
     body: payload.ndjson, contentType: 'application/x-ndjson', credentials, project: batch.project,
     range: { cursor: batch.cursor, end: batch.cursor + consumed, filtered: batch.filtered === true },
-    evidence, guard,
+    evidence, guard, recordedProject,
   });
   if (!acknowledged(result)) {
     return result;
   }
 
   // Exactly this request's range; a hooks answer never acknowledges an OTLP stream.
-  await acknowledge(sessionId, 'hooks', batch.cursor + consumed, consumed, result);
+  await acknowledge(sessionId, 'hooks', batch.cursor + consumed, consumed, result, records.length);
 
   if (result.kind === 'ok' && payload.containsSessionEnd) {
     await markSessionEnded(sessionId);
@@ -456,13 +490,23 @@ async function forwardOtelStream(
   baseUrl: string,
   credentials: SSOAuth,
   evidence?: EvidenceContext,
-  guard?: RecordGuard
+  guard?: RecordGuard,
+  recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   let last: SendOutcome | 'idle' = 'idle';
   if ((await deliveryGate(sessionId, stream, Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return last;
   for (let window = 0; window < (evidence ? MAX_OTEL_WINDOWS : 1); window++) {
     const pending = await snapshotPendingBytes(sessionId, stream, evidence ? MAX_SNAPSHOT_BYTES : undefined);
     if (!pending) return last;
+    // The session decision is not bound yet: nothing leaves until a hook (or the legacy scan) settles it.
+    if (pending.reduction === 'unbound') return last;
+    if (pending.reduction === 'on') {
+      // Protobuf is never decoded, so it cannot be reduced: bytes spooled before the decision was bound are dropped here.
+      noteProtobufDropped();
+      await advanceCursor(sessionId, stream, pending.cursor + pending.bytes.length);
+      if (!pending.more) break;
+      continue;
+    }
 
     let bytes = pending.bytes;
     if (evidence) {
@@ -478,11 +522,11 @@ async function forwardOtelStream(
       sessionId, stream, url: `${baseUrl}${OTEL_ENDPOINTS[stream]}`, body: bytes,
       contentType: 'application/x-protobuf', credentials, project: pending.project,
       range: { cursor: pending.cursor, end: pending.cursor + bytes.length, filtered: false },
-      evidence, guard,
+      evidence, guard, recordedProject,
     });
     if (!acknowledged(result)) return result;
 
-    await acknowledge(sessionId, stream, pending.cursor + bytes.length, bytes.length, result);
+    await acknowledge(sessionId, stream, pending.cursor + bytes.length, bytes.length, result, countOtlpRecords(bytes, stream));
     last = result;
     if (!pending.more) break;
   }
@@ -496,7 +540,8 @@ async function forwardOtelJsonStream(
   baseUrl: string,
   credentials: SSOAuth,
   evidence?: EvidenceContext,
-  guard?: RecordGuard
+  guard?: RecordGuard,
+  recordedProject?: string
 ): Promise<SendOutcome | 'idle'> {
   if ((await deliveryGate(sessionId, stream, Date.now(), holdExpiredStop(evidence, guard))) === 'wait') return 'idle';
   const batch = await snapshotPendingNdjsonRecords(sessionId, stream);
@@ -510,6 +555,10 @@ async function forwardOtelJsonStream(
     return 'idle';
   }
 
+  // The decision is not bound yet: nothing leaves, the cursor stays, the next tick asks again.
+  if (batch.reduction === 'unbound') return 'idle';
+  const reduced = batch.reduction === 'on';
+
   const url = `${baseUrl}${OTEL_ENDPOINTS[OTEL_SIGNAL_BY_JSON_STREAM[stream]]}`;
   // Acknowledge each record right after its own confirmed send — not once for the whole
   // batch — so a failure partway through a batch never re-sends what already succeeded.
@@ -517,16 +566,28 @@ async function forwardOtelJsonStream(
   for (const record of batch.records) {
     const recordByteLength = Buffer.byteLength(record, 'utf8') + 1; // +1 for the newline cut off when the batch was split
     const range = { cursor, end: cursor + recordByteLength, filtered: false };
+    let body = record;
+    if (reduced) {
+      const reducedRecord = reduceOtlpJsonRecord(record);
+      if (reducedRecord === undefined) {
+        // Fail closed: a record that cannot be reduced is never sent. Its bytes are consumed so the cursor cannot stall on it.
+        logger.debug('[otlp-forwarder] unreducible native record dropped', ...sanitizeLogArgs({ sessionId, stream }));
+        cursor += recordByteLength;
+        await advanceCursor(sessionId, stream, cursor);
+        continue;
+      }
+      body = reducedRecord;
+    }
     if (evidence) {
-      const proof = proveJsonRecord(record, { sessionId, project: evidence.record.project || undefined, signal: OTEL_SIGNAL_BY_JSON_STREAM[stream] });
-      if ((await noteProof(sessionId, stream, proof.verified, Buffer.byteLength(record), proof.hold)) === 'lost') return 'idle';
+      const proof = proveJsonRecord(body, { sessionId, project: evidence.record.project || undefined, signal: OTEL_SIGNAL_BY_JSON_STREAM[stream] });
+      if ((await noteProof(sessionId, stream, proof.verified, Buffer.byteLength(body), proof.hold)) === 'lost') return 'idle';
       if (proof.hold) return 'idle';
     }
-    const result = await send({ sessionId, stream, url, body: record, contentType: 'application/json', credentials,
-      project: batch.project, range, evidence, guard });
+    const result = await send({ sessionId, stream, url, body, contentType: 'application/json', credentials,
+      project: batch.project, range, evidence, guard, recordedProject });
     if (!acknowledged(result)) return result;
     cursor += recordByteLength;
-    await acknowledge(sessionId, stream, cursor, recordByteLength, result);
+    await acknowledge(sessionId, stream, cursor, recordByteLength, result, countOtlpRecords(record, OTEL_SIGNAL_BY_JSON_STREAM[stream]));
   }
 
   return { kind: 'ok' };
@@ -573,9 +634,11 @@ export async function forwardSession(
   resolved?: AnalyticsEndpoint
 ): Promise<void> {
   // Resolved once per pass (the tick passes its own); a mismatching destination sends nothing.
-  const endpoint = resolved ?? (await resolveAnalyticsEndpoint(credentials));
+  const endpoint = resolved ?? (await resolveSessionEndpoint(sessionId, credentials));
   if (!endpoint) return;
   const { baseUrl } = endpoint;
+  // A segment session's legacy Project header is its recorded destination's project.
+  const recordedProject = endpoint.project || undefined;
 
   const status = await withSessionLock(sessionId, () => readStatus(sessionId));
   let evidence: EvidenceContext | undefined;
@@ -597,7 +660,7 @@ export async function forwardSession(
     guard = recorded;
   }
 
-  const hooksResult = await forwardHooks(sessionId, baseUrl, credentials, evidence, guard);
+  const hooksResult = await forwardHooks(sessionId, baseUrl, credentials, evidence, guard, recordedProject);
   if (authExpired(hooksResult)) {
     markCredentialsStale();
     return;
@@ -611,7 +674,7 @@ export async function forwardSession(
   if (await holdForIdleReopen(sessionId)) return;
 
   for (const stream of OTEL_STREAMS) {
-    const result = await forwardOtelStream(sessionId, stream, baseUrl, credentials, evidence, guard);
+    const result = await forwardOtelStream(sessionId, stream, baseUrl, credentials, evidence, guard, recordedProject);
     if (authExpired(result)) {
       markCredentialsStale();
       return;
@@ -619,7 +682,7 @@ export async function forwardSession(
   }
 
   for (const stream of OTEL_JSON_STREAMS) {
-    const result = await forwardOtelJsonStream(sessionId, stream, baseUrl, credentials, evidence, guard);
+    const result = await forwardOtelJsonStream(sessionId, stream, baseUrl, credentials, evidence, guard, recordedProject);
     if (authExpired(result)) {
       markCredentialsStale();
       return;

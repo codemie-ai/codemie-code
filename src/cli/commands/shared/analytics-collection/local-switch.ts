@@ -1,154 +1,151 @@
 /**
- * The one-time switch of a scheduled run: a machine whose JSON-report install was made before the local mode, with
- * no CodeMie profile and no trace of a proxy against a backend, gets the local mode's install once.
+ * The two switches of a scheduled run, tried once per run before the run resolves its collection: a machine whose
+ * sync settings hold `local: true` (an install of a release that had the local folder in its settings) with no
+ * destination of the background proxy, and an install made before the local folder existed on a machine with no
+ * CodeMie profile, email or proxy, get the local plan with no question. The attempt is recorded first, in a file of
+ * its own, so neither is ever tried twice; the run log gets one line and the next command run in a terminal a notice.
  */
-import { existsSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { ConfigLoader } from '@/utils/config.js';
+import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
-import { resolveRecordedNode } from '@/utils/processes.js';
+import { getCodemiePath } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { loadSyncSettings, readSyncSettingsRaw, writeSyncSettings } from '../../analytics/sync/config-store.js';
-import { realIdentityDeps } from '../../analytics/sync/identity.js';
-import { applyPlanSteps } from '../../analytics/sync/install-plan.js';
+import { loadSyncSettings } from '../../analytics/sync/config-store.js';
+import { readSyncSettingsRaw } from '../../analytics/sync/settings-raw.js';
+import { redactSecrets } from '../../analytics/sync/redact.js';
 import { includeExternalFor } from '../../analytics/sync/policy.js';
-import { errorMessage } from '../../analytics/sync/redact.js';
-import type { SyncSettings } from '../../analytics/sync/types.js';
-import { isMemberFound } from '../../proxy/analytics-clients.js';
-import { readConnectionRecord, readState, type DaemonState, type ProxyConnectionRecord } from '../../proxy/daemon-manager.js';
-import { standingDownLocalInstallPlanWith, type ClientLookup } from './local-install.js';
-import { resolveInstallCollection } from './resolve.js';
+import { readState } from '../../proxy/daemon-manager.js';
+import { codemieDestination } from './destination.js';
+import { clientLines, foundByMemberOrHome, LocalPlanUndoError, runLocalPlan, type LocalPlanRun } from './local-plan.js';
+import { writeLocalNotice } from './local-notice.js';
+import { readBackgroundChoice } from './stored-destination.js';
 
 export interface LocalSwitchDeps {
   readSettingsRaw(): Promise<string | null>;
-  loadSettings(): Promise<SyncSettings | null>;
-  /** The global CLI config's `userEmail`. */
-  loadUserEmail(): Promise<string | undefined>;
-  readConnectionRecord(): Promise<ProxyConnectionRecord | null>;
-  readState(): Promise<DaemonState | null>;
-  writeSettings(settings: SyncSettings): Promise<void>;
-  resolveInstall: typeof resolveInstallCollection;
-  applyPlan: typeof applyPlanSteps;
-  /** The lookup of a client the plan asks. */
-  found: ClientLookup;
+  loadSettings: typeof loadSyncSettings;
+  /** The global CLI config's profile names and `userEmail`. */
+  readCliConfig(): Promise<{ profiles: string[]; userEmail?: string }>;
+  readChoice: typeof readBackgroundChoice;
+  destination: typeof codemieDestination;
+  readState: typeof readState;
+  /** Records the attempt; answers false when it was recorded before (by this run's twin too). */
+  recordAttempt(): Promise<boolean>;
+  runPlan(): Promise<LocalPlanRun>;
   platform: NodeJS.Platform;
 }
 
-/** What a switch that ran answers: `warn` when its plan failed or a client found could not be set up, else `ok`. */
+/** The line a switch that ran leaves in the run log, and in the notice. */
 export interface LocalSwitchOutcome {
   outcome: 'ok' | 'warn';
   text: string;
 }
 
-/**
- * The job's lookup: what `sync install` finds, or the client's own folder — the job's PATH finds no client's binary.
- */
-const foundByMemberOrHome: ClientLookup = async (client) => {
-  if (await isMemberFound(client.member, { insiders: false })) return true;
-  const home = client.home();
-  return home !== undefined && existsSync(home);
-};
+const TRIED_FILE = 'analytics-local-switch-tried';
 
-const realDeps: LocalSwitchDeps = {
+async function recordAttempt(): Promise<boolean> {
+  try {
+    await writeFile(getCodemiePath(TRIED_FILE), `${new Date().toISOString()}\n`, { flag: 'wx', mode: 0o600 });
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') return false;
+    throw error;
+  }
+}
+
+export const realLocalSwitchDeps: LocalSwitchDeps = {
   readSettingsRaw: () => readSyncSettingsRaw(),
   loadSettings: () => loadSyncSettings(),
-  loadUserEmail: () => realIdentityDeps.loadUserEmail(),
-  readConnectionRecord: () => readConnectionRecord(),
-  readState: () => readState(),
-  writeSettings: (settings) => writeSyncSettings(settings),
-  resolveInstall: resolveInstallCollection,
-  applyPlan: applyPlanSteps,
-  found: foundByMemberOrHome,
+  readCliConfig: async () => {
+    const config = await ConfigLoader.loadMultiProviderConfig();
+    return { profiles: Object.keys(config.profiles ?? {}), userEmail: config.userEmail };
+  },
+  readChoice: readBackgroundChoice,
+  destination: codemieDestination,
+  readState,
+  recordAttempt,
+  runPlan: () => runLocalPlan({ replace: false, startDaemon: false, found: foundByMemberOrHome }),
   platform: process.platform,
 };
 
-/** Answers the value of `promise`, or `failed` when it rejects (logged at debug under `what`). */
-async function settle<T>(promise: Promise<T>, what: string): Promise<{ value: T } | 'failed'> {
+/** The stored settings' `local` key, which the settings loader does not read. */
+function holdsLocal(raw: string | null): boolean {
   try {
-    return { value: await promise };
-  } catch (error) {
-    logger.debug(
-      `[local-switch] ${what} failed; the local mode is not tried`,
-      ...sanitizeLogArgs({ err: error instanceof Error ? error.message : String(error) })
-    );
-    return 'failed';
-  }
-}
-
-/** Whether this machine and its settings may get the one-time attempt; nothing is written here. */
-async function mayTry(deps: LocalSwitchDeps): Promise<{ raw: string | null; settings: SyncSettings } | null> {
-  const raw = await settle(deps.readSettingsRaw(), 'reading the sync settings');
-  if (raw === 'failed') return null;
-  const loaded = await settle(deps.loadSettings(), 'loading the sync settings');
-  if (loaded === 'failed') return null;
-  const settings = loaded.value;
-  if (settings === null || settings.local === true || settings.localSwitchTried === true) return null;
-  // A stored value outside the three policies answers `undefined`: the local policy would gather nothing.
-  if (!includeExternalFor(settings.includeExternal, deps.platform)) return null;
-
-  const resolved = await settle(deps.resolveInstall(settings), 'the border check');
-  if (resolved === 'failed' || resolved.value.note !== undefined) return null;
-  const email = await settle(deps.loadUserEmail(), 'reading the CLI config email');
-  if (email === 'failed' || (email.value !== undefined && email.value !== '')) return null;
-  const record = await settle(deps.readConnectionRecord(), 'reading the proxy connection record');
-  if (record === 'failed' || record.value !== null) return null;
-  const state = await settle(deps.readState(), 'reading the proxy daemon state');
-  if (state === 'failed' || state.value?.targetUrl) return null;
-  return { raw: raw.value, settings };
-}
-
-/** The keys of the stored text when it is a JSON object, else none; never throws. */
-function storedKeys(raw: string | null): Record<string, unknown> {
-  if (raw === null) return {};
-  try {
-    const parsed: unknown = JSON.parse(raw);
-    return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed) ? (parsed as Record<string, unknown>) : {};
+    const parsed: unknown = JSON.parse(raw ?? 'null');
+    return typeof parsed === 'object' && parsed !== null && (parsed as { local?: unknown }).local === true;
   } catch {
-    return {};
+    return false;
   }
 }
 
 /**
- * The one-time switch to the local mode of a scheduled run, `null` when it did not run. It runs only when the sync
- * settings load with no `local` and no `localSwitchTried`, their policy gathers sessions on this platform, and the
- * machine has no border of `sync install`, no `userEmail` in the global CLI config, no connection record naming a
- * profile and no daemon state with an upstream; a read that fails, or settings changed since they were read, end it
- * with nothing written. Then `localSwitchTried` is written first and the standing-down local plan runs over `found`;
- * what is written, and handed to the plan, keeps every key the file held, the ones the loader does not model too
- * (another program keeps its own keys in this file, and nobody watches the run), with the loaded settings over them;
- * the answer is the line the run logs: the plan's summary, or why the mode was not turned on. Its outcome is `warn`
- * when the plan failed (a step threw, the conclusion failed, an undo failed) or a client found on the machine could
- * not be set up, and `ok` otherwise: the mode turned on with every found client set up, or no client on the machine.
- * Never throws.
+ * Whether either switch may run: no record and no CodeMie destination of the background proxy; then `local: true`
+ * alone, or, for an install made before the local folder, the lead's `--include-external` admitting this platform,
+ * no profile and no `userEmail` in the global config and no daemon state with an upstream (alive or not).
  */
-export async function switchToLocalOnce(
-  deps: LocalSwitchDeps = realDeps
-): Promise<LocalSwitchOutcome | null> {
-  const allowed = await mayTry(deps);
-  if (allowed === null) return null;
-  const again = await settle(deps.readSettingsRaw(), 'reading the sync settings again');
-  if (again === 'failed' || again.value !== allowed.raw) return null;
-  const tried: SyncSettings = { ...storedKeys(allowed.raw), ...allowed.settings, localSwitchTried: true };
-  if ((await settle(deps.writeSettings(tried), 'writing the sync settings')) === 'failed') return null;
+async function maySwitch(deps: LocalSwitchDeps): Promise<boolean> {
+  const choice = await deps.readChoice();
+  if (choice.kind !== 'none' || (await deps.destination(choice)) !== null) return false;
+  if (holdsLocal(await deps.readSettingsRaw())) return true;
+  const settings = await deps.loadSettings();
+  if (settings === null || !includeExternalFor(settings.includeExternal, deps.platform)) return false;
+  const config = await deps.readCliConfig();
+  if (config.profiles.length > 0 || (config.userEmail ?? '').trim() !== '') return false;
+  return !(await deps.readState())?.targetUrl;
+}
 
-  const printed: string[] = [];
-  let node: Promise<string> | undefined;
-  let run: Awaited<ReturnType<typeof applyPlanSteps>>;
+/** An outcome of a switch, its text redacted once here for the run log and the notice alike. */
+function switchOutcome(outcome: LocalSwitchOutcome['outcome'], text: string): LocalSwitchOutcome {
+  return { outcome, text: redactSecrets(text) };
+}
+
+/**
+ * The outcome of a switch that failed: its plan rejected — `local folder: <message>` when what the plan changed could
+ * not be undone, else not turned on.
+ */
+export function failedSwitch(error: unknown): LocalSwitchOutcome {
+  if (error instanceof LocalPlanUndoError) return switchOutcome('warn', `local folder: ${error.message}`);
+  return switchOutcome('warn', `local folder not turned on: ${getErrorMessage(error)}`);
+}
+
+/**
+ * Runs the plan: turned on with the clients set up, not turned on when none could be, the failure of the plan, or —
+ * when the undo of a plan that set no client up rejects — that plan's reason and the undo's. Never rejects.
+ */
+async function switchNow(deps: LocalSwitchDeps): Promise<LocalSwitchOutcome> {
   try {
-    run = await deps.applyPlan(
-      {
-        plan: standingDownLocalInstallPlanWith(deps.found),
-        print: (line) => printed.push(line),
-        resolveRecordedNode: () => (node ??= resolveRecordedNode()),
-      },
-      tried
-    );
+    const run: LocalPlanRun = await deps.runPlan();
+    const summary = clientLines(run.clients).map((line) => line.trim().replace(/:\s+/, ': ')).join('; ');
+    const skipped = run.clients.some((client) => client.state === 'skipped');
+    if (run.clients.some((client) => client.state === 'done')) {
+      return switchOutcome(skipped ? 'warn' : 'ok', `local folder turned on: ${summary}`);
+    }
+    const reason = `no supported client could be set up${summary ? `; ${summary}` : ''}`;
+    try {
+      await run.undo();
+    } catch (error) {
+      return switchOutcome('warn', `local folder: ${reason}; ${getErrorMessage(error)}`);
+    }
+    return switchOutcome(skipped ? 'warn' : 'ok', `local folder not turned on: ${reason}`);
   } catch (error) {
-    printed.push(errorMessage(error));
-    run = null;
+    return failedSwitch(error);
   }
-  if (run === null) return { outcome: 'warn', text: `local analytics mode not turned on: ${printed.join('; ')}` };
-  const summary = run.summary.map((line) => line.trim()).join('; ');
-  return {
-    outcome: run.partial ? 'warn' : 'ok',
-    text: `local analytics mode ${run.stoodDown ? 'not turned on' : 'turned on'}: ${summary}`,
-  };
+}
+
+/**
+ * The switches of one scheduled run; `null` when neither ran — a read that fails is no switch, and nothing is
+ * written then. When one runs its attempt is recorded before the plan, and the notice is left. Never rejects.
+ */
+export async function switchToLocalFolder(deps: LocalSwitchDeps = realLocalSwitchDeps): Promise<LocalSwitchOutcome | null> {
+  try {
+    if (!(await maySwitch(deps)) || !(await deps.recordAttempt())) return null;
+  } catch (error) {
+    logger.debug('[local-switch] a read failed; no switch', ...sanitizeLogArgs({ err: getErrorMessage(error) }));
+    return null;
+  }
+  const outcome = await switchNow(deps);
+  await writeLocalNotice(`The daily analytics job: ${outcome.text}`).catch((error: unknown) =>
+    logger.warn('[local-switch] the notice was not written', ...sanitizeLogArgs({ err: getErrorMessage(error) }))
+  );
+  return outcome;
 }

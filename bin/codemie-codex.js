@@ -5,6 +5,14 @@
  * Direct entry point for codemie-codex command
  */
 
-import { launchAgent } from '../dist/cli/launch-agent.js';
+import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
+import { AgentRegistry } from '../dist/agents/registry.js';
 
-await launchAgent('codex', process.argv, '✗ Codex agent not found in registry');
+const agent = AgentRegistry.getAgent('codex');
+if (!agent) {
+  console.error('✗ Codex agent not found in registry');
+  process.exit(1);
+}
+
+const cli = new AgentCLI(agent);
+await cli.run(process.argv);

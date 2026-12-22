@@ -111,6 +111,7 @@ export const RELATED: Record<string, RelatedEntry> = {
   },
   'analytics otel': { related: [{ path: 'codemie analytics', purpose: 'Show session analytics' }, SYNC_STATUS], next: {} },
   'analytics view': { related: [{ path: 'codemie analytics --export <format>', purpose: 'Write the JSON export (--export json) that view reads' }], next: {} },
+  'analytics health': { related: [DOCTOR, SYNC_STATUS, A_STATUS], next: {} },
   'analytics sync': {
     related: [
       SYNC_STATUS,
@@ -149,16 +150,11 @@ export function applyRelatedHelp(root: Command): void {
  * scheduled run, and never once the command has set a non-zero exit code.
  */
 export function printNext(path: string, outcome?: string, ctx: { json?: boolean } = {}): void {
-  const next = RELATED[path]?.next;
-  const command = (outcome !== undefined ? next?.byOutcome?.[outcome] : undefined) ?? next?.default;
-  printNextSteps(command ? [command] : [], ctx);
-}
-
-/** Print one `Next: <command>` line per step, under the same conditions as {@link printNext}. */
-export function printNextSteps(steps: string[], ctx: { json?: boolean } = {}): void {
   if (process.exitCode !== undefined && Number(process.exitCode) !== 0) return;
   if (!process.stdout.isTTY) return;
   const { json, silent } = getInvocationContext({ json: ctx.json });
   if (json || silent) return;
-  for (const command of steps) process.stdout.write(`Next: ${command}\n`);
+  const next = RELATED[path]?.next;
+  const command = (outcome !== undefined ? next?.byOutcome?.[outcome] : undefined) ?? next?.default;
+  if (command) process.stdout.write(`Next: ${command}\n`);
 }

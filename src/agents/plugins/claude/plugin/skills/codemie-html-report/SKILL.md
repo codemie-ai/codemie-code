@@ -184,7 +184,7 @@ is inline SVG with no library.
 Write the page to `<name>.src.html` and build it into `<name>.html`:
 
 ```bash
-node ${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/scripts/build.mjs page.src.html --out page.html [--cdn] [--no-presenter] [--position bottom] [--no-layout]
+node ${CLAUDE_PLUGIN_ROOT}/skills/codemie-html-report/scripts/build.mjs page.src.html --out page.html [--cdn | --hosted] [--no-presenter] [--position bottom] [--no-layout]
 ```
 
 One call inlines the design system at the placeholder with the fonts the page uses embedded,
@@ -193,7 +193,12 @@ controls (section navigation, laser pointer, timer, fullscreen; a presenter view
 the slop scan on the page as written, and prints whether the built page is self-contained. The
 source stays small: fix in it and run the same command again; tell the user both files.
 `--position bottom` moves the toolbar for a page with a sticky header. `--cdn` loads the fonts
-and Chart.js from CDNs instead, only for a page served from a website.
+and Chart.js from CDNs instead, only for a page served from a website. A page for a hosted app is
+built with `--hosted`, never `--cdn`: it exits 2 with "Not ready for hosting" when it finds a load
+from another site or file in the page: in its tags and CSS, or as an absolute URL written literally
+into an inline script (`fetch`, `WebSocket`, `import`, `new Worker`, `.src =`). It reads the page and
+does not run it, so a URL a script builds or keeps in a variable is not found; keep such URLs on the
+page's own address. To publish it, see Step 5.
 
 - **Exit 0**: ready. **Exit 2**: a high finding, a medium look finding in the page's own
   markup or styles, or, for a deck, a "Fix:" line from the slide or layout check
@@ -215,3 +220,15 @@ and Chart.js from CDNs instead, only for a page served from a website.
   Self-contained: opens offline."
 
 Without Node, say so: the build cannot run. The skill's README has the manual steps.
+
+## Step 5 — Offer to publish (optional)
+
+Once the build passes, end your reply with one question: "Would you like to publish it to CodeMie
+hosted apps? You get a link you can share in CodeMie." Ask once per page; when another skill
+called this one, ask after that skill's own questions. Skip the question when the user already
+asked to publish (publish it) or said where the page goes instead (a website, an email
+attachment). Publish nothing without a yes.
+
+On a yes, build again with `--hosted` (in place of `--cdn`), then follow `codemie-sdk`
+`examples/hosted-apps.md`: it confirms the app's name, description and project, deploys, asks
+before the version goes live, and gives the user the link and what they can do with it in CodeMie.

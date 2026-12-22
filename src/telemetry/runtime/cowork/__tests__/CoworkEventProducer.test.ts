@@ -272,6 +272,7 @@ describe('CoworkEventProducer.run', () => {
     const lines = spooled();
     expect(lines.map((spoolLine) => spoolLine.event['type'])).toEqual(FIRST_PROCESSING_TYPES);
     expect(new Set(lines.map((spoolLine) => spoolLine.agentName))).toEqual(new Set(['claude-code-otlp']));
+    expect(lines.every((spoolLine) => (JSON.parse(spoolLine.raw) as { otel?: unknown }).otel === false)).toBe(true);
     for (const { event } of lines) {
       expect(event).toMatchObject({
         platform: 'claude-code', entrypoint: 'local-agent', session_id: CLI, codemie_project_name: 'synthetic-project', schema_version: 2,
@@ -328,7 +329,8 @@ describe('CoworkEventProducer.run', () => {
     expect(grown[0]).toMatchObject({ message_id: 'msg_synthetic_D' });
     expect(grown[2]).toMatchObject({ event_id: `agent.prompt.submit:${CLI}:00000000-0000-4000-8000-0000000000d1` });
     expect(ended.map((event) => event['event_id'])).toEqual([
-      `agent.session.summary:${CLI}:summary:final:2026-11-10T10:20:05.000Z`,
+      // The summary carries the session's price_meta, whose discriminator ends its id.
+      expect.stringMatching(new RegExp(`^agent\\.session\\.summary:${CLI}:summary:final:2026-11-10T10:20:05\\.000Z:[0-9a-f]{12}$`)),
       `agent.session.end:${CLI}:2026-11-10T10:20:05.000Z`,
     ]);
   });
@@ -350,6 +352,64 @@ describe('CoworkEventProducer.run', () => {
 
     expect(discovered.map((session) => session.agentSessionId).sort()).toEqual([CLI, CLI_2].sort());
     expect(existsSync(join(codemieHome, 'proxy', 'otlp-spool'))).toBe(false);
+  });
+
+  describe('price_meta', () => {
+    const withMeta = (list: WireEvent[]): WireEvent[] => list.filter((event) => event['price_meta'] !== undefined);
+    const usageOf = (list: WireEvent[]): WireEvent[] => list.filter((event) => event['type'] === 'agent.usage.request');
+    const summariesOf = (list: WireEvent[]): WireEvent[] => list.filter((event) => event['type'] === 'agent.session.summary');
+
+    it('puts price_meta on the first usage request and the summary of a session, and nowhere else', async () => {
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      const all = events();
+      const [firstUsage] = usageOf(all);
+      expect(firstUsage['price_meta']).toMatchObject({ version: 1, source: 'litellm', models: expect.any(Object) });
+      expect(Object.keys((firstUsage['price_meta'] as { models: object }).models).length).toBeGreaterThan(0);
+      expect(summariesOf(all)).toHaveLength(1);
+      expect(summariesOf(all)[0]['price_meta']).toMatchObject({ version: 1, source: 'litellm' });
+      expect(withMeta(all).every((event) => ['agent.usage.request', 'agent.session.summary'].includes(String(event['type'])))).toBe(true);
+      // The session introduces its models once: no later usage request, subagent's included, repeats the meta.
+      expect(withMeta(usageOf(all))).toEqual([firstUsage]);
+      expect(String(summariesOf(all)[0]['event_id'])).toMatch(/:[0-9a-f]{12}$/);
+    });
+
+    it('gives a second incremental pass with no new model no usage price_meta, and its summary still carries it', async () => {
+      const producer = newProducer();
+      await settle(producer, LAST_LINE_MS + 20_000);
+      const before = events().length;
+      const firstMeta = summariesOf(events())[0]['price_meta'];
+
+      appendFileSync(mainPath(), userLine('00000000-0000-4000-8000-0000000000e1', '2026-11-10T10:20:00.000Z', 'Another synthetic question'));
+      appendFileSync(mainPath(), assistantLine('00000000-0000-4000-8000-0000000000e2', '2026-11-10T10:20:05.000Z', 'msg_synthetic_E', [{ type: 'text', text: 'Done.' }]));
+      await settle(producer, Date.parse('2026-11-10T10:20:05.000Z') + 60_000);
+
+      const grown = events().slice(before);
+      expect(usageOf(grown)).toHaveLength(1);
+      expect(withMeta(usageOf(grown))).toEqual([]);
+      expect(summariesOf(grown)).toHaveLength(1);
+      expect(summariesOf(grown)[0]['price_meta']).toEqual(firstMeta);
+    });
+
+    it('emits identical event ids and the same meta when the session is read again from its start', async () => {
+      const producer = newProducer();
+      await settle(producer, LAST_LINE_MS + 20_000);
+      const first = events();
+
+      rmSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork.json`));
+      rmSync(join(codemieHome, 'analytics', 'state', `${CLI}.json`), { force: true });
+      await producer.run(LAST_LINE_MS + 40_000);
+
+      const again = events().slice(first.length);
+      const firstIds = first.map((event) => event['event_id']);
+      expect(again.length).toBeGreaterThan(0);
+      expect(again.filter((event) => !firstIds.includes(event['event_id']))).toEqual([]);
+      expect(withMeta(usageOf(again))).toHaveLength(1);
+      expect(summariesOf(again)).toHaveLength(1);
+      const metaOf = (list: WireEvent[]): unknown[] => withMeta(list).map((event) => [event['event_id'], event['price_meta']]);
+      for (const entry of metaOf(again)) expect(metaOf(first)).toContainEqual(entry);
+      expect(summariesOf(again).map((event) => event['event_id'])).toEqual(summariesOf(first).map((event) => event['event_id']));
+    });
   });
 
   it('appends the same event_ids again after the cursor file was deleted', async () => {
@@ -421,6 +481,45 @@ describe('CoworkEventProducer.run', () => {
     expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork.json`))).toBe(false);
     expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`))).toBe(false);
     expect(warnings()).toHaveLength(1);
+  });
+
+  describe('with a stored background destination (background-destination-consent)', () => {
+    const STORED = {
+      project: 'stored-project', environmentUrl: 'https://api.example.com/code-assistant-api', owner: 'x@example.com', loginUrl: 'https://api.example.com',
+    };
+
+    it('stamps the session with the stored project, not the daemon profile\'s', async () => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      const written = events();
+      expect(written.length).toBeGreaterThan(0);
+      expect(new Set(written.map((event) => event['codemie_project_name']))).toEqual(new Set(['stored-project']));
+    });
+
+    it('appends nothing while the stored destination is unreadable: no fallback to the profile', async () => {
+      writeFileSync(join(codemieHome, 'background-destination.json'), '{broken');
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(events()).toEqual([]);
+      expect(existsSync(join(codemieHome, 'analytics', 'state', `${CLI}.cowork-attribution.json`))).toBe(false);
+    });
+
+    it.each([
+      ['enabled: false', () => JSON.stringify({ enabled: false })],
+      ['the working directory under excludedProjects', () => JSON.stringify({ excludedProjects: [home] })],
+    ])('still produces nothing with %s (AC14)', async (_case, preferences) => {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+      writeFileSync(join(codemieHome, 'claude-analytics.json'), preferences());
+
+      await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+      expect(existsSync(spoolPath())).toBe(false);
+    });
   });
 
   it('appends nothing and saves no cursor while the local config cannot be loaded, and appends the full set once after it is fixed', async () => {
@@ -652,6 +751,30 @@ describe('CoworkEventProducer.run', () => {
     const prompt = spooled().find((spoolLine) => spoolLine.event['event_id'] === `agent.prompt.submit:${CLI}:00000000-0000-4000-8000-0000000000a1`);
     expect(prompt?.event['prompt_body']).toBe('Use [REDACTED] for the synthetic notes');
     expect(readFileSync(spoolPath(), 'utf-8')).not.toContain(secret);
+  });
+
+  it('binds the session reduction to the spool status when the global flag is on (CR-007)', async () => {
+    const configPath = join(codemieHome, 'codemie-cli.config.json');
+    const config = JSON.parse(readFileSync(configPath, 'utf-8')) as Record<string, unknown>;
+    writeFileSync(configPath, JSON.stringify({ ...config, analytics: { promptReduction: true } }));
+
+    await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+    expect(events().every((event) => event['analytics_reduction'] === true)).toBe(true);
+    expect((JSON.parse(readFileSync(spoolPath(CLI, '.status'), 'utf-8')) as { reduction?: boolean }).reduction).toBe(true);
+  });
+
+  it('reduces a session whose own project has the flag in a config that holds only that flag, global off (CR-030, CR-032)', async () => {
+    const [session] = await discoverClaudeDesktopSessions(LAST_LINE_MS - DAY_MS);
+    const localConfig = join(session.workingDirectory, '.codemie', 'codemie-cli.config.json');
+    mkdirSync(dirname(localConfig), { recursive: true });
+    writeFileSync(localConfig, JSON.stringify({ analytics: { promptReduction: true } }));
+
+    await settle(newProducer(), LAST_LINE_MS + 20_000);
+
+    expect(events().length).toBeGreaterThan(0);
+    expect(events().every((event) => event['analytics_reduction'] === true)).toBe(true);
+    expect((JSON.parse(readFileSync(spoolPath(CLI, '.status'), 'utf-8')) as { reduction?: boolean }).reduction).toBe(true);
   });
 
   it('skips a session whose metadata carries otelConfig, with one warning', async () => {
@@ -1027,7 +1150,8 @@ describe('CoworkEventProducer while Desktop is not connected', () => {
     expect(grown.map((event) => event['type'])).toEqual(['agent.usage.request', 'agent.session.summary', 'agent.prompt.submit']);
     expect(grown[0]).toMatchObject({ message_id: 'msg_synthetic_D' });
     expect(ended.map((event) => event['event_id'])).toEqual([
-      `agent.session.summary:${CLI}:summary:final:2026-11-10T10:20:05.000Z`,
+      // The summary carries the session's price_meta, whose discriminator ends its id.
+      expect.stringMatching(new RegExp(`^agent\\.session\\.summary:${CLI}:summary:final:2026-11-10T10:20:05\\.000Z:[0-9a-f]{12}$`)),
       `agent.session.end:${CLI}:2026-11-10T10:20:05.000Z`,
     ]);
   });

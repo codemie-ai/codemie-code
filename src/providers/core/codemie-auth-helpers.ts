@@ -1,4 +1,3 @@
-import inquirer from 'inquirer';
 import chalk from 'chalk';
 import { HTTPClient } from './base/http-client.js';
 import { ProviderName } from './types.js';
@@ -65,6 +64,7 @@ export async function promptForCodeMieUrl(
   defaultUrl: string = DEFAULT_CODEMIE_BASE_URL,
   message: string = 'CodeMie organization URL:'
 ): Promise<string> {
+  const inquirer = (await import('inquirer')).default;
   const answers = await inquirer.prompt([
     {
       type: 'input',
@@ -209,6 +209,17 @@ export function getAnalyticsPlatformSource(
   };
 }
 
+/**
+ * A user-info request that failed: a non-2xx answer, whose `statusCode` lets callers tell a refused login (401/403/3xx)
+ * from the rest, or a 2xx answer that is no user's record (`statusCode` undefined).
+ */
+export class CodeMieUserInfoError extends ConfigurationError {
+  constructor(message: string, readonly statusCode: number | undefined) {
+    super(message);
+    this.name = 'CodeMieUserInfoError';
+  }
+}
+
 /* eslint-disable no-redeclare */
 export interface UserInfoRequestOptions {
   /** Request limits; the launch-time project list uses short ones. */
@@ -256,32 +267,50 @@ export async function fetchCodeMieUserInfo(
 
   if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
     if (response.statusCode === 401 || response.statusCode === 403) {
-      throw new ConfigurationError('Authentication failed - invalid or expired credentials');
+      throw new CodeMieUserInfoError('Authentication failed - invalid or expired credentials', response.statusCode);
     }
-    throw new ConfigurationError(`Failed to fetch user info: ${response.statusCode} ${response.statusMessage}`);
+    throw new CodeMieUserInfoError(`Failed to fetch user info: ${response.statusCode} ${response.statusMessage}`, response.statusCode);
   }
 
   const userInfo = JSON.parse(response.data) as CodeMieUserInfo;
 
-  if (options.emailOnly && userInfo && typeof userInfo === 'object') {
+  if (options.emailOnly && userInfo && typeof userInfo === 'object' && !Array.isArray(userInfo)) {
     return { ...userInfo, applications: userInfo.applications ?? [], applications_admin: userInfo.applications_admin ?? [] };
+  }
+
+  if (userInfo === null || typeof userInfo !== 'object' || Array.isArray(userInfo)) {
+    throw new CodeMieUserInfoError('Invalid user info response: not a user record', undefined);
   }
 
   if (!Array.isArray(userInfo.applications_admin) && Array.isArray(userInfo.applicationsAdmin)) {
     userInfo.applications_admin = userInfo.applicationsAdmin;
   }
 
-  if (!userInfo || !Array.isArray(userInfo.applications) || !Array.isArray(userInfo.applications_admin)) {
+  if (!Array.isArray(userInfo.applications) || !Array.isArray(userInfo.applications_admin)) {
     throw new ConfigurationError('Invalid user info response: missing applications arrays');
   }
 
   return userInfo;
 }
 
+/** The project arrays of a user-info answer; either may be absent in an answer that is not checked. */
+export type ProjectArrays = Partial<Pick<CodeMieUserInfo, 'applications' | 'applications_admin'>>;
+
 /** Accessible projects of the account (member + admin), deduped and sorted case-insensitively. */
-export function accountProjects(userInfo: CodeMieUserInfo): string[] {
+export function accountProjects(userInfo: ProjectArrays): string[] {
   const all = [...new Set([...(userInfo.applications || []), ...(userInfo.applications_admin || [])])];
   return all.sort((a, b) => a.localeCompare(b, undefined, { sensitivity: 'base' }));
+}
+
+/**
+ * Whether the account holds `project` (as a member or an admin): `unknown` when the answer carries no project arrays.
+ */
+export function projectMembership(
+  userInfo: ProjectArrays,
+  project: string
+): 'member' | 'not_member' | 'unknown' {
+  if (!Array.isArray(userInfo.applications) && !Array.isArray(userInfo.applications_admin)) return 'unknown';
+  return accountProjects(userInfo).includes(project) ? 'member' : 'not_member';
 }
 
 export async function selectCodeMieProject(
@@ -307,6 +336,7 @@ export async function selectCodeMieProject(
   } else {
     console.log(chalk.dim(`Found ${sortedProjects.length} accessible project(s)`));
 
+    const inquirer = (await import('inquirer')).default;
     const projectAnswers = await inquirer.prompt([
       {
         type: 'list',

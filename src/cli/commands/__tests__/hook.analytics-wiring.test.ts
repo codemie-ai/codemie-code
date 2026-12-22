@@ -3,14 +3,24 @@
  * the ensureOtlpProxy callback.
  * @group unit
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { Readable } from 'node:stream';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+
+// A CodeMie home of this file's own, set before any module reads it (the daemon state's path is fixed at import): the
+// hook command reads the machine's stored record and daemon state there, never the user's.
+const isolated = await vi.hoisted(async () => {
+  const fs = await import('node:fs');
+  const os = await import('node:os');
+  const path = await import('node:path');
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), 'hook-wiring-home-'));
+  const saved = process.env.CODEMIE_HOME;
+  process.env.CODEMIE_HOME = home;
+  return { home, saved };
+});
 
 vi.mock('../proxy/otlp-cold-start.js', () => ({ ensureOtlpProxy: vi.fn() }));
-vi.mock('../proxy/local-daemon.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../proxy/local-daemon.js')>()),
-  ensureLocalOtlpProxy: vi.fn(),
-}));
 
 const readAnalyticsAuth = vi.hoisted(() => vi.fn());
 const metricsSenderOptions = vi.hoisted(() => [] as Array<Record<string, unknown>>);
@@ -39,8 +49,6 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { logger } from '@/utils/logger.js';
 import type { BaseHookEvent } from '@/agents/core/types.js';
 import { ensureOtlpProxy } from '../proxy/otlp-cold-start.js';
-import { ensureLocalOtlpProxy } from '../proxy/local-daemon.js';
-import { LocalPolicy } from '../shared/analytics-collection/local-policy.js';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { AgentRegistry } from '../../../agents/registry.js';
@@ -86,7 +94,7 @@ describe('hook command analytics wiring', () => {
     vi.restoreAllMocks();
   });
 
-  it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, policy, forwardOtlpEventsToSpool }', async () => {
+  it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, policy, destination, forwardOtlpEventsToSpool }', async () => {
     const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
     vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
 
@@ -96,37 +104,197 @@ describe('hook command analytics wiring', () => {
     expect(processOtlpEvent).toHaveBeenCalledTimes(1);
     const [input, deps] = processOtlpEvent.mock.calls[0];
     expect(JSON.parse(input as string)).toMatchObject({ hook_event_name: 'UserPromptSubmit' });
-    expect(deps).toEqual({ ensureOtlpProxy, policy: expect.any(BackendPolicy), forwardOtlpEventsToSpool });
+    const { resolveDestination, ...rest } = deps as { resolveDestination?: () => Promise<{ source: string } | null>; destination?: unknown };
+    expect(rest).toEqual({ ensureOtlpProxy, policy: expect.any(BackendPolicy), forwardOtlpEventsToSpool });
+    // The background destination is not resolved here: the adapter resolves it only after its tracked gate (CR-017).
+    expect(rest).not.toHaveProperty('destination');
+    expect(typeof resolveDestination).toBe('function');
     expect((deps as { ensureOtlpProxy: unknown }).ensureOtlpProxy).toBe(ensureOtlpProxy);
   });
 
-  it('in the local mode hands processOtlpEvent a LocalPolicy and the local launcher', async () => {
-    const home = mkdtempSync(join(tmpdir(), 'codemie-hook-wiring-local-'));
-    vi.stubEnv('CODEMIE_HOME', home);
+  it('the background destination is resolved once after the tracked gate, and never for an untracked project (CR-017)', async () => {
+    class UntrackedAdapter extends TrackedNoopAdapter {
+      protected override async isTracked(): Promise<boolean> {
+        return false;
+      }
+    }
+    const raw = JSON.stringify({ cwd: '/w/a' });
+    const depsOf = (resolveDestination: () => Promise<null>) =>
+      ({ ensureOtlpProxy: vi.fn(), policy: new BackendPolicy(), resolveDestination, forwardOtlpEventsToSpool: vi.fn() }) as never;
+
+    const untracked = vi.fn(async () => null);
+    await new UntrackedAdapter().processOtlpEvent(raw, depsOf(untracked));
+    expect(untracked).not.toHaveBeenCalled();
+
+    const tracked = vi.fn(async () => null);
+    await new TrackedNoopAdapter().processOtlpEvent(raw, depsOf(tracked));
+    expect(tracked).toHaveBeenCalledTimes(1);
+  });
+
+  it('hands a session-proxy launch its own destination and the policy that always tracks it', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', 'claude-code-otlp');
+    vi.stubEnv('CODEMIE_PROJECT', 'launch-project');
     try {
-      writeFileSync(join(home, 'analytics-sync.json'), JSON.stringify({
-        webhookUrl: 'https://example.invalid/hook?sig=FAKE',
-        format: 'json',
-        includeExternal: 'never',
-        at: '03:00',
-        local: true,
-        localJob: { node: '/usr/bin/node', entry: '/opt/codemie/bin/codemie.js' },
-      }));
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
+
+      const deps = processOtlpEvent.mock.calls[0][1] as { destination: unknown; policy: { alwaysTracked?: () => boolean } };
+      expect(deps.destination).toMatchObject({ source: 'session-proxy', project: 'launch-project' });
+      // The launch key is a credential: it stays out of the destination and of everything the adapter is handed (CR-020).
+      expect(JSON.stringify(deps)).not.toContain('test-key');
+      expect(deps.policy.alwaysTracked?.()).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('without the launch marker the connector entry sends and the marked entry stands down: one sender either way (CR-016)', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', '');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      // The launch did not confirm its marked entry (hook file not written, plugin not loaded): the connector's sends.
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+      expect((processOtlpEvent.mock.calls[0][1] as { destination: { source: string } }).destination.source).toBe('session-proxy');
+
+      Object.defineProperty(process, 'stdin', {
+        value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+        configurable: true,
+      });
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('connector hook stands down when the session-proxy env is present', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', 'claude-code-otlp');
+    try {
       vi.mocked(ensureOtlpProxy).mockClear();
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
       vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
 
+      // The connector's user-settings entry carries no --source marker.
       await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
 
-      const deps = processOtlpEvent.mock.calls[0][1] as { ensureOtlpProxy: (agent: string, event?: string) => Promise<void>; policy: unknown };
-      expect(deps.policy).toBeInstanceOf(LocalPolicy);
-      await deps.ensureOtlpProxy('claude-code-otlp', 'Stop');
-      expect(ensureLocalOtlpProxy).toHaveBeenCalledWith(expect.any(Function), 'claude-code-otlp', 'Stop');
+      expect(processOtlpEvent).not.toHaveBeenCalled();
       expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
     } finally {
-      await logger.close();
       vi.unstubAllEnvs();
-      rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('connector hook stands down under the session-proxy env (copilot-cli-otlp)', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', 'copilot-cli-otlp');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      // The connector's Copilot hook file entry carries no --source marker.
+      await createHookCommand().parseAsync(['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted'], { from: 'user' });
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+
+      // The launcher's marked entry is the one that sends (fresh stdin: the first invocation consumed it).
+      Object.defineProperty(process, 'stdin', {
+        value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+        configurable: true,
+      });
+      await createHookCommand().parseAsync(
+        ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
+      );
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the launcher\'s marked Copilot entry sends nothing and starts no daemon without the session-proxy env', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(
+        ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
+      );
+
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('copilot-chat-otlp connector entries do not stand down under the session-proxy env', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:47003');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
+    try {
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'copilot-chat-otlp'], { from: 'user' });
+
+      expect(processOtlpEvent).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('shipped OTLP hook sends nothing and starts no daemon when the session-proxy env is absent', async () => {
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', '');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', '');
+    try {
+      vi.mocked(ensureOtlpProxy).mockClear();
+      const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+
+      await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
+
+      expect(processOtlpEvent).not.toHaveBeenCalled();
+      expect(ensureOtlpProxy).not.toHaveBeenCalled();
+      expect(process.exitCode ?? 0).toBe(0);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('the shipped Claude plugin carries a marked OTLP entry for every connector event, with the connector timeouts', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { HOOK_EVENTS, CODEMIE_HOOK_TIMEOUT_SECONDS, CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS, CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS } =
+      await import('../proxy/connectors/claude-code-otlp.js');
+    const shipped = JSON.parse(
+      readFileSync(join(process.cwd(), 'src/agents/plugins/claude/plugin/hooks/hooks.json'), 'utf-8')
+    ) as { hooks: Record<string, Array<{ hooks: Array<{ command: string; timeout?: number; async?: boolean }> }>> };
+
+    for (const eventName of HOOK_EVENTS) {
+      const entries = (shipped.hooks[eventName] ?? []).flatMap((group) => group.hooks)
+        .filter((hook) => hook.command === 'codemie hook --agent claude-code-otlp --source plugin');
+      expect(entries, eventName).toHaveLength(1);
+      const expectedTimeout = eventName === 'PostCompact'
+        ? CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS
+        : eventName === 'UserPromptSubmit' ? CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS : CODEMIE_HOOK_TIMEOUT_SECONDS;
+      expect(entries[0].timeout, eventName).toBe(expectedTimeout);
+      expect(entries[0].async === true, eventName).toBe(eventName === 'PostCompact');
     }
   });
 
@@ -373,5 +541,76 @@ describe('hook command stored-credentials wiring', () => {
 
     expect(metricsSenderOptions).toHaveLength(0);
     expect(sendSessionEnd).not.toHaveBeenCalled();
+  });
+});
+
+describe('a hook of the local folder posts to a local daemon alone', () => {
+  /** Every hooks batch the stand-in daemon received. */
+  const received: unknown[] = [];
+  let server: Server;
+  let url: string;
+  const state = (extra: Record<string, unknown>) =>
+    writeFileSync(join(isolated.home, 'proxy-daemon.json'), JSON.stringify({ pid: process.pid, port: 1, url, profile: '', gatewayKey: 'codemie-proxy', startedAt: 'x', ...extra }));
+
+  beforeEach(async () => {
+    received.length = 0;
+    server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk: Buffer) => (body += chunk.toString('utf-8')));
+      req.on('end', () => {
+        received.push(JSON.parse(body));
+        res.statusCode = 202;
+        res.end('{"accepted":true}');
+      });
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+    writeFileSync(join(isolated.home, 'background-destination.json'), JSON.stringify({ version: 2, kind: 'local-folder', savedAt: 1 }));
+  });
+
+  afterEach(async () => {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(join(isolated.home, 'background-destination.json'), { force: true });
+    rmSync(join(isolated.home, 'proxy-daemon.json'), { force: true });
+  });
+
+  afterAll(async () => {
+    await logger.close();
+    if (isolated.saved === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = isolated.saved;
+    rmSync(isolated.home, { recursive: true, force: true });
+  });
+
+  /** The sender the hook command hands the adapter, under the stored record of this home. */
+  async function sender() {
+    const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+    Object.defineProperty(process, 'stdin', {
+      value: Readable.from([JSON.stringify({ hook_event_name: 'UserPromptSubmit', cwd: '/w/a' })]),
+      configurable: true,
+    });
+    onTestFinished(() => {
+      if (stdin) Object.defineProperty(process, 'stdin', stdin);
+      vi.restoreAllMocks();
+    });
+    const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+    await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
+    return (processOtlpEvent.mock.calls[0][1] as { forwardOtlpEventsToSpool: typeof forwardOtlpEventsToSpool }).forwardOtlpEventsToSpool;
+  }
+
+  it('a daemon state that is not a local daemon\'s → the batch is not posted and not accepted', async () => {
+    state({ targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso', profile: 'work' });
+    const send = await sender();
+
+    expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(false);
+    expect(received).toEqual([]);
+  });
+
+  it('a local daemon\'s state → the batch is posted to it and accepted', async () => {
+    state({ mode: 'local' });
+    const send = await sender();
+
+    expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(true);
+    expect(received).toEqual([{ agentName: 'claude-code-otlp', hookEvents: [{ type: 'agent.prompt.submit', session_id: 's1' }] }]);
   });
 });

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 17,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 11,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "Diffstat reports 11 files, which maps to XL. Only 3 are production source (setup command, analytics-reduction-setting util, migration 004). The rest are 5 test files and 3 docs, so the effective code footprint is closer to S/M." },
+    { "dimension": "component_scope", "reason": "Three components across CLI command, utility and migration layers: the setup command's reduction flow (write, add version on keep, delete on Off), the analytics-reduction-setting writer/remover (version: 2 for analytics-only files, version-only files deleted), and migration 004 short-circuiting on configs with no profiles." },
+    { "dimension": "technical_risk", "reason": "Backward-compatibility fix for a team-committed project config that released CLI 0.17.6-0.17.8 must parse. It follows the existing atomic-write and preserve-indentation pattern, but several edge-case variants (missing, analytics-only, already versioned, unreadable, version-only after Off) and a migration that must not rewrite committed files lift the risk above S." },
+    { "dimension": "affected_layers", "reason": "CLI/API (setup prompts and messages), Service (reduction-setting util) and Persistence (config file shape plus a config migration). No schema or external integration." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

@@ -13,12 +13,15 @@ import { JWTTemplate } from '../../providers/plugins/jwt/jwt.template.js';
 import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
-import { isNonInteractiveEnvironment } from '../../utils/interactive.js';
+import { isNonInteractiveEnvironment, isMsgraphHeadlessLaunch, MSGRAPH_HEADLESS_ENV } from '../../utils/interactive.js';
 import { BUILTIN_AGENT_NAME } from '../registry.js';
+import { resolveAgentReplacement } from '../../cli/commands/shared/agent-replacement.js';
 import { ClaudePluginMetadata } from '../plugins/claude/claude.plugin.js';
 import { CodeMieCodePluginMetadata } from '../plugins/codemie-code.plugin.js';
 import { GeminiPluginMetadata } from '../plugins/gemini/gemini.plugin.js';
 import { GeminiAcpPluginMetadata } from '../plugins/gemini/gemini-acp.plugin.js';
+import { AgyPluginMetadata } from '../plugins/agy/agy.plugin.js';
+import { AgyAcpPluginMetadata } from '../plugins/agy/agy-acp.plugin.js';
 import { OpenCodePluginMetadata } from '../plugins/opencode/opencode.plugin.js';
 import { OpenCodeAcpPluginMetadata } from '../plugins/opencode/opencode-acp.plugin.js';
 import {ClaudeAcpPluginMetadata} from "../plugins/claude/claude-acp.plugin.js";
@@ -34,7 +37,11 @@ import { formatNotOnPathHint, formatShadowWarning, type ShadowVerdict } from '..
 import { createAssistantsSetupCommand } from '../../cli/commands/assistants/setup/index.js';
 import { createSkillsSetupCommand } from '../../cli/commands/skills/setup/index.js';
 import { createClaudeModelsCommand } from '../../cli/commands/claude-models.js';
-import type { TargetAgent } from '../../cli/commands/shared/agent-targets.js';
+import { deprecateRunningReplacement, type DeprecationEntry } from '../../cli/deprecation.js';
+import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
+
+/** Config-only options (not passed to agent, handled by CodeMie CLI) */
+export const CONFIG_ONLY_OPTIONS = ['profile', 'provider', 'apiKey', 'baseUrl', 'timeout', 'model', 'silent', 'status', 'jwtToken', 'reasoningEffort', 'analyticsReport'];
 
 /**
  * Universal CLI builder for any agent
@@ -43,15 +50,17 @@ import type { TargetAgent } from '../../cli/commands/shared/agent-targets.js';
 export class AgentCLI {
   private program: Command;
   private version: string = '1.0.0';
+  private readonly adapter: AgentAdapter;
+  /** Set when the launcher run is a retired agent's, which runs `adapter` in its place. */
+  private readonly retiredLauncherNotice?: DeprecationEntry;
 
-  /** `beforeLaunch` runs first in every launch of the agent, before the installed check; it may end the process. */
-  constructor(
-    private adapter: AgentAdapter,
-    private readonly beforeLaunch: () => Promise<void> = async () => undefined
-  ) {
+  constructor(launched: AgentAdapter) {
+    const { adapter, notice } = resolveAgentReplacement(launched, getAgentLauncherCommand);
+    this.adapter = adapter;
+    this.retiredLauncherNotice = notice;
     this.program = new Command();
     this.loadVersion();
-    this.setupProgram();
+    this.setupProgram(launched.name);
 
     // Set agent name in logger for consistent log formatting
     logger.setAgentName(adapter.name);
@@ -76,16 +85,18 @@ export class AgentCLI {
    * (codex: --sandbox <mode>, gemini: --sandbox, opencode: -s = --session)
    * keep only the long form so `-s` is forwarded to the agent untouched.
    * `opencode-acp` is a different adapter name and keeps `-s` as silent.
+   * The launcher run decides, not the agent it runs: `codemie-gemini -s` still asks for Gemini's
+   * sandbox, so it reaches agy, which refuses the unknown flag rather than run without a sandbox.
    */
-  private getSilentFlags(): string {
+  private getSilentFlags(launchedName: string): string {
     const agentsWithNativeShortS = ['codex', 'gemini', 'opencode'];
-    return agentsWithNativeShortS.includes(this.adapter.name) ? '--silent' : '-s, --silent';
+    return agentsWithNativeShortS.includes(launchedName) ? '--silent' : '-s, --silent';
   }
 
   /**
    * Setup commander program
    */
-  private setupProgram(): void {
+  private setupProgram(launchedName: string): void {
     // Handle special case where adapter name already includes 'codemie-' prefix (built-in agent)
     const programName = this.adapter.name.startsWith('codemie-')
       ? this.adapter.name
@@ -94,7 +105,7 @@ export class AgentCLI {
     this.program
       .name(programName)
       .description(`CodeMie ${this.adapter.displayName} - ${this.adapter.description}`)
-      .option(this.getSilentFlags(), 'Enable silent mode')
+      .option(this.getSilentFlags(launchedName), 'Enable silent mode')
       .option('--status', 'Enable status bar (shows model, context usage, git branch, and cost)')
       .option('--profile <name>', 'Use specific provider profile')
       .option('--provider <provider>', 'Override provider (ai-run-sso, litellm, ollama)')
@@ -131,7 +142,7 @@ export class AgentCLI {
         await this.handleHealthCheck();
       });
 
-    if (this.isSetupCapableAgent(this.adapter.name)) {
+    if (isTargetAgent(this.adapter.name)) {
       const setupCommand = new Command('setup')
         .description(`Setup ${this.adapter.displayName} integrations`);
 
@@ -200,7 +211,6 @@ export class AgentCLI {
    * Handle main run action
    */
   private async handleRun(args: string[], options: Record<string, unknown>): Promise<void> {
-    await this.beforeLaunch();
     // Settings switch agreed during this launch; its backup folder is repeated if a later step fails
     let settingsSwitch: ProviderSettingsSwitch | null = null;
     try {
@@ -281,7 +291,7 @@ export class AgentCLI {
 
         const hasNoConfig = !options.provider
           && !(await ConfigLoader.hasGlobalConfig())
-          && !(await ConfigLoader.hasLocalConfig(configDir));
+          && !(await ConfigLoader.hasLocalProfileStore(configDir));
 
         if (hasNoConfig) {
           config.provider = ProviderName.BEARER_AUTH;
@@ -465,6 +475,13 @@ export class AgentCLI {
       finalizeLaunchIdentity(launchIdentity, providerEnv);
       providerEnv.CODEMIE_CLI_VERSION = this.version;
 
+      // Runs nobody can answer (--task, --silent, CODEMIE_NO_PROMPTS=1, the agent's -p print mode or its batch
+      // subcommand) refuse msgraph `--yes` writes. A value the user already set, 0 included, is inherited, so
+      // nothing is assigned over it (AC30).
+      if (isMsgraphHeadlessLaunch(options, args, this.adapter.metadata?.batchSubcommands) && !process.env[MSGRAPH_HEADLESS_ENV]) {
+        providerEnv[MSGRAPH_HEADLESS_ENV] = '1';
+      }
+
       // Record where the model came from. Plugin-side model resolution (e.g. the Claude
       // plugin's live-catalog refresh) otherwise cannot tell a value the user typed seconds
       // ago from a profile value that has gone stale, and silently replaces both. Mirrors
@@ -474,6 +491,12 @@ export class AgentCLI {
         : ConfigLoader.modelResolutionOf(config)?.envModelUsed
           ? 'env'
           : 'default';
+      // A provider whose exportEnvVars blanks CODEMIE_MODEL (anthropic-subscription defers to
+      // Claude's own defaults) would drop a model typed with --model: the flag is consumed here,
+      // so nothing else forwards it to the agent. An explicit choice wins over that blank.
+      if (typeof options.model === 'string' && options.model) {
+        providerEnv.CODEMIE_MODEL = options.model;
+      }
       // Always set, so a nested launch never inherits a stale override marker for the banner.
       const envModelShown = providerEnv.CODEMIE_MODEL_SOURCE === 'env' && Boolean(providerEnv.CODEMIE_MODEL);
       providerEnv[MODEL_ENV_ORIGIN_ENV] = envModelShown ? (resolveModelEnvOrigin(process.env) ?? '') : '';
@@ -723,12 +746,10 @@ export class AgentCLI {
     options: Record<string, unknown>
   ): string[] {
     const agentArgs = [...args];
-    // Config-only options (not passed to agent, handled by CodeMie CLI)
-    const configOnlyOptions = ['profile', 'provider', 'apiKey', 'baseUrl', 'timeout', 'model', 'silent', 'status', 'jwtToken', 'reasoningEffort', 'analyticsReport'];
 
     for (const [key, value] of Object.entries(options)) {
       // Skip config-only options (handled by CodeMie CLI layer)
-      if (configOnlyOptions.includes(key)) continue;
+      if (CONFIG_ONLY_OPTIONS.includes(key)) continue;
 
       // Build flag key (--task or -t)
       const flagKey = key.length === 1 ? `-${key}` : `--${key}`;
@@ -759,6 +780,8 @@ export class AgentCLI {
       'codex': CodexPluginMetadata,
       'codex-acp': CodexAcpPluginMetadata,
       'gemini-acp': GeminiAcpPluginMetadata,
+      'agy': AgyPluginMetadata,
+      'agy-acp': AgyAcpPluginMetadata,
       'opencode-acp': OpenCodeAcpPluginMetadata,
       'kimi': KimiPluginMetadata,
       'kimi-acp': KimiAcpPluginMetadata,
@@ -767,10 +790,6 @@ export class AgentCLI {
       'copilot-cli': CopilotCliPluginMetadata,
     };
     return metadataMap[this.adapter.name];
-  }
-
-  private isSetupCapableAgent(agentName: string): agentName is TargetAgent {
-    return agentName === 'claude' || agentName === 'codex' || agentName === 'gemini';
   }
 
   /**
@@ -948,9 +967,21 @@ export class AgentCLI {
   }
 
   /**
+   * One stderr line on every invocation of a retired agent's launcher, --help and
+   * --version included. stdout stays clean for callers that parse it (ACP among them).
+   */
+  private printDeprecationNotice(): void {
+    if (this.retiredLauncherNotice) {
+      deprecateRunningReplacement(this.retiredLauncherNotice);
+    }
+  }
+
+  /**
    * Run the CLI
    */
   async run(argv: string[]): Promise<void> {
+    this.printDeprecationNotice();
+
     // Auth validation and SSO re-login use global fetch before the adapter runs.
     installSystemProxyDispatcher();
 

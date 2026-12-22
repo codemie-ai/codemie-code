@@ -59,6 +59,12 @@ export interface SessionStatus {
    */
   lastEndedAt?: number;
   /**
+   * When the backend last accepted a batch of this session's records, on any stream (hooks included): written in
+   * the same status write that advances the cursor. A discard, a fully rejected answer or a cursor moved with no
+   * request never set it.
+   */
+  lastDeliveryAt?: number;
+  /**
    * Size of each OTEL spool file when that `SessionEnd` was forwarded: bytes before it belong to the run
    * that ended, bytes after it to a reopen. Lets the hold tell the reopen's startup records from records of
    * the earlier run that are still unsent.
@@ -75,8 +81,25 @@ export interface SessionStatus {
   projectConflict?: string[];
   /** Only with `projectConflict` and a bound `project`: the hooks prefix that is still provably that project's. */
   projectSeal?: ProjectSeal;
+  /**
+   * Reduction decision bound to the session (EPMCDME-17748): a hook of the session stamped `analytics_reduction: true`.
+   * Sticky, written beside `project` in the same critical section as the hook append. Absent = no hook asked for it.
+   */
+  reduction?: true;
   /** The on-disk hooks were scanned for a project (legacy recovery) or there was nothing to scan. */
   projectScanned?: true;
+  /**
+   * When an OTEL snapshot first found the reduction decision unbound (no hook scanned yet). Bounds that hold: past
+   * `heldRetentionMs()` the decision is settled without a hook (`reductionSettled`).
+   */
+  unboundSince?: number;
+  /** The reduction decision was settled without a hook after the unbound hold expired (see `reductionFieldLocked` in spool-io.ts). Sticky. */
+  reductionSettled?: true;
+  /**
+   * The session's hooks were scanned for the reduction stamp without binding a project (local mode, EPMCDME-19108): a
+   * hooks append that names no project decides reduction only. Sticky; absent `reduction` beside it means off.
+   */
+  reductionScanned?: true;
   /**
    * Named holds. `session` blocks every stream (provenance: stamp_pending, stamp_invalid, ...); a
    * stream hold tracks a head-of-line proof hold of that stream only. `since` survives restarts.
@@ -343,6 +366,10 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (lastEndedAt > 0) {
     status.lastEndedAt = lastEndedAt;
   }
+  const lastDeliveryAt = toOffset(source['lastDeliveryAt']);
+  if (lastDeliveryAt > 0) {
+    status.lastDeliveryAt = lastDeliveryAt;
+  }
   const endedSizes = source['endedSizes'];
   if (typeof endedSizes === 'object' && endedSizes !== null) {
     const sizes: Partial<Record<SpoolStream, number>> = {};
@@ -360,6 +387,9 @@ function normalizeStatus(raw: unknown): SessionStatus {
   if (typeof project === 'string' && isSendableProjectName(project)) {
     status.project = project;
   }
+  if (source['reduction'] === true) {
+    status.reduction = true;
+  }
   const conflict = source['projectConflict'];
   if (Array.isArray(conflict) && conflict.length > 0 && conflict.every((n) => typeof n === 'string')) {
     status.projectConflict = (conflict as string[]).slice(0, MAX_CONFLICT_NAMES);
@@ -370,6 +400,16 @@ function normalizeStatus(raw: unknown): SessionStatus {
   }
   if (source['projectScanned'] === true) {
     status.projectScanned = true;
+  }
+  const unboundSince = toOffset(source['unboundSince']);
+  if (unboundSince > 0) {
+    status.unboundSince = unboundSince;
+  }
+  if (source['reductionSettled'] === true) {
+    status.reductionSettled = true;
+  }
+  if (source['reductionScanned'] === true) {
+    status.reductionScanned = true;
   }
   const holds = parseHolds(source['holds']);
   if (holds) status.holds = holds;
@@ -467,15 +507,20 @@ export async function markSessionEnded(sessionId: string): Promise<void> {
   });
 }
 
-/** Advance an acknowledged cursor. Monotonic: never moves backwards. A final discard is recorded in the same write. */
+/**
+ * Advance an acknowledged cursor. Monotonic: never moves backwards. A final discard is recorded in the same write,
+ * and so is `acceptedAt`, the time the backend accepted at least one record of the batch.
+ */
 export async function advanceCursor(
   sessionId: string,
   stream: SpoolStream,
   nextOffset: number,
-  discard?: Discard
+  discard?: Discard,
+  acceptedAt?: number
 ): Promise<void> {
   await updateStatus(sessionId, (status) => {
     status.cursors[stream] = Math.max(status.cursors[stream], nextOffset);
+    if (acceptedAt !== undefined) status.lastDeliveryAt = acceptedAt;
     // A partial acknowledgement trims the failing range to what is still unacknowledged; its first-failure
     // time and `end` stay, so the old remainder keeps its deadline. Only reaching `end` ends the range.
     const failing = status.delivery?.[stream];
