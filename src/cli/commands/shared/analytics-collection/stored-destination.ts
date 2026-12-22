@@ -8,8 +8,9 @@ import { atomicReplace } from '@/agents/core/evidence/record-store.js';
 
 /*
  * The stored destination: the one background destination of the machine, kept user-local (never in a repo or profile).
- * Two kinds: a CodeMie project (version 1, written by proxy connect, and over the local folder by proxy start |
- * restart --profile) or the local folder (version 2, `kind` `local-folder`, written by sync install). Holds no
+ * Three kinds: a CodeMie project (version 1, written by proxy connect, and over the local folder by proxy start |
+ * restart --profile), the local folder (version 2, `kind` `local-folder`, written by sync install) or an ingest URL
+ * (version 3, `kind` `ingest`, written by the credential-less proxy connect). Holds no
  * credentials, intake URL, key or daemon-start values. An unreadable or unknown-version file, or one with a blank
  * field, is `unreadable`: readers never fall back, the writers never overwrite.
  */
@@ -17,6 +18,17 @@ import { atomicReplace } from '@/agents/core/evidence/record-store.js';
 const STORE_VERSION = 1;
 const LOCAL_FOLDER_VERSION = 2;
 const LOCAL_FOLDER_KIND = 'local-folder';
+const INGEST_VERSION = 3;
+const INGEST_KIND = 'ingest';
+
+/** The credential-less destination: an ingest URL the daemon sends to, with no CodeMie login. */
+export interface IngestDestination {
+  ingestUrl: string;
+  project?: string;
+  consent?: 'yes' | 'no';
+  receiverAssignsOwner: boolean;
+  savedAt: number;
+}
 
 export interface StoredDestination {
   project: string;
@@ -29,10 +41,11 @@ export interface StoredDestination {
 
 export type StoredDestinationRead = { kind: 'stored'; value: StoredDestination } | { kind: 'none' } | { kind: 'unreadable' };
 
-/** The machine's background choice: a CodeMie project, the local folder, none, or a record that cannot be used. */
+/** The machine's background choice: a CodeMie project, the local folder, an ingest URL, none, or a record that cannot be used. */
 export type BackgroundChoice =
   | { kind: 'project'; value: StoredDestination }
   | { kind: 'local-folder' }
+  | { kind: 'ingest'; value: IngestDestination }
   | { kind: 'none' }
   | { kind: 'unreadable' };
 
@@ -68,6 +81,31 @@ function validLocalFolderRecord(v: unknown): boolean {
   );
 }
 
+/** The ingest URL is plain http(s) with a host and no userinfo, query or fragment. */
+function validIngestUrl(v: unknown): boolean {
+  if (!nonBlank(v)) return false;
+  try {
+    const u = new URL(v as string);
+    return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname && !u.username && !u.password && !u.search && !u.hash;
+  } catch {
+    return false;
+  }
+}
+
+function parseIngestRecord(v: unknown): IngestDestination | null {
+  if (!v || typeof v !== 'object') return null;
+  const r = v as Record<string, unknown>;
+  if (r.version !== INGEST_VERSION || r.kind !== INGEST_KIND) return null;
+  if (!validIngestUrl(r.ingestUrl) || typeof r.receiverAssignsOwner !== 'boolean') return null;
+  if (typeof r.savedAt !== 'number' || !Number.isFinite(r.savedAt)) return null;
+  if (r.project !== undefined && !nonBlank(r.project)) return null;
+  if (r.consent !== undefined && r.consent !== 'yes' && r.consent !== 'no') return null;
+  const value: IngestDestination = { ingestUrl: r.ingestUrl as string, receiverAssignsOwner: r.receiverAssignsOwner, savedAt: r.savedAt };
+  if (r.project !== undefined) value.project = r.project as string;
+  if (r.consent !== undefined) value.consent = r.consent;
+  return value;
+}
+
 /**
  * The one reader of the record's kind: `project` with the version-1 value, `local-folder`, `none` when no file exists,
  * `unreadable` for a file that cannot be read or parsed, has another version or an unknown kind. Never throws.
@@ -82,6 +120,10 @@ export async function readBackgroundChoice(): Promise<BackgroundChoice> {
   try {
     const parsed: unknown = JSON.parse(raw);
     if (validLocalFolderRecord(parsed)) return { kind: 'local-folder' };
+    if (parsed && typeof parsed === 'object' && (parsed as Record<string, unknown>).version === INGEST_VERSION) {
+      const ingest = parseIngestRecord(parsed);
+      return ingest ? { kind: 'ingest', value: ingest } : { kind: 'unreadable' };
+    }
     if (!validRecord(parsed)) return { kind: 'unreadable' };
     const { project, environmentUrl, owner, loginUrl, savedAt } = parsed;
     return { kind: 'project', value: { project, environmentUrl, owner, loginUrl, savedAt } };
@@ -98,7 +140,7 @@ export async function readBackgroundChoice(): Promise<BackgroundChoice> {
 export async function readStoredDestination(): Promise<StoredDestinationRead> {
   const choice = await readBackgroundChoice();
   if (choice.kind === 'project') return { kind: 'stored', value: choice.value };
-  if (choice.kind === 'local-folder') return { kind: 'none' };
+  if (choice.kind === 'local-folder' || choice.kind === 'ingest') return { kind: 'none' };
   return choice;
 }
 
@@ -146,6 +188,18 @@ export async function writeLocalFolderDestination(): Promise<void> {
   await replaceRecord((path) =>
     atomicReplace(path, JSON.stringify({ version: LOCAL_FOLDER_VERSION, kind: LOCAL_FOLDER_KIND, savedAt: Date.now() }, null, 2))
   );
+}
+
+/** Makes the ingest URL the background destination, over any readable record. Refuses an invalid URL and an unreadable file. */
+export async function writeIngestDestination(v: Omit<IngestDestination, 'savedAt'>): Promise<void> {
+  if (!validIngestUrl(v.ingestUrl)) {
+    throw new ConfigurationError('The background destination was not saved: the ingest URL must be http(s) without credentials, query or fragment.');
+  }
+  const record: Record<string, unknown> = { version: INGEST_VERSION, kind: INGEST_KIND, ingestUrl: v.ingestUrl, receiverAssignsOwner: v.receiverAssignsOwner };
+  if (v.project !== undefined) record.project = v.project;
+  if (v.consent !== undefined) record.consent = v.consent;
+  record.savedAt = Date.now();
+  await replaceRecord((path) => atomicReplace(path, JSON.stringify(record, null, 2)));
 }
 
 /** Same destination: project (trimmed, case-insensitive), canonical API identity of the environment, owner hash. */
