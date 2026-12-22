@@ -14,6 +14,7 @@ import {
   LOCK_MAX_AGE_MS,
   readLock,
   recordStreak,
+  restartStreakAtLiveAttempt,
   sameLock,
   serialiseLockDecision,
   streakField,
@@ -196,6 +197,9 @@ function acquireLock(lockPath: string, url: string, origin: SignInOrigin): Promi
         const existing = await readLock(lockPath);
         const blocked = await blockingOutcome(lockPath, existing, url, origin);
         if (blocked) {
+          if (blocked === 'in-progress' && origin === 'user' && existing) {
+            await restartStreakAtLiveAttempt(lockPath, existing);
+          }
           return blocked;
         }
 

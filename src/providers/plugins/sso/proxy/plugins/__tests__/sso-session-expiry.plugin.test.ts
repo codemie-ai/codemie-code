@@ -348,6 +348,7 @@ describe('SSOSessionExpiryPlugin', () => {
       expect(result.statusCode).toBe(401);
       expect(startDetachedSsoLogin).not.toHaveBeenCalled();
       expect(markAnalyticsAuthInvalid).toHaveBeenCalledTimes(1);
+      expect(markAnalyticsAuthInvalid).toHaveBeenCalledWith(expect.any(String), TARGET_API_URL);
       expect(tools.readBody).toHaveBeenCalledTimes(1);
     });
 
@@ -361,6 +362,8 @@ describe('SSOSessionExpiryPlugin', () => {
 
       expect((await interceptor.onUpstreamResponse!(check, response(401), createTools())).statusCode).toBe(401);
       expect(startDetachedSsoLogin).not.toHaveBeenCalled();
+      expect(markAnalyticsAuthInvalid).toHaveBeenCalledTimes(1);
+      expect(markAnalyticsAuthInvalid).toHaveBeenCalledWith(expect.any(String), TARGET_API_URL);
 
       // The check left the loop guard alone: had it recorded the cookie, this sign-in completing after it
       // would make the guard pass the agent's own 401 through with no sign-in.

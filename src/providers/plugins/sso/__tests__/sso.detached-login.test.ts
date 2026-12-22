@@ -730,6 +730,47 @@ describe('background sign-in backoff', () => {
     expect((await readLockFile()).priorUnanswered).toBe(0);
   });
 
+  it('restarts the count when a user request reuses the tab a background sign-in has open', async () => {
+    const lock = { pid: process.pid, startedAt: T0 - MIN, url: URL_, priorUnanswered: 4 };
+    await writeLock(lock);
+    await writeFile(`${lockPath()}.streak`, JSON.stringify({ unanswered: 5, at: T0 - MIN }));
+    vi.mocked(isProcessAlive).mockReturnValue(true);
+
+    expect(await startDetachedSsoLogin(URL_, 'user')).toBe('in-progress');
+    expect(spawnDetached).not.toHaveBeenCalled();
+    expect(await readLockFile()).toEqual({ ...lock, priorUnanswered: 0 });
+    expect(JSON.parse(await readFile(`${lockPath()}.streak`, 'utf-8'))).toMatchObject({ unanswered: 1 });
+
+    // The reused tab goes unanswered: background waits 15 minutes for that one tab, not forever.
+    vi.mocked(isProcessAlive).mockReturnValue(false);
+    const failedAt = await failCurrentAttempt();
+    vi.setSystemTime(failedAt + 14 * MIN);
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('cooldown');
+    vi.setSystemTime(failedAt + 16 * MIN);
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
+  });
+
+  it('keeps the count when a background request meets the open tab', async () => {
+    const lock = { pid: 1, startedAt: T0 - MIN, url: URL_, priorUnanswered: 4 };
+    await writeLock(lock);
+    vi.mocked(isProcessAlive).mockReturnValue(true);
+
+    expect(await startDetachedSsoLogin(URL_, 'background')).toBe('in-progress');
+    expect(await readLockFile()).toEqual(lock);
+  });
+
+  it('leaves alone a lock another process put in place while a user request judged the open tab', async () => {
+    await writeLock({ pid: 1, startedAt: T0 - MIN, url: URL_, priorUnanswered: 4 });
+    const replacement = { pid: 2, startedAt: T0, url: URL_, priorUnanswered: 3 };
+    vi.mocked(isProcessAlive).mockImplementationOnce(() => {
+      writeFileSync(lockPath(), JSON.stringify(replacement));
+      return true;
+    });
+
+    expect(await startDetachedSsoLogin(URL_, 'user')).toBe('in-progress');
+    expect(await readLockFile()).toEqual(replacement);
+  });
+
   it('backs off on a lock written by an older version (no streak, dead pid, three minutes old)', async () => {
     await writeLock({ pid: 1, startedAt: T0 - 3 * MIN, url: URL_ });
 

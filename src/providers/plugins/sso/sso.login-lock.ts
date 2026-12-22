@@ -221,6 +221,27 @@ export async function serialiseLockDecision<T>(lockPath: string, decide: () => P
 }
 
 /**
+ * A user's own request met a sign-in still in progress: the user is there to answer its tab, so the
+ * earlier unanswered ones no longer count and only this attempt does, as if the user had started it.
+ * Call it inside `serialiseLockDecision`; a lock replaced since `live` was read is left alone. Never throws.
+ */
+export async function restartStreakAtLiveAttempt(lockPath: string, live: LoginLock): Promise<void> {
+  if ((live.priorUnanswered ?? 0) === 0) {
+    return;
+  }
+  try {
+    if (!sameLock(await readLock(lockPath), live)) {
+      return;
+    }
+    const restarted: LoginLock = { ...live, ...streakField(0) };
+    await writeLockAtomically(lockPath, restarted);
+    await recordStreak(lockPath, unansweredStreak(restarted));
+  } catch (error) {
+    logger.debug('[sso-detached-login] Failed to restart the unanswered sign-in streak:', error);
+  }
+}
+
+/**
  * Called after any browser sign-in completed (`CodeMieSSO.authenticate`, so `codemie profile login`
  * too, which never takes the lock): ends the unanswered streak, so background sign-ins are no longer
  * held back. Any process may call it. A finished attempt is kept as one that opened no tab
