@@ -163,7 +163,7 @@ describe('installCliVersion', () => {
 
       await installCliVersion(NEW);
 
-      expect(await commands()).toEqual(['codemie', 'codemie-a', 'codemie-z'].map(commandFile));
+      expect(await commands()).toEqual(['codemie', 'codemie-a', 'codemie-z'].map(commandFile).sort());
       expect(logger.notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(commandFile('codemie-locked')));
     });
 

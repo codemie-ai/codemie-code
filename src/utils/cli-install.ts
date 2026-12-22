@@ -219,6 +219,12 @@ async function swapPackage(packageDir: string, stagedPackageDir: string, previou
   return true;
 }
 
+/** The files in npm's bin folder. On Windows it is the prefix itself, so it always exists and holds node_modules. */
+async function listCommands(binDir: string): Promise<string[]> {
+  if (!existsSync(binDir)) return [];
+  return (await readdir(binDir, { withFileTypes: true })).filter(entry => !entry.isDirectory()).map(entry => entry.name);
+}
+
 /** What a command in npm's bin folder runs: the link target on POSIX, the shim's text on Windows. */
 async function readCommand(file: string): Promise<string | null> {
   try {
@@ -235,10 +241,11 @@ async function readCommand(file: string): Promise<string | null> {
  */
 async function updateCommands(stagedBinDir: string, binDir: string, previousDir: string): Promise<void> {
   // npm links no commands with `bin-links=false`: then there is nothing to compare the installed ones with
-  if (!existsSync(stagedBinDir)) return;
+  const files = await listCommands(stagedBinDir);
+  if (files.length === 0) return;
 
   const failed: string[] = [];
-  for (const file of await readdir(stagedBinDir)) {
+  for (const file of files) {
     try {
       await updateCommand(path.join(stagedBinDir, file), path.join(binDir, file));
     } catch (error) {
@@ -258,15 +265,13 @@ async function updateCommands(stagedBinDir: string, binDir: string, previousDir:
 }
 
 async function updateCommand(source: string, target: string): Promise<void> {
-  const sourceStat = await lstat(source);
-  if (sourceStat.isDirectory()) return;
   const command = await readCommand(source);
   if (command === null || command === (await readCommand(target))) return;
 
   const temp = `${target}${WORK_DIR_PREFIX}tmp`;
   await rm(temp, { force: true });
   try {
-    if (sourceStat.isSymbolicLink()) {
+    if ((await lstat(source)).isSymbolicLink()) {
       await symlink(command, temp);
     } else {
       await copyFile(source, temp);
