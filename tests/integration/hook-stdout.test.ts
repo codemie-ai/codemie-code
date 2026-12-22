@@ -21,10 +21,12 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createGlobalInstall } from '../helpers/global-install.js';
 import { seedLegacyHookSession } from '../helpers/legacy-hook-session.js';
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const BIN = join(REPO_ROOT, 'bin', 'codemie.js');
+/** `bin/codemie.js` of a global install, set in beforeAll: a checkout never checks for updates. */
+let BIN: string;
 const VERSION = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf-8')).version as string;
 const OLD_MARKER = '0.0.1';
 const RUN_TIMEOUT_MS = 20_000;
@@ -39,9 +41,12 @@ describe('hook process stdout (codemie hook / codemie sound)', () => {
   let registry: Server;
   let registryUrl: string;
   let registryHits = 0;
+  let prefix: string;
   const homes: string[] = [];
 
   beforeAll(async () => {
+    prefix = mkdtempSync(join(tmpdir(), 'codemie-hook-stdout-prefix-'));
+    BIN = join(createGlobalInstall(prefix), 'bin', 'codemie.js');
     registry = createServer((_req, res) => {
       registryHits++;
       res.writeHead(404, { 'content-type': 'application/json' });
@@ -49,11 +54,12 @@ describe('hook process stdout (codemie hook / codemie sound)', () => {
     });
     await new Promise<void>(done => registry.listen(0, '127.0.0.1', done));
     registryUrl = `http://127.0.0.1:${(registry.address() as AddressInfo).port}/`;
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await new Promise<void>(done => registry.close(() => done()));
-  });
+    rmSync(prefix, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }, 60_000);
 
   beforeEach(() => {
     registryHits = 0;

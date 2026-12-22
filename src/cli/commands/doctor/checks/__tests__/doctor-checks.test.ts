@@ -32,6 +32,8 @@ const h = vi.hoisted(() => ({
   installIdentityMock: vi.fn(),
   versionPackageRootMock: vi.fn(),
   readLockHolderMock: vi.fn(),
+  isNpmGlobalInstallMock: vi.fn(),
+  isElevatedProcessMock: vi.fn(),
 }));
 
 // exec() drives AwsCliCheck and UvCheck.
@@ -119,6 +121,8 @@ vi.mock('@/utils/self-update/update-lock.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/self-update/update-lock.js')>();
   return { ...actual, readLockHolder: h.readLockHolderMock };
 });
+vi.mock('@/utils/self-update/update-eligibility.js', () => ({ isNpmGlobalInstall: h.isNpmGlobalInstallMock }));
+vi.mock('@/utils/self-update/elevation.js', () => ({ isElevatedProcess: h.isElevatedProcessMock }));
 vi.mock('@/utils/install-identity.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/utils/install-identity.js')>();
   return { ...actual, installIdentity: h.installIdentityMock };
@@ -841,10 +845,35 @@ describe('SelfUpdateCheck', () => {
     h.readActiveVersionMock.mockResolvedValue(null);
     h.versionPackageRootMock.mockReturnValue(versionRoot);
     h.installIdentityMock.mockReturnValue({ globalRoot });
+    h.isNpmGlobalInstallMock.mockResolvedValue(true);
+    h.isElevatedProcessMock.mockReturnValue(false);
   });
 
   afterEach(async () => {
     await rm(root, { recursive: true, force: true });
+  });
+
+  it('says that an elevated process does not update CodeMie, without failing the check', async () => {
+    h.isElevatedProcessMock.mockReturnValue(true);
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    const info = result.details.find((d) => d.status === 'info');
+    expect(info?.message).toMatch(/does not update itself/);
+    expect(info?.hint).toContain('npm install -g @codemieai/code');
+    expect(info?.hint).not.toContain('sudo');
+  });
+
+  it('does not mention elevation for an install that never updates itself', async () => {
+    h.isElevatedProcessMock.mockReturnValue(true);
+    await mkdir(globalRoot, { recursive: true });
+    await writeFile(path.join(globalRoot, 'codemie-connect.json'), '{}');
+    expect((await new SelfUpdateCheck().run()).details.some((d) => d.status === 'info')).toBe(false);
+
+    await rm(path.join(globalRoot, 'codemie-connect.json'));
+    h.isNpmGlobalInstallMock.mockResolvedValue(false);
+    expect((await new SelfUpdateCheck().run()).details.some((d) => d.status === 'info')).toBe(false);
   });
 
   it('warns with the target version and reason when an update failed', async () => {

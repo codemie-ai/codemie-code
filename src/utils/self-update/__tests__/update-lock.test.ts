@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fsp, { mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
+import fsp, { chmod, mkdtemp, readFile, rm, stat, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 
@@ -53,6 +53,23 @@ describe('update lock', () => {
       const holder = await readLockHolder();
       expect(holder?.pid).toBe(process.pid);
       expect(holder?.token).toBe(lock?.token);
+    });
+
+    it.skipIf(process.platform === 'win32')('creates a missing CodeMie home with mode 0700', async () => {
+      const freshHome = path.join(home, 'fresh');
+      process.env.CODEMIE_HOME = freshHome;
+      const { acquireUpdateLock } = await load();
+
+      expect(await acquireUpdateLock()).not.toBeNull();
+      expect((await stat(freshHome)).mode & 0o777).toBe(0o700);
+    });
+
+    it.skipIf(process.platform === 'win32')('keeps the mode of an existing CodeMie home', async () => {
+      await chmod(home, 0o755);
+      const { acquireUpdateLock } = await load();
+
+      expect(await acquireUpdateLock()).not.toBeNull();
+      expect((await stat(home)).mode & 0o777).toBe(0o755);
     });
 
     it('returns null while a live holder owns the lock', async () => {

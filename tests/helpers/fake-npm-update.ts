@@ -1,10 +1,8 @@
 import { spawn } from 'node:child_process';
-import {
-  chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
-} from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { delimiter, join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { delimiter, join } from 'node:path';
+import { createGlobalInstall } from './global-install.js';
 
 /**
  * A throwaway copy of the built package plus a fake `npm`, to run the real `bin/codemie.js`
@@ -17,7 +15,6 @@ import { fileURLToPath } from 'node:url';
  * Needs `npm run build` first (the copy is made from `dist/`).
  */
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const RUN_TIMEOUT_MS = 90_000;
 
 export const FAKE_NEW_VERSION = '99.0.0';
@@ -85,20 +82,12 @@ function strippedEnv(): NodeJS.ProcessEnv {
 
 export function createFakeNpmUpdate(): FakeNpmUpdate {
   const root = mkdtempSync(join(tmpdir(), 'codemie-fake-update-'));
-  const pkgDir = join(root, 'pkg');
   const binDir = join(root, 'fake-bin');
   const prefix = join(root, 'prefix');
   const callsFile = join(root, 'npm-calls.jsonl');
 
-  mkdirSync(pkgDir);
   mkdirSync(binDir);
-  mkdirSync(prefix);
-  for (const entry of ['bin', 'dist', 'package.json']) {
-    cpSync(join(REPO_ROOT, entry), join(pkgDir, entry), { recursive: true });
-  }
-  mkdirSync(join(pkgDir, 'src', 'utils'), { recursive: true });
-  cpSync(join(REPO_ROOT, 'src', 'utils', 'tips.json'), join(pkgDir, 'src', 'utils', 'tips.json'));
-  symlinkSync(join(REPO_ROOT, 'node_modules'), join(pkgDir, 'node_modules'), 'junction');
+  const pkgDir = createGlobalInstall(prefix);
 
   const fakeNpmScript = join(binDir, 'fake-npm.mjs');
   writeFileSync(fakeNpmScript, FAKE_NPM);

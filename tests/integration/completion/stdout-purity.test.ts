@@ -13,11 +13,11 @@ import { createServer, type Server } from 'node:http';
 import { type AddressInfo } from 'node:net';
 import { mkdtempSync, writeFileSync, rmSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve, dirname } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
+import { createGlobalInstall } from '../../helpers/global-install.js';
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
-const BIN = join(REPO_ROOT, 'bin', 'codemie.js');
+/** `bin/codemie.js` of a global install, set in beforeAll: a checkout never checks for updates. */
+let BIN: string;
 const RUN_TIMEOUT_MS = 20_000;
 
 interface RunResult {
@@ -30,9 +30,12 @@ describe('completion stdout purity', () => {
   let registry: Server;
   let registryUrl: string;
   let registryHits = 0;
+  let prefix: string;
   const homes: string[] = [];
 
   beforeAll(async () => {
+    prefix = mkdtempSync(join(tmpdir(), 'codemie-completion-prefix-'));
+    BIN = join(createGlobalInstall(prefix), 'bin', 'codemie.js');
     registry = createServer((_req, res) => {
       registryHits++;
       res.writeHead(404, { 'content-type': 'application/json' });
@@ -40,11 +43,12 @@ describe('completion stdout purity', () => {
     });
     await new Promise<void>(done => registry.listen(0, '127.0.0.1', done));
     registryUrl = `http://127.0.0.1:${(registry.address() as AddressInfo).port}/`;
-  });
+  }, 60_000);
 
   afterAll(async () => {
     await new Promise<void>(done => registry.close(() => done()));
-  });
+    rmSync(prefix, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }, 60_000);
 
   afterEach(() => {
     registryHits = 0;
@@ -107,6 +111,7 @@ describe('completion stdout purity', () => {
   async function quietScript(shell: string): Promise<string> {
     const home = freshHome();
     await run(home, ['version']); // completes start-up work (migrations, update check)
+    expect(registryHits).toBeGreaterThan(0); // control: the update check does run in this install
     const res = await run(home, ['completion', shell]);
     expect(res.code).toBe(0);
     return res.stdout;

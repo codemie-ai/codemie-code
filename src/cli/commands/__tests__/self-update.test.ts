@@ -136,15 +136,66 @@ describe('self-update command foreground install', () => {
     await run();
 
     expect(printed(errSpy)).toContain('npm install -g @codemieai/code');
+    expect(printed(errSpy)).not.toContain('sudo');
     expect(reportUpdateResult).not.toHaveBeenCalled();
     expect(exitSpy).toHaveBeenCalledWith(1);
   });
 
-  it('tells the user to try again when another install won the lock after the wait', async () => {
-    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'lock held', skipped: 'lock-held' });
+  it('tells an elevated user the true reason: no write-access claim and no sudo', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'elevated', skipped: 'elevated' });
 
     await run();
 
+    const err = printed(errSpy);
+    expect(err).toContain('without elevation');
+    expect(err).toContain('npm install -g @codemieai/code');
+    expect(err).not.toMatch(/sudo|not writable/);
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('explains a checkout or project copy without advising a global install', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'not global', skipped: 'not-global' });
+
+    await run();
+
+    const err = printed(errSpy);
+    expect(err).toContain('not a global npm install');
+    expect(err).not.toContain('npm install -g');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  const LOCK_HELD = { ok: false, reason: 'lock held', skipped: 'lock-held' } as const;
+
+  it('waits again and reports its own result when another install retakes the lock after the wait', async () => {
+    vi.mocked(waitForLockRelease).mockImplementation(async (onWait) => { onWait(); });
+    vi.mocked(runInstall).mockResolvedValueOnce(LOCK_HELD).mockResolvedValueOnce({ ok: true, version: '1.1.0' });
+
+    await run();
+
+    expect(waitForLockRelease).toHaveBeenCalledTimes(2);
+    expect(runInstall).toHaveBeenCalledTimes(2);
+    expect(printed(logSpy).split('An update is already installing…')).toHaveLength(2);
+    expect(reportUpdateResult).toHaveBeenCalledWith('1.1.0', false);
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('retries once, then gives up, when the lock cannot be taken and nobody holds it', async () => {
+    vi.mocked(runInstall).mockResolvedValue(LOCK_HELD);
+
+    await run();
+
+    expect(runInstall).toHaveBeenCalledTimes(2);
+    expect(printed(errSpy)).toContain('Another CodeMie install started');
+    expect(exitSpy).toHaveBeenCalledWith(1);
+  });
+
+  it('stops after a bounded number of attempts when other installs keep winning the lock', async () => {
+    vi.mocked(waitForLockRelease).mockImplementation(async (onWait) => { onWait(); });
+    vi.mocked(runInstall).mockResolvedValue(LOCK_HELD);
+
+    await run();
+
+    expect(runInstall).toHaveBeenCalledTimes(5);
     expect(printed(errSpy)).toContain('Another CodeMie install started');
     expect(exitSpy).toHaveBeenCalledWith(1);
   });

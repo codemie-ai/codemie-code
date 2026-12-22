@@ -93,7 +93,7 @@ async function tryCreate(): Promise<UpdateLock | null> {
   const token = randomUUID();
   let handle;
   try {
-    await fs.mkdir(getCodemiePath(), { recursive: true });
+    await fs.mkdir(getCodemiePath(), { recursive: true, mode: 0o700 });
     handle = await fs.open(file, 'wx');
   } catch (error) {
     if (errorCode(error) !== 'EEXIST') logger.debug('Could not create the update lock:', error);

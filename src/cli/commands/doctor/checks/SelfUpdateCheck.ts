@@ -8,6 +8,9 @@ import path from 'node:path';
 import { readUpdateState, failureReason } from '@/utils/self-update/update-state.js';
 import { readLockHolder, isLockLive } from '@/utils/self-update/update-lock.js';
 import { readActiveVersion, versionPackageRoot, CODEMIE_PACKAGE_NAME } from '@/utils/self-update/active-version.js';
+import { isElevatedProcess } from '@/utils/self-update/elevation.js';
+import { isNpmGlobalInstall } from '@/utils/self-update/update-eligibility.js';
+import { isCodemieConnectInstall } from '@/utils/cli-updater.js';
 import { installIdentity } from '@/utils/install-identity.js';
 import { logger } from '@/utils/logger.js';
 import { HealthCheck, HealthCheckDetail, HealthCheckResult } from '../types.js';
@@ -59,6 +62,8 @@ async function missingShims(activeVersion: string, globalRoot: string): Promise<
  * Doctor check of CodeMie's own updates. Warns about the latest background update that failed or was
  * interrupted (target version and reason), and about commands the active version ships that have no
  * PATH shim in the global package (a newer release added them; a global reinstall creates them).
+ * Mentions, without failing, that an elevated process does not update CodeMie: a container that runs
+ * as root is healthy.
  */
 export class SelfUpdateCheck implements HealthCheck {
   name = 'Self-update';
@@ -88,6 +93,14 @@ export class SelfUpdateCheck implements HealthCheck {
             hint: REINSTALL_HINT
           });
         }
+      }
+
+      if (isElevatedProcess() && !(await isCodemieConnectInstall()) && (await isNpmGlobalInstall())) {
+        details.push({
+          status: 'info',
+          message: 'CodeMie does not update itself in an elevated process (root or Administrator)',
+          hint: `Run CodeMie without elevation, or update by hand with: ${REINSTALL_HINT}`
+        });
       }
     } catch (error) {
       details.push({

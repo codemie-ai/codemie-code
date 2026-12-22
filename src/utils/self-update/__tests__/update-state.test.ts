@@ -93,6 +93,18 @@ describe('update state', () => {
     });
   });
 
+  it('still reports an interrupted attempt while its retry is running', async () => {
+    const { recordAttemptStart, failureReason, readUpdateState } = await load();
+    await recordAttemptStart('1.2.3');
+    // Killed here, before it recorded a reason; the retry then holds the lock
+    await recordAttemptStart('1.2.3');
+
+    const reason = failureReason(await readUpdateState(), true);
+
+    expect(reason).toContain('interrupted');
+    expect(reason).toContain('attempt 1');
+  });
+
   describe('recordFailure', () => {
     it('keeps target and attempts and sets the reason', async () => {
       const { recordAttemptStart, recordFailure, readUpdateState } = await load();

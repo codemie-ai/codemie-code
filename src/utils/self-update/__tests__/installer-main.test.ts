@@ -71,6 +71,15 @@ describe('runInstallerMain (the detached installer process)', () => {
     expect(recordUpdateCheck).not.toHaveBeenCalled();
   });
 
+  it('saves the check time when a hand install won, so the next command does not start over', async () => {
+    vi.mocked(runInstall).mockResolvedValue({ ok: false, reason: 'changed', skipped: 'global-changed' });
+
+    await expect(runInstallerMain(['2.0.0'])).resolves.toBe(0);
+
+    expect(recordUpdateCheck).toHaveBeenCalledTimes(1);
+    expect(recordFailure).not.toHaveBeenCalled();
+  });
+
   it('records an unexpected throw as the failure reason', async () => {
     vi.mocked(runInstall).mockRejectedValue(new Error('boom'));
 

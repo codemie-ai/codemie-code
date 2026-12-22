@@ -63,7 +63,8 @@ export async function readUpdateState(): Promise<UpdateState | null> {
 
 /**
  * Records that an install of `target` is about to start. A different target starts a
- * fresh count. The count goes up before the install runs.
+ * fresh count. The count goes up before the install runs. A previous attempt for the same target
+ * that left no reason was interrupted: that is recorded here, so it stays visible while the retry runs.
  */
 export async function recordAttemptStart(target: string): Promise<void> {
   const current = await readUpdateState();
@@ -73,7 +74,10 @@ export async function recordAttemptStart(target: string): Promise<void> {
     attempts: (sameTarget ? current.attempts : 0) + 1,
     startedAt: Date.now(),
   };
-  if (sameTarget && current.lastReason !== undefined) next.lastReason = current.lastReason;
+  if (sameTarget) {
+    const reason = failureReason(current, false);
+    if (reason !== undefined) next.lastReason = reason;
+  }
   if (current?.noticeShownFor !== undefined) next.noticeShownFor = current.noticeShownFor;
   await writeState(next);
 }

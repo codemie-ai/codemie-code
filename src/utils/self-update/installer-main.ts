@@ -45,7 +45,7 @@ function bindIdentity(globalRoot: string | undefined): void {
 
 /**
  * Installs `argv[0]` in the background. Returns the exit code: 0 on success or a skip (another
- * install runs, or this user cannot update), 1 on failure. `runInstall` records its own failures;
+ * install runs, this user cannot update, or a hand install won), 1 on failure. `runInstall` records its own failures;
  * only an unexpected throw is recorded here, with an attempt of its own when the installer had not
  * counted one yet.
  */
@@ -69,6 +69,11 @@ export async function runInstallerMain(argv: string[]): Promise<number> {
     }
     if (result.skipped) {
       logger.debug(`[installer-main] Install of ${target} skipped: ${result.reason}`);
+      if (result.skipped === 'global-changed') {
+        // The hand-installed version stays until the next regular check
+        const { recordUpdateCheck } = await import('../cli-updater.js');
+        await recordUpdateCheck();
+      }
       return 0;
     }
     logger.error(`[installer-main] Install of ${target} failed: ${result.reason}`);

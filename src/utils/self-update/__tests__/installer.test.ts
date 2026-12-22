@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import fsp, { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import fsp, { mkdir, mkdtemp, readdir, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { getPlatformPackage } from '../../../agents/plugins/codemie-code-binary.js';
@@ -12,7 +12,10 @@ const pruneMock = vi.fn();
 const elevatedMock = vi.fn(() => false);
 
 vi.mock('../../exec.js', () => ({ exec: (...args: unknown[]) => execMock(...args) }));
-vi.mock('../../install-identity.js', () => ({ installIdentity: () => identityMock() }));
+vi.mock('../../install-identity.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../install-identity.js')>()),
+  installIdentity: () => identityMock(),
+}));
 vi.mock('../../orca-plugin/offer.js', () => ({ syncAfterInstall: (...args: unknown[]) => syncAfterInstallMock(...args) }));
 vi.mock('../prune.js', () => ({ pruneVersions: () => pruneMock() }));
 vi.mock('../elevation.js', () => ({ isElevatedProcess: () => elevatedMock() }));
@@ -25,6 +28,10 @@ interface TreeOptions {
   version?: string;
   withBin?: boolean;
   withOpencode?: boolean;
+  /** `engines.node` of the package. */
+  engine?: string;
+  /** Source of bin/codemie.js. */
+  binSource?: string;
 }
 
 /** Lays out what `npm install --prefix <root> @codemieai/code@<v>` leaves behind. */
@@ -33,15 +40,44 @@ async function plantTree(root: string, opts: TreeOptions = {}): Promise<void> {
   await mkdir(path.join(pkgRoot, 'bin'), { recursive: true });
   await writeFile(
     path.join(pkgRoot, 'package.json'),
-    JSON.stringify({ name: '@codemieai/code', version: opts.version ?? TARGET, bin: { codemie: './bin/codemie.js' } }),
+    JSON.stringify({
+      name: '@codemieai/code',
+      version: opts.version ?? TARGET,
+      bin: { codemie: './bin/codemie.js' },
+      engines: { node: opts.engine ?? '>=20.0.0' },
+    }),
     'utf-8'
   );
-  if (opts.withBin !== false) await writeFile(path.join(pkgRoot, 'bin', 'codemie.js'), '', 'utf-8');
-  if (opts.withOpencode !== false && PLATFORM_PKG) {
-    const binDir = path.join(root, 'node_modules', ...PLATFORM_PKG.split('/'), 'bin');
-    await mkdir(binDir, { recursive: true });
-    await writeFile(path.join(binDir, BIN_NAME), '', 'utf-8');
+  if (opts.withBin !== false) await writeFile(path.join(pkgRoot, 'bin', 'codemie.js'), opts.binSource ?? '', 'utf-8');
+  if (opts.withOpencode !== false) await plantOpencode(root);
+}
+
+/** Lays out what `npm install -g` leaves under `prefix`: the package and npm's command link. Returns the package root. */
+async function plantGlobalInstall(prefix: string): Promise<string> {
+  const windows = process.platform === 'win32';
+  const root = path.join(prefix, ...(windows ? [] : ['lib']), 'node_modules', '@codemieai', 'code');
+  await mkdir(path.join(root, 'bin'), { recursive: true });
+  await writeFile(path.join(root, 'bin', 'codemie.js'), '', 'utf-8');
+  await writeFile(path.join(root, 'package.json'), JSON.stringify({ version: '1.0.0', bin: { codemie: './bin/codemie.js' } }), 'utf-8');
+  if (windows) {
+    await writeFile(path.join(prefix, 'codemie.cmd'), '', 'utf-8');
+  } else {
+    await mkdir(path.join(prefix, 'bin'), { recursive: true });
+    await symlink(path.join(root, 'bin', 'codemie.js'), path.join(prefix, 'bin', 'codemie'));
   }
+  return root;
+}
+
+async function plantOpencode(root: string): Promise<void> {
+  if (!PLATFORM_PKG) return;
+  const binDir = path.join(root, 'node_modules', ...PLATFORM_PKG.split('/'), 'bin');
+  await mkdir(binDir, { recursive: true });
+  await writeFile(path.join(binDir, BIN_NAME), '', 'utf-8');
+}
+
+/** True for the call that starts a tree's own CLI (the other `node` calls are keytar probes). */
+function isStart(command: unknown, args: unknown): boolean {
+  return command === process.execPath && path.basename((args as string[])[0]) === 'codemie.js';
 }
 
 describe('runInstall', () => {
@@ -52,20 +88,20 @@ describe('runInstall', () => {
   let treeOptions: TreeOptions;
   let keytarCode: number;
   let keytarRunningCode: number;
+  let startCli: (entry: string) => Promise<{ code: number; stdout: string; stderr: string }>;
 
   beforeEach(async () => {
     home = await mkdtemp(path.join(tmpdir(), 'codemie-installer-'));
     previousHome = process.env.CODEMIE_HOME;
     process.env.CODEMIE_HOME = home;
     versions = path.join(home, 'versions');
-    globalRoot = path.join(home, 'global', 'node_modules', '@codemieai', 'code');
-    await mkdir(globalRoot, { recursive: true });
-    await writeFile(path.join(globalRoot, 'package.json'), JSON.stringify({ version: '1.0.0' }), 'utf-8');
+    globalRoot = await plantGlobalInstall(path.join(home, 'global'));
     identityMock.mockReturnValue({ globalRoot, stableEntry: '', codeRoot: globalRoot, version: '1.2.0', invokedAs: 'codemie' });
 
     treeOptions = {};
     keytarCode = 0;
     keytarRunningCode = 0;
+    startCli = async () => ({ code: 0, stdout: TARGET, stderr: '' });
     elevatedMock.mockReset();
     elevatedMock.mockReturnValue(false);
     execMock.mockReset();
@@ -74,6 +110,7 @@ describe('runInstall', () => {
         await plantTree(args[args.indexOf('--prefix') + 1], treeOptions);
         return { code: 0, stdout: '', stderr: '' };
       }
+      if (isStart(command, args)) return startCli(args[0]);
       if (command === process.execPath) {
         // The probe's last argument is the package.json keytar is resolved from
         const fromRunningTree = args[args.length - 1] === path.join(globalRoot, 'package.json');
@@ -176,15 +213,25 @@ describe('runInstall', () => {
   });
 
   describe('verify failures', () => {
-    const cases: Array<[string, () => void]> = [
+    const cases: Array<[string, () => void | Promise<void>]> = [
+      ['a release that needs a newer Node', () => { treeOptions = { engine: '>=999.0.0' }; }],
+      ['a release whose every Node range excludes this one', () => { treeOptions = { engine: '^1.0.0 || <2' }; }],
+      ['a CLI that exits with an error', () => { startCli = async () => ({ code: 1, stdout: '', stderr: 'Error: Cannot find module' }); }],
+      ['a CLI that hangs until the time limit', () => { startCli = async () => { throw new Error('Command timed out'); }; }],
+      ['a CLI that starts as another version', () => { startCli = async () => ({ code: 0, stdout: '1.9.9', stderr: '' }); }],
       ['a version mismatch', () => { treeOptions = { version: '1.9.9' }; }],
       ['a missing entry point', () => { treeOptions = { withBin: false }; }],
       ['keytar that does not load while it loads in the running version', () => { keytarCode = 1; }],
     ];
-    if (PLATFORM_PKG) cases.push(['an opencode binary that does not resolve', () => { treeOptions = { withOpencode: false }; }]);
+    if (PLATFORM_PKG) {
+      cases.push(['an opencode binary that resolves only in the running version', async () => {
+        treeOptions = { withOpencode: false };
+        await plantOpencode(path.join(home, 'global'));
+      }]);
+    }
 
     it.each(cases)('%s deletes staging, leaves the pointer alone and records the failure', async (_name, arrange) => {
-      arrange();
+      await arrange();
       await plantPointer('1.5.0');
       const before = await readPointer();
       const { runInstall } = await load();
@@ -208,6 +255,62 @@ describe('runInstall', () => {
 
       expect(result).toEqual({ ok: true, version: TARGET });
       expect((await readPointer())?.version).toBe(TARGET);
+    });
+
+    it('accepts a tree without the opencode binary when the running version has none either', async () => {
+      treeOptions = { withOpencode: false };
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toEqual({ ok: true, version: TARGET });
+      expect((await readPointer())?.version).toBe(TARGET);
+    });
+
+    it.each(['^1.0.0 || >= 20', `^${process.versions.node}`, 'lts/*'])('accepts engines.node %s', async (engine) => {
+      treeOptions = { engine };
+      const { runInstall } = await load();
+
+      expect(await runInstall(TARGET, { foreground: false })).toEqual({ ok: true, version: TARGET });
+    });
+
+    it('starts the tree with --version in a throwaway home, never the real one, and removes it', async () => {
+      const report = path.join(home, 'start-report.json');
+      treeOptions = {
+        binSource: `
+          const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
+          const env = process.env;
+          fs.mkdirSync(env.CODEMIE_HOME, { recursive: true });
+          fs.writeFileSync(path.join(env.CODEMIE_HOME, 'migrations.json'), '{}');
+          fs.writeFileSync(${JSON.stringify(report)}, JSON.stringify({
+            argv: process.argv.slice(2), codemieHome: env.CODEMIE_HOME, home: os.homedir(),
+            cwd: process.cwd(), nodeEnv: env.NODE_ENV, claudeDir: env.CLAUDE_CONFIG_DIR ?? null,
+          }));
+          console.log('Running migrations');
+          console.log('${TARGET}');`,
+      };
+      vi.stubEnv('CLAUDE_CONFIG_DIR', path.join(home, 'claude'));
+      const { exec: realExec } = await vi.importActual<typeof import('../../exec.js')>('../../exec.js');
+      const fake = execMock.getMockImplementation()!;
+      execMock.mockImplementation((command: string, args: string[], opts: Record<string, unknown>) =>
+        isStart(command, args) ? realExec(command, args, opts) : fake(command, args, opts)
+      );
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+      vi.unstubAllEnvs();
+
+      expect(result).toEqual({ ok: true, version: TARGET });
+      expect(existsSync(report)).toBe(true);
+      const seen = JSON.parse(await readFile(report, 'utf-8')) as Record<string, string>;
+      expect(seen).toMatchObject({ argv: ['--version'], nodeEnv: 'test', claudeDir: null });
+      expect(seen.codemieHome.startsWith(seen.home)).toBe(true);
+      expect(seen.home).not.toBe(home);
+      expect(path.basename(seen.cwd)).toBe(path.basename(seen.home));
+      expect(existsSync(seen.home)).toBe(false);
+      expect(existsSync(path.join(home, 'migrations.json'))).toBe(false);
+      const startCall = execMock.mock.calls.find((call) => isStart(call[0], call[1]))!;
+      expect((startCall[2] as { timeout?: number }).timeout).toBeGreaterThan(0);
     });
 
     it('a failed npm run returns ok:false without throwing', async () => {
@@ -280,6 +383,23 @@ describe('runInstall', () => {
       expect((await readPointer())?.version).toBe(TARGET);
     });
 
+    it('replaces an existing target that does not start with a fresh download', async () => {
+      await plantTree(path.join(versions, TARGET));
+      const marker = path.join(versions, TARGET, 'marker');
+      await writeFile(marker, 'x', 'utf-8');
+      startCli = async (entry) =>
+        entry.startsWith(path.join(versions, TARGET) + path.sep)
+          ? { code: 1, stdout: '', stderr: 'Error: Cannot find module' }
+          : { code: 0, stdout: TARGET, stderr: '' };
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toEqual({ ok: true, version: TARGET });
+      expect(npmCalls()).toHaveLength(1);
+      expect(existsSync(marker)).toBe(false);
+    });
+
     it('moves an incomplete target aside and installs in its place', async () => {
       await plantTree(path.join(versions, TARGET), { version: '1.9.9' });
       const { runInstall } = await load();
@@ -346,6 +466,96 @@ describe('runInstall', () => {
     });
   });
 
+  describe('binding the pointer to the global package', () => {
+    it('refuses to bind it to a package inside the versions folder, before downloading', async () => {
+      const inside = await plantGlobalInstall(path.join(versions, '1.9.0'));
+      identityMock.mockReturnValue({ globalRoot: inside, stableEntry: '', codeRoot: inside, version: '1.9.0', invokedAs: 'codemie' });
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result.ok ? '' : result.reason).toContain('versions folder');
+      expect(await readPointer()).toBeNull();
+      expect(npmCalls()).toHaveLength(0);
+    });
+
+    // Only these systems find one folder under two spellings
+    it.runIf(process.platform === 'darwin' || process.platform === 'win32')(
+      'writes the path as the hand-off resolves it, not with the case stored on disk',
+      async () => {
+        const spelled = globalRoot.replace(`${path.sep}global${path.sep}`, `${path.sep}GLOBAL${path.sep}`);
+        identityMock.mockReturnValue({ globalRoot: spelled, stableEntry: '', codeRoot: globalRoot, version: '1.0.0', invokedAs: 'codemie' });
+        const { runInstall } = await load();
+
+        expect(await runInstall(TARGET, { foreground: false })).toEqual({ ok: true, version: TARGET });
+
+        expect((await readPointer())?.globalDir).toBe(realpathSync(spelled));
+      }
+    );
+  });
+
+  describe('a hand install of the global package', () => {
+    /** Replaces the global package with fresh files, as `npm install -g` does. */
+    async function reinstallGlobal(version: string): Promise<void> {
+      await rm(globalRoot, { recursive: true, force: true });
+      await mkdir(path.join(globalRoot, 'bin'), { recursive: true });
+      await writeFile(path.join(globalRoot, 'bin', 'codemie.js'), '', 'utf-8');
+      await writeFile(path.join(globalRoot, 'package.json'), JSON.stringify({ version, bin: { codemie: './bin/codemie.js' } }), 'utf-8');
+    }
+
+    /** Runs `change` while npm downloads the update. */
+    function duringDownload(change: () => Promise<void>): void {
+      const plant = execMock.getMockImplementation()!;
+      execMock.mockImplementation(async (command: string, args: string[], opts: unknown) => {
+        if (command === 'npm') await change();
+        return plant(command, args, opts);
+      });
+    }
+
+    const changes: Array<[string, () => Promise<void>]> = [
+      ['installs a newer version', () => reinstallGlobal('2.0.1')],
+      ['reinstalls the same version', () => reinstallGlobal('1.0.0')],
+      ['has not put its package back yet', () => rm(globalRoot, { recursive: true, force: true })],
+    ];
+
+    it.each(changes)('that %s during the download is not overridden, and leaves nothing to retry', async (_name, change) => {
+      duringDownload(change);
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toMatchObject({ ok: false, skipped: 'global-changed' });
+      expect(await readPointer()).toBeNull();
+      expect(existsSync(path.join(versions, 'update-state.json'))).toBe(false);
+      expect(await stagingLeft()).toEqual([]);
+      expect(syncAfterInstallMock).not.toHaveBeenCalled();
+      expect(existsSync(path.join(home, '.update-lock'))).toBe(false);
+    });
+
+    it('whose postinstall only now deletes the pointer is not overridden', async () => {
+      await plantPointer('1.5.0');
+      duringDownload(() => rm(path.join(versions, 'active.json')));
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toMatchObject({ ok: false, skipped: 'global-changed' });
+      expect(await readPointer()).toBeNull();
+    });
+
+    it('that is already newer than the target stops the install before the download', async () => {
+      await reinstallGlobal('2.0.1');
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: false });
+
+      expect(result).toMatchObject({ ok: false, skipped: 'global-changed', reason: expect.stringContaining('2.0.1') });
+      expect(npmCalls()).toHaveLength(0);
+      expect(await readPointer()).toBeNull();
+      expect(existsSync(path.join(versions, 'update-state.json'))).toBe(false);
+    });
+  });
+
   describe('lock and preconditions', () => {
     it('records the attempt before sweeping leftovers, so an installer that dies early is still counted', async () => {
       let stateAtSweep: unknown = 'not swept';
@@ -397,15 +607,43 @@ describe('runInstall', () => {
       expect(existsSync(path.join(home, '.update-lock'))).toBe(false);
     });
 
-    it('skips without npm or the lock when the global package is not writable', async () => {
-      identityMock.mockReturnValue({ globalRoot: path.join(home, 'missing'), stableEntry: '', codeRoot: '', version: '1.0.0', invokedAs: 'codemie' });
+    const blocked: Array<[string, () => void | Promise<void>]> = [
+      ['not-global', async () => {
+        const checkout = path.join(home, 'checkout');
+        await mkdir(checkout);
+        await writeFile(path.join(checkout, 'package.json'), JSON.stringify({ version: '1.0.0' }), 'utf-8');
+        identityMock.mockReturnValue({ globalRoot: checkout, stableEntry: '', codeRoot: checkout, version: '1.0.0', invokedAs: 'codemie' });
+      }],
+      ['elevated', () => { elevatedMock.mockReturnValue(true); }],
+      ['not-writable', () => {
+        const denied = Object.assign(new Error('denied'), { code: 'EACCES' });
+        vi.spyOn(fsp, 'access').mockRejectedValue(denied);
+        vi.spyOn(fsp, 'open').mockRejectedValue(denied);
+      }],
+    ];
+
+    it.each(blocked)('skips as %s without npm, the lock or a version folder', async (skipped, arrange) => {
+      await arrange();
       const { runInstall } = await load();
 
       const result = await runInstall(TARGET, { foreground: false });
 
-      expect(result).toMatchObject({ ok: false, skipped: 'not-writable' });
+      expect(result).toMatchObject({ ok: false, skipped });
       expect(execMock).not.toHaveBeenCalled();
       expect(existsSync(path.join(home, '.update-lock'))).toBe(false);
+      expect(existsSync(versions)).toBe(false);
+    });
+
+    it('explains an npm permission error without advising sudo', async () => {
+      execMock.mockResolvedValue({ code: 1, stdout: '', stderr: 'npm error code EACCES' });
+      const { runInstall } = await load();
+
+      const result = await runInstall(TARGET, { foreground: true });
+
+      const reason = result.ok ? '' : result.reason;
+      expect(reason).toContain('EACCES');
+      expect(reason).toContain('npm cache');
+      expect(reason).not.toMatch(/sudo|elevated permissions/);
     });
 
     it('refuses an invalid target version', async () => {
@@ -415,19 +653,6 @@ describe('runInstall', () => {
 
       expect(result.ok).toBe(false);
       expect(execMock).not.toHaveBeenCalled();
-    });
-  });
-
-  describe('canWriteGlobalPackage', () => {
-    it('is true for a writable global package root', async () => {
-      const { canWriteGlobalPackage } = await load();
-      expect(await canWriteGlobalPackage()).toBe(true);
-    });
-
-    it('is false when the process is elevated (root, or an Administrator token on Windows)', async () => {
-      elevatedMock.mockReturnValue(true);
-      const { canWriteGlobalPackage } = await load();
-      expect(await canWriteGlobalPackage()).toBe(false);
     });
   });
 });
