@@ -443,7 +443,7 @@ export function createSkillsSubcommand(): Command {
     .description("Publish a skill to the marketplace")
     .option(
       "--categories <categories>",
-      "Comma-separated list of categories (max 3)",
+      "Comma-separated category ids from list-categories (max 3)",
     )
     .action(async (id: string, opts) => {
       const client = await getSdkClient();
