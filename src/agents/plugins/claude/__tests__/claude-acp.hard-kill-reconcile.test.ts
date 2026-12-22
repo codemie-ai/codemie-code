@@ -77,6 +77,13 @@ function placeTranscript(name: string): void {
   copyFileSync(FIXTURE, join(dir, name));
 }
 
+function placeTranscriptText(name: string, text: string): string {
+  const dir = join(root, 'claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, name), text);
+  return join(dir, name);
+}
+
 function lineTotals(id: string, prefix = ''): { added: number; removed: number } {
   const path = join(sessionsDir, `${prefix}${id}_metrics.jsonl`);
   const deltas = existsSync(path) ? readFileSync(path, 'utf-8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [];
@@ -140,6 +147,36 @@ describe('hard-killed claude-acp record at the next start', () => {
 
     await startPass();
     expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 7, removed: 2 });
+  });
+
+  it('gives each of two stranded records in one directory its own transcript and totals, unchanged over a second pass', async () => {
+    const SECOND_ID = '00000000-0000-4000-8000-0000000000e3';
+    const SECOND_START = Date.parse('2026-11-26T15:00:00Z');
+    strandedRecord(SESSION_ID, cwd);
+    strandedRecord(SECOND_ID, cwd, { startTime: SECOND_START, ownerStartedAt: SECOND_START });
+
+    // A's chat (14:50, 7 added / 2 removed) began after A's start and before B's; B's chat (16:50) is only
+    // the fixture's first Write, under other ids and a later hour: 5 added / 0 removed
+    const own = placeTranscriptText('acp-a.jsonl', readFileSync(FIXTURE, 'utf-8'));
+    const secondText = readFileSync(FIXTURE, 'utf-8').split('\n').filter(Boolean).slice(0, 2).join('\n')
+      .replace(/uuid-/g, 'uuid-b-').replace(/msg_bdrk_/g, 'msg_bdrk_b').replace(/toolu_bdrk_/g, 'toolu_bdrk_b')
+      .replace(/2026-11-26T14:/g, '2026-11-26T16:') + '\n';
+    const second = placeTranscriptText('acp-b.jsonl', secondText);
+
+    const check = (): void => {
+      const a = JSON.parse(readFileSync(join(sessionsDir, `completed_${SESSION_ID}.json`), 'utf-8'));
+      const b = JSON.parse(readFileSync(join(sessionsDir, `completed_${SECOND_ID}.json`), 'utf-8'));
+      expect([a.status, b.status]).toEqual(['completed', 'completed']);
+      expect(a.correlation.agentSessionFile).toBe(own);
+      expect(b.correlation.agentSessionFile).toBe(second);
+      expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 7, removed: 2 });
+      expect(lineTotals(SECOND_ID, 'completed_')).toEqual({ added: 5, removed: 0 });
+    };
+
+    await startPass();
+    check();
+    await startPass();
+    check();
   });
 
   it('finalizes a stranded plain claude record without metrics, as on main, whatever transcripts sit in its project dir', async () => {
