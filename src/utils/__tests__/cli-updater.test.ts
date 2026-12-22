@@ -19,7 +19,8 @@ vi.mock('../processes.js', () => ({
   getLatestVersion: vi.fn()
 }));
 
-vi.mock('../npm-prefix.js', () => ({
+vi.mock('../npm-prefix.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../npm-prefix.js')>()),
   getNpmPrefixArgs: vi.fn(),
   // Not an npm global install, so updateCli goes through installGlobal
   getCodemieNpmPrefix: vi.fn(() => null)
@@ -27,6 +28,7 @@ vi.mock('../npm-prefix.js', () => ({
 
 import { installGlobal, getLatestVersion } from '../processes.js';
 import { getNpmPrefixArgs } from '../npm-prefix.js';
+import { CliUpdateError } from '../errors.js';
 import { updateCli, isCodemieConnectInstall, checkAndPromptForUpdate } from '../cli-updater.js';
 
 describe('updateCli', () => {
@@ -57,6 +59,18 @@ describe('updateCli', () => {
     const printed = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
     expect(printed).toContain('npm install -g @codemieai/code@1.2.3');
     expect(printed).not.toContain('--prefix');
+  });
+
+  it('prints the reason instead of the npm command when the installed version was kept on purpose', async () => {
+    vi.mocked(installGlobal).mockRejectedValue(new CliUpdateError('1.2.3 was downloaded but does not start'));
+    const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+
+    await expect(updateCli('1.2.3', true)).rejects.toThrow(CliUpdateError);
+
+    const printed = logSpy.mock.calls.map((call) => call.join(' ')).join('\n');
+    expect(printed).toContain('1.2.3 was downloaded but does not start');
+    expect(printed).not.toContain('npm install');
   });
 });
 

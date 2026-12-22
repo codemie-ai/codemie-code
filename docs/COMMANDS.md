@@ -52,7 +52,7 @@ node scripts/orca-plugin.mjs <install|update|status> [--yes]   # Same logic from
 
 ### Automatic updates and first installation
 
-Global npm installs and upgrades run an Orca check in `postinstall`. This includes `codemie self-update` and CLI auto-updates. Local dependency installs, CI and npm installs with `--ignore-scripts` skip this step.
+Global npm installs and upgrades run an Orca check in `postinstall`. This includes `codemie self-update` and CLI auto-updates. Local dependency installs, CI and npm installs with `--ignore-scripts` (or `ignore-scripts=true` in the npm config, which updates honour too) skip this step.
 
 - If the bundled plugin is registered and its content changed, CodeMie updates it without a prompt. Orca retains existing approvals. If an update requires new permissions, use `codemie orca-plugin update` in a terminal to review them.
 - If the plugin is missing, one question covers installation and the worker access Orca lists. The CLI records the offer in `~/.codemie/orca-plugin-offered.json` and honors refusals from previous versions. Declining stops future offers across upgrades. Use `codemie orca-plugin install` to opt in later.

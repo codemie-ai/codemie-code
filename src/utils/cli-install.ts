@@ -10,14 +10,27 @@
  * and PATH stay valid. A failure before the renames leaves the old version as it was.
  */
 
-import { existsSync } from 'fs';
-import { copyFile, lstat, mkdir, mkdtemp, readdir, readFile, readlink, rm, stat, symlink } from 'fs/promises';
+import { constants, existsSync } from 'fs';
+import {
+  access,
+  copyFile,
+  lstat,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  readlink,
+  rm,
+  stat,
+  symlink
+} from 'fs/promises';
 import path from 'path';
 import { renameWithRetry } from './atomic-write.js';
-import { CliUpdateError, getErrorMessage } from './errors.js';
+import { CliUpdateError, getErrorMessage, parseNpmError } from './errors.js';
 import { exec } from './exec.js';
 import { logger } from './logger.js';
-import { getCodemieNpmPrefix, getCodemiePackageDir, getNpmBinDir } from './npm-prefix.js';
+import { getCodemieNpmPrefix, getCodemiePackageDir, getNpmBinDir, NPM_CONFIG_TIMEOUT_MS } from './npm-prefix.js';
+import { isWindows } from './platform.js';
 import { installGlobal } from './processes.js';
 
 export const CLI_PACKAGE_NAME = '@codemieai/code';
@@ -27,19 +40,26 @@ const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 const START_CHECK_TIMEOUT_MS = 60 * 1000;
 const POSTINSTALL_TIMEOUT_MS = 60 * 1000;
 
+/** The longest an update can take. The update lock in cli-updater.ts must not expire before that. */
+export const CLI_INSTALL_MAX_MS =
+  NPM_CONFIG_TIMEOUT_MS + INSTALL_TIMEOUT_MS + START_CHECK_TIMEOUT_MS + POSTINSTALL_TIMEOUT_MS;
+
 // npm skips dot folders in node_modules, so a leftover work folder is never taken for a package.
 const WORK_DIR_PREFIX = '.codemie-update-';
 // Longer than any update takes, so the folder of an update that is still running is never removed.
 const ORPHANED_WORK_DIR_MS = 60 * 60 * 1000;
 
-/** Tells scripts/postinstall.mjs that it runs in the work folder, not in the final location. */
+/**
+ * Tells scripts/postinstall.mjs that it runs in the work folder, not in the final location. The value is a
+ * file the script creates: without it npm did not run the script (`ignore-scripts`), so neither may the updater.
+ */
 const STAGED_INSTALL_ENV = 'CODEMIE_STAGED_INSTALL';
 
 /**
  * Install a version of the CodeMie CLI over the running one.
  *
  * @param version - Exact version to install
- * @throws {NpmError} If npm fails; the installed version is untouched
+ * @throws {NpmError} If npm fails or the install folder is not writable; the installed version is untouched
  * @throws {CliUpdateError} If the new version does not start or cannot be put in place
  */
 export async function installCliVersion(version: string): Promise<void> {
@@ -55,30 +75,46 @@ export async function installCliVersion(version: string): Promise<void> {
   const modulesDir = path.resolve(packageDir, '..', '..');
   await removeOrphanedWorkDirs(modulesDir);
 
-  const workDir = await mkdtemp(path.join(modulesDir, WORK_DIR_PREFIX));
+  const workDir = await createWorkDir(version, modulesDir, packageDir);
+  const previousDir = path.join(workDir, 'previous');
+  const postinstallMarker = path.join(workDir, 'postinstall-allowed');
   try {
     const stagedPrefix = path.join(workDir, 'next');
     await mkdir(stagedPrefix);
     await installGlobal(CLI_PACKAGE_NAME, {
       version,
-      force: true,
       timeout: INSTALL_TIMEOUT_MS,
       prefix: stagedPrefix,
-      env: { [STAGED_INSTALL_ENV]: '1' }
+      env: { [STAGED_INSTALL_ENV]: postinstallMarker }
     });
 
     const stagedPackageDir = getCodemiePackageDir(stagedPrefix);
     await assertStarts(stagedPackageDir, version, path.join(workDir, 'home'));
-    await swapPackage(packageDir, stagedPackageDir, path.join(workDir, 'previous'));
+    await swapPackage(packageDir, stagedPackageDir, previousDir);
 
     // The new version is in place and works: nothing below may report the update as failed
-    await updateCommands(getNpmBinDir(stagedPrefix), getNpmBinDir(prefix));
-    await runPostinstall(packageDir, prefix);
+    await updateCommands(getNpmBinDir(stagedPrefix), getNpmBinDir(prefix), previousDir);
+    if (existsSync(postinstallMarker)) {
+      await runPostinstall(packageDir, prefix);
+    }
   } finally {
     // Without a package folder the work folder holds the only copy of the old version
     if (existsSync(packageDir)) {
       await removeDir(workDir);
     }
+  }
+}
+
+/** Create the work folder, or fail before the download when the package cannot be replaced afterwards. */
+async function createWorkDir(version: string, modulesDir: string, packageDir: string): Promise<string> {
+  try {
+    // Moving a folder to another parent needs write access to both parents and to the folder itself
+    for (const dir of [modulesDir, path.dirname(packageDir), packageDir]) {
+      await access(dir, constants.W_OK);
+    }
+    return await mkdtemp(path.join(modulesDir, WORK_DIR_PREFIX));
+  } catch (error) {
+    throw parseNpmError(error, `Failed to install ${CLI_PACKAGE_NAME}@${version}`);
   }
 }
 
@@ -131,10 +167,11 @@ async function readCommand(file: string): Promise<string | null> {
 }
 
 /**
- * Add the commands that are new or changed in this version. npm's links and shims are relative to the
- * prefix, so the staged ones are valid as they are; unchanged ones are not touched, hooks may be running them.
+ * Add the commands that are new or changed in this version and remove the ones it no longer has. npm's links
+ * and shims are relative to the prefix, so the staged ones are valid as they are; unchanged ones are not
+ * touched, hooks may be running them.
  */
-async function updateCommands(stagedBinDir: string, binDir: string): Promise<void> {
+async function updateCommands(stagedBinDir: string, binDir: string, previousDir: string): Promise<void> {
   try {
     for (const entry of await readdir(stagedBinDir, { withFileTypes: true })) {
       if (entry.isDirectory()) continue;
@@ -152,8 +189,30 @@ async function updateCommands(stagedBinDir: string, binDir: string): Promise<voi
       }
       await renameWithRetry(temp, target);
     }
+    await removeDroppedCommands(stagedBinDir, binDir, previousDir);
   } catch (error) {
     logger.warn(`CodeMie CLI was updated, but some of its commands were not: ${getErrorMessage(error)}`);
+  }
+}
+
+/** Remove the commands of the previous version that the new one does not have, as an in-place npm install does. */
+async function removeDroppedCommands(stagedBinDir: string, binDir: string, previousDir: string): Promise<void> {
+  const manifest = JSON.parse(await readFile(path.join(previousDir, 'package.json'), 'utf8')) as {
+    bin?: Record<string, string>;
+  };
+  const files = Object.keys(manifest.bin ?? {}).flatMap(name =>
+    isWindows() ? [name, `${name}.cmd`, `${name}.ps1`] : [name]
+  );
+  for (const file of files) {
+    if ((await readCommand(path.join(stagedBinDir, file))) !== null) continue;
+    // The name may belong to another package by now
+    const command = (await readCommand(path.join(binDir, file)))?.replaceAll('\\', '/');
+    const isOurs = isWindows()
+      ? command?.includes(`/node_modules/${CLI_PACKAGE_NAME}/`)
+      : command?.startsWith(`../lib/node_modules/${CLI_PACKAGE_NAME}/`);
+    if (isOurs) {
+      await rm(path.join(binDir, file), { force: true });
+    }
   }
 }
 

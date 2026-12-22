@@ -153,6 +153,34 @@ describe('npm-prefix', () => {
     });
   });
 
+  describe('getNpmGlobalConfigArgs', () => {
+    beforeEach(() => {
+      vi.resetModules();
+      vi.clearAllMocks();
+    });
+
+    it('names the global config file npm uses now', async () => {
+      const { exec } = await import('@/utils/exec.js');
+      vi.mocked(exec).mockResolvedValue({ code: 0, stdout: '/usr/local/etc/npmrc\n', stderr: '' });
+      const { getNpmGlobalConfigArgs } = await import('../npm-prefix.js');
+
+      await expect(getNpmGlobalConfigArgs()).resolves.toEqual(['--globalconfig', '/usr/local/etc/npmrc']);
+      expect(exec).toHaveBeenCalledWith(
+        'npm',
+        ['config', 'get', 'globalconfig'],
+        expect.objectContaining({ timeout: 30_000 })
+      );
+    });
+
+    it('fails instead of dropping the registry and proxy settings when npm does not answer', async () => {
+      const { exec } = await import('@/utils/exec.js');
+      vi.mocked(exec).mockRejectedValue(new Error('Command timed out after 30000ms'));
+      const { getNpmGlobalConfigArgs } = await import('../npm-prefix.js');
+
+      await expect(getNpmGlobalConfigArgs()).rejects.toThrow('global config file');
+    });
+  });
+
   describe('getNpmPrefixArgs', () => {
     const fakePrefix = isWin ? 'C:\\FakePrefix' : '/fake/prefix';
     const fakePackageDir = isWin

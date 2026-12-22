@@ -17,6 +17,7 @@ import path from 'path';
 import chalk from 'chalk';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
+import { CliUpdateError } from './errors.js';
 import { getLatestVersion } from './processes.js';
 import { CLI_PACKAGE_NAME, installCliVersion } from './cli-install.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
@@ -39,8 +40,8 @@ const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
 const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 
 // A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Must stay longer than the timeouts in cli-install.ts together.
-const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
+// mid-update) and is reclaimed. Must stay longer than CLI_INSTALL_MAX_MS.
+export const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
 
 /**
  * Get the current CLI version from package.json
@@ -301,10 +302,15 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log();
     console.error(chalk.red('✗ Failed to update CodeMie CLI'));
     console.log();
-    const [, prefix] = await getNpmPrefixArgs();
-    const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
-    console.log(chalk.yellow('  You can manually update with:'));
-    console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
+    if (error instanceof CliUpdateError) {
+      // The installed version was kept on purpose: `npm install -g` would put the same release over it unchecked
+      console.log(chalk.yellow(`  ${error.message}`));
+    } else {
+      const [, prefix] = await getNpmPrefixArgs();
+      const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
+      console.log(chalk.yellow('  You can manually update with:'));
+      console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
+    }
     console.log();
     console.log(chalk.dim('  💡 To disable auto-update: export CODEMIE_AUTO_UPDATE=false'));
     console.log();

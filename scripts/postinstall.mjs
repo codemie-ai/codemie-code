@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, appendFileSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, appendFileSync, chmodSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +18,11 @@ if (process.platform === 'darwin') {
 
 // The CLI updater installs into a work folder and runs this script again once the package is in its final
 // place (src/utils/cli-install.ts). Everything below records the package path, so it has to wait for that.
-if (process.env.CODEMIE_STAGED_INSTALL === '1') process.exit(0);
+// The file tells the updater that npm is allowed to run this script (no `ignore-scripts`).
+if (process.env.CODEMIE_STAGED_INSTALL) {
+  writeFileSync(process.env.CODEMIE_STAGED_INSTALL, '');
+  process.exit(0);
+}
 
 function getNpmBinDir() {
   try {
