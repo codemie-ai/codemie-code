@@ -8,6 +8,8 @@
  * Here npm installs into a work folder next to the package while the old version keeps working. The
  * new version is started once, then two renames put it in place. Its path does not change, so hooks
  * and PATH stay valid. A failure before the renames leaves the old version as it was.
+ *
+ * Where the package cannot be swapped like that, npm installs over it as before.
  */
 
 import { constants, existsSync } from 'fs';
@@ -40,9 +42,20 @@ const INSTALL_TIMEOUT_MS = 3 * 60 * 1000;
 const START_CHECK_TIMEOUT_MS = 60 * 1000;
 const POSTINSTALL_TIMEOUT_MS = 60 * 1000;
 
-/** The longest an update can take. The update lock in cli-updater.ts must not expire before that. */
+// About 10 seconds. Windows antivirus and indexers open the files npm has just written; npm waits for them too.
+const PACKAGE_RENAME_ATTEMPTS = 32;
+const PACKAGE_RENAME_MAX_MS = 10 * 1000;
+
+/**
+ * The longest an update can take: two config lookups, npm, the start check, three renames (out, in, back) and
+ * then npm again when the package has to be installed in place. The lock in cli-updater.ts must outlast it.
+ */
 export const CLI_INSTALL_MAX_MS =
-  NPM_CONFIG_TIMEOUT_MS + INSTALL_TIMEOUT_MS + START_CHECK_TIMEOUT_MS + POSTINSTALL_TIMEOUT_MS;
+  2 * NPM_CONFIG_TIMEOUT_MS +
+  INSTALL_TIMEOUT_MS +
+  START_CHECK_TIMEOUT_MS +
+  3 * PACKAGE_RENAME_MAX_MS +
+  Math.max(INSTALL_TIMEOUT_MS, POSTINSTALL_TIMEOUT_MS);
 
 // npm skips dot folders in node_modules, so a leftover work folder is never taken for a package.
 const WORK_DIR_PREFIX = '.codemie-update-';
@@ -63,19 +76,20 @@ const STAGED_INSTALL_ENV = 'CODEMIE_STAGED_INSTALL';
  * @throws {CliUpdateError} If the new version does not start or cannot be put in place
  */
 export async function installCliVersion(version: string): Promise<void> {
+  // No prefix: a dev checkout, `npm link` or another package manager's layout, there is no package folder to swap
   const prefix = getCodemieNpmPrefix();
-  if (!prefix) {
-    // A dev checkout, `npm link` or another package manager's layout: there is no package folder to swap
+  if (!prefix || !(await installAside(version, prefix))) {
     await installGlobal(CLI_PACKAGE_NAME, { version, force: true, timeout: INSTALL_TIMEOUT_MS });
-    return;
   }
+}
 
+/** Install next to the running version and swap. `false`: nothing was changed, the package cannot be swapped. */
+async function installAside(version: string, prefix: string): Promise<boolean> {
   const packageDir = getCodemiePackageDir(prefix);
-  // Same volume as the package, so the renames cannot turn into copies
+  // Same volume as the package, so it can be renamed into place
   const modulesDir = path.resolve(packageDir, '..', '..');
-  await removeOrphanedWorkDirs(modulesDir);
-
   const workDir = await createWorkDir(version, modulesDir, packageDir);
+  await removeOrphanedWorkDirs(modulesDir);
   const previousDir = path.join(workDir, 'previous');
   const postinstallMarker = path.join(workDir, 'postinstall-allowed');
   try {
@@ -90,13 +104,15 @@ export async function installCliVersion(version: string): Promise<void> {
 
     const stagedPackageDir = getCodemiePackageDir(stagedPrefix);
     await assertStarts(stagedPackageDir, version, path.join(workDir, 'home'));
-    await swapPackage(packageDir, stagedPackageDir, previousDir);
+    if (!(await isOnlyPackage(path.resolve(stagedPackageDir, '..', '..')))) return false;
+    if (!(await swapPackage(packageDir, stagedPackageDir, previousDir))) return false;
 
     // The new version is in place and works: nothing below may report the update as failed
     await updateCommands(getNpmBinDir(stagedPrefix), getNpmBinDir(prefix), previousDir);
     if (existsSync(postinstallMarker)) {
       await runPostinstall(packageDir, prefix);
     }
+    return true;
   } finally {
     // Without a package folder the work folder holds the only copy of the old version
     if (existsSync(packageDir)) {
@@ -121,40 +137,86 @@ async function createWorkDir(version: string, modulesDir: string, packageDir: st
 /** Run `codemie --version` of the staged copy, so a broken download never replaces a working CLI. */
 async function assertStarts(packageDir: string, version: string, home: string): Promise<void> {
   await mkdir(home);
-  const result = await exec(process.execPath, [path.join(packageDir, 'bin', 'codemie.js'), '--version'], {
-    cwd: home,
-    // A home of its own: start-up migrations must not touch the user's files before the version is installed
-    env: { HOME: home, USERPROFILE: home, CODEMIE_HOME: path.join(home, '.codemie'), NODE_ENV: 'test' },
-    timeout: START_CHECK_TIMEOUT_MS,
-    closeStdin: true
-  });
-
-  const printed = result.stdout.split(/\r?\n/).map(line => line.trim());
-  if (result.code !== 0 || !printed.includes(version)) {
-    logger.debug('Staged CLI start check failed', { code: result.code, stdout: result.stdout, stderr: result.stderr });
-    throw new CliUpdateError(`CodeMie CLI ${version} was downloaded but does not start; the installed version is kept`);
+  try {
+    const { code, stdout, stderr } = await exec(
+      process.execPath,
+      [path.join(packageDir, 'bin', 'codemie.js'), '--version'],
+      {
+        cwd: home,
+        // A home of its own: start-up migrations must not touch the user's files before the version is installed
+        env: { HOME: home, USERPROFILE: home, CODEMIE_HOME: path.join(home, '.codemie'), NODE_ENV: 'test' },
+        timeout: START_CHECK_TIMEOUT_MS,
+        closeStdin: true
+      }
+    );
+    if (code === 0 && stdout.split(/\r?\n/).some(line => line.trim() === version)) return;
+    logger.debug('Staged CLI start check failed', { code, stdout, stderr });
+  } catch (error) {
+    // It hung, was killed by a signal or could not be run at all
+    logger.debug('Staged CLI start check did not finish:', error);
   }
+  throw new CliUpdateError(`CodeMie CLI ${version} was downloaded but does not start; the installed version is kept`);
 }
 
-/** Put the staged package in place of the installed one, or leave the installed one where it was. */
-async function swapPackage(packageDir: string, stagedPackageDir: string, previousDir: string): Promise<void> {
+/**
+ * Whether npm put nothing next to the package. A peer dependency goes there: the start check finds it in the
+ * work folder, but moving the package alone would leave it behind.
+ */
+async function isOnlyPackage(modulesDir: string): Promise<boolean> {
+  const [scope, name] = CLI_PACKAGE_NAME.split('/');
+  const others = [
+    ...(await readdir(modulesDir)).filter(entry => entry !== scope),
+    ...(await readdir(path.join(modulesDir, scope))).filter(entry => entry !== name)
+  ].filter(entry => !entry.startsWith('.'));
+  if (others.length > 0) {
+    logger.debug(`Installing the CLI in place, it needs packages next to it: ${others.join(', ')}`);
+  }
+  return others.length === 0;
+}
+
+/** Whether a failed rename means that a running process holds the files. */
+function isInUse(error: unknown): boolean {
+  const code = (error as NodeJS.ErrnoException)?.code;
+  return code === 'EBUSY' || code === 'EPERM' || (code === 'EACCES' && isWindows());
+}
+
+/**
+ * Put the staged package in place of the installed one, or leave the installed one where it was.
+ *
+ * @returns `false` when the installed package cannot be moved at all: in a container it belongs to an image layer
+ */
+async function swapPackage(packageDir: string, stagedPackageDir: string, previousDir: string): Promise<boolean> {
   try {
-    await renameWithRetry(packageDir, previousDir);
+    await renameWithRetry(packageDir, previousDir, PACKAGE_RENAME_ATTEMPTS);
   } catch (error) {
+    if ((error as NodeJS.ErrnoException)?.code === 'EXDEV') {
+      logger.debug('Installing the CLI in place, its folder cannot be renamed:', error);
+      return false;
+    }
     throw new CliUpdateError(
-      `The installed CodeMie CLI is in use and was not replaced (${getErrorMessage(error)}). ` +
-        'Close agent sessions, run "codemie proxy stop", then "codemie self-update"'
+      isInUse(error)
+        ? `The installed CodeMie CLI is in use and was not replaced (${getErrorMessage(error)}). ` +
+            'Close agent sessions, run "codemie proxy stop", then "codemie self-update"'
+        : `The installed CodeMie CLI was not replaced (${getErrorMessage(error)})`
     );
   }
 
   try {
-    await renameWithRetry(stagedPackageDir, packageDir);
+    await renameWithRetry(stagedPackageDir, packageDir, PACKAGE_RENAME_ATTEMPTS);
   } catch (error) {
-    await renameWithRetry(previousDir, packageDir);
+    try {
+      await renameWithRetry(previousDir, packageDir, PACKAGE_RENAME_ATTEMPTS);
+    } catch (restoreError) {
+      throw new CliUpdateError(
+        `The update stopped halfway and the codemie command does not work now (${getErrorMessage(restoreError)}). ` +
+          `Move "${previousDir}" back to "${packageDir}", or run "npm install -g ${CLI_PACKAGE_NAME}"`
+      );
+    }
     throw new CliUpdateError(
       `The new CodeMie CLI could not be put in place, the installed version is kept (${getErrorMessage(error)})`
     );
   }
+  return true;
 }
 
 /** What a command in npm's bin folder runs: the link target on POSIX, the shim's text on Windows. */
@@ -172,26 +234,47 @@ async function readCommand(file: string): Promise<string | null> {
  * touched, hooks may be running them.
  */
 async function updateCommands(stagedBinDir: string, binDir: string, previousDir: string): Promise<void> {
-  try {
-    for (const entry of await readdir(stagedBinDir, { withFileTypes: true })) {
-      if (entry.isDirectory()) continue;
-      const source = path.join(stagedBinDir, entry.name);
-      const target = path.join(binDir, entry.name);
-      const command = await readCommand(source);
-      if (command === null || command === (await readCommand(target))) continue;
+  // npm links no commands with `bin-links=false`: then there is nothing to compare the installed ones with
+  if (!existsSync(stagedBinDir)) return;
 
-      const temp = `${target}${WORK_DIR_PREFIX}tmp`;
-      await rm(temp, { force: true });
-      if (entry.isSymbolicLink()) {
-        await symlink(command, temp);
-      } else {
-        await copyFile(source, temp);
-      }
-      await renameWithRetry(temp, target);
+  const failed: string[] = [];
+  for (const file of await readdir(stagedBinDir)) {
+    try {
+      await updateCommand(path.join(stagedBinDir, file), path.join(binDir, file));
+    } catch (error) {
+      logger.warn(`Could not update the ${file} command: ${getErrorMessage(error)}`);
+      failed.push(file);
     }
+  }
+  if (failed.length > 0) {
+    logger.notice(`CodeMie CLI was updated, but these commands in ${binDir} were not: ${failed.join(', ')}`);
+  }
+
+  try {
     await removeDroppedCommands(stagedBinDir, binDir, previousDir);
   } catch (error) {
-    logger.warn(`CodeMie CLI was updated, but some of its commands were not: ${getErrorMessage(error)}`);
+    logger.warn(`Could not remove the commands the new CLI version no longer has: ${getErrorMessage(error)}`);
+  }
+}
+
+async function updateCommand(source: string, target: string): Promise<void> {
+  const sourceStat = await lstat(source);
+  if (sourceStat.isDirectory()) return;
+  const command = await readCommand(source);
+  if (command === null || command === (await readCommand(target))) return;
+
+  const temp = `${target}${WORK_DIR_PREFIX}tmp`;
+  await rm(temp, { force: true });
+  try {
+    if (sourceStat.isSymbolicLink()) {
+      await symlink(command, temp);
+    } else {
+      await copyFile(source, temp);
+    }
+    await renameWithRetry(temp, target);
+  } finally {
+    // npm's bin folder is on PATH; after a successful rename there is nothing left to remove
+    await rm(temp, { force: true });
   }
 }
 

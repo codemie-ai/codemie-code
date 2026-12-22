@@ -175,11 +175,22 @@ export async function getCodemieOrGlobalNpmPrefix(): Promise<string | null> {
 /**
  * `--globalconfig` args for an npm run with a `--prefix` of its own. npm looks for its global config
  * file inside the prefix, so without them the registry, proxy and CA settings kept there are lost.
+ * The file of the prefix CodeMie runs from comes first, as in an install into that prefix; when there is
+ * none, the file of the npm on PATH is used.
  *
  * @throws {NpmError} If npm does not name the file: an install without those settings could use another registry
  */
 export async function getNpmGlobalConfigArgs(): Promise<string[]> {
-  const globalConfig = await readNpmValue(['config', 'get', 'globalconfig'], NPM_CONFIG_TIMEOUT_MS);
+  const lookup = ['config', 'get', 'globalconfig'];
+  const codemiePrefix = getCodemieNpmPrefix();
+  if (codemiePrefix) {
+    const ownConfig = await readNpmValue([...lookup, '--prefix', codemiePrefix], NPM_CONFIG_TIMEOUT_MS);
+    if (ownConfig && existsSync(ownConfig)) {
+      return ['--globalconfig', ownConfig];
+    }
+  }
+
+  const globalConfig = await readNpmValue(lookup, NPM_CONFIG_TIMEOUT_MS);
   if (!globalConfig) {
     throw new NpmError('npm did not report the path of its global config file', NpmErrorCode.UNKNOWN);
   }

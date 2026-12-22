@@ -41,7 +41,10 @@ const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 
 // A lock older than this is considered orphaned (holder crashed or was killed
 // mid-update) and is reclaimed. Must stay longer than CLI_INSTALL_MAX_MS.
-export const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
+export const UPDATE_LOCK_STALE_MS = 15 * 60 * 1000;
+
+// An update that takes longer than this is announced: the command that started it waits for it
+const PROGRESS_DELAY_MS = 3000;
 
 /**
  * Get the current CLI version from package.json
@@ -292,9 +295,17 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log(chalk.cyan(`📦 Updating CodeMie CLI to ${latestVersion}...`));
   }
 
+  // stderr, so the output of the waiting command stays clean
+  const progress = silent
+    ? setTimeout(
+        () => console.error(chalk.dim(`Updating CodeMie CLI to ${latestVersion}, your command runs right after...`)),
+        PROGRESS_DELAY_MS
+      )
+    : undefined;
   try {
     await installCliVersion(latestVersion);
   } catch (error) {
+    clearTimeout(progress);
     // Log error for debugging
     logger.error(`CLI update to ${latestVersion} failed: ${error instanceof Error ? error.message : String(error)}`);
 
@@ -303,7 +314,7 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.error(chalk.red('✗ Failed to update CodeMie CLI'));
     console.log();
     if (error instanceof CliUpdateError) {
-      // The installed version was kept on purpose: `npm install -g` would put the same release over it unchecked
+      // The message says what to do. The npm command below would put the same release in place unchecked
       console.log(chalk.yellow(`  ${error.message}`));
     } else {
       const [, prefix] = await getNpmPrefixArgs();
@@ -316,6 +327,7 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log();
     throw error;
   }
+  clearTimeout(progress);
 
   await reportUpdateResult(latestVersion, silent);
 }

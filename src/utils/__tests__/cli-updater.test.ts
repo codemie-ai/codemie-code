@@ -61,6 +61,29 @@ describe('updateCli', () => {
     expect(printed).not.toContain('--prefix');
   });
 
+  it.each([
+    { name: 'says on stderr that a slow silent update is running', silent: true, ms: 3000, lines: 1 },
+    { name: 'stays quiet about a quick silent update', silent: true, ms: 2900, lines: 0 },
+    { name: 'does not repeat it in the verbose mode', silent: false, ms: 3000, lines: 0 }
+  ])('$name', async ({ silent, ms, lines }) => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(installGlobal).mockImplementation(() => new Promise((resolve) => setTimeout(resolve, ms + 1)));
+      vi.spyOn(console, 'log').mockImplementation(() => {});
+      const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+      errorSpy.mockClear();
+
+      const update = updateCli('1.2.3', silent);
+      await vi.advanceTimersByTimeAsync(ms + 1);
+      vi.useRealTimers();
+      await update;
+
+      expect(errorSpy.mock.calls.filter(([line]) => String(line).includes('Updating CodeMie CLI to 1.2.3'))).toHaveLength(lines);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('prints the reason instead of the npm command when the installed version was kept on purpose', async () => {
     vi.mocked(installGlobal).mockRejectedValue(new CliUpdateError('1.2.3 was downloaded but does not start'));
     const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});

@@ -11,8 +11,12 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 vi.mock('../logger.js', () => ({
-  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() }
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn(), notice: vi.fn() }
 }));
+vi.mock('../exec.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../exec.js')>();
+  return { ...actual, exec: vi.fn(actual.exec) };
+});
 vi.mock('../processes.js', () => ({ installGlobal: vi.fn(), getLatestVersion: vi.fn() }));
 vi.mock('../npm-prefix.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../npm-prefix.js')>()),
@@ -28,6 +32,7 @@ import { CLI_INSTALL_MAX_MS, installCliVersion } from '../cli-install.js';
 import { UPDATE_LOCK_STALE_MS } from '../cli-updater.js';
 import { CliUpdateError, NpmErrorCode } from '../errors.js';
 import { exec } from '../exec.js';
+import { logger } from '../logger.js';
 import { getCodemieNpmPrefix, getCodemiePackageDir, getNpmBinDir } from '../npm-prefix.js';
 import { installGlobal, type NpmInstallOptions } from '../processes.js';
 
@@ -41,6 +46,8 @@ interface FakePackage {
   launcher?: string;
 }
 
+/** A file system error as Node reports it. */
+const fsError = (code: string): Error => Object.assign(new Error(`${code}: rename`), { code });
 const commandFile = (name: string): string => (isWin ? `${name}.cmd` : name);
 
 /** Write a package and its commands into an npm prefix, laid out as npm does it. */
@@ -91,6 +98,9 @@ describe('installCliVersion', () => {
   const commands = async (): Promise<string[]> =>
     (await readdir(getNpmBinDir(prefix), { withFileTypes: true })).filter(e => !e.isDirectory()).map(e => e.name).sort();
 
+  const realRename = async (): Promise<typeof renameWithRetry> =>
+    (await vi.importActual<typeof import('../atomic-write.js')>('../atomic-write.js')).renameWithRetry;
+
   /** Make "npm" install this package; like npm, it runs the staged postinstall unless scripts are off. */
   function npmInstalls(options: FakePackage & { version?: string; ignoreScripts?: boolean } = {}): void {
     vi.mocked(installGlobal).mockImplementation(async (_name: string, npm: NpmInstallOptions = {}) => {
@@ -110,9 +120,7 @@ describe('installCliVersion', () => {
   });
 
   afterEach(async () => {
-    vi.mocked(renameWithRetry).mockReset();
-    const actual = await vi.importActual<typeof import('../atomic-write.js')>('../atomic-write.js');
-    vi.mocked(renameWithRetry).mockImplementation(actual.renameWithRetry);
+    vi.mocked(renameWithRetry).mockReset().mockImplementation(await realRename());
     await rm(prefix, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
 
@@ -143,6 +151,36 @@ describe('installCliVersion', () => {
       await installCliVersion(NEW);
 
       expect(await commands()).toEqual(['codemie', 'codemie-added', 'codemie-taken'].map(commandFile).sort());
+    });
+
+    it('updates the other commands when one is locked, leaves no temp file and says which one is old', async () => {
+      npmInstalls({ commands: ['codemie', 'codemie-a', 'codemie-locked', 'codemie-z'] });
+      const rename = await realRename();
+      vi.mocked(renameWithRetry).mockImplementation(async (from, to, attempts) => {
+        if (to.includes('codemie-locked')) throw fsError('EBUSY');
+        return rename(from, to, attempts);
+      });
+
+      await installCliVersion(NEW);
+
+      expect(await commands()).toEqual(['codemie', 'codemie-a', 'codemie-z'].map(commandFile));
+      expect(logger.notice).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(commandFile('codemie-locked')));
+    });
+
+    it('keeps the installed commands when npm links none (bin-links=false)', async () => {
+      npmInstalls();
+      const install = vi.mocked(installGlobal).getMockImplementation()!;
+      vi.mocked(installGlobal).mockImplementation(async (name, npm) => {
+        await install(name, npm);
+        const binDir = getNpmBinDir(npm?.prefix as string);
+        if (isWin) await rm(path.join(binDir, commandFile('codemie')));
+        else await rm(binDir, { recursive: true });
+      });
+
+      await installCliVersion(NEW);
+
+      expect(await installedVersion()).toBe(NEW);
+      expect(await commands()).toEqual([commandFile('codemie')]);
     });
 
     it('runs postinstall from the final location, with the prefix of this install only', async () => {
@@ -197,6 +235,7 @@ describe('installCliVersion', () => {
 
     it.each([
       { name: 'crashes on start', options: { launcher: 'process.exit(1);' } },
+      { name: 'is killed by a signal', options: { launcher: "process.kill(process.pid, 'SIGKILL');" } },
       { name: 'reports another version', options: { version: '1.0.5' } }
     ])('when the new version $name', async ({ options }) => {
       npmInstalls(options);
@@ -204,32 +243,100 @@ describe('installCliVersion', () => {
       await expect(installCliVersion(NEW)).rejects.toThrow(CliUpdateError);
     });
 
+    it('when the new version hangs on start', async () => {
+      npmInstalls();
+      vi.mocked(exec).mockRejectedValueOnce(new Error('Command timed out after 60000ms'));
+
+      await expect(installCliVersion(NEW)).rejects.toThrow(CliUpdateError);
+    });
+
     it('when its files are in use', async () => {
       npmInstalls();
-      vi.mocked(renameWithRetry).mockRejectedValueOnce(new Error('EBUSY'));
+      vi.mocked(renameWithRetry).mockRejectedValueOnce(fsError('EBUSY'));
 
-      await expect(installCliVersion(NEW)).rejects.toThrow(/in use and was not replaced \(EBUSY\)/);
+      await expect(installCliVersion(NEW)).rejects.toThrow(/in use and was not replaced \(EBUSY.*codemie proxy stop/);
+    });
+
+    it('when its folder is gone for another reason, without blaming open sessions', async () => {
+      npmInstalls();
+      vi.mocked(renameWithRetry).mockRejectedValueOnce(fsError('ENOENT'));
+
+      await expect(installCliVersion(NEW)).rejects.toThrow(/^The installed CodeMie CLI was not replaced \(ENOENT/);
     });
 
     it('when the new version cannot be put in place', async () => {
       npmInstalls();
-      const { renameWithRetry: rename } = await vi.importActual<typeof import('../atomic-write.js')>('../atomic-write.js');
-      vi.mocked(renameWithRetry).mockImplementationOnce(rename).mockRejectedValueOnce(new Error('EBUSY'));
+      vi.mocked(renameWithRetry).mockImplementationOnce(await realRename()).mockRejectedValueOnce(fsError('EBUSY'));
 
-      await expect(installCliVersion(NEW)).rejects.toThrow(/the installed version is kept \(EBUSY\)/);
+      await expect(installCliVersion(NEW)).rejects.toThrow(/the installed version is kept \(EBUSY/);
     });
   });
 
-  it('keeps the work folder when it holds the only copy of the old version', async () => {
+  it('keeps the only copy of the old version and says where it is when it cannot be put back', async () => {
     npmInstalls();
-    const { renameWithRetry: rename } = await vi.importActual<typeof import('../atomic-write.js')>('../atomic-write.js');
-    vi.mocked(renameWithRetry).mockImplementationOnce(rename).mockRejectedValue(new Error('EBUSY'));
+    vi.mocked(renameWithRetry).mockImplementationOnce(await realRename()).mockRejectedValue(fsError('EBUSY'));
 
-    await expect(installCliVersion(NEW)).rejects.toThrow('EBUSY');
+    const error = await installCliVersion(NEW).catch((e: unknown) => e);
 
     const [workDir] = await workDirs();
-    const kept = path.join(modulesDir, workDir, 'previous', 'package.json');
-    expect(JSON.parse(await readFile(kept, 'utf8')).version).toBe(OLD);
+    const previousDir = path.join(modulesDir, workDir, 'previous');
+    expect(error).toBeInstanceOf(CliUpdateError);
+    expect((error as Error).message).toContain(previousDir);
+    expect(JSON.parse(await readFile(path.join(previousDir, 'package.json'), 'utf8')).version).toBe(OLD);
+  });
+
+  it('removes no work folder while the package is missing: one of them may hold it', async () => {
+    const workDir = path.join(modulesDir, '.codemie-update-halfway');
+    await mkdir(workDir);
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    await utimes(workDir, twoHoursAgo, twoHoursAgo);
+    await rm(packageDir, { recursive: true });
+
+    await expect(installCliVersion(NEW)).rejects.toThrow('ENOENT');
+
+    expect(await workDirs()).toEqual(['.codemie-update-halfway']);
+  });
+
+  it('waits about 10 seconds for files that Windows holds after the install', async () => {
+    npmInstalls();
+
+    await installCliVersion(NEW);
+
+    expect(vi.mocked(renameWithRetry).mock.calls.slice(0, 2).map(call => call[2])).toEqual([32, 32]);
+  });
+
+  describe('falls back to an in-place install', () => {
+    const expectInPlaceInstall = async (): Promise<void> => {
+      expect(installGlobal).toHaveBeenCalledTimes(2);
+      const options = vi.mocked(installGlobal).mock.calls[1][1];
+      expect(options).toMatchObject({ version: NEW, force: true });
+      expect(options).not.toHaveProperty('prefix');
+      expect(options).not.toHaveProperty('env');
+      expect(await workDirs()).toEqual([]);
+    };
+
+    it('when the package belongs to a container image layer and cannot be renamed', async () => {
+      npmInstalls();
+      vi.mocked(installGlobal).mockImplementationOnce(vi.mocked(installGlobal).getMockImplementation()!);
+      vi.mocked(installGlobal).mockResolvedValue(undefined);
+      vi.mocked(renameWithRetry).mockRejectedValueOnce(fsError('EXDEV'));
+
+      await installCliVersion(NEW);
+
+      await expectInPlaceInstall();
+      expect(await runInstalled()).toBe(OLD);
+    });
+
+    it('when npm puts a peer dependency next to the package', async () => {
+      vi.mocked(installGlobal).mockImplementationOnce(async (_name: string, npm: NpmInstallOptions = {}) => {
+        await writePackage(npm.prefix as string, NEW);
+        await mkdir(path.resolve(getCodemiePackageDir(npm.prefix as string), '..', '..', 'some-peer'));
+      });
+
+      await installCliVersion(NEW);
+
+      await expectInPlaceInstall();
+    });
   });
 
   // chmod does not limit root, and Windows ignores it for folders
