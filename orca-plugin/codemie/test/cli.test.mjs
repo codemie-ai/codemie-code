@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
@@ -124,7 +126,23 @@ async function versionedInstall(codemieHome, pointer = {}) {
   return { globalRoot, versionRoot }
 }
 
-test('a global package runs through its stable entry and imports from the active version', async () => {
+// Answers the Windows elevation probe with error `code` during `t` (GitHub's Windows runners are elevated).
+function answerElevationProbe(t, code) {
+  const open = fsPromises.open
+  fsPromises.open = async (path, ...rest) => {
+    if (!String(path).includes('PHYSICALDRIVE')) return open(path, ...rest)
+    if (code) throw Object.assign(new Error(code), { code })
+    return { close: async () => {} }
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    fsPromises.open = open
+    syncBuiltinESMExports()
+  })
+}
+
+test('a global package runs through its stable entry and imports from the active version', async t => {
+  answerElevationProbe(t, 'EPERM')
   const codemieHome = await isolate()
   const { globalRoot, versionRoot } = await versionedInstall(codemieHome)
   assert.deepEqual((await found())[0], {
@@ -132,7 +150,21 @@ test('a global package runs through its stable entry and imports from the active
   })
 })
 
-test('the global package itself is used when its entry would not hand off', async () => {
+for (const [answer, code, handsOff] of [
+  ['refused', 'EPERM', true], ['granted (elevated)', undefined, false], ['unclear', 'ENOENT', false]
+]) {
+  test(`on Windows the version folder is ${handsOff ? 'used' : 'left alone'} when the elevation probe is ${answer}`, async t => {
+    const { globalRoot, versionRoot } = await versionedInstall(await isolate())
+    answerElevationProbe(t, code)
+    const { platform } = process
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    t.after(() => Object.defineProperty(process, 'platform', { value: platform, configurable: true }))
+    assert.equal((await found())[0].root, handsOff ? versionRoot : globalRoot)
+  })
+}
+
+test('the global package itself is used when its entry would not hand off', async t => {
+  answerElevationProbe(t, 'EPERM')
   const pointers = [
     { schema: 2 }, { version: '../10.0.0' }, { version: '11.0.0' }, { installedOver: '9.9.8' }, { globalDir: tmpdir() }
   ]
@@ -142,7 +174,8 @@ test('the global package itself is used when its entry would not hand off', asyn
   }
 })
 
-test('the global package itself is used for a CodeMie Connect bundle or a version without its entry', async () => {
+test('the global package itself is used for a CodeMie Connect bundle or a version without its entry', async t => {
+  answerElevationProbe(t, 'EPERM')
   const connect = await versionedInstall(await isolate())
   await writeFile(join(connect.globalRoot, 'codemie-connect.json'), '{}')
   assert.equal((await found())[0].root, connect.globalRoot)
