@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
-## [0.17.10] - 2026-12-21
+## [0.17.10] - 2026-12-22
 
 ### Added
 
@@ -28,6 +28,7 @@ All notable changes to this project are documented in this file, following [Keep
 - `codemie analytics --include-external` reads native Gemini CLI chats in their own format, so they show their real turns, models and title instead of 1 turn, no models and no title
 - `codemie-claude --model <id>` is honoured on an Anthropic subscription profile; the session used to run on the profile's default model
 - When the CodeMie gateway rejects a CodeMie Connect-managed CLI as too old (HTTP 426), the error keeps the gateway's text and adds how to update that runtime from the CodeMie Connect app, since the `npm install -g` it suggests does not change it; `codemie self-update` on such an install says the same, and the required version is kept for `codemie doctor`
+- An expired SSO session no longer opens a browser sign-in tab every few minutes while you are away: the local proxy's health check never opens one, other background requests wait 15 minutes after an unanswered sign-in, then 30, then 60, and open no more tabs after 5 unanswered ones; a prompt, a model request or `codemie profile login` still starts a sign-in at once and resets the count; run `codemie proxy restart` after upgrading, since a proxy started by an earlier version keeps the old behaviour ([docs/AUTHENTICATION.md](docs/AUTHENTICATION.md#browser-sign-in-after-an-expired-session))
 - `codemie-claude` no longer overrides a Claude Code OpenTelemetry collector of your own: with `CLAUDE_CODE_ENABLE_TELEMETRY` on, an `otlp` exporter and an OTLP address (or a protocol for the default local one) set in the environment, in `~/.claude/settings.json` or in the managed settings (the file, its drop-in files or the macOS managed preferences), the launch writes no OpenTelemetry settings and Claude Code exports its logs, metrics and traces there with your resource attributes, as with CLI 0.17.5; CodeMie still gets the session's metrics, conversation and hook events, and no Claude Code telemetry for such a session; a machine set up by `codemie proxy connect --claude-otlp` or `codemie analytics sync install` reports to CodeMie as before ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code))
 - A `codemie-claude` launch on an SSO profile keeps sending Claude Code's telemetry to CodeMie when the environment sets a per-signal protocol such as `OTEL_EXPORTER_OTLP_LOGS_PROTOCOL=grpc`: the launch names the protocol for each signal itself
 - `codemie analytics` and its sync report list every model of a native Codex session that switched models, in first-use order, so the report's model of such a session is now the first one it used, each model an equal share
