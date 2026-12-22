@@ -120,6 +120,20 @@ codemie config reset
 codemie setup                    # Run wizard again
 ```
 
+### Browser Sign-in After an Expired Session
+
+When the SSO session expires, the CLI and the local proxy open a browser sign-in tab for you. If
+nobody completes it, background traffic (the proxy's health checks, model discovery, token counting)
+does not open another tab every few minutes: the proxy's own health check never opens one, and other
+background requests wait 15 minutes after an unanswered sign-in, doubling with each further unanswered
+one up to 60 minutes, and after 5 unanswered sign-ins they open no more tabs at all. A prompt, a model
+request from your coding agent, or `codemie profile login` starts a sign-in at once, whatever the wait
+(a prompt or model request uses the sign-in tab that is already open, if there is one), and starts the
+count again. A completed sign-in, on any path, ends the wait. The count covers every
+CodeMie URL together: it counts the tabs left unanswered on this machine, whichever URL they were for.
+A proxy daemon started by an earlier CLI version keeps its own behaviour and can still open a tab for
+its health checks until it is replaced; run `codemie proxy restart` after upgrading.
+
 ### Non-Interactive Environments (CI/Automation)
 
 When SSO credentials are missing or expired, the CLI normally offers an interactive
