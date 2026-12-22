@@ -13,6 +13,9 @@ import { maskOtlpJson } from './otlp-json-masking.js';
 import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
 import { claimSessionDestination } from './otlp-spool/session-destination.js';
 import { appendSpool } from './otlp-spool/spool-io.js';
+import { hookEventReduced } from './otlp-spool/session-project.js';
+import { noteJsonRequestSeen, noteProtobufDropped } from './otlp-spool/protobuf-drop.js';
+import { readStatus } from './otlp-spool/session-status.js';
 import type { OtlpHookBatchRequest, OtlpHookSpoolData } from './otlp.plugin.js';
 import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
 
@@ -40,6 +43,11 @@ export interface OtlpIntakeParts {
   afterHooksWrite(sessionId: string, agentName: string, batchEvents: Record<string, unknown>[]): void | Promise<void>;
   /** Records a batch's `evidence_loss`. */
   recordStampLoss(loss: StampLoss): Promise<void>;
+  /**
+   * Asked for each OTLP export before anything of it is written: an export it answers `true` for is accepted (200) and
+   * not written. No part: every export is written.
+   */
+  skipOtlpWrite?(): Promise<boolean>;
   /**
    * A JSON export is divided by the session each record names, each session's records appended to its own file;
    * without it the whole export goes to the file of the first session id in its text.
@@ -349,6 +357,7 @@ class SpoolIntake implements OtlpIntake {
       await this.inSessionSegment(sessionId, async () => {
         await appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
           skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
+          reduced: written.some((event) => hookEventReduced(event)),
         });
         try {
           await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
@@ -381,7 +390,7 @@ class SpoolIntake implements OtlpIntake {
     const refused = this.refuse(ctx, res, signal);
     if (refused) return refused;
 
-    if (!ctx.requestBody) {
+    if (!ctx.requestBody || (await this.parts.skipOtlpWrite?.())) {
       res.statusCode = 200;
       res.end();
       return true;
@@ -403,6 +412,7 @@ class SpoolIntake implements OtlpIntake {
     res: ServerResponse,
     signal: 'logs' | 'metrics' | 'traces'
   ): Promise<true> {
+    noteJsonRequestSeen();
     const text = body.toString('utf8');
     const jsonMatch = UUID_V4_RE.exec(text);
     const sessionId = jsonMatch ? jsonMatch[0] : '';
@@ -462,7 +472,16 @@ class SpoolIntake implements OtlpIntake {
     }
 
     try {
-      await this.inSessionSegment(sessionId, () => appendSpool(sessionId, signal, bytes));
+      // A session whose hook decided reduction sends no protobuf: it is never decoded, so it cannot be reduced. A
+      // decision bound later is applied at forward time, to what is already spooled.
+      const dropped = await this.inSessionSegment(sessionId, async () => {
+        if (!(await readStatus(sessionId))?.reduction) {
+          await appendSpool(sessionId, signal, bytes);
+          return false;
+        }
+        return true;
+      });
+      if (dropped) noteProtobufDropped();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn(`[otlp-ingest] ${signal} disk write error`, ...sanitizeLogArgs({ sessionId, err: msg }));

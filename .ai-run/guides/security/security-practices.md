@@ -132,7 +132,9 @@ Claude Code its session proxy's OTel routing through a per-launch `--settings` f
 temp directory (`writeSecretConfigToTempFile()`, `src/agents/core/temp-config.ts`), not
 `CredentialStore`: Claude Code reads its settings from a file, and only `--settings` beats a
 connected home's `~/.claude/settings.json` `env` block. The file holds the session proxy's
-per-launch analytics key (`OTEL_EXPORTER_OTLP_HEADERS`). The key is random per launch, opens
+per-launch analytics key (`OTEL_EXPORTER_OTLP_HEADERS`). A launch of a user who sends Claude
+Code's telemetry to their own collector writes no OTel `env`: its file, when one is written,
+holds no key and no address. The key is random per launch, opens
 only that launch's local analytics intake (`127.0.0.1`, `/v1/analytics/*`) and is worthless
 once the session proxy stops; it is no CodeMie login and no model-route key. Rules: the file
 is created exclusively (`wx`) with mode `0o600` under a per-launch unique name; it is removed
@@ -141,6 +143,13 @@ not earlier, because Claude Code reads it again during the session (`--resume`);
 never logged, never written to `~/.claude/settings.json` and never placed in the process
 environment's OTel variables. A launcher killed with `SIGKILL` can leave the file behind: its
 key is dead with the proxy.
+
+### Documented exceptions
+
+`codemie msgraph` keeps its Microsoft Graph access and refresh tokens in `~/.ms_graph_token_cache.json` as plaintext
+JSON, not in CredentialStore. The file is created atomically with mode `0600` (`writePrivateJson`) and is shared with
+other tools that read the same format, so existing sign-ins keep working (story AC5, out-of-scope NG5). Tokens are
+never logged. Any other credential still goes through CredentialStore.
 
 ---
 

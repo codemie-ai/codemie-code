@@ -33,6 +33,7 @@ CodeMie CLI is the all-in-one AI coding assistant for developers.
 - 🧩 **CodeMie Assistants in Claude** - Connect your available CodeMie assistants as Claude subagents or skills.
 - 🛠️ **CodeMie Platform Skills** - Install CodeMie platform skills directly as Claude Code slash commands with auto-sync.
 - 📊 **Usage Analytics** - Track and analyze AI usage across all agents with detailed insights.
+- 🔒 **Analytics Privacy** - Opt in (`codemie setup`) to send commands and ticket numbers instead of prompt text, file paths and branch names. See [Proxy and analytics](docs/PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
 - 🔧 **CI/CD Workflows** - Automated code review, fixes, and feature implementation.
 
 Perfect for developers seeking a powerful alternative to GitHub Copilot or Cursor.
@@ -617,6 +618,20 @@ The script is deployed to `~/.claude/codemie-budget-status.js` and registered as
 
 **Updating an installed statusline.** The deployed script is a copy, so it does not change by itself when the CLI is upgraded. Every time you launch Claude Code through CodeMie (for example `codemie-claude`), the CLI compares `~/.claude/codemie-budget-status.js` with the bundle shipped in the installed CLI version and rewrites it when they differ, so the next managed launch after an upgrade picks up the new segment automatically. This refresh only rewrites the script: it never installs a statusline that is not there and never edits `~/.claude/settings.json`. A plain `claude` launch does not trigger it, and you can force an update at any time with `codemie install statusline`.
 
+## Orca Plugin
+
+The npm package bundles an [Orca](https://github.com/stablyai/orca) plugin, `codemie`, that shows CodeMie sessions, budgets, analytics and profiles inside Orca. Install it from the CLI:
+
+```bash
+codemie orca-plugin install   # install the bundled plugin into Orca
+codemie orca-plugin update    # move an installed plugin to the bundled version
+codemie orca-plugin status    # read-only: installed, up to date or not
+```
+
+A global CLI install or upgrade, including `codemie self-update`, automatically updates the bundled plugin in Orca. If Orca requires new permissions, the current plugin stays in place. Run `codemie orca-plugin update` to review those permissions. For a plugin installed from a separate checkout, use `codemie orca-plugin install` once to switch to the bundled source.
+
+If the plugin is missing, CodeMie asks once whether to install it and grant the access listed by Orca. When npm has no terminal, the question waits for the next interactive `codemie` launch. A refusal applies across versions. You can still install manually. Set `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1` to suppress the question.
+
 ## Commands
 
 The CodeMie CLI has a rich set of commands for managing agents, configuration, and more.
@@ -639,6 +654,7 @@ codemie sdk <resource>   # Manage CodeMie platform assets (assistants, workflows
 codemie skill <cmd>      # Manage skills for CodeMie agents (list, validate, reload)
 codemie skills <cmd>     # Discover/install agent skills via skills.sh + EPAM catalog
 codemie plugin <cmd>     # Manage native plugins (Anthropic format)
+codemie orca-plugin <cmd> # Install and update the bundled Orca plugin (install, update, status)
 codemie mcp add          # Add an MCP server to an agent config
 codemie mcp-proxy <url>  # Stdio-to-HTTP MCP proxy with OAuth
 codemie proxy <cmd>      # Manage the local CodeMie proxy and its integrations
@@ -648,7 +664,7 @@ codemie doctor           # Health check and diagnostics
 
 ### Analytics from an export file
 
-`codemie analytics view` reads a file written by `codemie analytics --export json` and never opens an agent log, so it answers at once for any range the file covers. By default it prints a JSON summary (`codemie.analytics.summary/1`) with the report's totals, a day or week series, tools, models, projects, efficiency figures and the session list. `--session <id>` prints one session with its step trace instead, and `--export html -o <file>` writes the usual HTML report for the matching sessions. Filters are `--from`/`--to` (a UTC day or an ISO timestamp), `--last`, `--agent`, `--project` (the exact project path or its folder name) and `--branch` (the session's main branch); `--compare` adds the previous range of the same length, and `--redact` leaves out prompt text and absolute paths as in `codemie analytics --redact`. The series buckets are local calendar days (weeks beyond 35 days); the first and last bucket are cut to the range. Flags, errors and every field of both schemas: [View subcommand](docs/ANALYTICS-REPORT.md#view-subcommand).
+`codemie analytics view` reads a file written by `codemie analytics --export json` and never opens an agent log, so it answers at once for any range the file covers. By default it prints a JSON summary (`codemie.analytics.summary/1`) with the report's totals, a day or week series, tools, models, projects, efficiency figures and the session list. `--session <id>` prints one session with its step trace instead, and `--export html -o <file>` writes the usual HTML report for the matching sessions. Filters are `--from`/`--to` (a UTC day or an ISO timestamp), `--last`, `--agent`, `--project` (the exact project path or its folder name, `/` and `\` alike) and `--branch` (the session's main branch); `--compare` adds the previous range of the same length, and `--redact` leaves out prompt text and absolute paths as in `codemie analytics --redact`. The series buckets are local calendar days (weeks beyond 35 days); the first and last bucket are cut to the range. Flags, errors and every field of both schemas: [View subcommand](docs/ANALYTICS-REPORT.md#view-subcommand).
 
 ```bash
 codemie analytics view --input report.json --last 30d --compare
@@ -741,7 +757,7 @@ codemie proxy analytics status
 codemie proxy doctor
 ```
 
-`codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)).
+`codemie proxy analytics status` and `codemie proxy doctor` list each queued session with its project, environment, last delivery and state ([docs/COMMANDS.md](docs/COMMANDS.md#per-session-lines)), and background sessions are reported to the destination `proxy connect` saves ([docs/PROXY-AND-ANALYTICS.md](docs/PROXY-AND-ANALYTICS.md#the-background-destination)). A team with no CodeMie backend gathers the same sessions with no login into a local folder and has the daily `codemie analytics sync` job deliver them as OTLP files ([docs/ANALYTICS-SYNC.md](docs/ANALYTICS-SYNC.md#the-local-folder)).
 
 `disconnect` uninstalls the hooks and allowlist entirely; `analytics disable`/`exclude` turn collection off while keeping the hooks installed, so `analytics enable`/`include` turns it back on instantly.
 

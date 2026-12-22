@@ -105,8 +105,20 @@ export function createUninstallCommand(): Command {
           const spinner = ora(`Uninstalling ${agent.displayName}...`).start();
 
           try {
-            await agent.uninstall();
-            spinner.succeed(`${agent.displayName} uninstalled successfully`);
+            const outcome = await agent.uninstall();
+            if (outcome && !outcome.removed) {
+              spinner.stop();
+              const foreign = outcome.foreign[0];
+              console.log(
+                chalk.yellow(
+                  foreign
+                    ? `${agent.displayName} not found in the CodeMie prefix, found a foreign one: ${foreign}`
+                    : `${agent.displayName} is not installed in the CodeMie prefix`
+                )
+              );
+            } else {
+              spinner.succeed(`${agent.displayName} uninstalled successfully`);
+            }
           } catch (error: unknown) {
             spinner.fail(`Failed to uninstall ${agent.displayName}`);
             throw error;

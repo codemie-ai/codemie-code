@@ -11,6 +11,7 @@ import chalk from 'chalk';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { renderHint } from '@/utils/hint.js';
+import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { listConsents } from '@/agents/core/evidence/consent-store.js';
 import { answerKeyOf, projectConsentPath, readAnswer } from '@/agents/core/evidence/project-consent.js';
@@ -28,9 +29,8 @@ import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { listSsoProfileNames } from './connect-destination.js';
 import { projectSessionLines } from './session-lines.js';
-import type { SessionLine, SessionReport, SessionStateId } from './session-state.js';
+import { loginRemedy, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
@@ -45,15 +45,6 @@ export interface AnalyticsProjectFinding {
 }
 
 type Identity = { owner_hash: string; api_identity: string };
-
-/** How many lines are in each state; a state no line is in is absent. */
-export function sessionCountsByState(lines: readonly SessionLine[]): Partial<Record<SessionStateId, number>> {
-  const counts: Partial<Record<SessionStateId, number>> = {};
-  for (const { state } of lines) {
-    if (state) counts[state] = (counts[state] ?? 0) + 1;
-  }
-  return counts;
-}
 
 /**
  * The number of listed sessions in one state, or `undefined` when the session lines could not be read (never 0 for a
@@ -86,7 +77,7 @@ export async function analyticsProjectFindings(opts: { profile?: string } = {}):
     if (stored.kind === 'unreadable') {
       findings = [await unreadableFinding(held)];
     } else if (stored.kind === 'stored') {
-      findings = await storedFindings(stored.value, record?.profile, held);
+      findings = await storedFindings(stored.value, held);
     } else if (record || opts.profile) {
       findings = await recordFindings(opts.profile, held);
     } else {
@@ -124,17 +115,21 @@ async function noDestinationFinding(held: HeldCount): Promise<AnalyticsProjectFi
 }
 
 /** The stored destination by value, a login not usable for it, then its consent. */
-async function storedFindings(stored: StoredDestination, profile: string | undefined, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
+async function storedFindings(stored: StoredDestination, held: HeldCount): Promise<AnalyticsProjectFinding[]> {
   const findings: AnalyticsProjectFinding[] = [
     { level: 'ok', message: `Analytics project: ${stored.project} (environment ${stored.environmentUrl})` },
   ];
   // The hook's own login lookup for a stored destination (`usableLoginFor` on the stored login address).
   if (!(await resolveHookCredentials())) {
-    findings.push({
-      level: 'warn',
-      message: `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`,
-      fix: { reason: 'sign in and confirm the destination', command: `${CONNECT_COMMAND} --profile ${await connectableProfile(profile)}` },
-    });
+    const message = `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
+    // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
+    // It is quoted as one shell word so a copied command never splits; one this platform's shell would change is named in prose.
+    const signIn = loginRemedy(sanitizeDisplayText(stored.loginUrl));
+    findings.push(
+      'command' in signIn
+        ? { level: 'warn', message, fix: { reason: "sign in as the destination's owner", command: signIn.command } }
+        : { level: 'warn', message: `${message} — ${signIn.action}` }
+    );
   }
   let identity: Identity | null = null;
   try {
@@ -145,21 +140,6 @@ async function storedFindings(stored: StoredDestination, profile: string | undef
   }
   findings.push(...(await consentFindings(stored.project, identity, held)));
   return findings;
-}
-
-/**
- * The profile the held-sessions fix names: one that still exists and is SSO-backed, since connect refuses any other. The
- * recorded profile when it is one of them (a deleted or re-typed profile is not), else the only SSO-backed profile,
- * else the `<profile>` placeholder — also when the profiles cannot be listed.
- */
-async function connectableProfile(recorded: string | undefined): Promise<string> {
-  try {
-    const names = await listSsoProfileNames();
-    if (recorded && names.includes(recorded)) return recorded;
-    return names.length === 1 ? names[0] : '<profile>';
-  } catch {
-    return '<profile>';
-  }
 }
 
 /** A connection record and no stored destination (an upgraded home): the profile's project, as before, not saved yet. */
@@ -234,12 +214,17 @@ export async function analyticsProjectSections(): Promise<Sections> {
 }
 
 /**
- * Prints the `analytics-project` sections of a doctor composition (or of {@link analyticsProjectSections}) the
- * way {@link printAnalyticsProject} prints its findings: warnings in yellow, a fix hint on the line below.
+ * Prints the `analytics-project` sections (or those of `id`) of a doctor composition (or of
+ * {@link analyticsProjectSections}) the way {@link printAnalyticsProject} prints its findings: warnings in yellow, a
+ * fix hint on the line below.
  */
-export function printAnalyticsProjectSections(sections: readonly ProxyDoctorSection[], indent = ''): void {
+export function printAnalyticsProjectSections(
+  sections: readonly ProxyDoctorSection[],
+  indent = '',
+  id: ProxyDoctorSection['id'] = 'analytics-project'
+): void {
   for (const section of sections) {
-    if (section.id !== 'analytics-project') continue;
+    if (section.id !== id) continue;
     const line = `${indent}${section.message}`;
     console.log(section.status === 'ok' ? line : chalk.yellow(line));
     if (section.hint) console.log(chalk.dim(`${indent}  ${section.hint}`));

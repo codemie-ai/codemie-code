@@ -1,0 +1,111 @@
+== 0. Environment ==
+date (UTC): 2026-11-30T14:24:19Z
+os: Darwin 27.2.0 arm64
+ProductName:		macOS
+ProductVersion:		27.2.1
+BuildVersion:		26B131
+node: v26.13.1   npm: 11.20.0
+repo: fix/EPMCDME-16981-uninstall-verify-removal @ be468cb0
+codemie package version: 0.17.3
+sandbox npm prefix: <SANDBOX>/prefix
+
+== 1. Install OpenCode V2 stand-in (@opencode/cli, bins opencode + opencode2) ==
+
+$ npm install -g <SANDBOX>/opencode-cli-2.0.0-repro.tgz --silent
+[exit code: 0]
+
+== 2. State BEFORE uninstall ==
+
+$ npm ls -g --depth=0
+<SANDBOX>/prefix/lib -> ./
+└── @opencode/cli@2.0.0-repro
+
+[exit code: 0]
+
+$ command -v opencode
+<SANDBOX>/prefix/bin/opencode
+
+$ ls $PREFIX/bin
+opencode
+opencode2
+
+$ npm ls -g --depth=0 opencode-ai
+<SANDBOX>/prefix/lib -> ./
+└── (empty)
+
+[exit code: 1]
+
+$ npm ls -g --depth=0 @opencode/cli
+<SANDBOX>/prefix/lib -> ./
+└── @opencode/cli@2.0.0-repro
+
+[exit code: 0]
+
+$ codemie list   (OpenCode entry)
+
+  OpenCode CLI (opencode v2 (fake stand-in, EPMCDME-16981 repro))
+    Command: opencode
+    Status: ✓ installed
+    OpenCode - open-source AI coding assistant
+
+  OpenCode ACP (opencode v2 (fake stand-in, EPMCDME-16981 repro))
+    Command: opencode-acp
+    Status: ✓ installed
+    OpenCode ACP mode for editor integration (Zed, JetBrains, etc.)
+
+  OpenAI Codex CLI
+    Command: codex
+
+== 3. codemie uninstall opencode ==
+
+$ node <REPO>/bin/codemie.js uninstall opencode
+- Uninstalling OpenCode CLI...
+✓ opencode-ai uninstalled successfully
+✔ OpenCode CLI uninstalled successfully
+[exit code: 0]
+
+== 4. State AFTER uninstall ==
+
+$ npm ls -g --depth=0
+<SANDBOX>/prefix/lib -> ./
+└── @opencode/cli@2.0.0-repro
+
+[exit code: 0]
+
+$ command -v opencode
+<SANDBOX>/prefix/bin/opencode
+
+$ ls $PREFIX/bin
+opencode
+opencode2
+
+$ npm ls -g --depth=0 opencode-ai
+<SANDBOX>/prefix/lib -> ./
+└── (empty)
+
+[exit code: 1]
+
+$ npm ls -g --depth=0 @opencode/cli
+<SANDBOX>/prefix/lib -> ./
+└── @opencode/cli@2.0.0-repro
+
+[exit code: 0]
+
+$ codemie list   (OpenCode entry)
+
+  OpenCode CLI (opencode v2 (fake stand-in, EPMCDME-16981 repro))
+    Command: opencode
+    Status: ✓ installed
+    OpenCode - open-source AI coding assistant
+
+  OpenCode ACP (opencode v2 (fake stand-in, EPMCDME-16981 repro))
+    Command: opencode-acp
+    Status: ✓ installed
+    OpenCode ACP mode for editor integration (Zed, JetBrains, etc.)
+
+  OpenAI Codex CLI
+    Command: codex
+
+== 5. Expected vs actual ==
+Expected: uninstall fails or removes @opencode/cli; opencode is gone from PATH and from 'codemie list'.
+Actual:   see step 3 (reports success) vs step 4 (@opencode/cli and the opencode/opencode2 shims still present).

@@ -48,6 +48,9 @@ import { addResendCommand } from './analytics-resend-command.js';
 import { vendorFlag } from './flag-list.js';
 import { printSessionAnalyticsNotice, SESSION_ANALYTICS_NOTICE } from './session-analytics-notice.js';
 import { projectSessionLines, renderSessionLines } from './session-lines.js';
+import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
+import type { AnalyticsCollection } from '@/cli/commands/shared/analytics-collection/types.js';
+import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
 
 export { resolveAnalyticsConnector, selectTargetConnectors, type TargetSelection } from './analytics-targets.js';
 
@@ -256,6 +259,35 @@ async function readConsentedFolders(): Promise<Array<{ folder: string; project: 
     : null;
 }
 
+/**
+ * The status of a machine whose collection has its own rows (the local folder): the connectors, then the collection's
+ * rows and per-session lines in place of the destination, consent and delivery rows; the hints that name
+ * `codemie proxy connect` name the lead's install line. The JSON keeps its keys: no delivery, no consented folder.
+ * Sessions that could not be read throw, in text and in JSON, so the command fails.
+ */
+async function showLocalStatus(
+  statuses: Array<{ entry: AnalyticsConnector; status: Awaited<ReturnType<AnalyticsConnector['collect']>> }>,
+  local: Required<Pick<AnalyticsCollection, 'doctorSections' | 'sessionLines'>>,
+  json: boolean
+): Promise<void> {
+  const { renderLocalSessionLines } = await import('@/cli/commands/shared/analytics-collection/local-lines.js');
+  const sessions = await local.sessionLines();
+  if (sessions.unread) throw new ConfigurationError(`The local analytics sessions could not be read: ${sessions.unreadMessage}`);
+  const lines = renderLocalSessionLines(sessions.lines);
+  if (json) {
+    const connectors = statuses.map(({ entry, status }) => ({ ...status, connector: entry.id }));
+    console.log(JSON.stringify({ delivery: null, connectors, consentedFolders: [], sessions: lines }, null, 2));
+    return;
+  }
+  const sections = await Promise.all(statuses.map(async ({ entry, status }) => localHint(await entry.format(status))));
+  const rows: ReportRow[] = (await local.doctorSections())
+    .flatMap((section) => section.rows)
+    .map(({ message, hint }) => ({ message, ...(hint !== undefined && { hint }) }));
+  const hint = renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' });
+  console.log([...sections, [...formatReportRows([...rows, ...lines.map((message) => ({ message }))]), hint].join('\n')].join('\n\n'));
+  printNext('proxy analytics status');
+}
+
 async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<void> {
   await withErrorHandling(async () => {
     const connectorId = resolveAnalyticsConnector(opts);
@@ -265,6 +297,11 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
     }
     const shown = await selectStatusConnectors(opts, connector);
     const statuses = await Promise.all(shown.map(async (entry) => ({ entry, status: await entry.collect() })));
+    const { doctorSections, sessionLines } = await backgroundCollection();
+    if (doctorSections && sessionLines) {
+      await showLocalStatus(statuses, { doctorSections, sessionLines }, Boolean(opts.json));
+      return;
+    }
     const consentedFolders = await readConsentedFolders();
     // Every session the queue still holds, whatever the daemon's state and with no connector connected.
     const sessionReport = await projectSessionLines();
@@ -326,7 +363,7 @@ export function createProxyAnalyticsCommand(): Command {
   withConnectorOptions(
     analytics.command('status').description('Show the effective analytics configuration for the connector')
   )
-    .option('--json', 'Emit status as JSON instead of formatted output')
+    .option('--json', 'Emit status as JSON instead of formatted output (for scripts, the stable contract is `codemie analytics health --json`, see docs/ANALYTICS-HEALTH.md)')
     .action((opts: ConnectorOptions & { json?: boolean }) => showStatus(opts));
 
   return analytics;

@@ -8,7 +8,7 @@ import chalk from 'chalk';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
-import { writeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
+import { CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE, writeClaudeCodeOtlpConfig } from './connectors/claude-code-otlp.js';
 import type { AllowlistScope } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { readAllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
@@ -25,6 +25,8 @@ export interface ClaudeCodeOtlpDisplay {
   codeMieUrl?: string;
   /** Labels of the Claude clients this run routes through the proxy. */
   routedClients?: string[];
+  /** Why this profile was used (`recordedProfileHint`); shown after the profile in the confirmation header. */
+  profileHint?: string;
 }
 
 /** The label of the Claude Code analytics target in the connect summary. */
@@ -49,6 +51,7 @@ export async function runClaudeCodeOtlp(options: ClaudeCodeOtlpRunOptions): Prom
       overwrite: options.overwrite,
       scope: options.scope,
       keepProjectList: options.keepProjectList,
+      promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE,
     });
     console.log(chalk.green(`✓ Claude Code Analytics configured successfully`));
     return { label, ok: true };
@@ -131,6 +134,7 @@ export async function confirmClaudeCodeOtlp(
     allowlist,
     repositoryName,
     routedClients: display.routedClients,
+    ...(display.profileHint ? { profileHint: display.profileHint } : {}),
     ...(askConsent && { workConsentQuestion: true as const }),
   });
 

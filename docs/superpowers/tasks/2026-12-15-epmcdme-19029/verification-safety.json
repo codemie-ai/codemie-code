@@ -1,0 +1,1 @@
+{"schema":1,"hosts":[{"source":".env:JIRA_URL","host":"jiraeu.epam.com","class":"non-local"}],"targets":[],"compose_services":[]}

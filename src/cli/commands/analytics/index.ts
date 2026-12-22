@@ -15,16 +15,17 @@ import type { InstallOptions } from './sync/types.js';
 import type { BootstrapOptions } from './sync/bootstrap/types.js';
 import type { ExportFormat } from './report/output-target.js';
 import { logger } from '../../../utils/logger.js';
-import { parseDateOnly } from '@/utils/date-filter.js';
+import { invalidDurationMessage, parseDateOnly, parseDuration } from '@/utils/date-filter.js';
 import { SessionsSource } from './sources/sessions-source.js';
 import { OtelSource } from './sources/otel-source.js';
 import { createViewCommand } from './view/view-command.js';
+import { createHealthCommand } from './health/command.js';
 import type { AnalyticsSource } from './sources/types.js';
 import { ConfigLoader } from '../../../utils/config.js';
-import { parseDuration } from './date-args.js';
 import { EMAIL_REGEX } from './sync/identity.js';
 import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
+import { collectProject, projectFilterLabel } from './project-filter.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import {
   DEPRECATION_REMOVE_ON,
@@ -123,6 +124,9 @@ export function createAnalyticsCommand(): Command {
   // below.
   command.addCommand(createSyncCommand());
 
+  // `codemie analytics health --json` — the versioned health of this session's analytics, for other programs.
+  command.addCommand(createHealthCommand());
+
   return command;
 }
 
@@ -143,7 +147,7 @@ export function createAnalyticsCommand(): Command {
 function createSyncCommand(): Command {
   const sync = new Command('sync')
     .description(
-      "Send this machine's analytics reports one way to the team's webhook and/or a team git repository on a daily schedule"
+      "Send this machine's analytics one way to the team's webhook and/or a team git repository on a daily schedule: the JSON report, and beside it the OTLP files of the local folder"
     )
     .enablePositionalOptions();
 
@@ -194,7 +198,9 @@ function createSyncBootstrapCommand(): Command {
 function createSyncInstallCommand(): Command {
   return new Command('install')
     .allowExcessArguments(false)
-    .description('Developer: register the daily delivery job on this machine')
+    .description(
+      'Developer: register the daily delivery job on this machine and make the local folder its analytics destination (Claude Code, Copilot CLI and Copilot Chat set up to send there)'
+    )
     .option(
       '--webhook <url>',
       "The team's https webhook URL that receives the daily report (one of two possible delivery targets, alongside --git-repo; at least one is required)"
@@ -203,7 +209,7 @@ function createSyncInstallCommand(): Command {
     .option('--git-repo <url>', 'URL of a team git repository to push the daily report into (the other possible delivery target)')
     .option('--git-branch <name>', 'Branch to push to (default: the repository\'s default branch)')
     .option('--git-path <dir>', 'Repo-relative directory the report is pushed under (default: the repository root)')
-    .option('--format <json>', "Report export format for every configured delivery target (default and only accepted value: json)")
+    .option('--format <json>', "Report export format for every configured delivery target (default and only accepted value: json); the OTLP files of the local folder are delivered beside it")
     .option('--at <HH:MM>', 'Daily run time, 24-hour local time (default: 03:00)')
     .option('--lookback-days <n>', 'Session window looked back on each run, 1-30 (default: 7)')
     .option('--include-external <policy>', 'Native agent sessions CodeMie did not launch: windows, always, or never (default: never)')
@@ -238,22 +244,29 @@ function createSyncRunCommand(): Command {
   return new Command('run')
     .allowExcessArguments(false)
     .description(
-      'Developer or the daily scheduled job: send the pending analytics report to the configured webhook and/or team git repository now'
+      'Developer or the daily scheduled job: send the pending analytics report and the OTLP files of the local folder to the configured webhook and/or team git repository now'
     )
     .addOption(new Option('--scheduled').hideHelp())
-    .action(async () => {
+    .action(async (opts: { scheduled?: boolean }) => {
+      if (opts.scheduled) {
+        const { switchBeforeScheduledRun } = await import('./sync/scheduled-switch.js');
+        await switchBeforeScheduledRun();
+      }
       const { runSync, realSyncDeps } = await import('./sync/run-sync.js');
       process.exitCode = await runSync(realSyncDeps());
     });
 }
 
 /** `codemie analytics sync uninstall` — removes the OS job and the settings holding the
- * webhook and/or team git repository target. The last-sent marker(s), the run log and the
- * git target's working copy are kept. */
+ * webhook and/or team git repository target; a job the OS refuses to remove is named with the
+ * OS's message and only its name stays in the settings file for a retry. The last-sent
+ * marker(s), the sync email marker, the run log and the git target's working copy are kept. */
 function createSyncUninstallCommand(): Command {
   return new Command('uninstall')
     .allowExcessArguments(false)
-    .description('Developer: remove the delivery job and its settings from this machine')
+    .description(
+      'Developer: remove the delivery job and its settings from this machine, and the local folder as its destination (the folder itself stays)'
+    )
     .action(async () => {
       const { runUninstall, createRealUninstallDeps } = await import('./sync/uninstall.js');
       process.exitCode = await runUninstall(createRealUninstallDeps());
@@ -264,7 +277,11 @@ function createSyncUninstallCommand(): Command {
 function applyCommonOptions(command: Command): Command {
   return command
     .option('--session <id>', 'Filter by session ID')
-    .option('--project <pattern>', 'Filter by project path (basename, partial, or full path)')
+    .option(
+      '--project <pattern>',
+      'Filter by project path (basename, partial, or full path) (repeatable)',
+      collectProject
+    )
     .option('--agent <name>', 'Filter by agent name (claude, gemini, etc.)')
     .option('--branch <name>', 'Filter by git branch')
     .option('--from <date>', 'Start date, inclusive (YYYY-MM-DD, UTC)')
@@ -274,7 +291,8 @@ function applyCommonOptions(command: Command): Command {
     .option('--export [format]', 'Write report: html (default), json, or both')
     .option('-o, --output <path>', 'Output file or directory (default: ./codemie-analytics-YYYY-MM-DD.{ext})')
     .option('--open', 'Open the generated HTML report in the default browser')
-    .option('--redact', 'Omit prompt text (session titles) and absolute paths from the exported report, for sharing outside this machine')
+    .option('--redact', 'Omit prompt text (session titles) and absolute paths from the exported report, for sharing outside this machine (with prompt reduction on, titles keep only command names and ticket/MR refs instead)')
+    .option('--unreduced', 'Show full local data even when prompt reduction is on (local report only; sync stays reduced)')
     .addOption(removedOption(REMOVED_REPORT_FLAGS[0].entry, REMOVED_REPORT_FLAGS[0].flags))
     .addOption(removedOption(REMOVED_REPORT_FLAGS[1].entry, REMOVED_REPORT_FLAGS[1].flags))
     .addOption(removedOption(REMOVED_REPORT_FLAGS[2].entry, REMOVED_REPORT_FLAGS[2].flags));
@@ -342,7 +360,9 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
     const { analytics, costResult } = loaded;
 
     // Display results
-    const formatter = new AnalyticsFormatter(options.verbose);
+    const { resolveReportPrivacyMode } = await import('./report/redact.js');
+    const privacyMode = await resolveReportPrivacyMode(options, process.cwd(), analytics.projects.map((project) => project.projectPath));
+    const formatter = new AnalyticsFormatter(options.verbose, privacyMode === 'reduce');
     formatter.displayRoot(analytics);
     formatter.displayProjects(analytics.projects);
     formatter.displayCost(keptCostSummary(costResult.summary, costResult.index, analytics));
@@ -352,7 +372,7 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
       const { buildPayload } = await import('./report/payload-builder.js');
       const { generateReport, generateReportJson, writeReportWithFallback } = await import('./report/report-generator.js');
       const { resolveOutputTargets } = await import('./report/output-target.js');
-      const { redactPayload } = await import('./report/redact.js');
+      const { redactPayloadPerSession } = await import('./report/redact.js');
 
       // Load user email for report metadata and filename; non-fatal if config is unavailable.
       let userEmail: string | undefined;
@@ -386,13 +406,23 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
       const { index: costIndex, summary } = costResult;
       const builtPayload = buildPayload(analytics, costIndex, summary, {
         rangeLabel: options.last ?? (options.from || options.to ? 'custom' : 'all'),
-        projectFilter: options.project ?? 'all',
+        projectFilter: projectFilterLabel(options.project),
         generatedAt: new Date().toISOString(),
         ...(userEmail !== undefined && { userEmail }),
         ...(filter.fromDate !== undefined && { periodStart: filter.fromDate.toISOString() }),
         ...(filter.toDate !== undefined && { periodEnd: filter.toDate.toISOString() }),
       });
-      const payload = options.redact ? redactPayload(builtPayload) : builtPayload;
+      const payload = await redactPayloadPerSession(builtPayload, options);
+
+      // The local Orca worker needs exact paths for scope and transcript identity. Keep them
+      // on its private parent channel, separate from the reduced JSON and HTML payloads.
+      if (process.send && process.env.CODEMIE_ORCA_SESSION_IPC === '1' && exportFormat === 'json') {
+        const identities = builtPayload.sessions.flatMap((session, index) =>
+          payload.sessions[index] === session ? [] : [{
+            id: session.sessionId, project: session.project, transcript: session.agentSessionFile,
+          }]);
+        process.send({ type: 'orca.sessionIdentity', identities });
+      }
 
       const targets = resolveOutputTargets(exportFormat, output, process.cwd(), userEmail);
       let htmlPath = targets.html;
@@ -465,14 +495,14 @@ function usedRemovedReportFlag(options: AnalyticsOptions): boolean {
 /**
  * Parse filter options from command line arguments
  */
-function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
+export function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
   const filter: AnalyticsFilter = {};
 
   if (options.session) {
     filter.sessionId = options.session;
   }
 
-  if (options.project) {
+  if (options.project?.length) {
     filter.projectPattern = options.project;
   }
 
@@ -505,7 +535,7 @@ function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
   if (options.last) {
     const duration = parseDuration(options.last);
     if (!duration) {
-      throw new ConfigurationError(`Invalid --last duration "${options.last}" — use a number and a unit, e.g. 7d, 24h, 30m`);
+      throw new ConfigurationError(invalidDurationMessage(options.last));
     }
     filter.fromDate = new Date(Date.now() - duration);
     filter.toDate = new Date();

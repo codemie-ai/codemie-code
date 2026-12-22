@@ -14,14 +14,19 @@ vi.mock('../../../../utils/config.js', () => ({
     load: vi.fn(),
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
-    loadLocalConfigProfile: vi.fn(),
-    loadGlobalConfigProfile: vi.fn(),
+    loadLocalConfigProfile: vi.fn(async () => ({})),
+    loadGlobalConfigProfile: vi.fn(async () => ({})),
     // The global analytics project of the one profile these tests load (`p`): the project connect saves.
     analyticsProjectOf: vi.fn(async () => 'proj'),
   },
 }));
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: { getProvider: vi.fn() },
+}));
+// The account's projects the project access check fetches (the network boundary): an answer with no project lists.
+vi.mock('../../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/core/codemie-auth-helpers.js')>()),
+  fetchCodeMieUserInfo: vi.fn(async () => ({})),
 }));
 vi.mock('../daemon-manager.js', async (importOriginal) => ({
   isDaemonAlive: (await importOriginal<typeof import('../daemon-manager.js')>()).isDaemonAlive,
@@ -66,6 +71,23 @@ vi.mock('../connectors/vscode.js', async (importOriginal) => ({
   writeVsCodeLanguageModelsConfig: vi.fn(),
 }));
 vi.mock('../connectors/omp.js', () => ({ writeOmpExtension: vi.fn() }));
+// The Copilot and Codex writers never run for real: each returns a fixed result under a mock path.
+vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
+  writeCopilotChatOtlpConfig: vi.fn().mockResolvedValue({
+    settingsPath: '/mock/vscode/settings.json', hookFilePath: '/mock/vscode/hooks.json', hookEvents: 8, allowlist: [],
+  }),
+}));
+vi.mock('../connectors/copilot-cli-otlp.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/copilot-cli-otlp.js')>()),
+  writeCopilotCliOtlpConfig: vi.fn().mockResolvedValue({ hookFilePath: '/mock/copilot/hooks.json', hookEvents: 8, allowlist: [] }),
+}));
+vi.mock('../connectors/codex-desktop.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connectors/codex-desktop.js')>()),
+  writeCodexDesktopConfig: vi.fn().mockResolvedValue({
+    configPath: '/mock/codex/config.toml', backupPath: null, model: 'gpt-5', writtenAt: '2026-01-01T00:00:00.000Z',
+  }),
+}));
 vi.mock('../connectors/vscode-claude-code.js', () => ({
   writeVsCodeClaudeCodeConfig: vi.fn(),
   getVsCodeClaudeCodeSettingsPath: vi.fn((insiders?: boolean) =>
@@ -211,9 +233,14 @@ describe('connectTargets: Bedrock settings conflict gate', () => {
     vi.clearAllMocks();
     process.exitCode = 0;
     console_ = spyConsole();
-    // The background destination a connect saves stays in this test's own home.
+    // The background destination a connect saves and every client config a connect writes stay in this test's own home.
     home = await mkdtemp(join(tmpdir(), 'bedrock-gate-home-'));
+    for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
+      vi.stubEnv(name, home);
+    }
     vi.stubEnv('CODEMIE_HOME', home);
+    vi.stubEnv('COPILOT_HOME', join(home, '.copilot'));
+    vi.stubEnv('CODEX_HOME', join(home, '.codex'));
   });
 
   afterEach(async () => {

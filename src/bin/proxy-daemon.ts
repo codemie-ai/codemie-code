@@ -3,6 +3,8 @@
  *
  * Spawned as a detached process by `codemie proxy start`.
  * Starts CodeMieProxy on the requested port, writes state file, handles SIGTERM.
+ * With `--mode local` it is the daemon of the local folder: no upstream, no profile, no credentials; it takes the
+ * analytics endpoints into the local spool and answers 404 to everything else.
  */
 import { parseArgs } from 'node:util';
 import { readFile, writeFile, unlink, rename } from 'node:fs/promises';
@@ -14,17 +16,27 @@ import { DesktopTelemetryRuntime } from '../telemetry/runtime/DesktopTelemetryRu
 import { DesktopRepositoryResolver } from '../telemetry/runtime/DesktopRepositoryResolver.js';
 import { getCurrentCliVersion } from '../utils/cli-updater.js';
 import { logger } from '../utils/logger.js';
+import { createErrorContext, getErrorMessage } from '../utils/errors.js';
+import { sanitizeLogArgs } from '../utils/security.js';
 import { parseProjectBinding } from '../utils/project-binding.js';
 import { installSystemProxyDispatcher } from '../utils/system-proxy-dispatcher.js';
 import { ProxyWatcher } from '../cli/commands/proxy/watcher.js';
 import { DAEMON_CONSENT_PROTOCOL, daemonStartedAt, readConnectionRecord } from '../cli/commands/proxy/daemon-manager.js';
 import { startAwaitingLoginListener, type AwaitingLoginListener } from '../cli/commands/proxy/awaiting-login-listener.js';
+import { RESTART_FAILED_PREFIX, RESTART_IN_PROGRESS_REASON } from '../cli/commands/proxy/health-reasons.js';
+import { heldRetentionMs } from '../providers/plugins/sso/proxy/plugins/otlp-spool/spool-config.js';
 import { AuthenticationError } from '../providers/plugins/sso/proxy/proxy-errors.js';
 import { resolveSSOAuth } from '../providers/plugins/sso/auth/index.js';
 import { startDetachedSsoLogin, type DetachedLoginOutcome } from '../providers/plugins/sso/sso.detached-login.js';
+import type { SignInOrigin } from '../providers/plugins/sso/proxy/request-origin.js';
 import { sessionExpiredMessage } from '../providers/plugins/sso/proxy/plugins/sso-session-expiry.plugin.js';
 import { markAnalyticsAuthInvalid } from '../utils/analytics-auth-status.js';
 import { CLAUDE_DESKTOP, defaultClientOf } from '../providers/plugins/sso/proxy/proxy-clients.js';
+import { getPluginRegistry } from '../providers/plugins/sso/proxy/plugins/registry.js';
+import { GatewayKeyPlugin } from '../providers/plugins/sso/proxy/plugins/gateway-key.plugin.js';
+import { LocalAnalyticsPlugin } from '../providers/plugins/sso/proxy/plugins/local-analytics.plugin.js';
+import { NoUpstreamPlugin } from '../providers/plugins/sso/proxy/plugins/no-upstream.plugin.js';
+import { leadAdmits } from '../cli/commands/analytics/sync/policy.js';
 
 const { values } = parseArgs({
   options: {
@@ -40,14 +52,26 @@ const { values } = parseArgs({
     'auth-method':  { type: 'string' },
     'sync-api-url': { type: 'string' },
     'sync-codemie-url': { type: 'string' },
+    'mode':         { type: 'string' },
   },
   strict: false,
 });
 
+const mode = values['mode'] as string | undefined;
+if (mode !== undefined && mode !== 'local') {
+  process.stderr.write(`[proxy-daemon] Invalid --mode value: ${mode}\n`);
+  process.exit(1);
+}
+const local = mode === 'local';
+
 const targetUrl = values['target-url'] as string | undefined;
 const stateFile = values['state-file'] as string | undefined;
 
-if (!targetUrl || !stateFile) {
+if (local && (!values['gateway-key'] || !stateFile)) {
+  process.stderr.write('[proxy-daemon] --gateway-key and --state-file are required with --mode local\n');
+  process.exit(1);
+}
+if (!local && (!targetUrl || !stateFile)) {
   process.stderr.write('[proxy-daemon] --target-url and --state-file are required\n');
   process.exit(1);
 }
@@ -69,8 +93,33 @@ const authMethod = ((values['auth-method'] as string | undefined) ?? 'sso') as '
 const syncApiUrl = values['sync-api-url'] as string | undefined;
 const syncCodeMieUrl = values['sync-codemie-url'] as string | undefined;
 
-const config: ProxyConfig = {
-  targetApiUrl: targetUrl,
+/**
+ * The local daemon's config: no provider and no sync URL, so the proxy loads no credentials at its start; the target
+ * is an empty string, as no request reaches an upstream. The lead's rule is read from the sync settings at each batch.
+ */
+async function localProxyConfig(): Promise<ProxyConfig> {
+  return {
+    targetApiUrl: '',
+    port,
+    host: '127.0.0.1',
+    gatewayKey,
+    version: (await getCurrentCliVersion()) ?? '0.0.0',
+    localAnalyticsAdmits: () => leadAdmits(),
+  };
+}
+
+/** The gateway key, the local intake and the 404 for the rest; every other plugin off. */
+async function keepLocalPluginsOnly(): Promise<void> {
+  const registry = getPluginRegistry();
+  for (const plugin of registry.getAll()) {
+    const keep =
+      plugin instanceof GatewayKeyPlugin || plugin instanceof LocalAnalyticsPlugin || plugin instanceof NoUpstreamPlugin;
+    await registry.setEnabled(plugin.id, keep);
+  }
+}
+
+const config: ProxyConfig = local ? await localProxyConfig() : {
+  targetApiUrl: targetUrl!,
   port,
   // Bind to 127.0.0.1 explicitly — Claude Desktop's gateway URL validator
   // accepts only HTTPS or http on the literal 127.0.0.1 loopback IP, and the
@@ -92,6 +141,8 @@ const config: ProxyConfig = {
 // Resolve proxy/PAC routing lazily per request. This keeps daemon startup
 // independent of PAC availability and lets a running daemon recover with VPN.
 installSystemProxyDispatcher();
+
+if (local) await keepLocalPluginsOnly();
 
 let proxy = new CodeMieProxy(config);
 let telemetryRuntime: DesktopTelemetryRuntime | undefined;
@@ -118,29 +169,53 @@ function persistState(patch: Record<string, unknown>): Promise<void> {
   return write;
 }
 
-/** Removes the state file only while it names this process: a successor's state, or one unreadable, is left. */
-async function unlinkOwnState(): Promise<void> {
+/** Whether the state file names this process; an unreadable one does not. */
+async function stateIsOwn(): Promise<boolean> {
   let state: unknown;
   try {
     state = JSON.parse(await readFile(stateFile!, 'utf-8'));
   } catch {
-    return;
+    return false;
   }
-  if ((state as { pid?: unknown } | null)?.pid === process.pid) await unlink(stateFile!);
+  return (state as { pid?: unknown } | null)?.pid === process.pid;
+}
+
+/** Removes the state file only while it names this process: a successor's state, or one unreadable, is left. */
+async function unlinkOwnState(): Promise<void> {
+  if (await stateIsOwn()) await unlink(stateFile!);
+}
+
+/** Marks the state unhealthy with `healthReason`, only while the state file names this process; a write that fails is logged. */
+async function markNoListener(healthReason: string, unrecorded: string): Promise<void> {
+  try {
+    if (await stateIsOwn()) await persistState({ health: 'unhealthy', healthReason });
+  } catch (writeError) {
+    logger.warn(`[proxy-daemon] ${unrecorded}`, ...sanitizeLogArgs(createErrorContext(writeError)));
+  }
+}
+
+/**
+ * Marks the state unhealthy after an in-process restart that left no listener, so a stop on Windows does not take the
+ * refused port for a dead daemon; with `listenerError` the reason names the sign-in listener's failure too.
+ */
+async function markRestartFailed(error: unknown, listenerError?: unknown): Promise<void> {
+  const listener = listenerError === undefined ? '' : `; the sign-in listener failed: ${getErrorMessage(listenerError)}`;
+  await markNoListener(`${RESTART_FAILED_PREFIX} ${getErrorMessage(error)}${listener}`, 'the failed restart was not recorded');
 }
 
 /**
  * Called by the awaiting-login listener for a request that carried the gateway key: records the
- * rejected login for analytics, starts the (locked, throttled) browser sign-in and returns the 401 text.
- * The full proxy does the same when the gateway answers an expired-session redirect.
+ * rejected login for analytics, starts the (locked, throttled) browser sign-in for the request's
+ * origin and returns the 401 text. The full proxy does the same when the gateway answers an
+ * expired-session redirect.
  */
-async function promptSignIn(): Promise<string> {
+async function promptSignIn(origin: SignInOrigin): Promise<string> {
   let outcome: DetachedLoginOutcome | undefined;
   try {
     await markAnalyticsAuthInvalid('proxy daemon holds the port without SSO credentials', config.targetApiUrl);
-    outcome = await startDetachedSsoLogin(config.targetApiUrl);
+    outcome = await startDetachedSsoLogin(config.targetApiUrl, origin);
   } catch (error) {
-    logger.warn(`[proxy-daemon] Starting the browser sign-in failed: ${error instanceof Error ? error.message : String(error)}`);
+    logger.warn(`[proxy-daemon] Starting the browser sign-in failed: ${getErrorMessage(error)}`);
   }
   return sessionExpiredMessage(outcome);
 }
@@ -200,12 +275,14 @@ async function cleanup(): Promise<void> {
 
 async function restartProxy(): Promise<void> {
   const heldListener = awaitingLogin;
+  // The port refuses connections until the new listener binds: a stop on Windows meanwhile must not take it for a dead daemon.
+  await markNoListener(RESTART_IN_PROGRESS_REASON, 'the restart in progress was not recorded');
   try {
     await awaitingLogin?.stop();
     awaitingLogin = undefined;
     await proxy.stop();
   } catch (error) {
-    logger.warn(`[proxy-daemon] proxy.stop() during restart failed: ${error instanceof Error ? error.message : String(error)}`);
+    logger.warn(`[proxy-daemon] proxy.stop() during restart failed: ${getErrorMessage(error)}`);
   }
   // Pin to the port we already bound so Claude Desktop's URL stays valid.
   config.pinnedPort = true;
@@ -219,14 +296,21 @@ async function restartProxy(): Promise<void> {
       await proxy.stop().catch(stopError => {
         logger.warn(`[proxy-daemon] Cleanup after failed recovery: ${String(stopError)}`);
       });
-      awaitingLogin = await startAwaitingLoginListener({
-        port: config.port,
-        host: config.host as string,
-        pinnedPort: true,
-        message: 'Proxy recovery failed after sign-in. Automatic recovery will retry on this port.',
-        gatewayKey, // no sign-in prompt here: the user has just signed in
-      });
+      try {
+        awaitingLogin = await startAwaitingLoginListener({
+          port: config.port,
+          host: config.host as string,
+          pinnedPort: true,
+          message: 'Proxy recovery failed after sign-in. Automatic recovery will retry on this port.',
+          gatewayKey, // no sign-in prompt here: the user has just signed in
+        });
+      } catch (listenerError) {
+        await markRestartFailed(error, listenerError);
+        throw listenerError;
+      }
       await persistState({ url: awaitingLogin.url, ...healthPatch() });
+    } else {
+      await markRestartFailed(error);
     }
     throw error;
   }
@@ -236,98 +320,144 @@ async function restartProxy(): Promise<void> {
 process.on('SIGTERM', async () => { await cleanup(); process.exit(0); });
 process.on('SIGINT',  async () => { await cleanup(); process.exit(0); });
 
-// One resolver shared by the proxy's client attribution and the telemetry poll, so both
-// read and write the same attribution cache; on the config before the first proxy creates its plugins.
-const repositoryResolver = new DesktopRepositoryResolver();
-config.desktopRepositoryResolver = repositoryResolver;
+/**
+ * The local daemon's start: the proxy brought up on the requested port (a free one when it is busy), the state written
+ * with no upstream, no project and no consent protocol, and a watcher that checks liveness alone.
+ */
+async function startLocal(): Promise<void> {
+  try {
+    const { port: actualPort, url } = await proxy.start();
+    config.port = actualPort;
+    config.pinnedPort = true;
+    await persistState({
+      pid: process.pid,
+      port: actualPort,
+      url,
+      profile: '',
+      gatewayKey,
+      mode: 'local',
+      version: config.version,
+      startedAt: daemonStartedAt(),
+      ...healthPatch(),
+    });
+    watcher = new ProxyWatcher(
+      { port: actualPort, gatewayKey, intervalMs: 30000, maxRestartAttempts: 3, deep: false },
+      {
+        restart: restartProxy,
+        onHealthy: async () => {
+          await persistState(healthPatch());
+        },
+        onGiveUp: async (reason) => {
+          await persistState({ health: 'unhealthy', healthReason: reason });
+        },
+      }
+    );
+    watcher.start();
+    logger.debug(`[proxy-daemon] Started the local daemon on ${url}`);
+  } catch (error) {
+    process.stderr.write(`[proxy-daemon] Failed to start: ${(error as Error).message}\n`);
+    process.exit(1);
+  }
+}
 
-try {
-  const { port: actualPort, url } = await bringUp();
+if (local) {
+  await startLocal();
+} else {
+  // One resolver shared by the proxy's client attribution and the telemetry poll, so both
+  // read and write the same attribution cache; on the config before the first proxy creates its plugins.
+  const repositoryResolver = new DesktopRepositoryResolver();
+  config.desktopRepositoryResolver = repositoryResolver;
 
-  // Pin future restarts to the port we actually bound. The initial bind may
-  // have fallen back to a random port if 4001 was busy; recovery must reuse
-  // whatever URL was written to the Desktop config.
-  config.port = actualPort;
-  config.pinnedPort = true;
+  try {
+    const { port: actualPort, url } = await bringUp();
 
-  // Takes Desktop's sessions only while Desktop's applied config points at this daemon's port and key; one being
-  // collected is finished either way.
-  const runtime = new DesktopTelemetryRuntime(
-    new ClaudeDesktopTelemetryAdapter(),
-    {
-      clientType: CLAUDE_DESKTOP,
-      targetApiUrl: config.targetApiUrl,
-      provider: config.provider ?? 'ai-run-sso',
-      version: config.version ?? '0.0.0',
-      profile: config.profile,
+    // Pin future restarts to the port we actually bound. The initial bind may
+    // have fallen back to a random port if 4001 was busy; recovery must reuse
+    // whatever URL was written to the Desktop config.
+    config.port = actualPort;
+    config.pinnedPort = true;
+
+    // Takes Desktop's sessions only while Desktop's applied config points at this daemon's port and key; one being
+    // collected is finished either way.
+    const runtime = new DesktopTelemetryRuntime(
+      new ClaudeDesktopTelemetryAdapter(),
+      {
+        clientType: CLAUDE_DESKTOP,
+        targetApiUrl: config.targetApiUrl,
+        provider: config.provider ?? 'ai-run-sso',
+        version: config.version ?? '0.0.0',
+        profile: config.profile,
+        syncApiUrl: config.syncApiUrl,
+        syncCodeMieUrl: config.syncCodeMieUrl,
+        pollIntervalMs: config.telemetryPollIntervalMs ?? 10000,
+        inactivityTimeoutMs: config.telemetryInactivityTimeoutMs ?? 300000,
+        repositoryResolver,
+        port: actualPort,
+        gatewayKey,
+        onDesktopConnectedChange: (desktopConnectedSince) => persistState({ desktopConnectedSince }),
+      }
+    );
+    telemetryRuntime = runtime;
+    config.triggerPoll = () => runtime.triggerPoll();
+
+    await persistState({
+      pid: process.pid,
+      port: actualPort,
+      url,
+      profile,
+      gatewayKey,
+      targetUrl: config.targetApiUrl,
+      provider: config.provider,
+      project: config.project,
+      ...(projectBinding ? { projectBinding } : {}),
+      model,
+      version: config.version,
+      consentProtocol: DAEMON_CONSENT_PROTOCOL,
+      // Status and doctor name this window: the daemon's own env sets it, not the env of the shell that asks.
+      heldRetentionMs: heldRetentionMs(),
+      // The default client, for an older CLI that reads the state; nothing in this one reads it.
+      clientType: config.clientType,
       syncApiUrl: config.syncApiUrl,
       syncCodeMieUrl: config.syncCodeMieUrl,
-      pollIntervalMs: config.telemetryPollIntervalMs ?? 10000,
-      inactivityTimeoutMs: config.telemetryInactivityTimeoutMs ?? 300000,
-      repositoryResolver,
-      port: actualPort,
-      gatewayKey,
-      onDesktopConnectedChange: (desktopConnectedSince) => persistState({ desktopConnectedSince }),
-    }
-  );
-  telemetryRuntime = runtime;
-  config.triggerPoll = () => runtime.triggerPoll();
+      startedAt: daemonStartedAt(),
+      ...healthPatch(),
+    });
 
-  await persistState({
-    pid: process.pid,
-    port: actualPort,
-    url,
-    profile,
-    gatewayKey,
-    targetUrl: config.targetApiUrl,
-    provider: config.provider,
-    project: config.project,
-    ...(projectBinding ? { projectBinding } : {}),
-    model,
-    version: config.version,
-    consentProtocol: DAEMON_CONSENT_PROTOCOL,
-    // The default client, for an older CLI that reads the state; nothing in this one reads it.
-    clientType: config.clientType,
-    syncApiUrl: config.syncApiUrl,
-    syncCodeMieUrl: config.syncCodeMieUrl,
-    startedAt: daemonStartedAt(),
-    ...healthPatch(),
-  });
+    // After the state write: `spawnDaemon` reads the daemon as up while the runtime's first poll still runs.
+    await runtime.start();
 
-  // After the state write: `spawnDaemon` reads the daemon as up while the runtime's first poll still runs.
-  await runtime.start();
+    // Background self-healing watcher: deep-checks every 30s, restarts in-process
+    // on the same pinned port, gives up (records unhealthy) after 3 failures or
+    // on an unrecoverable expired session.
+    watcher = new ProxyWatcher(
+      { port: actualPort, gatewayKey, intervalMs: 30000, maxRestartAttempts: 3 },
+      {
+        restart: restartProxy,
+        onHealthy: async () => {
+          await persistState({
+            health: 'ok',
+            healthReason: undefined,
+            lastHealthyAt: new Date().toISOString(),
+          });
+        },
+        onGiveUp: async (reason) => {
+          await persistState({ health: 'unhealthy', healthReason: awaitingLogin?.message ?? reason });
+        },
+        // Signed in again while the port was held: bring the real proxy back on it.
+        onUnauthorized: authMethod === 'sso' ? async () => {
+          if (awaitingLogin && await credentialsAvailable()) {
+            await restartProxy();
+          }
+        } : undefined,
+        // While the listener holds the port a deep check would start a browser sign-in on every tick.
+        isAwaitingLogin: () => awaitingLogin !== undefined,
+      }
+    );
+    watcher.start();
 
-  // Background self-healing watcher: deep-checks every 30s, restarts in-process
-  // on the same pinned port, gives up (records unhealthy) after 3 failures or
-  // on an unrecoverable expired session.
-  watcher = new ProxyWatcher(
-    { port: actualPort, gatewayKey, intervalMs: 30000, maxRestartAttempts: 3 },
-    {
-      restart: restartProxy,
-      onHealthy: async () => {
-        await persistState({
-          health: 'ok',
-          healthReason: undefined,
-          lastHealthyAt: new Date().toISOString(),
-        });
-      },
-      onGiveUp: async (reason) => {
-        await persistState({ health: 'unhealthy', healthReason: awaitingLogin?.message ?? reason });
-      },
-      // Signed in again while the port was held: bring the real proxy back on it.
-      onUnauthorized: authMethod === 'sso' ? async () => {
-        if (awaitingLogin && await credentialsAvailable()) {
-          await restartProxy();
-        }
-      } : undefined,
-      // While the listener holds the port a deep check would start a browser sign-in on every tick.
-      isAwaitingLogin: () => awaitingLogin !== undefined,
-    }
-  );
-  watcher.start();
-
-  logger.debug(`[proxy-daemon] Started on ${url} (profile: ${profile})`);
-} catch (error) {
-  process.stderr.write(`[proxy-daemon] Failed to start: ${(error as Error).message}\n`);
-  process.exit(1);
+    logger.debug(`[proxy-daemon] Started on ${url} (profile: ${profile})`);
+  } catch (error) {
+    process.stderr.write(`[proxy-daemon] Failed to start: ${(error as Error).message}\n`);
+    process.exit(1);
+  }
 }

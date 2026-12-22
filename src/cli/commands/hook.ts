@@ -5,6 +5,7 @@ import { CONTINUE_SESSION_ENV_KEY, RESUME_SESSION_ENV_KEY, SESSION_ORIGIN, SESSI
 import type { BaseHookEvent, HookTransformer, MCPConfigSummary, ExtensionsScanSummary } from '@/agents/core/types.js';
 import { resolveCollection } from './shared/analytics-collection/resolve.js';
 import { destinationFromEnv, intakeFromEnv } from './shared/analytics-collection/destination.js';
+import { localSender } from './shared/analytics-collection/local-sender.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { ensureCodeMieSsoAuth, ensureCodeMieSsoAuthOrWait, type AuthGateInput } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -23,6 +24,7 @@ import type { PidLock } from '@/utils/pid-lock.js';
 import { isSessionFileLockTimeout } from '@/utils/errors.js';
 import { buildProcessingContext } from './hook/processing-context.js';
 import { loadAnalyticsAuth } from './hook/analytics-auth.js';
+import { forwardSwitchRequest } from './hook/switch-prompt.js';
 import { analyticsAuthFields, hasAnalyticsAuth } from '@/providers/plugins/sso/session/analytics-auth.js';
 import { deliverSessionRecord, liveWrapperDelivering, nativeSessionId } from './hook/delivery.js';
 import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, moveUnclosedGeneration, runCloseAttempt, sendsThroughThisLaunch, setGenerationAside } from './hook/generation-close.js';
@@ -642,6 +644,8 @@ async function accumulateActiveDuration(sessionId: string, upTo?: number): Promi
  */
 async function handleUserPromptSubmit(event: BaseHookEvent, sessionId: string, config?: HookProcessingConfig): Promise<void> {
   logger.info(`[hook:UserPromptSubmit] ${JSON.stringify(event)}`);
+  // A profile switch request is answered first: it never waits on, or races, the sign-in gate below.
+  if (!config && await forwardSwitchRequest(event, process.env.CODEMIE_CLAUDE_SWITCH_SOCKET)) return;
   await enforceAnalyticsAuthGate(config);
   // A prompt never waits on the reconcile lock: the next Stop establishes this generation's record
   const { SessionStore } = await import('../../agents/core/session/SessionStore.js');
@@ -1731,13 +1735,16 @@ export function createHookCommand(): Command {
           // The session proxy's intake (address and per-launch key) is a credential: bound into the sender here, never
           // part of the destination and never handed to the adapter.
           const intake = launch?.source === 'session-proxy' ? intakeFromEnv(process.env) : null;
+          const localIntake = collection.intake;
           await analyticsAgent.processOtlpEvent(otlpInput, {
             ensureOtlpProxy: collection.launcher,
             policy: collection.hookPolicy(),
             ...(launch ? { destination: launch } : { resolveDestination: () => collection.destination() }),
             forwardOtlpEventsToSpool: intake
               ? (events, agentName, forwardOpts) => forwardOtlpEventsToSpool(events, agentName, { ...forwardOpts, intake })
-              : forwardOtlpEventsToSpool,
+              : localIntake
+                ? localSender(localIntake)
+                : forwardOtlpEventsToSpool,
           });
           await logger.close();
           process.exitCode = 0;

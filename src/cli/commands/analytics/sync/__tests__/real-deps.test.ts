@@ -7,12 +7,15 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { SyncReport, SyncSettings } from '../types.js';
 
 const mocks = vi.hoisted(() => ({
-  sendWebhook: vi.fn(async () => {}),
+  sendWebhookFiles: vi.fn(async () => {}),
   gitDeliver: vi.fn(async () => {}),
   gitTargetCtor: vi.fn(),
 }));
 
-vi.mock('../targets/webhook-target.js', () => ({ sendWebhook: mocks.sendWebhook }));
+vi.mock('../targets/webhook-target.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../targets/webhook-target.js')>()),
+  sendWebhookFiles: mocks.sendWebhookFiles,
+}));
 
 vi.mock('../targets/git-target.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../targets/git-target.js')>();
@@ -96,17 +99,17 @@ describe('real sync/status deps: per-target marker routing and delivery dispatch
     await expect(statusDeps.readMarker('webhook', NOW)).resolves.toBeNull();
   });
 
-  it('dispatches webhook delivery to sendWebhook and git delivery to GitTarget.deliver', async () => {
+  it('dispatches webhook delivery to sendWebhookFiles and git delivery to GitTarget.deliver', async () => {
     const deps = realSyncDeps();
 
-    await deps.deliver('webhook', SETTINGS, 'jane@example.com', REPORT);
-    expect(mocks.sendWebhook).toHaveBeenCalledWith(SETTINGS.webhookUrl, REPORT);
+    await deps.deliver('webhook', SETTINGS, 'jane@example.com', [REPORT]);
+    expect(mocks.sendWebhookFiles).toHaveBeenCalledWith(SETTINGS.webhookUrl, [REPORT]);
     expect(mocks.gitDeliver).not.toHaveBeenCalled();
 
-    await deps.deliver('git', SETTINGS, 'jane@example.com', REPORT);
-    expect(mocks.gitDeliver).toHaveBeenCalledWith(REPORT);
+    await deps.deliver('git', SETTINGS, 'jane@example.com', [REPORT]);
+    expect(mocks.gitDeliver).toHaveBeenCalledWith([REPORT]);
     expect(mocks.gitTargetCtor.mock.calls[0]?.[0]).toEqual(SETTINGS.git);
     expect(mocks.gitTargetCtor.mock.calls[0]?.[1]).toBe('jane@example.com');
-    expect(mocks.sendWebhook).toHaveBeenCalledTimes(1);
+    expect(mocks.sendWebhookFiles).toHaveBeenCalledTimes(1);
   });
 });

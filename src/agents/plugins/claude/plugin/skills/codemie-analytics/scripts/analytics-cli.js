@@ -114,6 +114,7 @@ const opts = parseArgs(args.slice(1));
 const CODEMIE_HOME = process.env.CODEMIE_HOME || join(homedir(), '.codemie');
 const CREDENTIALS_DIR = join(CODEMIE_HOME, 'credentials');
 const GLOBAL_SSO_FILE = join(CODEMIE_HOME, 'sso-credentials.enc');
+const GLOBAL_JWT_FILE = join(CREDENTIALS_DIR, 'jwt-credentials.enc');
 const CONFIG_FILE = join(CODEMIE_HOME, 'codemie-cli.config.json');
 
 // ─── Encryption (matches CredentialStore in codemie-code exactly) ────────────
@@ -166,6 +167,101 @@ function normalizeToBase(url) {
 function getUrlStorageKey(baseUrl) {
   const normalized = baseUrl.replace(/\/$/, '').toLowerCase();
   return `sso-${createHash('sha256').update(normalized).digest('hex')}`;
+}
+
+// Storage key as derived before URLs were normalized to protocol+host (raw URL, trailing slash
+// stripped, lowercased). Mirrors deriveLegacyUrlStorageKey in src/utils/credential-crypto.ts.
+function getLegacyUrlStorageKey(rawUrl) {
+  const normalized = rawUrl.replace(/\/$/, '').toLowerCase();
+  return `sso-${createHash('sha256').update(normalized).digest('hex')}`;
+}
+
+// ─── Credential record selection (cookie vs JWT) ────────────────────────────
+
+// mirrors hasInvalidHeaderChars in src/providers/plugins/sso/auth/selection.ts
+function hasInvalidHeaderChars(value) {
+  for (let i = 0; i < value.length; i++) {
+    const code = value.charCodeAt(i);
+    if ((code <= 0x1f && code !== 0x09) || code === 0x7f) return true;
+  }
+  return false;
+}
+
+// mirrors buildCookieHeader in src/providers/plugins/sso/auth/selection.ts
+function buildCookieHeader(cookies) {
+  if (typeof cookies !== 'object' || cookies === null) return '';
+  const pairs = [];
+  for (const [key, value] of Object.entries(cookies)) {
+    const name = String(key).trim();
+    const val = String(value);
+    if (!name || hasInvalidHeaderChars(name) || hasInvalidHeaderChars(val)) continue;
+    pairs.push(`${name}=${val}`);
+  }
+  return pairs.join('; ');
+}
+
+// mirrors isRecordUsable in src/providers/plugins/sso/auth/selection.ts (plus two deliberate
+// additions: the apiUrl check this script needs to know where to send the request, and a JWT token
+// containing control characters is not usable, since it would make fetch throw on the header)
+function isRecordUsable(c) {
+  if (!c.record.apiUrl) return false;
+  if (c.type === 'cookie') return buildCookieHeader(c.record.cookies) !== '';
+  const token = c.record.token;
+  return typeof token === 'string' && token !== '' && !hasInvalidHeaderChars(token);
+}
+
+// mirrors recordExpiresAt in src/providers/plugins/sso/auth/selection.ts
+function recordExpiresAt(c) {
+  if (c.type === 'jwt') return c.record.expiresAt;
+  return c.record.cookies?.codemie_access_token ? c.record.expiresAt : undefined;
+}
+
+const RECORD_TYPE_ORDER = ['cookie', 'jwt'];
+
+// mirrors selectRecord in src/providers/plugins/sso/auth/selection.ts
+function selectRecord(candidates, now = Date.now()) {
+  const live = candidates
+    .filter((c) => {
+      if (!isRecordUsable(c)) return false;
+      const expiresAt = recordExpiresAt(c);
+      return !(expiresAt && now > expiresAt);
+    })
+    .sort((a, b) => RECORD_TYPE_ORDER.indexOf(a.type) - RECORD_TYPE_ORDER.indexOf(b.type));
+
+  const isMarked = (c) => c.record.authType !== undefined;
+
+  const unmarkedWithMarkedOther = live.find((c) => !isMarked(c) && live.some((o) => isMarked(o) && o.type !== c.type));
+  if (unmarkedWithMarkedOther) return unmarkedWithMarkedOther;
+
+  const marked = live.filter(isMarked);
+  if (marked.length > 0) {
+    return marked.reduce((best, c) => ((c.record.storedAt ?? 0) > (best.record.storedAt ?? 0) ? c : best));
+  }
+
+  return live[0] ?? null;
+}
+
+// True when both URLs parse as http(s) and share one origin (scheme, host, port).
+function hasSameHttpOrigin(apiUrl, configuredBase) {
+  if (typeof apiUrl !== 'string') return false;
+  try {
+    const target = new URL(apiUrl);
+    const configured = new URL(configuredBase);
+    const isHttp = (u) => u.protocol === 'http:' || u.protocol === 'https:';
+    return isHttp(target) && isHttp(configured) && target.origin === configured.origin;
+  } catch {
+    return false;
+  }
+}
+
+// Reads the per-URL record, then the global one (when given). A record is returned only when its
+// apiUrl is on the configured origin, wherever it was loaded from: the stored path is kept as the
+// request base only after that check, so a stored token is never sent to another origin.
+function loadRecord(perUrlFile, globalFile, normalizedBase) {
+  const onConfiguredOrigin = (r) => r !== null && typeof r === 'object' && hasSameHttpOrigin(r.apiUrl, normalizedBase);
+  let record = readEncryptedFile(perUrlFile);
+  if (!onConfiguredOrigin(record) && globalFile) record = readEncryptedFile(globalFile);
+  return onConfiguredOrigin(record) ? record : null;
 }
 
 // ─── Security helpers ───────────────────────────────────────────────────────
@@ -237,18 +333,32 @@ function resolveAuth() {
 
   const normalizedBase = normalizeToBase(codeMieUrl);
   const storageKey = getUrlStorageKey(normalizedBase);
-  const perUrlFile = join(CREDENTIALS_DIR, `${storageKey}.enc`);
-  let credentials = readEncryptedFile(perUrlFile);
-
-  if (!credentials) {
-    credentials = readEncryptedFile(GLOBAL_SSO_FILE);
-    if (credentials && credentials.apiUrl) {
-      const credentialBase = normalizeToBase(credentials.apiUrl);
-      if (credentialBase !== normalizedBase) credentials = null;
+  const cookieRecord = loadRecord(join(CREDENTIALS_DIR, `${storageKey}.enc`), GLOBAL_SSO_FILE, normalizedBase);
+  let jwtRecord = loadRecord(join(CREDENTIALS_DIR, `jwt-${storageKey}.enc`), GLOBAL_JWT_FILE, normalizedBase);
+  if (!jwtRecord) {
+    // A JWT stored by an older build lives under the raw-URL key until the CLI next reads it.
+    const legacyKey = getLegacyUrlStorageKey(codeMieUrl);
+    if (legacyKey !== storageKey) {
+      jwtRecord = loadRecord(join(CREDENTIALS_DIR, `jwt-${legacyKey}.enc`), null, normalizedBase);
     }
   }
 
-  if (!credentials || !credentials.cookies || !credentials.apiUrl) {
+  const candidates = [];
+  if (cookieRecord) candidates.push({ type: 'cookie', record: cookieRecord });
+  if (jwtRecord) candidates.push({ type: 'jwt', record: jwtRecord });
+
+  const selected = selectRecord(candidates);
+
+  if (!selected) {
+    // A usable record that selectRecord dropped was expired. For an SSO/JWT profile, or when the
+    // profile has no real API key, do not fall back to profile.apiKey (it would be a placeholder).
+    const hadExpired = candidates.some(isRecordUsable);
+    const realApiKey = profile?.apiKey && !SENTINEL_KEYS.has(profile.apiKey);
+    const ssoProfile = profile?.authMethod === 'sso' || profile?.authMethod === 'jwt';
+    if (hadExpired && (ssoProfile || !realApiKey)) {
+      process.stderr.write('[analytics-cli] SSO credentials expired. Run `codemie setup` to re-authenticate.\n');
+      return null;
+    }
     if (profile?.apiKey) {
       const apiUrl = codeMieUrl.includes('/code-assistant-api')
         ? codeMieUrl
@@ -258,17 +368,13 @@ function resolveAuth() {
     return null;
   }
 
-  // Cookie-only credentials have a synthetic expiresAt; see recordExpiresAt in src/providers/plugins/sso/auth/selection.ts
-  if (credentials.cookies.codemie_access_token && credentials.expiresAt && Date.now() > credentials.expiresAt) {
-    process.stderr.write('[analytics-cli] SSO credentials expired. Run `codemie setup` to re-authenticate.\n');
-    return null;
+  // Selection and expiry rules (cookie-only logins never expire locally; JWT uses its own expiresAt)
+  // come from src/providers/plugins/sso/auth/selection.ts.
+  if (selected.type === 'jwt') {
+    return { type: 'bearer', token: selected.record.token, baseUrl: selected.record.apiUrl };
   }
 
-  const cookieStr = Object.entries(credentials.cookies)
-    .map(([k, v]) => `${k}=${v}`)
-    .join('; ');
-
-  return { type: 'cookie', cookie: cookieStr, baseUrl: credentials.apiUrl };
+  return { type: 'cookie', cookie: buildCookieHeader(selected.record.cookies), baseUrl: selected.record.apiUrl };
 }
 
 // ─── HTTP Client ─────────────────────────────────────────────────────────────

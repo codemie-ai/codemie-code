@@ -3,6 +3,7 @@ import { getCopilotHome, getCopilotSessionStateRoot } from '@/agents/plugins/cop
 import { logger } from '@/utils/logger.js';
 import { readTranscriptFrom } from './copilot-cli-otlp.transcript.js';
 import { readSessionState, updateSessionState, type UsageCursor } from './copilot-cli-otlp.state.js';
+import { attachPassPriceMeta } from './copilot-cli-otlp.price-meta.js';
 import {
   addCounters,
   buildSessionSummaryEvent,
@@ -15,7 +16,7 @@ import {
 export interface StopPass {
   /** Usage rows and the incremental summary, ready for the base class's `buildEvent`. */
   events: Record<string, unknown>[];
-  /** Persists the cursor; call only once the spool accepted `events`. */
+  /** Persists the cursor and the `price_meta` coverage; call only once the spool accepted `events`. */
   commit: () => Promise<void>;
 }
 
@@ -64,6 +65,7 @@ export function buildStopPass(sessionId: string, transcriptPath?: string): StopP
 
   // Sticky: once any slice was partial the totals stay understated, so a later complete slice must not clear it.
   const usagePartial = (cursor?.usagePartial ?? false) || slice.partial || read.truncated;
+  const price = attachPassPriceMeta(slice.rows, sessionState.priceMetaModels, Object.keys(counters.models));
   const summary = buildSessionSummaryEvent({
     sessionId,
     phase: 'incremental',
@@ -72,6 +74,7 @@ export function buildStopPass(sessionId: string, transcriptPath?: string): StopP
     startedAt,
     endedAt: lastEventTs,
     usagePartial,
+    priceMeta: price.summaryMeta,
   });
   if (read.truncated) logger.debug('[copilot-cli-otlp] transcript above 8 MB, reading tail only');
 
@@ -90,7 +93,8 @@ export function buildStopPass(sessionId: string, transcriptPath?: string): StopP
   return {
     events: [...slice.rows, summary],
     commit: async () => {
-      await updateSessionState(sessionId, { usageCursor: next });
+      // Coverage advances with the cursor, only once the spool accepted the meta-bearing rows.
+      await updateSessionState(sessionId, { usageCursor: next, priceMetaModels: price.covered });
     },
   };
 }

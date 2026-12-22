@@ -5,6 +5,7 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import {
   getCopilotConnectorsConfigPath,
   readCopilotConnectorScope,
+  readCopilotConnectorsFile,
   readKeptCopilotConnectorScope,
   writeCopilotConnectorScope,
   addCopilotConnectorProject,
@@ -147,6 +148,30 @@ describe('copilot-connector-scope', () => {
     it('is not tracked for scope "project" when cwd sits outside every tracked path', async () => {
       const scope: CopilotConnectorScope = { enabled: true, scope: 'project', paths: [`${process.cwd()}-unrelated-sibling`] };
       expect(await isCopilotProjectTracked(process.cwd(), { kind: 'ok', value: scope })).toBe(false);
+    });
+  });
+
+  describe('readCopilotConnectorsFile', () => {
+    it('a missing file: the empty shape the writer starts from', async () => {
+      expect(await readCopilotConnectorsFile()).toEqual({ version: 1, connectors: {} });
+    });
+
+    it('a file that cannot be read: the text names it', async () => {
+      const path = getCopilotConnectorsConfigPath();
+      await mkdir(path, { recursive: true });
+      try {
+        await expect(readCopilotConnectorsFile()).rejects.toThrow(`Cannot read Copilot connector config, it was not changed: ${path}`);
+      } finally {
+        await rm(path, { recursive: true, force: true });
+      }
+    });
+
+    it('a corrupt file: names it and asks to fix or delete it', async () => {
+      await writeRaw('{ not json');
+
+      await expect(readCopilotConnectorsFile()).rejects.toThrow(
+        `Copilot connector config is corrupt and was not changed: ${getCopilotConnectorsConfigPath()}. Fix or delete it, then retry.`
+      );
     });
   });
 
