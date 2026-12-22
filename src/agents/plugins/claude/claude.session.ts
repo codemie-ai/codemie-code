@@ -169,8 +169,8 @@ export class ClaudeSessionAdapter implements SessionAdapter {
   /**
    * Find the transcripts of a record that names none, read-only: the `*.jsonl` files of the projects
    * directory of the record's working directory that began within its run window (at or after
-   * its start, before the next record of any agent in that directory or past its last recorded activity), minus files another
-   * record already names. Sorted by time; empty when none.
+   * its start, before the next claude-acp record in that directory, and for a stranded run before the next record of
+   * any agent or past its last recorded activity), minus files another record already names. Sorted by time; empty when none.
    */
   async locateTranscript(record: Session, options: { stranded?: boolean } = {}): Promise<string[]> {
     // Only an ACP run has no hook to name its transcript; a plain claude record keeps its hook-driven path
@@ -192,10 +192,11 @@ export class ClaudeSessionAdapter implements SessionAdapter {
     }
 
     // Stat first: files outside the window are dropped before anything is read
-    // The run ends at the next record of any agent in this directory; a stranded (hard-killed) run
-    // has no end of its own, so it also ends at its last recorded activity when it has any beyond its
-    // start. A live run (onSessionEnd) is not cut there: its hooks may have gone quiet before a later chat.
-    const nextStart = await nextRecordStartInDirectory(record, { anyAgent: true });
+    // A live run (onSessionEnd) ends at the next claude-acp record in this directory: another agent
+    // starting meanwhile does not end it, and its hooks may have gone quiet before a later chat. A
+    // stranded (hard-killed) run has no end of its own, so it ends at the next record of any agent,
+    // and at its last recorded activity when it has any beyond its start.
+    const nextStart = await nextRecordStartInDirectory(record, { anyAgent: options.stranded === true });
     let activityBound: number | undefined;
     if (options.stranded) {
       const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
