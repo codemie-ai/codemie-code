@@ -7,7 +7,8 @@
 
 import { join, dirname, basename, resolve } from 'path';
 import { homedir } from 'os';
-import { existsSync, realpathSync } from 'fs';
+import { createReadStream, existsSync, realpathSync } from 'fs';
+import { createInterface } from 'readline';
 import { open, readdir, readFile, stat } from 'fs/promises';
 import { latestRecordTime, type SessionAdapter, type ParsedSession, type AggregatedResult } from '../../core/session/BaseSessionAdapter.js';
 import type { SessionDiscoveryOptions, SessionDescriptor } from '../../core/session/discovery-types.js';
@@ -45,24 +46,34 @@ async function transcriptStartTime(path: string, fallbackMs: number): Promise<nu
   }
 }
 
-/** How far into a transcript the first `entrypoint` is looked for: it is not on the first line (a queue-operation line comes first). */
-const ENTRYPOINT_SCAN_BYTES = 262144;
-
 /** The `entrypoint` values an ACP run's transcripts carry; other Claude clients ('cli', 'claude-vscode', 'claude-desktop', ...) write to the same projects directory. */
 const ACP_ENTRYPOINTS: ReadonlySet<string> = new Set(['sdk-cli', 'sdk-ts']);
 
-/** The `entrypoint` of the first event that carries one ('sdk-cli' / 'sdk-ts' ACP, 'cli' terminal, 'claude-vscode', ...); undefined when none. */
+/**
+ * The top-level `entrypoint` of the first event that carries one ('sdk-cli' / 'sdk-ts' ACP, 'cli'
+ * terminal, 'claude-vscode', ...); undefined when no event does. It is not on the first line (a
+ * queue-operation line comes first) and follows `message` on a line, so the file is read line by
+ * line, however long a prompt is, and the stream is closed as soon as one is found.
+ */
 async function transcriptEntrypoint(path: string): Promise<string | undefined> {
-  let handle;
+  const stream = createReadStream(path, { encoding: 'utf-8' });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
   try {
-    handle = await open(path, 'r');
-    const buffer = Buffer.alloc(ENTRYPOINT_SCAN_BYTES);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    return /"entrypoint"\s*:\s*"([^"]+)"/.exec(buffer.toString('utf-8', 0, bytesRead))?.[1];
+    for await (const line of lines) {
+      if (!line.includes('"entrypoint"')) continue;
+      try {
+        const entrypoint = (JSON.parse(line) as { entrypoint?: unknown }).entrypoint;
+        if (typeof entrypoint === 'string') return entrypoint;
+      } catch {
+        // an unparsable (torn) line carries no entrypoint
+      }
+    }
+    return undefined;
   } catch {
     return undefined;
   } finally {
-    await handle?.close();
+    lines.close();
+    stream.destroy();
   }
 }
 

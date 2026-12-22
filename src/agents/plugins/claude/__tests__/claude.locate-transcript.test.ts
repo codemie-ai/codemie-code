@@ -44,6 +44,16 @@ function entrypointTranscript(name: string, entrypoint: string | undefined, star
   return path;
 }
 
+/** A transcript whose first prompt is over 256 KB; `entrypoint` follows `message` on the line, as Claude writes it. */
+function largePromptTranscript(name: string, entrypoint: string, startMs: number): string {
+  const path = join(projectDir, name);
+  const first = `{"timestamp":"${new Date(startMs).toISOString()}","type":"user","message":{"role":"user","content":"${'x'.repeat(300_000)}"},"entrypoint":"${entrypoint}"}`;
+  const second = JSON.stringify({ type: 'assistant', entrypoint, timestamp: new Date(startMs + 1000).toISOString() });
+  writeFileSync(path, `${first}\n${second}\n`);
+  utimesSync(path, new Date(startMs), new Date(startMs));
+  return path;
+}
+
 function record(extra: Partial<Session> = {}): Session {
   return {
     sessionId: '00000000-0000-4000-8000-0000000000a1',
@@ -141,6 +151,13 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     entrypointTranscript('desktop.jsonl', 'claude-desktop', minute(7));
     expect(await adapter().locateTranscript(record())).toEqual([sdkCli, sdkTs, legacy]);
     expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(expect.stringContaining('otherClientSkipped=3'));
+  });
+
+  it('finds the entrypoint after a first prompt over 256 KB: a terminal chat is skipped, an ACP one kept', async () => {
+    largePromptTranscript('terminal-large.jsonl', 'cli', minute(2));
+    const acp = largePromptTranscript('acp-large.jsonl', 'sdk-ts', minute(3));
+    expect(await adapter().locateTranscript(record())).toEqual([acp]);
+    expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(expect.stringContaining('otherClientSkipped=1'));
   });
 
   it('does not take a transcript that began long after the last recorded activity of a stranded run', async () => {
