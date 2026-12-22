@@ -10,6 +10,7 @@ import {
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { moveClientsToNamedKeys, requestedDaemonPort } from './connect-orchestrator.js';
@@ -271,7 +272,7 @@ export async function restartProxy(opts: ProxyRestartOptions): Promise<void> {
     replacing = asked;
   }
   // A live local daemon has no profile to preserve: it is replaced by the profile's, as a stopped daemon is started.
-  const local = before.state?.mode === 'local';
+  const local = before.state !== null && !isProfileDaemon(before.state);
   const run = before.running && before.state && !local
     ? await prepareRunning(before.state, opts, replacing)
     : await prepareStopped(opts, replacing);

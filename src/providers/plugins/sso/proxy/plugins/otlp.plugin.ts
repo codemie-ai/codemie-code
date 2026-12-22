@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from 'http';
 import type { ProxyPlugin, PluginContext, ProxyInterceptor, AnalyticsHealthReply } from './types.js';
-import type { ProxyContext, ProxyConfig } from '../proxy-types.js';
+import type { ProxyContext, ProxyConfig, SessionAnalyticsDestination } from '../proxy-types.js';
+import { RECEIVER_OWNER_HASH } from '@/agents/core/evidence/api-identity.js';
 import type { ProxyHTTPClient } from '../proxy-http-client.js';
 import type { SSOAuth } from '../../auth/index.js';
 import { withVerifiedOwner } from '../../../../core/credential-owner.js';
@@ -82,6 +83,16 @@ export interface OtlpHookLifecycle {
   pendingWork?(): Promise<void>;
 }
 
+/**
+ * What the ingest daemon claims each session for: the ingest URL of the background record, the receiver's owner, no
+ * project; `undefined` when the record names no ingest URL.
+ */
+async function ingestIntakeDestination(): Promise<SessionAnalyticsDestination | undefined> {
+  const choice = await readBackgroundChoice();
+  if (choice.kind !== 'ingest') return undefined;
+  return { project: '', environmentUrl: choice.value.ingestUrl, owner: RECEIVER_OWNER_HASH, collection: 'ingest' };
+}
+
 class OtlpInterceptor implements ProxyInterceptor {
   name = 'otlp-ingest';
 
@@ -117,6 +128,7 @@ class OtlpInterceptor implements ProxyInterceptor {
       afterHooksWrite: (_sessionId, agentName, batchEvents) => this.hookLifecycle?.afterBatchAccepted(agentName, batchEvents),
       recordStampLoss: (loss) => recordStampLoss(loss.session_id, loss.reason, loss.events),
       ...(analyticsKey && destination ? { sessionAnalytics: { key: analyticsKey, destination } } : {}),
+      ...(config?.ingestIntake ? { ingestDestination: ingestIntakeDestination } : {}),
     });
   }
 

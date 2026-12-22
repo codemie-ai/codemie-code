@@ -55,6 +55,11 @@ export interface ProxyConfig {
    * not written.
    */
   localAnalyticsAdmits?: () => Promise<boolean>;
+  /**
+   * The ingest daemon's intake: each session is claimed for the ingest destination the background record names
+   * (collection `ingest`, no project, the receiver's owner) and spooled into that destination's segment.
+   */
+  ingestIntake?: true;
   telemetryPollIntervalMs?: number;
   telemetryInactivityTimeoutMs?: number;
   /** Shared Desktop attribution resolver; its presence enables Desktop repository lookup. */

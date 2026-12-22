@@ -11,6 +11,7 @@ import {
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { prepareDaemonLaunch, shouldWriteConnectionRecord, spawnForProfile } from './launch-daemon.js';
@@ -106,7 +107,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   const start = async (): Promise<DaemonState> => {
     const { running, state } = await checkStatus();
     // A live local daemon is replaced by this profile's, as an older daemon is: not a daemon conflict.
-    if (running && state?.mode === 'local') await stopDaemon();
+    if (running && state && !isProfileDaemon(state)) await stopDaemon();
     else if (running && state) {
       if (!daemonMatchesRequest(state, requestedDaemon)) {
         throw new ConfigurationError(formatDaemonConflict(state));

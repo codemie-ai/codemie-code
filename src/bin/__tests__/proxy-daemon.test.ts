@@ -266,6 +266,60 @@ describe('proxy-daemon entry point', () => {
     expect(watcherOpts).toMatchObject({ port: 47999, deep: false });
   });
 
+  describe('starts in ingest mode without SSO', () => {
+    beforeEach(() => {
+      process.argv = ['node', 'proxy-daemon', '--mode', 'ingest', '--gateway-key', 'codemie-proxy', '--state-file', stateFile];
+    });
+
+    it('with no --target-url and no stored login it starts and writes mode ingest', async () => {
+      resolveSSOAuth.mockResolvedValue(null);
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+      const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await import('../proxy-daemon.js');
+
+      expect(exit).not.toHaveBeenCalled();
+      expect(stderr).not.toHaveBeenCalled();
+      expect(JSON.parse(await readFile(stateFile, 'utf-8'))).toMatchObject({
+        pid: process.pid, port: 47999, profile: '', gatewayKey: 'codemie-proxy', mode: 'ingest', version: '1.2.3',
+      });
+      expect(proxyConfigs[0]).toMatchObject({ targetApiUrl: '', ingestIntake: true, gatewayKey: 'codemie-proxy' });
+      expect(proxyConfigs[0]).not.toHaveProperty('provider');
+      expect(proxyConfigs[0]).not.toHaveProperty('syncApiUrl');
+      expect(resolveSSOAuth).not.toHaveBeenCalled();
+      expect(watcherOpts).toMatchObject({ port: 47999, deep: false });
+    });
+
+    it('keeps the gateway key, OTLP interceptor and no-upstream plugins enabled and every other one off', async () => {
+      const { getPluginRegistry } = await import('../../providers/plugins/sso/proxy/plugins/registry.js');
+      const { GatewayKeyPlugin } = await import('../../providers/plugins/sso/proxy/plugins/gateway-key.plugin.js');
+      const { OtlpPlugin } = await import('../../providers/plugins/sso/proxy/plugins/otlp.plugin.js');
+      const { NoUpstreamPlugin } = await import('../../providers/plugins/sso/proxy/plugins/no-upstream.plugin.js');
+      const { LocalAnalyticsPlugin } = await import('../../providers/plugins/sso/proxy/plugins/local-analytics.plugin.js');
+      const registry = getPluginRegistry();
+      const other = { id: 'other', name: 'Other', version: '1.0.0', priority: 50, createInterceptor: () => ({ name: 'other' }) };
+      for (const plugin of [new GatewayKeyPlugin(), new OtlpPlugin(), new LocalAnalyticsPlugin(async () => true), other, new NoUpstreamPlugin()]) {
+        registry.register(plugin as never);
+      }
+
+      await import('../proxy-daemon.js');
+
+      const enabled = Object.fromEntries(registry.getAll().map((plugin) => [plugin.id, registry.getConfig(plugin.id)?.enabled]));
+      expect(enabled).toEqual({
+        '@codemie/proxy-gateway-key': true, '@codemie/otlp': true, '@codemie/local-analytics': false, other: false, '@codemie/no-upstream': true,
+      });
+    });
+
+    it('an invalid --mode is still refused', async () => {
+      process.argv = ['node', 'proxy-daemon', '--mode', 'bogus', '--state-file', stateFile];
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit'); });
+      vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+
+      await expect(import('../proxy-daemon.js')).rejects.toThrow('exit');
+      expect(exit).toHaveBeenCalledWith(1);
+    });
+  });
+
   it('edge: an unreadable package version gives version 0.0.0 in the state and to the proxy', async () => {
     cliVersion.mockResolvedValue(null);
 

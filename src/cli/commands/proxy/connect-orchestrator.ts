@@ -647,7 +647,8 @@ export async function ensureDaemon(
   killOlder = false
 ): Promise<{ state: DaemonState; startedInThisRun: boolean }> {
   let { running, state } = await checkStatus();
-  if (adoptLive && running && state) {
+  // A live ingest daemon is never adopted by a login start: it is replaced by the profile's.
+  if (adoptLive && running && state && state.mode !== 'ingest') {
     return { state, startedInThisRun: false };
   }
   // Connect has no explicit port option: preserve a matching daemon's actual fallback port.

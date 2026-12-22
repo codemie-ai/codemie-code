@@ -13,6 +13,7 @@ import { isNonInteractiveEnvironment } from '@/utils/interactive.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isDaemonAlive, readState } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import type { ConnectDestinationOptions, ConnectProfileChoice, LoadedProfileConfig } from './connect-destination.js';
 
 /** Why a recorded profile was used over the SSO-backed active profile; printed with the `Using profile` line. */
@@ -150,7 +151,7 @@ export interface RecordedProfileDecision {
 async function runningDaemonProfile(): Promise<string | undefined> {
   try {
     const state = await readState();
-    if (!state || state.mode === 'local' || !state.profile) return undefined;
+    if (!state || !isProfileDaemon(state) || !state.profile) return undefined;
     return (await isDaemonAlive(state)) ? state.profile : undefined;
   } catch (error) {
     logger.debug('[connect] running daemon not readable', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));

@@ -18,6 +18,7 @@ import { backgroundDestination, spoolSegment } from '../shared/analytics-collect
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { ToolExecutionError, createErrorContext } from '@/utils/errors.js';
 import { isDaemonAlive, lacksConsentProtocol, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import type { TargetResult } from './connect-orchestrator.js';
 
@@ -70,7 +71,7 @@ const NOT_STOPPED_TEXT = `not stopped yet: run \`${REVOKE_COMMAND}\` again befor
 async function olderDaemonState(): Promise<DaemonState | null> {
   try {
     const state = await readState();
-    return state !== null && state.mode !== 'local' && (await isDaemonAlive(state)) && lacksConsentProtocol(state) ? state : null;
+    return state !== null && isProfileDaemon(state) && (await isDaemonAlive(state)) && lacksConsentProtocol(state) ? state : null;
   } catch {
     return null;
   }
