@@ -21,6 +21,25 @@ import {
 export { fetchCodeMieUserInfo };
 export type { CodeMieUserInfo } from '../../core/codemie-auth-helpers.js';
 
+/** Base path of the CLI analytics routes; every stream route is this plus a suffix. */
+export const CLI_ANALYTICS_BASE = '/v1/analytics/cli-analytics';
+
+/** Route suffix per CLI analytics stream. */
+export const CLI_ANALYTICS_SUFFIX = {
+  'event-hooks': '/event-hooks',
+  metrics: '/metrics',
+  logs: '/logs',
+  traces: '/traces',
+  'classification-policy': '/classification-policy',
+} as const;
+
+export type CliAnalyticsRoute = keyof typeof CLI_ANALYTICS_SUFFIX;
+
+/** Full CLI analytics URL: `base` (origin + API prefix, no trailing slash) + route base + suffix. */
+export function cliAnalyticsUrl(base: string, key: CliAnalyticsRoute): string {
+  return `${base}${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX[key]}`;
+}
+
 /**
  * CodeMie API endpoints
  */
@@ -31,10 +50,10 @@ export const CODEMIE_ENDPOINTS = {
   ADMIN_APPLICATIONS: '/v1/admin/applications',
   METRICS: '/v1/metrics',
   AUTH_LOGIN: '/v1/auth/login',
-  CLI_ANALYTICS_EVENT_HOOKS: '/v1/analytics/cli-analytics/event-hooks',
-  CLI_ANALYTICS_METRICS: '/v1/analytics/cli-analytics/metrics',
-  CLI_ANALYTICS_LOGS: '/v1/analytics/cli-analytics/logs',
-  CLI_ANALYTICS_TRACES: '/v1/analytics/cli-analytics/traces'
+  CLI_ANALYTICS_EVENT_HOOKS: `${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX['event-hooks']}`,
+  CLI_ANALYTICS_METRICS: `${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX['metrics']}`,
+  CLI_ANALYTICS_LOGS: `${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX['logs']}`,
+  CLI_ANALYTICS_TRACES: `${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX['traces']}`
 } as const;
 
 

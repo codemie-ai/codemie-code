@@ -3,7 +3,7 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import type { SSOAuth } from '../../../auth/index.js';
-import { CODEMIE_ENDPOINTS } from '../../../sso.http-client.js';
+import { cliAnalyticsUrl } from '../../../sso.http-client.js';
 import {
   OTEL_STREAMS,
   OTEL_JSON_STREAMS,
@@ -50,12 +50,6 @@ import { decodeResponse, readBoundedBody, type BodyRead, type SendOutcome } from
 export type { SendOutcome } from './response.js';
 
 const SESSION_END_EVENT_TYPE = 'agent.session.end';
-
-const OTEL_ENDPOINTS: Record<OtelStream, string> = {
-  logs: CODEMIE_ENDPOINTS.CLI_ANALYTICS_LOGS,
-  metrics: CODEMIE_ENDPOINTS.CLI_ANALYTICS_METRICS,
-  traces: CODEMIE_ENDPOINTS.CLI_ANALYTICS_TRACES,
-};
 
 const FORWARD_TIMEOUT_MS = 20_000;
 
@@ -457,7 +451,7 @@ async function forwardHooks(
   }
 
   const result = await send({
-    sessionId, stream: 'hooks', url: `${baseUrl}${CODEMIE_ENDPOINTS.CLI_ANALYTICS_EVENT_HOOKS}`,
+    sessionId, stream: 'hooks', url: cliAnalyticsUrl(baseUrl, 'event-hooks'),
     body: payload.ndjson, contentType: 'application/x-ndjson', credentials, project: batch.project,
     range: { cursor: batch.cursor, end: batch.cursor + consumed, filtered: batch.filtered === true },
     evidence, guard, recordedProject,
@@ -519,7 +513,7 @@ async function forwardOtelStream(
     }
 
     const result = await send({
-      sessionId, stream, url: `${baseUrl}${OTEL_ENDPOINTS[stream]}`, body: bytes,
+      sessionId, stream, url: cliAnalyticsUrl(baseUrl, stream), body: bytes,
       contentType: 'application/x-protobuf', credentials, project: pending.project,
       range: { cursor: pending.cursor, end: pending.cursor + bytes.length, filtered: false },
       evidence, guard, recordedProject,
@@ -559,7 +553,7 @@ async function forwardOtelJsonStream(
   if (batch.reduction === 'unbound') return 'idle';
   const reduced = batch.reduction === 'on';
 
-  const url = `${baseUrl}${OTEL_ENDPOINTS[OTEL_SIGNAL_BY_JSON_STREAM[stream]]}`;
+  const url = cliAnalyticsUrl(baseUrl, OTEL_SIGNAL_BY_JSON_STREAM[stream]);
   // Acknowledge each record right after its own confirmed send — not once for the whole
   // batch — so a failure partway through a batch never re-sends what already succeeded.
   let cursor = batch.cursor;

@@ -5,6 +5,7 @@ import { atomicReplace, evidenceDir } from '@/agents/core/evidence/record-store.
 import type { Policy } from '@/agents/core/evidence/classify.js';
 import { logger } from '@/utils/logger.js';
 import { readBoundedBody } from './response.js';
+import { CLI_ANALYTICS_BASE, CLI_ANALYTICS_SUFFIX, cliAnalyticsUrl } from '../../../sso.http-client.js';
 import { PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contract.js';
 
 /*
@@ -16,7 +17,7 @@ import { PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contrac
  * -> 200 {"organizations": string[], "version": string}.
  */
 
-export const POLICY_PATH = '/v1/analytics/cli-analytics/classification-policy';
+export const POLICY_PATH = `${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX['classification-policy']}`;
 export const POLICY_USABLE_MS = 24 * 3_600_000;
 export const BACKOFF_MS = 5 * 60_000;
 export const LEGACY_REPROBE_MS = 3_600_000;
@@ -151,7 +152,7 @@ type Outcome =
 async function probe(input: RefreshInput): Promise<Outcome> {
   const authed = !!input.headers && Object.keys(input.headers).length > 0;
   try {
-    const url = `${input.baseUrl.replace(/\/+$/, '')}${POLICY_PATH}`;
+    const url = cliAnalyticsUrl(input.baseUrl.replace(/\/+$/, ''), 'classification-policy');
     const res = await (input.fetchImpl ?? fetch)(url, {
       method: 'GET',
       headers: { ...(input.headers ?? {}), Accept: 'application/json' },
