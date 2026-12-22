@@ -183,6 +183,12 @@ export function resolveExperimental(layers: LayerConfig[]): { experimental: Reco
   } else {
     depthSource = block?.subagent_depth;
   }
-  const { depth, raisedFrom } = normalizeDepth(depthSource);
+  const normalized = normalizeDepth(depthSource);
+  // OpenCode 1.x reads the depth from a top-level `subagent_depth`, and the CLI-sent experimental
+  // value overrides it there. Never lower the user's own top-level depth: send it as the floor.
+  const topLevel = ranked.map((l) => l.config.subagent_depth).find((d) => typeof d === 'number' && Number.isInteger(d) && d >= 0) as number | undefined;
+  const userWins = topLevel !== undefined && topLevel > normalized.depth;
+  const depth = userWins ? topLevel : normalized.depth;
+  const raisedFrom = userWins ? undefined : normalized.raisedFrom;
   return { experimental: { ...(block ?? {}), subagent_depth: depth }, ...(raisedFrom !== undefined && { raisedFrom }) };
 }

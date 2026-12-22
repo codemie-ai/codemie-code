@@ -37,3 +37,9 @@ No OpenCode 2.x binary was run.
 - AC6 (reopen with requester): the override is real on 1.19.6 and confirmed on the resolved config. Requester options 1 to 3 in the spec still stand; none is chosen here and no output changed.
 - No 1.x-specific depth setting was added. If the requester chooses option 2 or 3, that is a separate ticket.
 - Still unverified: runtime enforcement of the depth on any build, behaviour on OpenCode 2.x, the plugin's delivery mechanism, the repro version.
+
+## AC6 resolution (2026-12-22)
+
+Option 3 chosen, in this branch, without a separate sub-bug: `resolveExperimental` (`opencode-user-config.ts`) also reads a top-level `subagent_depth` and sends it as `experimental.subagent_depth` when it is higher than the resolved depth, so a user's own top-level depth is never lowered. Effect: on 1.19.6 a user's 5 now stays 5; on 2.x the top-level key is ignored by OpenCode, so the user's value is simply honoured under `experimental`; whitelabel is unchanged.
+
+Open discrepancy: a later re-check on OpenCode 1.18.2 found the CLI-sent key dropped and the user's 5 kept, while this run on 1.19.6 found it overriding. The behaviour probably changed between the two versions; not verified. The fix is correct either way.
