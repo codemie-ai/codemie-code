@@ -179,6 +179,25 @@ describe('hard-killed claude-acp record at the next start', () => {
     check();
   });
 
+  it('counts a chat begun after another agent started in the directory, when the ACP run was killed', async () => {
+    const CODEX_ID = '00000000-0000-4000-8000-0000000000e4';
+    strandedRecord(SESSION_ID, cwd);
+    // codemie-codex starts in the same directory at 15:00 and is still running
+    strandedRecord(CODEX_ID, cwd, {
+      agentName: 'codex', startTime: Date.parse('2026-11-26T15:00:00Z'), ownerPid: process.pid, ownerStartedAt: processStartedAt(),
+    });
+    // First chat 14:50 (7 added / 2 removed); second chat 16:50, after codex started (5 added / 0 removed)
+    placeTranscriptText('acp-1.jsonl', readFileSync(FIXTURE, 'utf-8'));
+    placeTranscriptText('acp-2.jsonl', readFileSync(FIXTURE, 'utf-8').split('\n').filter(Boolean).slice(0, 2).join('\n')
+      .replace(/uuid-/g, 'uuid-b-').replace(/msg_bdrk_/g, 'msg_bdrk_b').replace(/toolu_bdrk_/g, 'toolu_bdrk_b')
+      .replace(/2026-11-26T14:/g, '2026-11-26T16:') + '\n');
+
+    await startPass();
+
+    expect(JSON.parse(readFileSync(join(sessionsDir, `completed_${SESSION_ID}.json`), 'utf-8')).status).toBe('completed');
+    expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 12, removed: 2 });
+  });
+
   it('finalizes a stranded plain claude record without metrics, as on main, whatever transcripts sit in its project dir', async () => {
     strandedRecord(SESSION_ID, cwd, { agentName: 'claude' });
     placeTranscript('terminal.jsonl');

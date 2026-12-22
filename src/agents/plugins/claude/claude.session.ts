@@ -105,14 +105,14 @@ async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
 }
 
 /**
- * Where a record's run window ends (exclusive), or undefined when nothing bounds it. A live run
- * (onSessionEnd) ends at the next claude-acp record in its directory: another agent starting
+ * Where a record's run window ends (exclusive), or undefined when nothing bounds it. A run ends at
+ * the next claude-acp record in its directory, live or stranded alike: another agent starting
  * meanwhile does not end it, and its hooks may have gone quiet before a later chat. A stranded
- * (hard-killed) run has no end of its own, so it ends at the next record of any agent, and at its
- * last recorded activity when it has any beyond its start.
+ * (hard-killed) run has no end of its own, so it also ends at its last recorded activity when it
+ * has any beyond its start.
  */
 async function windowEnd(record: Session, stranded: boolean): Promise<number | undefined> {
-  const nextStart = await nextRecordStartInDirectory(record, { anyAgent: stranded });
+  const nextStart = await nextRecordStartInDirectory(record);
   let activityBound: number | undefined;
   if (stranded) {
     const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
@@ -234,8 +234,8 @@ export class ClaudeSessionAdapter implements SessionAdapter {
   /**
    * Find the transcripts of a record that names none, read-only: the `*.jsonl` files of the projects
    * directory of the record's working directory that began within its run window (at or after
-   * its start, before the next claude-acp record in that directory, and for a stranded run before the next record of
-   * any agent or past its last recorded activity), minus files another record already names. Sorted by time; empty when none.
+   * its start, before the next claude-acp record in that directory, and for a stranded run also before its last
+   * recorded activity), minus files another record already names. Sorted by time; empty when none.
    */
   async locateTranscript(record: Session, options: { stranded?: boolean } = {}): Promise<string[]> {
     // Only an ACP run has no hook to name its transcript; a plain claude record keeps its hook-driven path

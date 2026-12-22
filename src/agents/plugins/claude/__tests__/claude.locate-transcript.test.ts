@@ -174,10 +174,17 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     expect(await adapter().locateTranscript(record({ activityStartedAt: minute(30) }))).toEqual([first, later]);
   });
 
-  it('bounds a stranded run at the next record of any agent in the directory', async () => {
+  it('keeps a chat of a stranded run that began after another agent started in the same directory', async () => {
+    const inside = transcript('inside.jsonl', minute(5), minute(4));
+    const later = transcript('later.jsonl', minute(12), minute(11));
+    saveRecord(record({ sessionId: '00000000-0000-4000-8000-0000000000b3', agentName: 'claude', startTime: minute(10) }));
+    expect(await adapter().locateTranscript(record(), { stranded: true })).toEqual([inside, later]);
+  });
+
+  it('bounds a stranded run at the next claude-acp record in the directory', async () => {
     const inside = transcript('inside.jsonl', minute(5), minute(4));
     transcript('later.jsonl', minute(12), minute(11));
-    saveRecord(record({ sessionId: '00000000-0000-4000-8000-0000000000b3', agentName: 'claude', startTime: minute(10) }));
+    saveRecord(record({ sessionId: '00000000-0000-4000-8000-0000000000b6', startTime: minute(10) }));
     expect(await adapter().locateTranscript(record(), { stranded: true })).toEqual([inside]);
   });
 
