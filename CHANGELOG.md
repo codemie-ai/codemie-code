@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- The automatic update and `codemie self-update` give the install 5 minutes instead of 1, so a slow disk, network or antivirus is much less likely to interrupt it and leave no `codemie` command
+
 ## [0.17.10] - 2026-12-22
 
 ### Added

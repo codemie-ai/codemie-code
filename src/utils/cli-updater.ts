@@ -38,8 +38,12 @@ const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
 const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 
 // A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Generous vs. the 60s update install timeout.
+// mid-update) and is reclaimed. Must stay longer than UPDATE_INSTALL_TIMEOUT_MS.
 const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
+
+// npm replaces the package in place, so an install killed halfway can leave no codemie command at all.
+// The package is large: antivirus, a slow disk or a slow network can push an install past one minute.
+const UPDATE_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
  * Get the current CLI version from package.json
@@ -295,7 +299,7 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     await installGlobal(CLI_PACKAGE_NAME, {
       version: latestVersion,
       force: true,
-      timeout: 60000 // 1 minute timeout for update
+      timeout: UPDATE_INSTALL_TIMEOUT_MS
     });
 
   } catch (error) {
