@@ -1,0 +1,127 @@
+/**
+ * `codemie proxy connect --claude-otlp --credential-less --ingest-url <url>`: the arguments, their validation (before
+ * anything is written), and the connect itself — the ingest record, Claude Code's settings and the ingest daemon, with
+ * no login, profile or prompt. Exits 0 only once the daemon answers `GET <state.url>/health`.
+ */
+import { unlink } from 'node:fs/promises';
+import chalk from 'chalk';
+import { ConfigurationError } from '@/utils/errors.js';
+import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
+import {
+  validIngestUrl,
+  writeIngestDestination,
+  type IngestDestination,
+} from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { CONNECTION_FILE, type DaemonState } from './daemon-manager.js';
+import { SHALLOW_TIMEOUT_MS } from './health-check.js';
+import { startIngestDaemon } from './ingest-daemon.js';
+import { runClaudeCodeOtlp } from './claude-code-otlp-flow.js';
+import type { ConnectOptions, ConnectOutcome } from './connect-orchestrator.js';
+
+/** The credential-less connect arguments, as typed. */
+export interface IngestConnectArgs {
+  credentialLess: boolean;
+  ingestUrl?: string;
+  receiverAssignsOwner: boolean;
+  project?: string;
+  consent?: string;
+}
+
+/** Whether any argument of the credential-less connect was typed. */
+export function ingestArgsGiven(args: IngestConnectArgs | undefined): args is IngestConnectArgs {
+  return Boolean(args && (args.credentialLess || args.ingestUrl !== undefined || args.receiverAssignsOwner
+    || args.project !== undefined || args.consent !== undefined));
+}
+
+/** The one reason a credential-less connect with these arguments is refused, or `null`. */
+export function ingestConnectRejection(opts: ConnectOptions, args: IngestConnectArgs): string | null {
+  if (!args.credentialLess || args.ingestUrl === undefined) {
+    return '--credential-less and --ingest-url go together, and --project, --consent and --receiver-assigns-owner need both';
+  }
+  if (!validIngestUrl(args.ingestUrl)) {
+    return '--ingest-url must be an http(s) URL without credentials, query or fragment';
+  }
+  if (!opts.yes) return 'a credential-less connect asks nothing: it needs --yes';
+  if (opts.profile !== undefined) return '--profile does not apply to a credential-less connect: no CodeMie login is used';
+  const t = opts.targets;
+  const other = t.copilotChatOtlp || t.copilotCliOtlp || t.vscode || t.codexDesktop || t.omp
+    || opts.explicitRoutes?.claudeDesktop || opts.explicitRoutes?.vscodeClaudeCode;
+  if (!t.claudeCodeOtlp || other) return 'a credential-less connect configures Claude Code analytics only (--claude-otlp)';
+  if (args.consent !== undefined && args.consent !== 'yes' && args.consent !== 'no') return '--consent must be yes or no';
+  if (args.project !== undefined && args.project.trim() === '') return '--project must not be blank';
+  return null;
+}
+
+/** The effective mode, one line: sender, ingest URL, tracked project, consent and owner mode. */
+export function ingestModeLine(record: Omit<IngestDestination, 'savedAt'>): string {
+  const project = record.project ?? 'none: nothing will be sent';
+  const owner = record.receiverAssignsOwner ? 'receiver assigns the owner' : 'no owner: nothing will be sent';
+  return `Mode: ingest ${record.ingestUrl} | project: ${project} | consent: ${record.consent ?? 'not recorded'} | owner: ${owner}`;
+}
+
+/** The reason `GET <url>/health` does not answer, or `null` when it does. */
+async function healthFailure(url: string): Promise<string | null> {
+  try {
+    const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(SHALLOW_TIMEOUT_MS) });
+    return res.ok ? null : `${url}/health answered ${res.status}`;
+  } catch (error) {
+    return `${url}/health did not answer (${error instanceof Error ? error.message : String(error)})`;
+  }
+}
+
+/** Removes the login connection record, so no login connection lingers beside the ingest one. */
+async function removeConnectionRecord(): Promise<void> {
+  try {
+    await unlink(CONNECTION_FILE);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+  }
+}
+
+const NOTHING_WIRED: ConnectOutcome = { wired: false, targets: new Set() };
+
+function fail(reason: string): ConnectOutcome {
+  console.error(chalk.red(`✗ ${reason}`));
+  process.exitCode = 1;
+  return NOTHING_WIRED;
+}
+
+/**
+ * Connects Claude Code's analytics to an ingest URL without a login: the record, then the ingest daemon, then the
+ * settings, then the health probe. A refused combination writes nothing. Never prompts and never reads a profile.
+ */
+export async function runIngestConnect(opts: ConnectOptions, args: IngestConnectArgs): Promise<ConnectOutcome> {
+  const rejection = ingestConnectRejection(opts, args);
+  if (rejection) return fail(rejection);
+
+  const record: Omit<IngestDestination, 'savedAt'> = {
+    ingestUrl: args.ingestUrl as string,
+    receiverAssignsOwner: args.receiverAssignsOwner,
+    ...(args.project !== undefined && { project: args.project.trim() }),
+    ...(args.consent !== undefined && { consent: args.consent as 'yes' | 'no' }),
+  };
+  let state: DaemonState;
+  try {
+    await writeIngestDestination(record);
+    await removeConnectionRecord();
+    state = await startIngestDaemon();
+  } catch (error) {
+    logger.warn('[proxy] Credential-less connect failed', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    return fail(error instanceof ConfigurationError ? error.message : `the ingest daemon was not started: ${error instanceof Error ? error.message : String(error)}`);
+  }
+
+  const written = await runClaudeCodeOtlp({
+    overwrite: opts.overwrite,
+    scope: record.project !== undefined ? 'project' : 'user',
+    daemon: state,
+  });
+  if (!written.ok) {
+    process.exitCode = 1;
+    return NOTHING_WIRED;
+  }
+  console.log(chalk.cyan(ingestModeLine(record)));
+  const unhealthy = await healthFailure(state.url);
+  if (unhealthy) return fail(unhealthy);
+  return { wired: true, targets: new Set(['claudeCodeOtlp']) };
+}

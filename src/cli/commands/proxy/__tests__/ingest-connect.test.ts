@@ -1,0 +1,236 @@
+/**
+ * `proxy connect --claude-otlp --credential-less --ingest-url`: argument validation before anything is written, the
+ * record, the settings, the ingest daemon, the mode line and the health exit. The daemon start and `/health` are stubs.
+ * @group unit
+ */
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { ConnectOptions } from '../connect-orchestrator.js';
+import type { IngestConnectArgs } from '../ingest-connect.js';
+
+const INGEST_URL = 'https://ingest.example.com/api';
+const STATE = {
+  pid: 1, port: 4999, url: 'http://127.0.0.1:4999', profile: '', gatewayKey: 'codemie-proxy', mode: 'ingest',
+  version: '0.0.0', startedAt: 'x',
+};
+
+let home: string;
+let startIngestDaemon: ReturnType<typeof vi.fn>;
+let resolveConnectProfile: ReturnType<typeof vi.fn>;
+let promptAnalyticsConfirmation: ReturnType<typeof vi.fn>;
+let configLoad: ReturnType<typeof vi.fn>;
+let logs: string[];
+let errors: string[];
+let fetchMock: ReturnType<typeof vi.fn>;
+
+function targets(over: Partial<ConnectOptions['targets']> = {}): ConnectOptions['targets'] {
+  return {
+    claudeCodeOtlp: true, copilotChatOtlp: false, copilotCliOtlp: false, claudeDesktop: true,
+    vscode: false, vscodeClaudeCode: true, codexDesktop: false, omp: false, ...over,
+  };
+}
+
+const pair: IngestConnectArgs = { credentialLess: true, ingestUrl: INGEST_URL, receiverAssignsOwner: false };
+
+async function connect(over: Partial<ConnectOptions> = {}, ingest: Partial<IngestConnectArgs> = {}) {
+  const { connectTargets } = await import('../connect-orchestrator.js');
+  return connectTargets({ targets: targets(), yes: true, aggregates: ['claude-otlp'], ingest: { ...pair, ...ingest }, ...over });
+}
+
+async function paths() {
+  const { storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+  const { getClaudeSettingsPath } = await import('@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js');
+  return { record: storedDestinationPath(), settings: getClaudeSettingsPath(), connection: join(home, '.codemie', 'proxy-connection.json') };
+}
+
+beforeEach(() => {
+  vi.resetModules();
+  home = mkdtempSync(join(tmpdir(), 'ingest-connect-'));
+  vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+  vi.stubEnv('HOME', home);
+  vi.stubEnv('USERPROFILE', home);
+  logs = [];
+  errors = [];
+  vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+  vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.join(' ')); });
+  process.exitCode = undefined;
+  startIngestDaemon = vi.fn(async () => STATE);
+  vi.doMock('../ingest-daemon.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../ingest-daemon.js')>()),
+    startIngestDaemon,
+  }));
+  resolveConnectProfile = vi.fn();
+  vi.doMock('../connect-destination.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../connect-destination.js')>()),
+    resolveConnectProfile,
+  }));
+  promptAnalyticsConfirmation = vi.fn();
+  vi.doMock('../prompts/analytics-confirmation.js', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('../prompts/analytics-confirmation.js')>()),
+    promptAnalyticsConfirmation,
+  }));
+  configLoad = vi.fn();
+  vi.doMock('@/utils/config.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('@/utils/config.js')>();
+    return { ...actual, ConfigLoader: { ...actual.ConfigLoader, load: configLoad } };
+  });
+  fetchMock = vi.fn(async () => new Response('{"status":"ok"}', { status: 200 }));
+  vi.stubGlobal('fetch', fetchMock);
+});
+
+afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
+  vi.doUnmock('../ingest-daemon.js');
+  vi.doUnmock('../connect-destination.js');
+  vi.doUnmock('../prompts/analytics-confirmation.js');
+  vi.doUnmock('@/utils/config.js');
+  process.exitCode = undefined;
+  await (await import('@/utils/logger.js')).logger.close();
+  rmSync(home, { recursive: true, force: true });
+});
+
+describe('proxy connect --credential-less: rejects before writing', () => {
+  const rejected: Array<[string, Partial<ConnectOptions>, Partial<IngestConnectArgs>]> = [
+    ['--credential-less without --ingest-url', {}, { ingestUrl: undefined }],
+    ['--ingest-url without --credential-less', {}, { credentialLess: false }],
+    ['--receiver-assigns-owner without the pair', {}, { credentialLess: false, ingestUrl: undefined, receiverAssignsOwner: true }],
+    ['--project without the pair', {}, { credentialLess: false, ingestUrl: undefined, project: 'p' }],
+    ['--consent without the pair', {}, { credentialLess: false, ingestUrl: undefined, consent: 'yes' }],
+    ['--project with only --credential-less', {}, { ingestUrl: undefined, project: 'p' }],
+    ['no --yes', { yes: false }, {}],
+    ['--profile', { profile: 'work' }, {}],
+    ['another target (--vscode)', { targets: targets({ vscode: true }) }, {}],
+    ['another target (--copilot-otlp)', { targets: targets({ copilotChatOtlp: true, copilotCliOtlp: true }) }, {}],
+    ['an explicit --claude-desktop', { explicitRoutes: { claudeDesktop: true } }, {}],
+    ['no Claude Code target', { targets: targets({ claudeCodeOtlp: false }) }, {}],
+    ['a URL with userinfo', {}, { ingestUrl: 'https://user:pw@ingest.example.com/api' }],
+    ['a URL with a query', {}, { ingestUrl: 'https://ingest.example.com/api?x=1' }],
+    ['a non-http(s) URL', {}, { ingestUrl: 'ftp://ingest.example.com/api' }],
+    ['an unparsable URL', {}, { ingestUrl: 'not a url' }],
+    ['a consent other than yes|no', {}, { consent: 'maybe' }],
+    ['a blank project', {}, { project: '  ' }],
+  ];
+
+  it.each(rejected)('%s: exit 1, no settings.json, no record, no daemon', async (_name, over, ingest) => {
+    const outcome = await connect(over, ingest);
+
+    const p = await paths();
+    expect(process.exitCode).toBe(1);
+    expect(outcome.wired).toBe(false);
+    expect(existsSync(p.settings)).toBe(false);
+    expect(existsSync(p.record)).toBe(false);
+    expect(startIngestDaemon).not.toHaveBeenCalled();
+    expect(errors).toHaveLength(1);
+  });
+});
+
+describe('proxy connect --credential-less: a valid call', () => {
+  it('needs no login, profile or prompt, and exits 0 once /health answers', async () => {
+    const outcome = await connect();
+
+    expect(process.exitCode).not.toBe(1);
+    expect(outcome.wired).toBe(true);
+    expect(resolveConnectProfile).not.toHaveBeenCalled();
+    expect(promptAnalyticsConfirmation).not.toHaveBeenCalled();
+    expect(configLoad).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(String(fetchMock.mock.calls[0][0])).toBe(`${STATE.url}/health`);
+    expect(errors).toEqual([]);
+  });
+
+  it('writes the record before the daemon starts, merges the settings, and drops proxy-connection.json', async () => {
+    const p = await paths();
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    writeFileSync(p.connection, '{"profile":"old"}');
+    startIngestDaemon.mockImplementation(async () => {
+      expect(existsSync(p.record)).toBe(true);
+      expect(existsSync(p.connection)).toBe(false);
+      return STATE;
+    });
+
+    await connect({}, { project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
+
+    const record = JSON.parse(readFileSync(p.record, 'utf-8'));
+    expect(record).toMatchObject({ version: 3, kind: 'ingest', ingestUrl: INGEST_URL, project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
+    const env = JSON.parse(readFileSync(p.settings, 'utf-8')).env;
+    expect(env.OTEL_EXPORTER_OTLP_ENDPOINT).toContain(STATE.url);
+    expect(env.OTEL_EXPORTER_OTLP_HEADERS).toContain(STATE.gatewayKey);
+    expect(JSON.parse(env.CODEMIE_ANALYTICS_PROJECT_FILTER)).toHaveLength(1);
+    expect(startIngestDaemon).toHaveBeenCalledTimes(1);
+  });
+
+  it('without --project tracks no folder and says nothing will be sent', async () => {
+    await connect();
+
+    const p = await paths();
+    const env = JSON.parse(readFileSync(p.settings, 'utf-8')).env;
+    expect(JSON.parse(env.CODEMIE_ANALYTICS_PROJECT_FILTER)).toEqual([]);
+    expect(JSON.parse(readFileSync(p.record, 'utf-8')).project).toBeUndefined();
+    const line = logs.find((l) => l.includes('Mode:'));
+    expect(line).toContain(INGEST_URL);
+    expect(line).toContain('none: nothing will be sent');
+  });
+
+  it('prints the effective mode: ingest URL, project, consent and owner mode', async () => {
+    await connect({}, { project: 'minion-1', consent: 'no', receiverAssignsOwner: true });
+
+    const line = logs.find((l) => l.includes('Mode:'))!;
+    expect(line).toContain(INGEST_URL);
+    expect(line).toContain('minion-1');
+    expect(line).toContain('consent: no');
+    expect(line).toContain('receiver assigns the owner');
+  });
+
+  it('without --receiver-assigns-owner the line says no owner exists and nothing is sent', async () => {
+    await connect({}, { project: 'minion-1' });
+
+    const line = logs.find((l) => l.includes('Mode:'))!;
+    expect(line).toContain('consent: not recorded');
+    expect(line).toContain('no owner: nothing will be sent');
+  });
+
+  it('exits 1 with one reason line when /health does not answer', async () => {
+    fetchMock.mockImplementation(async () => { throw new TypeError('fetch failed'); });
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(process.exitCode).toBe(1);
+    expect(outcome.wired).toBe(false);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain(`${STATE.url}/health`);
+  });
+
+  it('exits 1 with one reason line when /health answers a non-2xx', async () => {
+    fetchMock.mockImplementation(async () => new Response('no', { status: 503 }));
+
+    await connect({}, { project: 'minion-1' });
+
+    expect(process.exitCode).toBe(1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('exits 1 with one reason line when the daemon does not start', async () => {
+    startIngestDaemon.mockImplementation(async () => { throw new Error('port busy'); });
+
+    await connect({}, { project: 'minion-1' });
+
+    expect(process.exitCode).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('port busy');
+  });
+
+  it('a later plain connect replaces the ingest record', async () => {
+    await connect({}, { project: 'minion-1' });
+    const { readBackgroundChoice, writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    expect((await readBackgroundChoice()).kind).toBe('ingest');
+
+    await writeStoredDestination({ project: 'p', environmentUrl: 'https://codemie.example.com/api', owner: 'o', loginUrl: 'https://codemie.example.com' });
+
+    expect((await readBackgroundChoice()).kind).toBe('project');
+  });
+});

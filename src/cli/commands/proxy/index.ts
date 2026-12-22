@@ -189,6 +189,11 @@ interface UnifiedConnectOptions extends AggregateOptions {
   vscode?: boolean;
   vscodeClaudeCode?: boolean;
   yes?: boolean;
+  credentialLess?: boolean;
+  ingestUrl?: string;
+  receiverAssignsOwner?: boolean;
+  project?: string;
+  consent?: string;
 }
 
 /** The `Next:` outcome of a connect: an analytics connector wins, then Claude Desktop; otherwise the default. */
@@ -393,6 +398,11 @@ export function createProxyCommand(): Command {
       '--include-personal-subscriptions',
       'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
     )
+    .option('--credential-less', 'With --claude-otlp --yes --ingest-url: collect without a CodeMie login, sending no identity headers')
+    .option('--ingest-url <url>', 'With --credential-less: the base URL every analytics stream and the classification policy go to')
+    .option('--receiver-assigns-owner', 'With --credential-less: send without the local owner stamp; the receiver assigns the owner')
+    .option('--project <name>', 'With --credential-less: track this folder as that project; without it nothing is collected')
+    .option('--consent <yes|no>', 'With --credential-less: the work-consent answer, recorded without a prompt')
     .action(async (opts: UnifiedConnectOptions) => {
       if (opts.force) deprecate(CONNECT_FORCE_DEPRECATION);
       if (opts.silent) deprecate(CONNECT_SILENT_DEPRECATION);
@@ -411,6 +421,13 @@ export function createProxyCommand(): Command {
         yes: Boolean(opts.yes || opts.silent),
         includePersonalSubscriptions: Boolean(opts.includePersonalSubscriptions),
         aggregates: aggregatesGiven(opts),
+        ingest: {
+          credentialLess: Boolean(opts.credentialLess),
+          ingestUrl: opts.ingestUrl,
+          receiverAssignsOwner: Boolean(opts.receiverAssignsOwner),
+          project: opts.project,
+          consent: opts.consent,
+        },
         // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.
         explicitRoutes: {
           claudeDesktop: connect.getOptionValueSource('claudeDesktop') === 'cli',

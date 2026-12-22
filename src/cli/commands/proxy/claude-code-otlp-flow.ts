@@ -37,6 +37,8 @@ export interface ClaudeCodeOtlpRunOptions {
   overwrite?: boolean;
   scope?: AllowlistScope;
   keepProjectList?: boolean;
+  /** The daemon the settings point at; absent reads the running one. */
+  daemon?: { url: string; gatewayKey: string };
 }
 
 /**
@@ -51,6 +53,7 @@ export async function runClaudeCodeOtlp(options: ClaudeCodeOtlpRunOptions): Prom
       overwrite: options.overwrite,
       scope: options.scope,
       keepProjectList: options.keepProjectList,
+      ...(options.daemon && { daemon: options.daemon }),
       promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE,
     });
     console.log(chalk.green(`✓ Claude Code Analytics configured successfully`));

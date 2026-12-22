@@ -82,7 +82,7 @@ function validLocalFolderRecord(v: unknown): boolean {
 }
 
 /** The ingest URL is plain http(s) with a host and no userinfo, query or fragment. */
-function validIngestUrl(v: unknown): boolean {
+export function validIngestUrl(v: unknown): boolean {
   if (!nonBlank(v)) return false;
   try {
     const u = new URL(v as string);
