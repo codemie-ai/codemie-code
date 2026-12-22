@@ -79,13 +79,18 @@ afterEach(() => {
 describe('claude-acp real start -> end', () => {
   it('creates the record at start, then locates the transcript at end and records 7 added / 2 removed', async () => {
     const { ClaudeAcpPluginMetadata } = await import('../claude-acp.plugin.js');
-    const env = { CODEMIE_SESSION_ID: SESSION_ID, CODEMIE_AGENT: 'claude-acp', CODEMIE_PROVIDER: 'litellm' } as NodeJS.ProcessEnv;
+    const env = {
+      CODEMIE_SESSION_ID: SESSION_ID, CODEMIE_AGENT: 'claude-acp', CODEMIE_PROVIDER: 'litellm',
+      CODEMIE_WRAPPER_PID: String(process.pid), CODEMIE_WRAPPER_STARTED_AT: '1700000000000',
+    } as NodeJS.ProcessEnv;
 
     await ClaudeAcpPluginMetadata.lifecycle!.onSessionStart!(SESSION_ID, env);
 
     const started = readRecord();
     expect(started).toMatchObject({ sessionId: SESSION_ID, agentName: 'claude-acp', workingDirectory: cwd, status: 'active' });
     expect(started.endTime).toBeUndefined();
+    // The wrapper's identity is what lets a later start recognise this run as stranded when the wrapper is killed
+    expect(started).toMatchObject({ ownerPid: process.pid, ownerStartedAt: 1700000000000 });
 
     // A real start records the current time; the transcript begins just after it
     const path = join(root, 'claude', 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'), 'acp.jsonl');

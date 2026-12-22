@@ -198,6 +198,20 @@ describe('hard-killed claude-acp record at the next start', () => {
     expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 12, removed: 2 });
   });
 
+  it('ends a killed run at its last recorded activity: a chat that began two days later is not counted', async () => {
+    // Last active at 14:55, after the first chat (14:50); the next chat is on 2026-11-28 (a terminal-style leftover in the directory)
+    strandedRecord(SESSION_ID, cwd, { activityStartedAt: Date.parse('2026-11-26T14:55:00Z') });
+    placeTranscriptText('acp-1.jsonl', readFileSync(FIXTURE, 'utf-8'));
+    placeTranscriptText('acp-late.jsonl', readFileSync(FIXTURE, 'utf-8').split('\n').filter(Boolean).slice(0, 2).join('\n')
+      .replace(/uuid-/g, 'uuid-b-').replace(/msg_bdrk_/g, 'msg_bdrk_b').replace(/toolu_bdrk_/g, 'toolu_bdrk_b')
+      .replace(/2026-11-26T14:/g, '2026-11-28T14:') + '\n');
+
+    await startPass();
+
+    expect(JSON.parse(readFileSync(join(sessionsDir, `completed_${SESSION_ID}.json`), 'utf-8')).status).toBe('completed');
+    expect(lineTotals(SESSION_ID, 'completed_')).toEqual({ added: 7, removed: 2 });
+  });
+
   it('finalizes a stranded plain claude record without metrics, as on main, whatever transcripts sit in its project dir', async () => {
     strandedRecord(SESSION_ID, cwd, { agentName: 'claude' });
     placeTranscript('terminal.jsonl');

@@ -146,4 +146,26 @@ describe('claude-acp lifecycle', () => {
     const other = { sessionId: '00000000-0000-4000-8000-0000000000d5', agentName: 'claude-acp', provider: 'ai-run-sso', startTime: RECORD_START, workingDirectory: cwd, status: 'active' as const, activeDurationMs: 0, correlation: { status: 'pending' as const, retryCount: 0 } };
     expect(await new ClaudeSessionAdapter(ClaudePluginMetadata).locateTranscript(other)).toEqual([]);
   });
+
+  it('one transcript that fails to process does not stop the remaining ones', async () => {
+    const second = join(root, 'second.jsonl');
+    writeFileSync(second, readFileSync(FIXTURE, 'utf-8').replace(/uuid-/g, 'uuid-b-').replace(/msg_bdrk_/g, 'msg_bdrk_b').replace(/toolu_bdrk_/g, 'toolu_bdrk_b'));
+    placeTranscript('one.jsonl', FIXTURE, Date.now() - 60_000);
+    placeTranscript('two.jsonl', second, Date.now());
+
+    const { ClaudeSessionAdapter } = await import('../claude.session.js');
+    // The first (older) transcript throws once; the second goes through the real processing
+    const failing = vi.spyOn(ClaudeSessionAdapter.prototype, 'processSession').mockImplementationOnce(async () => {
+      throw new Error('EIO');
+    });
+    try {
+      await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+    } finally {
+      failing.mockRestore();
+    }
+
+    expect(log.error).toHaveBeenCalledWith(expect.stringContaining('EIO'));
+    expect(lineTotals()).toEqual({ added: 7, removed: 2 });
+    expect(hook.processEvent.mock.calls.map(([event]) => event.hook_event_name)).toEqual(['SessionEnd']);
+  });
 });
