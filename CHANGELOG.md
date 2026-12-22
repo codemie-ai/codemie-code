@@ -34,7 +34,7 @@ All notable changes to this project are documented in this file, following [Keep
 - `codemie analytics` and its sync report list every model of a native Codex session that switched models, in first-use order, so the report's model of such a session is now the first one it used, each model an equal share
 - `codemie analytics --project` and `codemie analytics view --project` match Windows working directories written with `\` when the pattern uses `/`, and the other way round
 - `codemie log list-sessions`, `debug`, `session` and `follow` apply the options typed after them (`--from`, `--to`, `--last`, `--format`, `--level`, `--agent` and the rest) instead of the parent command taking them, and an option a subcommand does not have (such as `codemie log follow --from …`) now stops with an unknown-option error instead of being ignored; `codemie log` (and `list-sessions`, `debug`) stops with an error and exit 1 for an invalid or impossible `--from`, `--to` or `--last` instead of ignoring the filter, and `codemie log` and `codemie analytics view` reject a timestamp on an impossible day such as `2026-02-30T10:00`
-- The automatic update and `codemie self-update` give the install 5 minutes instead of 1, so a slow disk, network or antivirus is much less likely to interrupt it and leave no `codemie` command
+- The automatic update, `codemie self-update` and `codemie update` install the new CLI version next to the running one and switch to it only after it is complete and starts, so `codemie` and the hooks of open agent sessions keep working during an update, and a failed or interrupted install leaves the installed version in place; the install also gets 5 minutes instead of 1
 
 ## [0.17.9] - 2026-12-16
 

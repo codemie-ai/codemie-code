@@ -17,14 +17,15 @@ import path from 'path';
 import chalk from 'chalk';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
-import { getLatestVersion, installGlobal } from './processes.js';
+import { getLatestVersion } from './processes.js';
+import { CLI_PACKAGE_NAME, installCliVersion } from './cli-install.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
 import { compareVersions, isValidSemanticVersion } from './version-utils.js';
 import { getCodemiePath } from './paths.js';
 import { parseBooleanEnv } from './env.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
 
-export const CLI_PACKAGE_NAME = '@codemieai/code';
+export { CLI_PACKAGE_NAME };
 
 export const CODEMIE_CONNECT_UPDATE_MESSAGE =
   'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.';
@@ -38,12 +39,8 @@ const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
 const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 
 // A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Must stay longer than UPDATE_INSTALL_TIMEOUT_MS.
+// mid-update) and is reclaimed. Must stay longer than the timeouts in cli-install.ts together.
 const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
-
-// npm replaces the package in place, so an install killed halfway can leave no codemie command at all.
-// The package is large: antivirus, a slow disk or a slow network can push an install past one minute.
-const UPDATE_INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 
 /**
  * Get the current CLI version from package.json
@@ -295,20 +292,10 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
   }
 
   try {
-    // Use force: true to handle directory conflicts during global update
-    await installGlobal(CLI_PACKAGE_NAME, {
-      version: latestVersion,
-      force: true,
-      timeout: UPDATE_INSTALL_TIMEOUT_MS
-    });
-
+    await installCliVersion(latestVersion);
   } catch (error) {
     // Log error for debugging
-    logger.error('CLI update failed', {
-      targetVersion: latestVersion,
-      error: error instanceof Error ? error.message : String(error),
-      silent
-    });
+    logger.error(`CLI update to ${latestVersion} failed: ${error instanceof Error ? error.message : String(error)}`);
 
     // On error, show message even in silent mode
     console.log();

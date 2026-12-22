@@ -1786,7 +1786,8 @@ codemie self-update --check
 **Features:**
 - Fast version check with 5-second timeout
 - Automatic update on startup (configurable via `CODEMIE_AUTO_UPDATE`)
-- Uses `--force` flag to handle directory conflicts
+- Installs the new version next to the running one and switches to it once it is complete and starts, so `codemie` and agent hooks keep working during the update; a failed or interrupted install leaves the installed version in place
+- If the installed files are in use and cannot be replaced (possible on Windows), the installed version stays: close agent sessions, run `codemie proxy stop`, then `codemie self-update`
 - Shows current vs. latest version comparison
 
 **Auto-Update Behavior:**

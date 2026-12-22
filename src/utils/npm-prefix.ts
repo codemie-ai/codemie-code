@@ -170,6 +170,15 @@ export async function getCodemieOrGlobalNpmPrefix(): Promise<string | null> {
 }
 
 /**
+ * `--globalconfig` args for an npm run with a `--prefix` of its own. npm looks for its global config
+ * file inside the prefix, so without them the registry, proxy and CA settings kept there are lost.
+ */
+export async function getNpmGlobalConfigArgs(): Promise<string[]> {
+  const globalConfig = await readNpmValue(['config', 'get', 'globalconfig']);
+  return globalConfig ? ['--globalconfig', globalConfig] : [];
+}
+
+/**
  * `--prefix` args that keep an npm global install/uninstall/list next to the running CodeMie copy.
  *
  * @returns `[]` when CodeMie runs from npm's global prefix, from a dev checkout, or when either

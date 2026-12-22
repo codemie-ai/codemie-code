@@ -16,6 +16,10 @@ if (process.platform === 'darwin') {
   }
 }
 
+// The CLI updater installs into a work folder and runs this script again once the package is in its final
+// place (src/utils/cli-install.ts). Everything below records the package path, so it has to wait for that.
+if (process.env.CODEMIE_STAGED_INSTALL === '1') process.exit(0);
+
 function getNpmBinDir() {
   try {
     const prefix = execSync('npm config get prefix', { encoding: 'utf8', stdio: ['pipe', 'pipe', 'ignore'] }).trim();

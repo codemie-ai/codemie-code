@@ -20,7 +20,9 @@ vi.mock('../processes.js', () => ({
 }));
 
 vi.mock('../npm-prefix.js', () => ({
-  getNpmPrefixArgs: vi.fn()
+  getNpmPrefixArgs: vi.fn(),
+  // Not an npm global install, so updateCli goes through installGlobal
+  getCodemieNpmPrefix: vi.fn(() => null)
 }));
 
 import { installGlobal, getLatestVersion } from '../processes.js';
