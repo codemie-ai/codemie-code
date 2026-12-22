@@ -9,8 +9,9 @@ import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
 import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
-import { readStoredDestination, type StoredDestinationRead } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readBackgroundChoice, readStoredDestination, type IngestDestination, type StoredDestinationRead } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
+import { RECEIVER_OWNER_HASH } from '../evidence/api-identity.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
@@ -172,13 +173,16 @@ async function analyticsProjectOr(
 ): Promise<ResolvedAnalyticsProject> {
   const stored = await readStoredDestination().catch((): StoredDestinationRead => ({ kind: 'unreadable' }));
   // A pin taken under another environment or login than the stored destination's is not the session's project any more.
-  const binding = stored.kind === 'stored' ? spoolSegment(stored.value) : undefined;
+  const ingest = stored.kind === 'none' ? await readIngestRecord() : undefined;
+  const binding = stored.kind === 'stored'
+    ? spoolSegment(stored.value)
+    : ingest ? spoolSegment({ environmentUrl: ingest.ingestUrl, owner: RECEIVER_OWNER_HASH }) : undefined;
   const pinned = sessionId ? await readPinnedProjectName(sessionId, binding) : undefined;
   if (pinned) {
     return pinned;
   }
 
-  const proxy = await proxyAnalyticsProject(stored);
+  const proxy = await proxyAnalyticsProject(stored, ingest);
   if (proxy.kind === 'found') {
     return sessionId ? pinProjectName(sessionId, proxy.project, 'proxy', binding) : { project: proxy.project, origin: 'proxy' };
   }
@@ -189,15 +193,22 @@ async function analyticsProjectOr(
   return sessionId ? pinProjectName(sessionId, resolved) : { project: resolved };
 }
 
+/** The ingest record the machine's background choice names; `undefined` for any other choice. */
+async function readIngestRecord(): Promise<IngestDestination | undefined> {
+  const choice = await readBackgroundChoice();
+  return choice.kind === 'ingest' ? choice.value : undefined;
+}
+
 type ProxyAnalyticsProject = { kind: 'found'; project: string } | { kind: 'none' } | { kind: 'failed' };
 
 /**
- * The stored destination's project, else (none stored) the analytics project of the proxy's target profile; `none` for a profile without one; `failed` for an unreadable stored destination.
+ * The stored destination's project, else the ingest record's (the credential-less collection's), else (none stored) the analytics project of the proxy's target profile; `none` for a profile without one; `failed` for an unreadable stored destination.
  */
-async function proxyAnalyticsProject(stored: StoredDestinationRead): Promise<ProxyAnalyticsProject> {
+async function proxyAnalyticsProject(stored: StoredDestinationRead, ingest?: IngestDestination): Promise<ProxyAnalyticsProject> {
   try {
     if (stored.kind === 'unreadable') return { kind: 'failed' };
     if (stored.kind === 'stored') return stored.value.project ? { kind: 'found', project: stored.value.project } : { kind: 'none' };
+    if (ingest) return ingest.project ? { kind: 'found', project: ingest.project } : { kind: 'none' };
     const project = await ConfigLoader.analyticsProjectOf((await coldStartTarget())?.profile);
     return project ? { kind: 'found', project } : { kind: 'none' };
   } catch (error) {

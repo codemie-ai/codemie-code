@@ -7,6 +7,8 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { canonicalizePath, comparable, isPathInside } from '@/agents/core/project-allowlist.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { atomicReplace } from './record-store.js';
+import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { RECEIVER_OWNER_HASH, apiIdentity } from './api-identity.js';
 import { answerRef, readAnswer, type ConsentAnswer } from './project-consent.js';
 
 /*
@@ -121,7 +123,22 @@ const scopeMatches = (e: ConsentEntry, s: ConsentScope): boolean =>
 
 /** The scope's answer in the answers record: an answer, `none`, or `unreadable`. */
 const answerFor = (s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadable'> =>
-  readAnswer({ owner_hash: s.owner_hash, api_identity: s.api_identity, project: s.project });
+  s.owner_hash === RECEIVER_OWNER_HASH
+    ? ingestAnswerFor(s)
+    : readAnswer({ owner_hash: s.owner_hash, api_identity: s.api_identity, project: s.project });
+
+/**
+ * The receiver-owned scope's answer: the ingest record's `consent` for its own project and ingest URL, never
+ * `project-consent.json`. Its incarnation is the record's `savedAt`, so rewriting the record is a new answer.
+ */
+async function ingestAnswerFor(s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadable'> {
+  const choice = await readBackgroundChoice();
+  if (choice.kind === 'unreadable') return 'unreadable';
+  if (choice.kind !== 'ingest') return 'none';
+  const { ingestUrl, project, consent, savedAt } = choice.value;
+  if (!consent || project === undefined || !sameProject(project, s.project) || apiIdentity(ingestUrl) !== s.api_identity) return 'none';
+  return { owner_hash: s.owner_hash, api_identity: s.api_identity, project: s.project, answer: consent, id: String(savedAt), answered_at: savedAt };
+}
 
 /** The all-folders entry covers every folder; any other entry covers its folder and the folders below it. */
 const coversFolder = (e: ConsentEntry, canonicalCwd: string): boolean => e.all_folders === true || isPathInside(canonicalCwd, e.folder);

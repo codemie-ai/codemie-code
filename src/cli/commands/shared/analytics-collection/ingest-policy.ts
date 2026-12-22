@@ -1,10 +1,12 @@
 /**
- * The hooks' decisions under the ingest collection: no sign-in and no evidence stamp, and a session is gathered only
+ * The hooks' decisions under the ingest collection: no sign-in, an evidence stamp only when the receiver assigns the
+ * owner (keyed by the ingest identity, never a login), and a session is gathered only
  * when the background record names a project. The allowlist and the developer's enabled/excluded preferences apply as
  * for any hook (the policy is not always-tracked). The adapter's own gate is never run: it would ask the evidence
  * store about a resumed session this machine never recorded.
  */
 import type { CollectionPolicy } from '@/agents/core/types.js';
+import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { readBackgroundChoice } from './stored-destination.js';
 
 /** The project the ingest record names; `undefined` when it names none or the record is not an ingest one. */
@@ -24,9 +26,15 @@ export class IngestPolicy implements CollectionPolicy {
     return (await this.project()) === undefined ? 'stop' : 'continue';
   }
 
-  /** No evidence inputs yet: nothing is stamped or held for an owner. */
-  async evidenceInputs<T>(_build: () => Promise<T>): Promise<T | undefined> {
-    return undefined;
+  /**
+   * The built inputs carrying the ingest identity (the receiver's owner on the ingest URL) when the record says the
+   * receiver assigns the owner; `undefined` otherwise: no owner exists, so nothing is stamped and nothing is sent.
+   */
+  async evidenceInputs<T>(build: () => Promise<T>): Promise<T | undefined> {
+    const choice = await readBackgroundChoice();
+    if (choice.kind !== 'ingest' || !choice.value.receiverAssignsOwner) return undefined;
+    const ingestIdentity = { api_identity: apiIdentity(choice.value.ingestUrl), owner_hash: RECEIVER_OWNER_HASH };
+    return Object.assign({}, await build(), { ingestIdentity });
   }
 
   /** No sign-in: the adapter's "ok" answer. */

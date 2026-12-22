@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { IngestPolicy } from '../ingest-policy.js';
 import { writeIngestDestination } from '../stored-destination.js';
 import { logger } from '@/utils/logger.js';
+import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 
 let home: string;
 const gate = vi.fn(async (): Promise<'continue' | 'stop' | 'retry-after-proxy-start'> => 'stop');
@@ -69,5 +70,29 @@ describe('IngestPolicy steps', () => {
     const stop = vi.fn(async () => {});
     await new IngestPolicy().onUntracked('sid', true, stop);
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('IngestPolicy.evidenceInputs', () => {
+  const build = async () => ({ routing: { routed: true, routing_proof: 'proven' as const } });
+
+  it('adds the ingest identity when the receiver assigns the owner', async () => {
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', project: 'proj', receiverAssignsOwner: true });
+    const inputs = await new IngestPolicy().evidenceInputs(build);
+    expect(inputs).toEqual({
+      ...(await build()),
+      ingestIdentity: { api_identity: apiIdentity('https://ingest.example.com/api'), owner_hash: RECEIVER_OWNER_HASH },
+    });
+  });
+
+  it('is undefined when the receiver does not assign the owner, and never builds', async () => {
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', project: 'proj', receiverAssignsOwner: false });
+    const spy = vi.fn(build);
+    await expect(new IngestPolicy().evidenceInputs(spy)).resolves.toBeUndefined();
+    expect(spy).not.toHaveBeenCalled();
+  });
+
+  it('is undefined when the record is gone', async () => {
+    await expect(new IngestPolicy().evidenceInputs(build)).resolves.toBeUndefined();
   });
 });

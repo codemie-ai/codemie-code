@@ -14,6 +14,7 @@ const project = vi.hoisted(() => ({
   pinProjectName: vi.fn(async (_id: string, p: string, origin?: 'proxy') => (origin ? { project: p, origin } : { project: p })),
   load: vi.fn(async (): Promise<Record<string, unknown>> => ({})),
   readStoredDestination: vi.fn(async (): Promise<unknown> => ({ kind: 'none' })),
+  readBackgroundChoice: vi.fn(async (): Promise<unknown> => ({ kind: 'none' })),
 }));
 
 vi.mock('@/agents/core/identity-resolver.js', () => mocks);
@@ -32,7 +33,10 @@ vi.mock('@/agents/core/session-project-pin.js', () => ({
   pinProjectName: project.pinProjectName,
 }));
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: project.coldStartTarget }));
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: project.readStoredDestination }));
+vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+  readStoredDestination: project.readStoredDestination,
+  readBackgroundChoice: project.readBackgroundChoice,
+}));
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 
 const {
@@ -97,6 +101,7 @@ describe('identity-fields', () => {
       project.pinProjectName.mockClear();
       project.load.mockReset().mockResolvedValue({ codeMieProject: 'epm-cdme' });
       project.readStoredDestination.mockReset().mockResolvedValue({ kind: 'none' });
+      project.readBackgroundChoice.mockReset().mockResolvedValue({ kind: 'none' });
     });
 
     it("the stored destination's project wins over the proxy profile's, is pinned as proxy, and reads no profile (AC1)", async () => {
@@ -108,6 +113,18 @@ describe('identity-fields', () => {
       project.analyticsProjectOf.mockResolvedValue('P');
       expect(await resolveAnalyticsProject('/repo', 's1')).toEqual({ project: 'Stored-P', origin: 'proxy' });
       expect(project.pinProjectName).toHaveBeenCalledWith('s1', 'Stored-P', 'proxy', expect.stringMatching(/^dest-/));
+      expect(project.coldStartTarget).not.toHaveBeenCalled();
+      expect(project.analyticsProjectOf).not.toHaveBeenCalled();
+    });
+
+    it("an ingest record's project is the project, origin proxy, pinned under the ingest binding, no profile read", async () => {
+      project.readBackgroundChoice.mockResolvedValue({
+        kind: 'ingest',
+        value: { ingestUrl: 'https://ingest.example.com/api', project: 'Sandbox-P', receiverAssignsOwner: true, savedAt: 1 },
+      });
+      project.analyticsProjectOf.mockResolvedValue('P');
+      expect(await resolveAnalyticsProject('/repo', 's-ingest')).toEqual({ project: 'Sandbox-P', origin: 'proxy' });
+      expect(project.pinProjectName).toHaveBeenCalledWith('s-ingest', 'Sandbox-P', 'proxy', expect.stringMatching(/^dest-/));
       expect(project.coldStartTarget).not.toHaveBeenCalled();
       expect(project.analyticsProjectOf).not.toHaveBeenCalled();
     });
