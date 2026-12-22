@@ -5,20 +5,17 @@
  * Direct entry point for codemie-copilot command
  */
 
-import { mkdir, readFile, writeFile } from 'fs/promises';
-import { dirname } from 'path';
-import chalk from 'chalk';
-import inquirer from 'inquirer';
-import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
-import { AgentRegistry } from '../dist/agents/registry.js';
-import {
-  applySavedCopilotModel,
-  loadCopilotLaunchEnv,
-  resolveCopilotModel,
-} from '../dist/agents/plugins/copilot-cli/index.js';
-import { getCodemiePath } from '../dist/utils/paths.js';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { dirname } from 'node:path';
+import { handoff, loadCommand } from './handoff.js';
 
-const SAVED_MODEL_PATH = getCodemiePath('agents', 'copilot-cli', 'model.json');
+// Loaded only when the global copy runs this command (see the hand-off below).
+let chalk;
+let inquirer;
+let applySavedCopilotModel;
+let loadCopilotLaunchEnv;
+let resolveCopilotModel;
+let SAVED_MODEL_PATH;
 
 const OPTION_ALIASES = new Map([
   ['-m', 'model'],
@@ -190,21 +187,38 @@ async function handleCopilotOnlyModelUx() {
   }
 }
 
-try {
-  await handleCopilotOnlyModelUx();
-} catch (error) {
-  const message = error instanceof Error ? error.message : String(error);
-  console.error(chalk.red('\n✗ Failed to resolve codemie-copilot models\n'));
-  console.error(chalk.white(message));
-  console.error('');
-  process.exit(1);
-}
+// The active version folder runs this command when one is installed; else the code below.
+if (!(await handoff('codemie-copilot'))) {
+  const [chalkModule, inquirerModule, { AgentCLI }, { AgentRegistry }, copilotCli, { getCodemiePath }] =
+    await loadCommand(async () => [
+      await import('chalk'),
+      await import('inquirer'),
+      await import('../dist/agents/core/AgentCLI.js'),
+      await import('../dist/agents/registry.js'),
+      await import('../dist/agents/plugins/copilot-cli/index.js'),
+      await import('../dist/utils/paths.js'),
+    ]);
+  chalk = chalkModule.default;
+  inquirer = inquirerModule.default;
+  ({ applySavedCopilotModel, loadCopilotLaunchEnv, resolveCopilotModel } = copilotCli);
+  SAVED_MODEL_PATH = getCodemiePath('agents', 'copilot-cli', 'model.json');
 
-const agent = AgentRegistry.getAgent('copilot-cli');
-if (!agent) {
-  console.error('✗ GitHub Copilot CLI agent not found in registry');
-  process.exit(1);
-}
+  try {
+    await handleCopilotOnlyModelUx();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    console.error(chalk.red('\n✗ Failed to resolve codemie-copilot models\n'));
+    console.error(chalk.white(message));
+    console.error('');
+    process.exit(1);
+  }
 
-const cli = new AgentCLI(agent);
-await cli.run(process.argv);
+  const agent = AgentRegistry.getAgent('copilot-cli');
+  if (!agent) {
+    console.error('✗ GitHub Copilot CLI agent not found in registry');
+    process.exit(1);
+  }
+
+  const cli = new AgentCLI(agent);
+  await cli.run(process.argv);
+}

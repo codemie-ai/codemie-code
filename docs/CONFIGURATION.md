@@ -216,12 +216,12 @@ be used as the permanent corporate configuration.
 | `CODEMIE_UPDATE_CHECK_INTERVAL` | Time between update checks (milliseconds) | `86400000` (24h) | `3600000` for 1 hour |
 
 **Auto-Update Behavior:**
-- `true` (default) - Silently auto-update CLI in background on startup
-- `false` - Show update notification and prompt for confirmation
+- `true` (default) - When a newer version exists, install it in the background on startup; the command runs on the current version and the next command uses the new one
+- `false` - Show update notification and prompt for confirmation; an accepted update installs in the foreground, and the command then goes on
 
 With either value, a hook process (`codemie hook`, `codemie sound`) performs no update check, runs pending migrations silently and shows no what's-new notice; the next interactive `codemie` run checks and updates.
 
-After a silent auto-update installs, the command you ran restarts once on the updated install and then runs as usual. The restart is automatic: stdin, stdout and exit codes pass through, and the update check is not repeated in the restarted process.
+An update never restarts the command you ran: it installs into its own folder under `~/.codemie/versions/` while the command runs, and the next command uses it. A failed install is retried by the next commands, up to 3 retries, before the regular check interval applies again; one notice per version suggests `codemie doctor`.
 
 - **Rate Limited**: Only checks once per interval (default: 24 hours)
   - First invocation: Checks npm registry (5s max timeout)

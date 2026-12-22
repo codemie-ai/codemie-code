@@ -2,6 +2,7 @@
 import { getInvocationContext } from '@/utils/invocation-context.js';
 import { canPromptUser } from '@/utils/interactive.js';
 import { shouldRunUpgradeNotice } from '@/utils/whatsnew.js';
+import { PACKAGE_ROOT, bundledPluginDir } from './bundled.js';
 import { assess, type Assessment } from './decision.js';
 import { detectOrca } from './detect.js';
 import { runInstaller, type InstallerAction, type InstallerDeps, type InstallerResult } from './installer.js';
@@ -137,6 +138,10 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
         return;
       }
     }
+    // Moving the source is an `orca plugin install`, for which Orca may want approval. Only a terminal
+    // can give it: ask there, and keep the sync pending until one could.
+    const repoint = assessment.decision.action === 'update' && assessment.decision.repoint === true;
+    const canAsk = deps.isTTY && (action === 'install' || repoint);
     let asked = false;
     let completed = false;
     try {
@@ -145,7 +150,7 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
         deps: {
           runner: deps.makeRunner(cmd),
           automatic: true,
-          isTTY: action === 'install' && deps.isTTY,
+          isTTY: canAsk,
           confirm: question => {
             asked = true;
             return deps.confirm(question);
@@ -154,7 +159,7 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
         },
       });
       completed = result.exitCode === 0;
-      if (completed || result.declined || asked) await deps.finish();
+      if (completed || asked || (result.declined && !repoint)) await deps.finish();
     } finally {
       if (action === 'install' && !asked && !completed) await deps.release();
     }
@@ -163,10 +168,21 @@ export async function runOffer(overrides: Partial<OfferDeps> = {}): Promise<void
   }
 }
 
-export async function syncAfterInstall(): Promise<void> {
+/**
+ * Sync the Orca plugin shipped in the package at `packageRoot` (default: the running package). The
+ * versioned installer passes the version folder it just activated, whose plugin and package root
+ * differ from those of the code that runs the install.
+ */
+export async function syncAfterInstall(packageRoot: string = PACKAGE_ROOT): Promise<void> {
   if (process.env.CI || process.env.NODE_ENV === 'test' || process.env.VITEST) return;
-  await queuePluginSync();
-  await runOffer({ isTTY: shouldOfferOrcaPlugin([], process.env, process) });
+  await queuePluginSync(packageRoot);
+  const bundledDir = bundledPluginDir(packageRoot);
+  await runOffer({
+    isTTY: shouldOfferOrcaPlugin([], process.env, process),
+    writeMarker: () => writePackageRootMarker(packageRoot),
+    assess: (runner) => assess(runner, bundledDir),
+    install: (options) => runInstaller({ ...options, deps: { ...options.deps, bundledDir, packageRoot } }),
+  });
 }
 
 export async function resumePluginSync(): Promise<void> {

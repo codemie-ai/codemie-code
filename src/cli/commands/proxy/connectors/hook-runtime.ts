@@ -4,16 +4,17 @@
  * runs the command this CLI resolves for itself — a `codemie` shim, or a Node and its script — and takes the
  * environment from its settings.
  */
-import { join } from 'node:path';
 import { codemieHomeEnv } from '@/cli/commands/shared/analytics-collection/codemie-home-env.js';
 import { ConfigurationError } from '@/utils/errors.js';
-import { getDirname } from '@/utils/paths.js';
+import { stableEntry } from '@/utils/install-identity.js';
 import { resolveRecordedNode } from '@/utils/recorded-node.js';
 
-/** The `bin/codemie.js` of the running CLI: the script the Copilot hooks run and the doctor compares them with. */
+/**
+ * The stable global `bin/codemie.js`: the script the Copilot hooks run and the doctor compares them with. It is the
+ * global package's entry even while the code runs from a version folder, which a later update prunes.
+ */
 export function cliEntryScript(): string {
-  // dist/cli/commands/proxy/connectors/hook-runtime.js -> ../../../../../bin/codemie.js (repo root's bin/)
-  return join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
+  return stableEntry();
 }
 
 export interface HookRuntime {

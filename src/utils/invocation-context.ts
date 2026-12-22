@@ -10,6 +10,8 @@ export interface InvocationContext {
   json: boolean;
   /** `codemie completion <shell>`: stdout is the script, to be eval'ed or redirected into a file. */
   completion: boolean;
+  /** `codemie self-update` or `codemie update`: the command installs in the foreground itself. */
+  selfUpdate: boolean;
   /** Hook or scheduled run: no notices, hints or prompts. */
   silent: boolean;
 }
@@ -38,6 +40,8 @@ export function getInvocationContext(
   const hook = argv[2] === 'hook' || argv[2] === 'sound';
   const scheduled = isScheduledSyncRun(argv);
   const json = options.json === true || isMachineOutputInvocation(argv.slice(2));
-  const completion = firstCommandWord(argv.slice(2)) === 'completion';
-  return { hook, scheduled, json, completion, silent: hook || scheduled };
+  const command = firstCommandWord(argv.slice(2));
+  const completion = command === 'completion';
+  const selfUpdate = command === 'self-update' || command === 'update';
+  return { hook, scheduled, json, completion, selfUpdate, silent: hook || scheduled };
 }

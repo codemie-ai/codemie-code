@@ -1,0 +1,176 @@
+{
+  "schema": 1,
+  "head": "d69a4a3bc3b8cb158f156ef71e4711aca722758b",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC3",
+      "reason": "event delivery to analytics not observable in the sandbox: no analytics backend or connected proxy; hook completion is covered by TC_011"
+    },
+    {
+      "item": "AC11",
+      "reason": "needs a machine broken by the previous release's in-place updater; not reproducible without running pre-change code"
+    },
+    {
+      "item": "AC13",
+      "reason": "proxy daemon staying on its version and losing no events needs a running daemon with an analytics destination; command side covered by TC_001"
+    }
+  ],
+  "results": [
+    {
+      "id": "safe-auto-update_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0 in 4.9 s printing 0.17.9; detached installer alive holding the lock with a staging folder",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "versions/99.0.0 and active.json (99.0.0 over 0.17.9) written, no staging left; next codemie --version printed 99.0.0",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "npm install exit 1: versions/ held only update-state.json (no folder, staging or pointer); next command exit 0 on 0.17.9",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "installer tree SIGKILLed mid-install: pointer still 99.0.0, next command exit 0 on 99.0.0 with the interrupted-update notice; retry later activated 99.1.0 and swept the staging folder",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "second command printed one notice naming 99.0.0 with the codemie doctor hint and started attempt 2 without npm view; third command printed no notice",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "after 4 attempts two more commands exit 0 on 0.17.9, npm install count stayed 4, npm view stayed 1, .last-update-check saved, no notice",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "doctor Self-update check: 'Background update to 99.0.0 failed: Failed to install @codemieai/code@99.0.0: npm install exited with code 1 ...' with retry hint",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "second command during a running install exit 0 in 1.1 s; npm install count stayed 1",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_008/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "self-update printed 'An update is already installing\u2026', waited 30.6 s for the running install, then reported 99.0.0 installed, exit 0",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_009/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "self-update printed Downloading, Verifying, Activating and installed lines, exit 0; next codemie --version printed 99.0.0",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_010/output.txt",
+        "evidence.local/safe-auto-update_TC_010/output-startup-check-ran-first.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "codemie hook --agent claude-code-otlp SessionStart during a running install: exit 0 in 1.75 s, empty stdout and stderr",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_011/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "doctor during a running install: 'No failed update, every command has a PATH shim', no missing-CodeMie report; proxy status exit 0",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_012/output.txt",
+        "evidence.local/safe-auto-update_TC_012/proxy-status-output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "global-style postinstall removed active.json (a CODEMIE_VERSIONED_INSTALL run kept it); codemie --version then printed 0.17.9",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_013/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_014",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "installedOver mismatch, foreign globalDir, schema 2, invalid version segment and malformed pointer each ran the global 0.17.9; bound control pointer ran 99.0.0",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_014/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "safe-auto-update_TC_015",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "hook at the global bin/codemie.js with 99.0.0 active: exit 0, empty stderr, lease created under versions/99.0.0/.leases",
+      "evidence": [
+        "evidence.local/safe-auto-update_TC_015/output.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}

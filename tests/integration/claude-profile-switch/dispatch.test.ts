@@ -177,6 +177,7 @@ describe.skipIf(!built || process.platform === 'win32')('codemie-claude launcher
     writeFileSync(join(binDir, 'claude-profile-switch.js'),
       "export async function handleClaudeProfileSwitch() { throw 'launch exploded'; }\n");
     copyFileSync(BIN, join(binDir, 'codemie-claude.js'));
+    copyFileSync(join(dirname(BIN), 'handoff.js'), join(binDir, 'handoff.js'));
 
     const result = run(join(binDir, 'codemie-claude.js'));
 

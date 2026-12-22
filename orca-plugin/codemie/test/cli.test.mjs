@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { cp, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import fsPromises from 'node:fs/promises'
+import { syncBuiltinESMExports } from 'node:module'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { after, afterEach, before, test } from 'node:test'
@@ -105,6 +107,91 @@ test('the marker comes before the PATH search', { skip: process.platform === 'wi
   await writeMarker(codemieHome, { packageRoot: fromMarker })
 
   assert.deepEqual((await found()).map(install => install.root), [fromMarker, onPath])
+})
+
+// A global package with an active version folder, as a self-update leaves them.
+async function versionedInstall(codemieHome, pointer = {}) {
+  const globalRoot = await fakePackage('global')
+  const versionRoot = join(codemieHome, 'versions', '10.0.0', 'node_modules', '@codemieai', 'code')
+  await mkdir(join(versionRoot, 'dist'), { recursive: true })
+  await mkdir(join(versionRoot, 'bin'))
+  await writeFile(join(versionRoot, 'bin', 'codemie.js'), '')
+  await writeFile(join(versionRoot, 'package.json'), JSON.stringify({
+    name: '@codemieai/code', version: '10.0.0', bin: { codemie: './bin/codemie.js' }
+  }))
+  await writeFile(join(codemieHome, 'versions', 'active.json'), JSON.stringify({
+    schema: 1, version: '10.0.0', globalDir: globalRoot, installedOver: '9.9.9', ...pointer
+  }))
+  await writeMarker(codemieHome, { packageRoot: globalRoot })
+  return { globalRoot, versionRoot }
+}
+
+// Answers the Windows elevation probe with error `code` during `t` (GitHub's Windows runners are elevated),
+// and the fallback for a machine without that disk with `folderCode`.
+function answerElevationProbe(t, code, folderCode) {
+  const { open, readdir } = fsPromises
+  fsPromises.readdir = async (path, ...rest) => {
+    if (!String(path).includes('GLOBALROOT')) return readdir(path, ...rest)
+    if (folderCode) throw Object.assign(new Error(folderCode), { code: folderCode })
+    return []
+  }
+  fsPromises.open = async (path, ...rest) => {
+    if (!String(path).includes('PHYSICALDRIVE')) return open(path, ...rest)
+    if (code) throw Object.assign(new Error(code), { code })
+    return { close: async () => {} }
+  }
+  syncBuiltinESMExports()
+  t.after(() => {
+    Object.assign(fsPromises, { open, readdir })
+    syncBuiltinESMExports()
+  })
+}
+
+test('a global package runs through its stable entry and imports from the active version', async t => {
+  answerElevationProbe(t, 'EPERM')
+  const codemieHome = await isolate()
+  const { globalRoot, versionRoot } = await versionedInstall(codemieHome)
+  assert.deepEqual((await found())[0], {
+    root: versionRoot, executable: join(globalRoot, 'bin', 'codemie.js'), version: '10.0.0'
+  })
+})
+
+for (const [answer, code, handsOff, folderCode] of [
+  ['refused', 'EPERM', true], ['granted (elevated)', undefined, false],
+  ['unclear and the config folder is refused', 'ENOENT', true, 'EPERM'],
+  ['unclear and the config folder opens', 'ENOENT', false],
+  ['unclear and so is the config folder', 'ENOENT', false, 'ENOENT']
+]) {
+  test(`on Windows the version folder is ${handsOff ? 'used' : 'left alone'} when the elevation probe is ${answer}`, async t => {
+    const { globalRoot, versionRoot } = await versionedInstall(await isolate())
+    answerElevationProbe(t, code, folderCode)
+    const { platform } = process
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true })
+    t.after(() => Object.defineProperty(process, 'platform', { value: platform, configurable: true }))
+    assert.equal((await found())[0].root, handsOff ? versionRoot : globalRoot)
+  })
+}
+
+test('the global package itself is used when its entry would not hand off', async t => {
+  answerElevationProbe(t, 'EPERM')
+  const pointers = [
+    { schema: 2 }, { version: '../10.0.0' }, { version: '11.0.0' }, { installedOver: '9.9.8' }, { globalDir: tmpdir() }
+  ]
+  for (const pointer of pointers) {
+    const { globalRoot } = await versionedInstall(await isolate(), pointer)
+    assert.equal((await found())[0].root, globalRoot, JSON.stringify(pointer))
+  }
+})
+
+test('the global package itself is used for a CodeMie Connect bundle or a version without its entry', async t => {
+  answerElevationProbe(t, 'EPERM')
+  const connect = await versionedInstall(await isolate())
+  await writeFile(join(connect.globalRoot, 'codemie-connect.json'), '{}')
+  assert.equal((await found())[0].root, connect.globalRoot)
+
+  const damaged = await versionedInstall(await isolate())
+  await rm(join(damaged.versionRoot, 'bin', 'codemie.js'))
+  assert.equal((await found())[0].root, damaged.globalRoot)
 })
 
 test('a missing marker falls through to the PATH search', async () => {

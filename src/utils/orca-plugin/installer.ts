@@ -70,7 +70,10 @@ function describeState(a: Extract<Assessment, { status: 'ok' }>, dir: string, ve
     update: 'bundled content differs: `update` would apply it',
     'take-over': 'registered from another source: `install` would take it over',
   };
-  lines.push(`State: ${labels[a.decision.action]}`);
+  const repoint = a.decision.action === 'update' && a.decision.repoint;
+  lines.push(
+    `State: ${repoint ? 'registered from another folder of this install: `update` would move it here' : labels[a.decision.action]}`,
+  );
   return `${lines.join('\n')}\n`;
 }
 
@@ -140,7 +143,9 @@ export async function runInstaller(options: {
   }
 
   const args =
-    decision.action === 'update' ? ['plugin', 'update', PLUGIN_KEY] : ['plugin', 'install', dir];
+    decision.action === 'update' && !decision.repoint
+      ? ['plugin', 'update', PLUGIN_KEY]
+      : ['plugin', 'install', dir];
   const result = await execute(runner, args, { deps, versionLine, decision });
   if (result.exitCode === 0) await refreshMarker();
   return result;
@@ -180,7 +185,7 @@ async function execute(
     return { exitCode: 3, status: 'ok', decision, declined: true };
   }
   const question = deps.automatic
-    ? `Install CodeMie for Orca (sessions, analytics, profiles and budgets) and approve the access listed above?\n${ctx.versionLine}`
+    ? `${decision.action === 'update' ? 'Update' : 'Install'} CodeMie for Orca (sessions, analytics, profiles and budgets) and approve the access listed above?\n${ctx.versionLine}`
     : `Approve the access Orca listed above?\n${ctx.versionLine}`;
   if (!(await deps.confirm(question))) {
     deps.write('Not approved; nothing changed.\n');

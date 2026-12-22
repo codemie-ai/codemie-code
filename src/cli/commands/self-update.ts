@@ -3,12 +3,13 @@ import ora from 'ora';
 import chalk from 'chalk';
 import {
   checkForCliUpdate,
-  updateCli,
+  reportUpdateResult,
   isAutoUpdateEnabled,
   isCodemieConnectInstall,
   CODEMIE_CONNECT_UPDATE_MESSAGE
 } from '../../utils/cli-updater.js';
 import { getErrorMessage } from '../../utils/errors.js';
+import { runForegroundInstall, describeInstallFailure } from '../../utils/self-update/foreground.js';
 
 export function createSelfUpdateCommand(): Command {
   const command = new Command('self-update');
@@ -58,8 +59,17 @@ export function createSelfUpdateCommand(): Command {
           return;
         }
 
-        // Perform update
-        await updateCli(result.latestVersion, false);
+        // Perform update: the versioned installer, in the foreground
+        console.log(chalk.cyan(`📦 Updating CodeMie CLI to ${result.latestVersion}...`));
+        const install = await runForegroundInstall(result.latestVersion, (line) => {
+          console.log(chalk.dim(`  ${line}`));
+        });
+        if (!install.ok) {
+          console.error(chalk.red(`✗ Self-update failed: ${describeInstallFailure(install)}`));
+          process.exit(1);
+          return;
+        }
+        await reportUpdateResult(result.latestVersion, false);
 
         // Show auto-update status
         const autoUpdate = isAutoUpdateEnabled();

@@ -6,7 +6,8 @@
 import { randomUUID } from 'node:crypto';
 import { chmod, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { getCodemiePath, getDirname } from '@/utils/paths.js';
+import { installIdentity } from '@/utils/install-identity.js';
+import { getCodemiePath } from '@/utils/paths.js';
 import { getErrorMessage, ToolExecutionError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { spawnDetached } from '@/utils/processes.js';
@@ -16,9 +17,9 @@ import { DAEMON_READY_TIMEOUT_MS, DEFAULT_STATE_FILE, isDaemonAlive, readState, 
 /** Poll interval `launchDaemonProcess` uses while waiting for the daemon to become ready. */
 const DAEMON_READY_POLL_INTERVAL_MS = 100;
 
-/** The daemon's entry, located relative to this compiled file: dist/cli/commands/proxy → dist/bin/proxy-daemon.js. */
+/** The daemon's entry in the stable global package, which outlives a version folder the code may run from. */
 export function daemonEntry(): string {
-  return join(getDirname(import.meta.url), '../../../../bin/proxy-daemon.js');
+  return join(installIdentity().globalRoot, 'bin', 'proxy-daemon.js');
 }
 
 /**

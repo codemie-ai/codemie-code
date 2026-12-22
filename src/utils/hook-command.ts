@@ -4,7 +4,8 @@
  * shell's PATH lacks the codemie bin dir. See EPMCDME-14035.
  */
 import { existsSync, realpathSync } from 'fs';
-import { basename, dirname, extname, resolve } from 'path';
+import { basename, extname } from 'path';
+import { stableEntry } from './install-identity.js';
 import { getCommandPath } from './processes.js';
 
 // Shell-special chars that force the command path to be quoted; mirrors BaseAgentAdapter.
@@ -77,8 +78,8 @@ function toForwardSlash(p: string): string {
   return p.replace(/\\/g, '/');
 }
 
-// Prefer the PATH-resolved shim, then the CLI entry next to the running script (argv[1]),
-// then bare `codemie`.
+// Prefer the PATH-resolved shim, then the stable global CLI entry (never the running script, which can sit in a
+// version folder a later update prunes, or be an agent wrapper).
 // Never throws — it runs in launch-critical hook paths, so errors degrade to the next fallback.
 // A PATH shim that resolves to the bundled agent binary (dev checkouts where
 // node_modules/.bin precedes the global bin dir) is rejected: hooks would run the
@@ -97,23 +98,13 @@ async function resolveBinary(): Promise<string> {
     // fall through
   }
 
-  const entry = process.argv[1] ? findCliEntry(process.argv[1]) : null;
-  return entry ? renderCliEntry(entry) : 'codemie';
-}
-
-// argv[1] is the running script. Under `codemie` it is the CLI itself; under an agent
-// wrapper (`codemie-claude`, `agent-executor.js`, …) it is not, and a hook pointed at
-// it relaunches the agent: Claude's SessionStart hook then starts another Claude,
-// forever. For a wrapper, use the CLI entry npm installs beside it, or none.
-function findCliEntry(argv1: string): string | null {
-  if (isCodemieCliName(argv1)) return argv1;
-  const dir = dirname(argv1);
-  const siblings = [process.platform === 'win32' ? 'codemie.cmd' : 'codemie', 'codemie.js'];
-  return (
-    siblings
-      .map((name) => resolve(dir, name))
-      .find((candidate) => existsSync(candidate) && !isShadowedCodemieShim(candidate)) ?? null
-  );
+  try {
+    const entry = stableEntry();
+    // A hook on a path that is gone never works; the bare name works once codemie is on PATH again
+    return existsSync(entry) ? renderCliEntry(entry) : 'codemie';
+  } catch {
+    return 'codemie';
+  }
 }
 
 // A Windows .js entry is not directly invocable as a hook command — bash needs a

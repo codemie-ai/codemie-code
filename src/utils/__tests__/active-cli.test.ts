@@ -139,10 +139,61 @@ describe('findActiveCli', () => {
   });
 });
 
+describe('verifyActiveCli', () => {
+  const KEY = Symbol.for('codemie.install-identity');
+  const GLOBAL_ROOT = '/g/lib/node_modules/@codemieai/code';
+  const OTHER_ROOT = '/o/lib/node_modules/@codemieai/code';
+
+  const platform = process.platform;
+
+  afterEach(() => {
+    delete (globalThis as Record<symbol, unknown>)[KEY];
+    Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+  });
+
+  /** A PATH `codemie` shim that links into the package at `root`, whose package.json says `version`. */
+  function pathShimInto(root: string, version: string): string {
+    const shim = `${root.split('/lib/')[0]}/bin/codemie`;
+    disk.links.set(shim, `${root}/bin/codemie.js`);
+    disk.files.set(`${root}/bin/codemie.js`, '');
+    disk.files.set(`${root}/package.json`, JSON.stringify({ ...MANIFEST, version }));
+    return shim;
+  }
+
+  async function verifyAsVersionFolder(shim: string, installed: string): Promise<{ status: string }> {
+    (globalThis as Record<symbol, unknown>)[KEY] = {
+      stableEntry: `${GLOBAL_ROOT}/bin/codemie.js`,
+      globalRoot: GLOBAL_ROOT,
+      codeRoot: '/home/u/.codemie/versions/0.18.0/node_modules/@codemieai/code',
+      version: '0.18.0',
+      invokedAs: 'codemie',
+    };
+    vi.resetModules();
+    const fresh = await import('@/utils/processes.js');
+    vi.mocked(fresh.getCommandPath).mockResolvedValue(shim);
+    const mod = await import('../active-cli.js');
+    // The disk above has the POSIX layout, and verifyActiveCli reads the one of the running platform
+    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+    return mod.verifyActiveCli(installed);
+  }
+
+  it('counts the PATH shim of the global package as current although the version folder is newer', async () => {
+    const shim = pathShimInto(GLOBAL_ROOT, '0.17.0');
+
+    expect((await verifyAsVersionFolder(shim, '0.18.0')).status).toBe('current');
+  });
+
+  it('still reports a different, older install on PATH as stale against the active version', async () => {
+    const shim = pathShimInto(OTHER_ROOT, '0.17.0');
+
+    expect((await verifyAsVersionFolder(shim, '0.18.0')).status).toBe('stale');
+  });
+});
+
 describe('formatStaleWarning', () => {
   const B = String.fromCharCode(92);
   const old = `D:${B}old`;
-  const active = { path: `${old}${B}codemie.cmd`, version: '1.0.0', prefix: old };
+  const active = { path: `${old}${B}codemie.cmd`, dir: `${old}${B}node_modules${B}@codemieai${B}code`, version: '1.0.0', prefix: old };
 
   it('keeps the exact output with a known new prefix', () => {
     expect(

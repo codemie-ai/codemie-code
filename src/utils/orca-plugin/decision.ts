@@ -4,7 +4,8 @@
  * `assess` fetches that data through an `OrcaRunner` and never throws.
  */
 import { realpath } from 'fs/promises';
-import { BUNDLED_PLUGIN_DIR } from './bundled.js';
+import { installIdentity, isInVersionsFolder } from '@/utils/install-identity.js';
+import { BUNDLED_PLUGIN_DIR, bundledPluginDir } from './bundled.js';
 import type { OrcaRunner } from './runner.js';
 import { PLUGIN_KEY } from './state.js';
 
@@ -17,8 +18,9 @@ export interface InstalledPlugin {
 export type Decision =
   | { action: 'install' }
   | { action: 'up-to-date' }
-  | { action: 'update' }
-  /** Registered source is not the current bundled folder (other, stale or missing path): re-point with `install`. */
+  /** `repoint`: registered from another folder of this same install, so the source moves too (`install <dir>`). */
+  | { action: 'update'; repoint?: true }
+  /** Registered source does not belong to this install (other or missing path): re-point with `install` once confirmed. */
   | { action: 'take-over'; reference?: string };
 
 export type Assessment =
@@ -41,8 +43,10 @@ async function safeRealpath(path: string, resolver: (p: string) => Promise<strin
 }
 
 /**
- * Decide what to do. "Bundled source" means equal real paths; a missing, dangling or different path is a take-over.
- * An unknown bundled hash (`undefined`) counts as different.
+ * Decide what to do. "Bundled source" means equal real paths. This install's global package and its version
+ * folders (a pruned one too) are our own source under another path: the plugin moves to the bundled folder
+ * when the content differs, and always moves off a version folder, which may be pruned. Any other missing,
+ * dangling or different path is a take-over. An unknown bundled hash (`undefined`) counts as different.
  */
 export async function decide(
   installed: InstalledPlugin | null,
@@ -53,10 +57,15 @@ export async function decide(
   if (!installed) return { action: 'install' };
   const registered = installed.reference ? await safeRealpath(installed.reference, resolver) : null;
   const bundled = await safeRealpath(bundledDir, resolver);
-  if (registered === null || bundled === null || registered !== bundled) {
-    return { action: 'take-over', reference: installed.reference };
-  }
+  const takeOver: Decision = { action: 'take-over', reference: installed.reference };
+  if (!installed.reference || bundled === null) return takeOver;
   const same = bundledHash !== undefined && installed.contentHash !== undefined && installed.contentHash === bundledHash;
+  if (registered !== bundled) {
+    if (isInVersionsFolder(installed.reference)) return { action: 'update', repoint: true };
+    const globalDir = await safeRealpath(bundledPluginDir(installIdentity().globalRoot), resolver);
+    if (registered === null || registered !== globalDir) return takeOver;
+    return same ? { action: 'up-to-date' } : { action: 'update', repoint: true };
+  }
   return same ? { action: 'up-to-date' } : { action: 'update' };
 }
 

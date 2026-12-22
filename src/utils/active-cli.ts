@@ -20,6 +20,7 @@ import {
 import { compareVersions, isValidSemanticVersion } from '@/utils/version-utils.js';
 import { isSamePath } from '@/utils/paths.js';
 import { getPathModule, isWindows } from '@/utils/platform.js';
+import { installIdentity } from '@/utils/install-identity.js';
 import { logger } from '@/utils/logger.js';
 
 const CLI_PACKAGE_NAME = '@codemieai/code';
@@ -29,6 +30,8 @@ const LOOKUP_TIMEOUT_MS = 5000;
 export interface ActiveCli {
   /** Path `which` / `where.exe` returned for `codemie`. */
   path: string;
+  /** Package directory of the install that `path` belongs to. */
+  dir: string;
   /** Version in the package.json of the install that `path` belongs to. */
   version: string;
   /** npm prefix of that install, or `null` when it cannot be derived. */
@@ -150,6 +153,7 @@ export async function findActiveCli(
       status: 'found',
       active: {
         path: hit,
+        dir,
         version: manifest.version,
         prefix: getCodemieNpmPrefix(dir, platform)
       }
@@ -160,6 +164,18 @@ export async function findActiveCli(
       reason: `could not inspect first codemie on PATH: ${error instanceof Error ? error.message : String(error)}`
     };
   }
+}
+
+/** Whether `dir` is the stable global package of the running CLI. */
+async function isGlobalPackage(dir: string): Promise<boolean> {
+  const resolveDir = async (p: string): Promise<string> => {
+    try {
+      return await realpath(p);
+    } catch {
+      return p;
+    }
+  };
+  return isSamePath(await resolveDir(dir), await resolveDir(installIdentity().globalRoot));
 }
 
 /**
@@ -193,6 +209,12 @@ export async function verifyActiveCli(
     const { active } = lookup;
     if (!isValidSemanticVersion(active.version)) {
       return unknown(`active version "${active.version}" is not a plain semantic version`);
+    }
+
+    // The shim of the stable global package is this CLI's own, whatever version its folder holds: the code that
+    // runs can be a newer version folder behind it.
+    if (await isGlobalPackage(active.dir)) {
+      return { status: 'current', active };
     }
 
     if (compareVersions(active.version, installedVersion) >= 0) {

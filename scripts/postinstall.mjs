@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, appendFileSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, appendFileSync, chmodSync, unlinkSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -45,9 +45,31 @@ function alreadyInRcFile(rcFile, dir) {
   return readFileSync(rcFile, 'utf8').includes(dir);
 }
 
+// Same rule as getCodemieHome() in src/utils/paths.ts (node: built-ins only, no dist or src import).
+function codemieHome() {
+  return process.env.CODEMIE_HOME ? process.env.CODEMIE_HOME : join(homedir(), '.codemie');
+}
+
+// A hand-installed global package wins over any versioned install: drop the active-version pointer.
+// Never fails the install.
+function dropActiveVersionPointer() {
+  try {
+    unlinkSync(join(codemieHome(), 'versions', 'active.json'));
+  } catch {
+    // No pointer, or it cannot be removed: nothing to do.
+  }
+}
+
+const isGlobalInstall = process.env.npm_config_global === 'true' || process.env.npm_config_location === 'global';
+
+// The installer's own `npm install --prefix` run (CODEMIE_VERSIONED_INSTALL=1) touches neither the pointer,
+// the user's PATH setup nor the Orca plugin. A global install always wins, whatever else is set.
+if (process.env.CODEMIE_VERSIONED_INSTALL === '1' && !isGlobalInstall) process.exit(0);
+
 // Global installs include self-update. Local development installs must not
 // change the user's registered plugin. Missing Orca never fails npm.
-if (process.env.npm_config_global === 'true' || process.env.npm_config_location === 'global') {
+if (isGlobalInstall) {
+  dropActiveVersionPointer();
   try {
     const { syncAfterInstall } = await import('../dist/utils/orca-plugin/offer.js');
     await syncAfterInstall();

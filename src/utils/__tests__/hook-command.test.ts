@@ -3,15 +3,30 @@
  * @group unit
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+
+const IDENTITY_KEY = Symbol.for('codemie.install-identity');
+
+/** Makes `stableEntry` the existing global entry of the install the code runs under. */
+function setStableEntry(stableEntry: string): void {
+  vi.doMock('fs', async (orig) => ({ ...(await orig<typeof import('fs')>()), existsSync: () => true }));
+  (globalThis as Record<symbol, unknown>)[IDENTITY_KEY] = {
+    stableEntry,
+    globalRoot: '/global',
+    codeRoot: '/home/u/.codemie/versions/1.2.3/node_modules/@codemieai/code',
+    version: '1.2.3',
+    invokedAs: 'codemie',
+  };
+}
 
 describe('hook-command resolver', () => {
   beforeEach(() => {
     vi.resetModules();
   });
-  afterEach(() => vi.unstubAllEnvs());
+  afterEach(() => {
+    vi.doUnmock('fs');
+    vi.unstubAllEnvs();
+    delete (globalThis as Record<symbol, unknown>)[IDENTITY_KEY];
+  });
 
   it('resolveHookCommand replaces the leading codemie token, preserving args', async () => {
     const { resolveHookCommand } = await import('../hook-command.js');
@@ -151,64 +166,65 @@ describe('hook-command resolver', () => {
     expect(resolveHookCommand('codemie hook', bin)).toBe('"/opt/my apps/codemie" hook');
   });
 
-  it('resolveCodemieBinary falls back to process.argv[1] when getCommandPath is null', async () => {
-    vi.doMock('../processes.js', () => ({ getCommandPath: vi.fn().mockResolvedValue(null) }));
-    const spy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', '/home/u/.npm/bin/codemie']);
-    const { resolveCodemieBinary } = await import('../hook-command.js');
-    expect(await resolveCodemieBinary()).toBe('/home/u/.npm/bin/codemie');
-    spy.mockRestore();
-  });
+  describe('resolveCodemieBinary fallback to the stable entry', () => {
+    const KEY = Symbol.for('codemie.install-identity');
+    const globalRoot = '/global/lib/node_modules/@codemieai/code';
 
-  describe('resolveCodemieBinary with a non-CLI argv[1]', () => {
-    let dir: string;
     beforeEach(() => {
-      dir = mkdtempSync(join(tmpdir(), 'hook-command-'));
+      (globalThis as Record<symbol, unknown>)[KEY] = {
+        stableEntry: `${globalRoot}/bin/codemie.js`,
+        globalRoot,
+        codeRoot: '/home/u/.codemie/versions/1.2.3/node_modules/@codemieai/code',
+        version: '1.2.3',
+        invokedAs: 'codemie-claude',
+      };
     });
-    afterEach(() => rmSync(dir, { recursive: true, force: true }));
+    afterEach(() => {
+      delete (globalThis as Record<symbol, unknown>)[KEY];
+    });
 
-    const resolveWithArgv1 = async (argv1: string): Promise<string> => {
+    const resolveWithArgv1 = async (argv1: string, entryExists = true): Promise<string> => {
+      vi.doMock('fs', async (orig) => ({ ...(await orig<typeof import('fs')>()), existsSync: () => entryExists }));
       vi.doMock('../processes.js', () => ({ getCommandPath: vi.fn().mockResolvedValue(null) }));
       const spy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', argv1]);
       try {
         const { resolveCodemieBinary } = await import('../hook-command.js');
         return await resolveCodemieBinary();
       } finally {
+        vi.doUnmock('fs');
         spy.mockRestore();
       }
     };
 
     it.each([
+      ['the CLI', '/home/u/.codemie/versions/1.2.3/node_modules/@codemieai/code/bin/codemie.js'],
+      ['an agent bin', '/home/u/.codemie/versions/1.2.3/node_modules/@codemieai/code/bin/codemie-claude.js'],
       ['a test runner', 'vitest'],
-      ['an agent bin', 'codemie-claude.js'],
-    ])('falls back to bare codemie for %s with no CLI entry beside it', async (_label, name) => {
-      writeFileSync(join(dir, name), '');
-      expect(await resolveWithArgv1(join(dir, name))).toBe('codemie');
+    ])('is the global package entry, not the running script, when argv[1] is %s', async (_label, argv1) => {
+      const entry = `${globalRoot}/bin/codemie.js`;
+      // Windows shells cannot run a .js file by itself
+      const expected = process.platform === 'win32' ? `"${process.execPath.replace(/\\/g, '/')}" "${entry}"` : entry;
+      expect(await resolveWithArgv1(argv1)).toBe(expected);
     });
 
-    it('uses the codemie.js entry beside an agent bin instead of the agent bin itself', async () => {
-      const cliEntry = join(dir, 'codemie.js');
-      writeFileSync(join(dir, 'codemie-claude.js'), '');
-      writeFileSync(cliEntry, '');
-      const bin = await resolveWithArgv1(join(dir, 'codemie-claude.js'));
-      expect(bin).toContain(cliEntry.replace(/\\/g, '/'));
-      expect(bin).not.toContain('codemie-claude');
+    it('is the bare name when the global package is gone', async () => {
+      expect(await resolveWithArgv1('vitest', false)).toBe('codemie');
     });
   });
 
   it('resolveCodemieBinary never throws — falls back when getCommandPath is unavailable/throws', async () => {
     // Simulates an incomplete mock or a resolver failure: must degrade, not crash.
     vi.doMock('../processes.js', () => ({}));
-    const spy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', '/home/u/.npm/bin/codemie']);
+    setStableEntry('/home/u/.npm/bin/codemie');
     const { resolveCodemieBinary } = await import('../hook-command.js');
     await expect(resolveCodemieBinary()).resolves.toBe('/home/u/.npm/bin/codemie');
-    spy.mockRestore();
   });
 
-  it('resolveCodemieBinary: on Windows, a .js argv[1] fallback is prefixed with node and uses forward slashes', async () => {
+  it('resolveCodemieBinary: on Windows, the stable-entry fallback is prefixed with node and uses forward slashes', async () => {
     vi.doMock('../processes.js', () => ({
       getCommandPath: vi.fn(async (c: string) => (c === 'git' ? 'C:/Git/cmd/git.exe' : null)),
     }));
-    const argvSpy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', 'C:\\Users\\u\\app\\codemie.js']);
+    setStableEntry('C:\\Users\\u\\app\\codemie.js');
     const platSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('win32');
     const execSpy = vi.spyOn(process, 'execPath', 'get').mockReturnValue('C:\\Program Files\\nodejs\\node.exe');
     const { resolveCodemieBinary, resolveHookCommand } = await import('../hook-command.js');
@@ -218,7 +234,6 @@ describe('hook-command resolver', () => {
     expect(resolveHookCommand('codemie hook', bin)).toBe(
       '"C:/Program Files/nodejs/node.exe" "C:/Users/u/app/codemie.js" hook',
     );
-    argvSpy.mockRestore();
     platSpy.mockRestore();
     execSpy.mockRestore();
   });
@@ -243,13 +258,12 @@ describe('hook-command resolver', () => {
     platSpy.mockRestore();
   });
 
-  it('resolveCodemieBinary: on non-Windows, a .js argv[1] fallback stays a bare path (shebang-executable)', async () => {
+  it('resolveCodemieBinary: on non-Windows, the stable-entry fallback stays a bare path (shebang-executable)', async () => {
     vi.doMock('../processes.js', () => ({ getCommandPath: vi.fn().mockResolvedValue(null) }));
-    const argvSpy = vi.spyOn(process, 'argv', 'get').mockReturnValue(['node', '/home/u/app/codemie.js']);
+    setStableEntry('/home/u/app/codemie.js');
     const platSpy = vi.spyOn(process, 'platform', 'get').mockReturnValue('linux');
     const { resolveCodemieBinary } = await import('../hook-command.js');
     expect(await resolveCodemieBinary()).toBe('/home/u/app/codemie.js');
-    argvSpy.mockRestore();
     platSpy.mockRestore();
   });
 

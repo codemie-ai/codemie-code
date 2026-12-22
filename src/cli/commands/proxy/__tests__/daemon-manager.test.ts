@@ -14,6 +14,16 @@ import type { AddressInfo } from 'net';
 const TEST_STATE_FILE = join(tmpdir(), `codemie-proxy-daemon-test-${Date.now()}.json`);
 const DEFAULT_TEST_STATE_FILE = join(tmpdir(), 'proxy-daemon.json');
 const DEFAULT_TEST_CONNECTION_FILE = join(tmpdir(), 'proxy-connection.json');
+// `getDirname` is mocked below, so the install identity cannot infer its own package: the hand-off value is set.
+vi.hoisted(() => {
+  (globalThis as Record<symbol, unknown>)[Symbol.for('codemie.install-identity')] = {
+    stableEntry: '/codemie-test/global/bin/codemie.js',
+    globalRoot: '/codemie-test/global',
+    codeRoot: '/codemie-test/global',
+    version: '0.17.0',
+    invokedAs: 'codemie',
+  };
+});
 vi.mock('../../../../utils/paths.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../utils/paths.js')>();
   return {

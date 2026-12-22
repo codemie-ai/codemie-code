@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 26,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 84,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: new self-update subsystem (src/utils/self-update/: active-version pointer, update lock, update state, versioned installer + detached installer-main, prune with leases, elevation guard, foreground path) plus install identity/active-cli/npm-prefix utilities, frozen launcher hand-off (bin/handoff.js, bin/relaunch.js) wired into all 20 bin stubs, postinstall script, update and self-update commands, a new doctor SelfUpdateCheck, and adaptations in proxy daemon, hook-runtime, analytics scheduler generators and the Orca plugin. Bumped to XXL by red flags: touches core shared utilities (exec.ts, processes.ts, errors.ts) and affects every agent entry point and hook workflow." },
+    { "dimension": "technical_risk", "reason": "No exact precedent in the codebase for versioned install folders with an active-version pointer and a hand-off from a frozen global stub; failures can make the CLI disappear or break hooks for all agents. Cross-platform concurrency (update lock, leases during prune, detached installer) and a privilege guard (Windows Administrator / root elevation probe in elevation.ts and handoff.js) make it security-sensitive. Base L, bumped to XL by the security red flag. 24 code-review findings (15 blocking) during implementation confirm the risk level." },
+    { "dimension": "file_change_estimate", "reason": "Diffstat: 84 files changed, 5756 insertions, 1328 deletions. Roughly 17 new files (bin/handoff.js, bin/relaunch.js, 8 src/utils/self-update modules, install-identity, active-cli, npm-prefix, SelfUpdateCheck, fake-npm-update helper and several new unit/integration tests) across bin/, scripts/, docs/, src/cli/commands/, src/utils/ and tests/ — far beyond the 16+ XXL threshold." },
+    { "dimension": "affected_layers", "reason": "Infrastructure (bin stubs, postinstall, on-disk versions folder, detached processes), Service (self-update utilities, install identity), CLI/API (update, self-update, doctor commands), file-based persistence (active.json pointer, lock and failure-state files) and External (npm registry / global npm install) — full stack plus an external integration with cross-cutting launcher changes; no DB schema migration, so XL rather than XXL." },
+    { "dimension": "total", "reason": "Total 26 sits on the L/XL boundary (26->27). The borderline rule would lean higher because Technical Risk and Component Scope are at XL+, but the arithmetic sum is 26 and scores are not inflated to cross into a split band (G1). Calibration: the project L example profile-provider-decoupling scored 23 with 14 files; this change is materially larger (84 files) and is at the top of L, consistent with the initial L sizing." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: touches core shared utilities (src/utils/exec.ts, processes.ts, errors.ts) and affects multiple workflows/agents (every bin entry point and hook runtime)",
+    "Technical Risk bumped from L to XL: security-sensitive privilege handling (elevated-process guard for root / Windows Administrator before running code from the user-writable versions folder)"
+  ],
+  "split_recommendation": null
+}

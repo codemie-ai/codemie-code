@@ -1,0 +1,157 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19526",
+  "head": "d69a4a3bc3b8cb158f156ef71e4711aca722758b",
+  "runner": "npm",
+  "started_at": "2026-12-21T18:43:52Z",
+  "completed_at": "2026-12-21T18:56:24Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2789,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6492,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7900,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 14577,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 250452,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "2 failed in src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts (desktop prompt preamble): story_id received 'EPMCDME-19526' (current git branch name) instead of expected; the 20 install-identity/claude.plugin load failures from the previous run no longer occur"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 204540,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "3 failed in tests/integration/hook-stdout.test.ts (what's-new notice): 'Error: codemie list did not exit within 20000ms' (spawned CLI timed out); this gate passed in the previous run at 428fd4f8"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1430,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\" (script scans only git diff --staged). Enable locally by staging changes; CI secrets-detection (reusable-secrets-detection.yml) re-runs for real"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 968,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 17393,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 229985,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "Stops at vitest --project unit: 3 failures - the 2 copilot-cli-otlp story_id tests plus src/cli/commands/__tests__/hook.session-delivery.test.ts 'a lock released 9.6 s into the SessionStart's 10 s budget...' (passed in the standalone unit gate, timing-sensitive); license-check, prices:check, lint, build passed; cli project and test:orca-plugin not reached"
+    },
+    {
+      "id": "commitlint-branch-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1270,
+      "command": "npx commitlint --from origin/main --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": "Covers .husky/commit-msg (commitlint --edit) across all branch commits; guide gate only checks HEAD~1..HEAD"
+    },
+    {
+      "id": "prices-check",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 335,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "Run by npm run ci but not listed in the guide gate list (mismatch)"
+    },
+    {
+      "id": "orca-plugin-tests",
+      "source": "ci",
+      "status": "FAIL",
+      "duration_ms": 2014,
+      "command": "npm run test:orca-plugin",
+      "exit_code": 1,
+      "notes": "From .github/workflows/ci.yml (test-ubuntu, test-windows) and npm run ci; not in guide gate list (mismatch). 5 of 140 failed in orca-plugin/codemie/test/cli.test.mjs: CLI resolution yields an extra /opt/homebrew/lib/node_modules/@codemieai/code (globally installed codemie on this machine on PATH)"
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx lint-staged",
+      "notes": ".husky/pre-commit step 1 acts only on staged files; nothing is staged. Its eslint and related-test steps are covered by the lint and unit gates"
+    },
+    {
+      "id": "ci-windows-tests",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npx vitest run --project unit && npx vitest run --project cli && npm run test:orca-plugin (windows-latest)",
+      "notes": "Needs a Windows runner; only CI settles it. CRLF repro per the guide is possible locally"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows reusable-codeql.yml",
+      "notes": "Reusable remote workflow; needs GitHub CodeQL infrastructure, only CI settles it"
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml",
+      "notes": "Lints the PR title; no PR exists yet. Commit messages pass commitlint locally"
+    }
+  ],
+  "failures": {
+    "unit": "(node:64378) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n\u001b[33mAnalytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.\u001b[39m\n- Fetching user integrations...\n- Fetching user integrations...\n\u001b[33m\u26a0\ufe0f  CodeMie profile \"g\" has no project of its own; this session uses project \"profile-project\" (last saved by setup, possibly for another profile). To fix: launch this profile once in a terminal, or run `codemie setup`.\u001b[39m\n\u001b[33m\u001b[39m\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 2 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > does not take a story id from a trailing desktop-app block\nAssertionError: expected 'EPMCDME-19526' to be falsy\n\n- Expected:\nfalse\n\n+ Received:\n\"EPMCDME-19526\"\n\n \u276f src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:499:28\n    497|\n    498|     expect(event.prompt).toBe('reply with ok');\n    499|     expect(event.story_id).toBeFalsy();\n       |                            ^\n    500|   });\n    501|\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/2]\u23af\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > keeps a story id the user wrote before the trailing block\nAssertionError: expected 'EPMCDME-19526' to be 'EPMCDME-16523' // Object.is equality\n\nExpected: \"EPMCDME-16523\"\nReceived: \"EPMCDME-19526\"\n\n \u276f src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:506:28\n    504|\n    505|     expect(event.prompt).toBe('EPMCDME-16523 check: reply with ok');\n    506|     expect(event.story_id).toBe('EPMCDME-16523');\n       |                            ^\n    507|   });\n    508|\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/2]\u23af\n\n\n Test Files  1 failed | 904 passed (905)\n      Tests  2 failed | 17547 passed | 1 skipped (17550)\n   Start at  20:44:29\n   Duration  248.60s (transform 67.72s, setup 15.81s, import 532.41s, tests 797.86s, environment 493ms)\n",
+    "integration": "- Checking JWT Authentication...\n- Checking CodeMie Code...\n- Checking Claude Code...\n- Checking Gemini CLI...\n- Checking Gemini CLI ACP...\n- Checking Antigravity CLI...\n- Checking Antigravity CLI ACP...\n- Checking OpenCode CLI...\n- Checking OpenCode ACP...\n- Checking OpenAI Codex CLI...\n- Checking Pi...\n- Checking Kimi Code...\n- Checking Kimi Code ACP...\n- Checking Repository & Workflows...\n- Checking SpecKit...\n- Checking BMAD Method...\n- Checking Codebase Memory MCP...\n- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\n- Checking Self-update...\nerror: unknown command 'invalid-command-xyz'\n \u276f |cli| tests/integration/hook-stdout.test.ts (21 tests | 3 failed) 192353ms\n       \u00d7 a piped command prints no notice and keeps the marker 25347ms\n       \u00d7 in a terminal the notice shows the installed version's own entry and writes the marker 24028ms\n       \u00d7 in a terminal, no entry for the installed version prints no notes and still writes the marker 24564ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 3 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > a piped command prints no notice and keeps the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal the notice shows the installed version's own entry and writes the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal, no entry for the installed version prints no notes and still writes the marker\nError: codemie list did not exit within 20000ms\nstderr: \n \u276f Timeout._onTimeout tests/integration/hook-stdout.test.ts:140:14\n    138|       const timer = setTimeout(() => {\n    139|         child.kill('SIGKILL');\n    140|         fail(new Error(`codemie ${args.join(' ')} did not exit within \u2026\n       |              ^\n    141|       }, RUN_TIMEOUT_MS);\n    142|       child.on('error', fail);\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/3]\u23af\n\n\n Test Files  1 failed | 89 passed | 2 skipped (92)\n      Tests  3 failed | 852 passed | 14 skipped (869)\n   Start at  20:48:40\n   Duration  202.36s (transform 25.53s, setup 1.53s, import 77.08s, tests 1292.82s, environment 9ms)\n",
+    "full-ci": "    2726|     await clearAgainstHeldLock(session, 9.6 * SECOND);\n    2727|\n    2728|     expect(endMetrics()).toHaveLength(1);\n       |                          ^\n    2729|     const moved = JSON.parse(readFileSync(join(sessionsDir, `completed\u2026\n    2730|     expect(moved.endMetricSentAt).toBeTypeOf('number');\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/3]\u23af\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > does not take a story id from a trailing desktop-app block\nAssertionError: expected 'EPMCDME-19526' to be falsy\n\n- Expected:\nfalse\n\n+ Received:\n\"EPMCDME-19526\"\n\n \u276f src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:499:28\n    497|\n    498|     expect(event.prompt).toBe('reply with ok');\n    499|     expect(event.story_id).toBeFalsy();\n       |                            ^\n    500|   });\n    501|\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/3]\u23af\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > keeps a story id the user wrote before the trailing block\nAssertionError: expected 'EPMCDME-19526' to be 'EPMCDME-16523' // Object.is equality\n\nExpected: \"EPMCDME-16523\"\nReceived: \"EPMCDME-19526\"\n\n \u276f src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:506:28\n    504|\n    505|     expect(event.prompt).toBe('EPMCDME-16523 check: reply with ok');\n    506|     expect(event.story_id).toBe('EPMCDME-16523');\n       |                            ^\n    507|   });\n    508|\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[3/3]\u23af\n\n\n Test Files  2 failed | 903 passed (905)\n      Tests  3 failed | 17546 passed | 1 skipped (17550)\n   Start at  20:52:51\n   Duration  201.43s (transform 59.73s, setup 9.79s, import 368.77s, tests 758.22s, environment 127ms)\n",
+    "orca-plugin-tests": "ok 134 - profileName trims and validates\n  ---\n  duration_ms: 0.289292\n  type: 'test'\n  ...\n# Subtest: saveSubscriptionProfile saves the profile and makes the first one active\nok 135 - saveSubscriptionProfile saves the profile and makes the first one active\n  ---\n  duration_ms: 0.295791\n  type: 'test'\n  ...\n# Subtest: saveSubscriptionProfile leaves the active profile alone when others exist\nok 136 - saveSubscriptionProfile leaves the active profile alone when others exist\n  ---\n  duration_ms: 0.096375\n  type: 'test'\n  ...\n# Subtest: saveSubscriptionProfile records the analytics link and the account email once\nok 137 - saveSubscriptionProfile records the analytics link and the account email once\n  ---\n  duration_ms: 0.130083\n  type: 'test'\n  ...\n# Subtest: saveSubscriptionProfile rejects a name that is taken, without writing\nok 138 - saveSubscriptionProfile rejects a name that is taken, without writing\n  ---\n  duration_ms: 0.078417\n  type: 'test'\n  ...\n# Subtest: saveSubscriptionProfile needs a signed-in Claude and touches nothing otherwise\nok 139 - saveSubscriptionProfile needs a signed-in Claude and touches nothing otherwise\n  ---\n  duration_ms: 0.0955\n  type: 'test'\n  ...\n# Subtest: saveSubscriptionProfile does not hide a failing status check as success\nok 140 - saveSubscriptionProfile does not hide a failing status check as success\n  ---\n  duration_ms: 0.145875\n  type: 'test'\n  ...\n1..140\n# tests 140\n# suites 0\n# pass 135\n# fail 5\n# cancelled 0\n# skipped 0\n# todo 0\n# duration_ms 1683.584417"
+  }
+}

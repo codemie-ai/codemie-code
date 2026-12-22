@@ -4,6 +4,7 @@ import { basename, dirname, join } from 'node:path';
 import { getDirname } from '@/utils/paths.js';
 import { isProcessAlive, spawnDetached } from '@/utils/processes.js';
 import { logger } from '@/utils/logger.js';
+import { leaseVersionFolderFor } from '@/utils/self-update/version-lease.js';
 import { normalizeUrlForKey } from '@/utils/credential-crypto.js';
 import {
   backgroundHeldBack,
@@ -367,6 +368,7 @@ export async function startDetachedSsoLogin(
     if (pid <= 0) {
       throw new Error('Failed to spawn sign-in process');
     }
+    await leaseVersionFolderFor(pid);
 
     await writeLockAtomically(lockPath, {
       pid,

@@ -5,23 +5,37 @@
  * (@codemieai/code package)
  *
  * Environment Variables:
- * - CODEMIE_AUTO_UPDATE=true (default): Silently update without prompting
+ * - CODEMIE_AUTO_UPDATE=true (default): Install updates in the background without prompting; the next command uses them
  * - CODEMIE_AUTO_UPDATE=false: Prompt user before updating
  * - CODEMIE_UPDATE_CHECK_INTERVAL: Time between update checks in ms (default: 86400000 = 24h)
  *
- * CodeMie Connect installs (codemie-connect.json marker next to package.json) never self-update.
+ * CodeMie Connect installs (codemie-connect.json marker next to package.json) never self-update, and
+ * neither does a copy that is not an npm global install (a git checkout, a project dependency, npx).
  */
 
 import fs from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
-import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
-import { getLatestVersion, installGlobal } from './processes.js';
+import { getLatestVersion } from './processes.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
 import { compareVersions, isValidSemanticVersion } from './version-utils.js';
-import { getCodemiePath } from './paths.js';
+import { activeVersion, installIdentity } from './install-identity.js';
 import { parseBooleanEnv } from './env.js';
+import { SelfUpdateError } from './errors.js';
+import { readLockHolder, isLockLive } from './self-update/update-lock.js';
+import type { InstallResult } from './self-update/installer.js';
+import { describeInstallFailure, runForegroundInstall } from './self-update/foreground.js';
+import { isElevatedProcess } from './self-update/elevation.js';
+import { UPDATE_BLOCKER_REASONS, isNpmGlobalInstall } from './self-update/update-eligibility.js';
+import { showElevatedNotice, showFailureNotice, startBackgroundInstall } from './self-update/background-update.js';
+import { readLastCheck, recordUpdateCheck, shouldCheckForUpdate } from './self-update/update-check-time.js';
+import {
+  readUpdateState,
+  clearUpdateState,
+  pendingTarget,
+  type UpdateState
+} from './self-update/update-state.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
 
 export const CLI_PACKAGE_NAME = '@codemieai/code';
@@ -29,31 +43,13 @@ export const CLI_PACKAGE_NAME = '@codemieai/code';
 export const CODEMIE_CONNECT_UPDATE_MESSAGE =
   'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.';
 
-// Rate limiting: Check for updates at most once per interval (default: 24 hours)
-const UPDATE_CHECK_INTERVAL = parseInt(
-  process.env.CODEMIE_UPDATE_CHECK_INTERVAL || '86400000',
-  10
-);
-const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
-const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
-
-// A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Generous vs. the 60s update install timeout.
-const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
-
 /**
- * Get the current CLI version from package.json
+ * Get the version of the CLI that is running (the active version, which can be newer than the global package
+ * while the code runs from a version folder).
  */
 export async function getCurrentCliVersion(): Promise<string | null> {
   try {
-    // Navigate from src/utils/ to package.json (2 levels up)
-    const dirname = path.dirname(fileURLToPath(import.meta.url));
-    const packageJsonPath = path.resolve(dirname, '../../package.json');
-
-    const content = await fs.readFile(packageJsonPath, 'utf-8');
-    const packageJson = JSON.parse(content);
-
-    return packageJson.version || null;
+    return activeVersion() || null;
   } catch (error) {
     logger.debug('Failed to read current CLI version:', error);
     return null;
@@ -62,104 +58,15 @@ export async function getCurrentCliVersion(): Promise<string | null> {
 
 /**
  * Detect a CLI bundled in CodeMie Connect: a codemie-connect.json marker sits
- * next to the package's package.json. Such installs are updated by the Connect app.
+ * next to the global package's package.json. Such installs are updated by the Connect app.
  */
 export async function isCodemieConnectInstall(): Promise<boolean> {
   try {
-    const dirname = path.dirname(fileURLToPath(import.meta.url));
-    await fs.access(path.resolve(dirname, '../../codemie-connect.json'));
+    await fs.access(path.join(installIdentity().globalRoot, 'codemie-connect.json'));
     return true;
   } catch (error) {
     logger.debug('CodeMie Connect marker not found:', error);
     return false;
-  }
-}
-
-/**
- * Check if we should perform an update check (rate limiting)
- * Only checks once per UPDATE_CHECK_INTERVAL (default: 24 hours)
- */
-async function shouldCheckForUpdate(): Promise<boolean> {
-  try {
-    const lastCheckStr = await fs.readFile(LAST_CHECK_FILE, 'utf-8');
-    const lastCheck = parseInt(lastCheckStr, 10);
-    const now = Date.now();
-
-    const shouldCheck = (now - lastCheck) > UPDATE_CHECK_INTERVAL;
-    if (!shouldCheck) {
-      logger.debug(`Skipping update check (last checked ${Math.floor((now - lastCheck) / 1000 / 60)} minutes ago)`);
-    }
-    return shouldCheck;
-  } catch {
-    // File doesn't exist or invalid - should check
-    return true;
-  }
-}
-
-/**
- * Record the time of the last update check
- */
-async function recordUpdateCheck(): Promise<void> {
-  try {
-    await fs.writeFile(LAST_CHECK_FILE, Date.now().toString(), 'utf-8');
-    logger.debug('Recorded update check timestamp');
-  } catch (error) {
-    logger.debug('Failed to record update check time:', error);
-  }
-}
-
-/**
- * Acquire lock file to prevent concurrent updates
- * Reclaims the lock when it is stale (holder died before releasing it)
- * @returns true if lock acquired, false if another process is updating
- */
-async function acquireUpdateLock(): Promise<boolean> {
-  const tryAcquire = async (): Promise<boolean> => {
-    try {
-      // Try to create lock file with exclusive flag (fails if exists)
-      const fd = await fs.open(UPDATE_LOCK_FILE, 'wx');
-      await fd.close();
-      return true;
-    } catch {
-      return false;
-    }
-  };
-
-  if (await tryAcquire()) {
-    logger.debug('Acquired update lock');
-    return true;
-  }
-
-  // Lock file exists - either another process is updating, or a previous
-  // process died before releasing it. Reclaim only when provably stale.
-  try {
-    const { mtimeMs } = await fs.stat(UPDATE_LOCK_FILE);
-    const ageMs = Date.now() - mtimeMs;
-    if (ageMs < UPDATE_LOCK_STALE_MS) {
-      logger.debug('Update lock already held by another process');
-      return false;
-    }
-    logger.debug(`Removing stale update lock (${Math.floor(ageMs / 60000)} min old)`);
-    await fs.unlink(UPDATE_LOCK_FILE);
-  } catch {
-    // Lock vanished between attempts (holder released it) - retry below
-  }
-
-  const acquired = await tryAcquire();
-  logger.debug(acquired ? 'Acquired update lock after clearing stale lock' : 'Update lock already held by another process');
-  return acquired;
-}
-
-/**
- * Release update lock file
- */
-async function releaseUpdateLock(): Promise<void> {
-  try {
-    await fs.unlink(UPDATE_LOCK_FILE);
-    logger.debug('Released update lock');
-  } catch {
-    // Lock file already deleted or never created
-    logger.debug('Lock file not found (already released)');
   }
 }
 
@@ -279,10 +186,43 @@ export async function promptForCliUpdate(result: CliUpdateCheckResult): Promise<
 }
 
 /**
- * Update the CLI to the latest version
+ * Print the outcome of a foreground install and the manual fallback on failure.
+ *
+ * @returns true when the version is installed
+ */
+async function reportForegroundInstall(target: string, result: InstallResult): Promise<boolean> {
+  if (result.ok) return true;
+
+  console.log();
+  if (result.skipped === 'lock-held') {
+    console.error(chalk.yellow('⚠ Another CodeMie update is in progress. Run the command again once it finishes.'));
+    console.log();
+    return false;
+  }
+  if (result.skipped === 'elevated' || result.skipped === 'not-global' || result.skipped === 'global-changed') {
+    console.error(chalk.red(`✗ Failed to update CodeMie CLI to ${target}: ${describeInstallFailure(result)}`));
+    console.log();
+    return false;
+  }
+  console.error(chalk.red(`✗ Failed to update CodeMie CLI to ${target}: ${result.reason}`));
+  console.log();
+  const [, prefix] = await getNpmPrefixArgs();
+  const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
+  console.log(chalk.yellow('  You can update by hand with:'));
+  console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${target}${prefixFlag}`));
+  console.log(chalk.dim(`  💡 Run 'codemie doctor' for details.`));
+  console.log();
+  return false;
+}
+
+/**
+ * Install a CLI version in the foreground with progress, into its own version folder. The running
+ * command is not replaced: the next command runs the new version. When another install is running,
+ * says so, waits for it to end, then installs (the shared manual-update path).
  *
  * @param latestVersion - Version to install
- * @param silent - If true, minimize output (for auto-update)
+ * @param silent - If true, print no progress and report the outcome to the debug log only
+ * @throws SelfUpdateError with the installer's reason when the install fails
  */
 export async function updateCli(latestVersion: string, silent = false): Promise<void> {
   if (!silent) {
@@ -290,34 +230,13 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log(chalk.cyan(`📦 Updating CodeMie CLI to ${latestVersion}...`));
   }
 
-  try {
-    // Use force: true to handle directory conflicts during global update
-    await installGlobal(CLI_PACKAGE_NAME, {
-      version: latestVersion,
-      force: true,
-      timeout: 60000 // 1 minute timeout for update
-    });
-
-  } catch (error) {
-    // Log error for debugging
-    logger.error('CLI update failed', {
-      targetVersion: latestVersion,
-      error: error instanceof Error ? error.message : String(error),
-      silent
-    });
-
-    // On error, show message even in silent mode
-    console.log();
-    console.error(chalk.red('✗ Failed to update CodeMie CLI'));
-    console.log();
-    const [, prefix] = await getNpmPrefixArgs();
-    const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
-    console.log(chalk.yellow('  You can manually update with:'));
-    console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
-    console.log();
-    console.log(chalk.dim('  💡 To disable auto-update: export CODEMIE_AUTO_UPDATE=false'));
-    console.log();
-    throw error;
+  const result = await runForegroundInstall(
+    latestVersion,
+    silent ? undefined : (line) => console.log(chalk.dim(`  ${line}`))
+  );
+  if (!(await reportForegroundInstall(latestVersion, result))) {
+    logger.error('CLI update failed', { targetVersion: latestVersion, error: result.ok ? '' : result.reason, silent });
+    throw new SelfUpdateError(result.ok ? 'update failed' : result.reason);
   }
 
   await reportUpdateResult(latestVersion, silent);
@@ -331,7 +250,7 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
  * @param latestVersion - Version that was just installed
  * @param silent - If true, log to debug only
  */
-async function reportUpdateResult(latestVersion: string, silent: boolean): Promise<void> {
+export async function reportUpdateResult(latestVersion: string, silent: boolean): Promise<void> {
   let verdict: ActiveCliVerdict = { status: 'unknown', reason: 'active install check did not run' };
   try {
     verdict = await verifyActiveCli(latestVersion, { withHint: !silent });
@@ -340,8 +259,7 @@ async function reportUpdateResult(latestVersion: string, silent: boolean): Promi
   }
 
   if (silent) {
-    // Silent mode: just log to debug
-    logger.debug(`CodeMie CLI auto-updated to ${latestVersion}`);
+    logger.debug(`CodeMie CLI updated to ${latestVersion}`);
     if (verdict.status === 'stale') {
       logger.debug(
         `Active codemie ${verdict.active.path} is version ${verdict.active.version}, older than installed ${latestVersion}`
@@ -351,16 +269,13 @@ async function reportUpdateResult(latestVersion: string, silent: boolean): Promi
   }
 
   console.log();
-  console.log(chalk.green('✓ CodeMie CLI updated successfully!'));
-  console.log(chalk.cyan(`  Current version: ${latestVersion}`));
+  console.log(chalk.green(`✓ CodeMie CLI ${latestVersion} installed; the next command uses ${latestVersion}.`));
   console.log();
   if (verdict.status === 'stale') {
     for (const line of formatStaleWarning(verdict)) {
       console.log(line.startsWith('    ') ? chalk.white(line) : chalk.yellow(line));
     }
-  } else if (verdict.status === 'current') {
-    console.log(chalk.dim('  💡 The update will take effect on the next command.'));
-  } else {
+  } else if (verdict.status !== 'current') {
     // We couldn't verify which codemie is first on PATH, so don't assert it's already current.
     console.log(chalk.dim('  💡 Open a new terminal to make sure you pick up the new version.'));
   }
@@ -368,121 +283,149 @@ async function reportUpdateResult(latestVersion: string, silent: boolean): Promi
 }
 
 /**
- * Check for CLI updates and handle update (silent or prompted)
- * This is the main entry point called from bin/codemie.js
- *
- * Behavior:
- * - CODEMIE_AUTO_UPDATE=true (default): Silent update
- * - CODEMIE_AUTO_UPDATE=false: Prompt user
- *
- * Performance optimizations:
- * - Rate limited: Only checks once per UPDATE_CHECK_INTERVAL (default: 24h)
- * - File-based locking: Prevents concurrent updates from multiple CLI processes
- *
- * Non-blocking: Failures are logged but don't block CLI startup
- *
- * @returns true only when the silent branch installed a new version, or found a sibling
- *   starter had already installed it; the caller (bin/codemie.js) must then relaunch,
- *   because the modules it already loaded may no longer match the files on disk. Every
- *   other outcome returns false.
+ * Returns the state that still applies: null when the running version has already reached its target
+ * (a hand install, or an update finished by another route). Such a state is also removed, except
+ * while an install runs (`lockLive`), which may still write to it.
  */
-export async function checkAndPromptForUpdate(): Promise<boolean> {
-  // CodeMie Connect installs are updated by the Connect app, never by the CLI
-  if (await isCodemieConnectInstall()) {
-    return false;
+async function liveUpdateState(state: UpdateState | null, lockLive: boolean): Promise<UpdateState | null> {
+  if (!state) return null;
+  const current = await getCurrentCliVersion();
+  const reached =
+    !isValidSemanticVersion(state.target) ||
+    (current !== null && isValidSemanticVersion(current) && compareVersions(current, state.target) >= 0);
+  if (!reached) return state;
+  if (!lockLive) await clearUpdateState();
+  return null;
+}
+
+/**
+ * Prompt mode (CODEMIE_AUTO_UPDATE=false): ask, and install in the foreground when accepted. The check
+ * time is saved before asking, so a declined, aborted or failed prompt waits for the next regular
+ * check. An accepted attempt starts after that time, which is how the next command knows to offer a
+ * failed one again. An elevated user is told instead of asked: the install would be refused.
+ */
+async function promptAndUpdate(result: CliUpdateCheckResult): Promise<void> {
+  await recordUpdateCheck();
+
+  if (isElevatedProcess()) {
+    await showElevatedNotice(result.latestVersion);
+    return;
+  }
+
+  if (!(await promptForCliUpdate(result))) {
+    console.log(chalk.dim('  Skipping update. You can update later with:'));
+    console.log(chalk.white(`    codemie self-update`));
+    console.log();
+    console.log(chalk.dim('  💡 To enable auto-update: export CODEMIE_AUTO_UPDATE=true'));
+    console.log();
+    return;
   }
 
   try {
-    // PERFORMANCE FIX: Rate limiting - only check once per interval (default: 24h)
-    if (!(await shouldCheckForUpdate())) {
-      return false;
+    await updateCli(result.latestVersion, false);
+  } catch {
+    // Reported by updateCli; the command goes on on the current version
+  }
+}
+
+/**
+ * Check for CLI updates and handle them (background install or prompt).
+ * This is the main entry point called from bin/codemie.js.
+ *
+ * Behavior:
+ * - CODEMIE_AUTO_UPDATE=true (default): a newer version is installed by a detached installer
+ *   process; this command goes on at once on the current version and the next command uses the
+ *   new one. A failed install stays pending in the update state and is retried by the next
+ *   commands without asking the registry, up to 3 retries; then the regular check returns.
+ * - CODEMIE_AUTO_UPDATE=false: prompt, and install in the foreground when accepted; the command
+ *   then goes on. When an accepted install fails, the next commands offer it again, up to 3
+ *   retries. A declined or aborted prompt waits for the regular check.
+ *
+ * The check time is saved when no update is found, before a prompt, after a background success (by
+ * the installer), when an install could not start or count its attempt, or once the retries are used
+ * up, so any other failed install does not wait for the next check. While another install holds the
+ * update lock nothing starts and the registry is not asked.
+ *
+ * Non-blocking: failures are logged and never stop the command.
+ */
+export async function checkAndPromptForUpdate(): Promise<void> {
+  // CodeMie Connect installs are updated by the Connect app, never by the CLI
+  if (await isCodemieConnectInstall()) {
+    return;
+  }
+
+  try {
+    // A git checkout or a project's own copy keeps its code. It returns before the shared update
+    // state and check time, which belong to the global install.
+    if (!(await isNpmGlobalInstall())) {
+      logger.debug(`Skipping the update check: ${UPDATE_BLOCKER_REASONS['not-global']}`);
+      return;
     }
 
-    const result = await checkForCliUpdate();
+    const recorded = await readUpdateState();
+    const holder = await readLockHolder();
+    const lockLive = holder !== null && isLockLive(holder);
+    const state = await liveUpdateState(recorded, lockLive);
+    await showFailureNotice(state, lockLive);
 
-    // Record check timestamp even if no update (prevents repeated checks)
-    await recordUpdateCheck();
-
-    // No update available or check failed
-    if (!result || !result.hasUpdate) {
-      return false;
+    if (lockLive) {
+      logger.debug('A CodeMie update is in progress, skipping the update check');
+      return;
     }
 
     const autoUpdate = isAutoUpdateEnabled();
 
+    if (state) {
+      const lastCheck = await readLastCheck();
+      const attemptedSinceCheck = lastCheck === null || lastCheck < state.startedAt;
+      const pending = pendingTarget(state, false);
+      // A check time newer than the attempt means that the last start could not count an attempt (or
+      // started nothing): retrying on every command would never end, so the regular check decides.
+      if (pending && autoUpdate && attemptedSinceCheck) {
+        logger.debug(`Retrying the background update to ${pending} (attempt ${state.attempts + 1})`);
+        await startBackgroundInstall(pending);
+        return;
+      }
+      if (pending && attemptedSinceCheck) {
+        logger.debug(`Offering the failed update to ${pending} again (attempt ${state.attempts + 1})`);
+        const currentVersion = (await getCurrentCliVersion()) ?? 'unknown';
+        await promptAndUpdate({ currentVersion, latestVersion: pending, hasUpdate: true });
+        return;
+      }
+      // Retries used up: start the regular check interval from now
+      if (!pending && attemptedSinceCheck) {
+        logger.debug(`Update to ${state.target} failed after all retries; next try at the next update check`);
+        await recordUpdateCheck();
+        return;
+      }
+    }
+
+    // Rate limiting - only check once per interval (default: 24h)
+    if (!(await shouldCheckForUpdate())) {
+      return;
+    }
+
+    const result = await checkForCliUpdate();
+
+    // No update available or check failed
+    if (!result || !result.hasUpdate) {
+      await recordUpdateCheck();
+      return;
+    }
+
     if (autoUpdate) {
-      // CONCURRENCY FIX: Try to acquire lock before updating
-      const hasLock = await acquireUpdateLock();
-      if (!hasLock) {
-        logger.debug('Another process is updating CLI, skipping');
-        return false;
-      }
-
-      try {
-        // Another starter may have installed this version between our version check and
-        // the lock: package.json is read fresh, so a reinstall now would replace files under
-        // a sibling process that has already relaunched on them.
-        const installedVersion = await getCurrentCliVersion();
-        if (installedVersion && compareVersions(installedVersion, result.latestVersion) >= 0) {
-          logger.debug(`CLI already at ${installedVersion}, skipping auto-update`);
-          // The files changed under this process, so it must relaunch on them; the child's
-          // marker skips the update gate, so this cannot loop
-          return true;
-        }
-
-        // Silent auto-update (default behavior)
-        logger.debug(`Auto-updating CLI: ${result.currentVersion} → ${result.latestVersion}`);
-        await updateCli(result.latestVersion, true);
-        // The caller relaunches the command so it runs entirely on the updated files
-        return true;
-      } finally {
-        await releaseUpdateLock();
-      }
+      logger.debug(`Updating CLI in the background: ${result.currentVersion} → ${result.latestVersion}`);
+      await startBackgroundInstall(result.latestVersion);
+      return;
     }
 
-    // Prompt mode (CODEMIE_AUTO_UPDATE=false)
-    const shouldUpdate = await promptForCliUpdate(result);
-
-    if (!shouldUpdate) {
-      console.log(chalk.dim('  Skipping update. You can update later with:'));
-      console.log(chalk.white(`    codemie self-update`));
-      console.log();
-      console.log(chalk.dim('  💡 To enable auto-update: export CODEMIE_AUTO_UPDATE=true'));
-      console.log();
-      return false;
-    }
-
-    // CONCURRENCY FIX: Try to acquire lock before updating
-    const hasLock = await acquireUpdateLock();
-    if (!hasLock) {
-      console.log();
-      console.log(chalk.yellow('⚠ Another process is updating CLI. Please wait and try again.'));
-      console.log();
-      return false;
-    }
-
-    try {
-      // Perform update (verbose)
-      await updateCli(result.latestVersion, false);
-
-      // Exit after update so user can run the new version
-      process.exit(0);
-    } finally {
-      await releaseUpdateLock();
-    }
+    await promptAndUpdate(result);
   } catch (error) {
-    // Clean up lock on error
-    await releaseUpdateLock();
-
-    // Log error with context for troubleshooting
-    logger.error('CLI update check/installation failed', {
+    logger.error('CLI update check failed', {
       error: error instanceof Error ? error.message : String(error),
       stack: error instanceof Error ? error.stack : undefined,
       autoUpdate: isAutoUpdateEnabled()
     });
-
-    // Don't block CLI startup if update check/install fails
     logger.debug('CLI update check failed (non-blocking):', error);
-    return false;
   }
 }

@@ -13,6 +13,10 @@ vi.mock('@/utils/paths.js', async (importOriginal) => ({
   getDirname: vi.fn()
 }));
 
+vi.mock('@/utils/install-identity.js', () => ({
+  installIdentity: vi.fn()
+}));
+
 vi.mock('fs');
 vi.mock('fs/promises');
 
@@ -164,6 +168,10 @@ describe('npm-prefix', () => {
       vi.clearAllMocks();
       const { getDirname } = await import('@/utils/paths.js');
       vi.mocked(getDirname).mockReturnValue(fakePackageDir);
+      const { installIdentity } = await import('@/utils/install-identity.js');
+      vi.mocked(installIdentity).mockReturnValue({
+        globalRoot: fakePackageDir, stableEntry: '', codeRoot: fakePackageDir, version: '1.0.0', invokedAs: 'codemie'
+      });
       const fs = await import('fs');
       vi.mocked(fs.existsSync).mockReturnValue(true);
     });
@@ -182,9 +190,25 @@ describe('npm-prefix', () => {
       await expect(getNpmPrefixArgs()).resolves.toEqual([]);
     });
 
-    it('returns [] without calling npm when running from a dev checkout', async () => {
+    it('keeps the CodeMie prefix when the code runs from a version folder after a hand-off', async () => {
       const { getDirname } = await import('@/utils/paths.js');
-      vi.mocked(getDirname).mockReturnValue(nativePath.join(fakePrefix, 'codemie-code'));
+      vi.mocked(getDirname).mockReturnValue(
+        nativePath.join('/home/u/.codemie/versions/2.0.0/node_modules/@codemieai/code/dist/utils')
+      );
+      const { exec } = await import('@/utils/exec.js');
+      vi.mocked(exec).mockResolvedValue({ code: 0, stdout: `${nativePath.join(fakePrefix, '..', 'other')}\n`, stderr: '' });
+      const { getNpmPrefixArgs } = await import('../npm-prefix.js');
+      await expect(getNpmPrefixArgs()).resolves.toEqual(['--prefix', fakePrefix]);
+    });
+
+    it('returns [] without calling npm when running from a dev checkout', async () => {
+      const devRoot = nativePath.join(fakePrefix, 'codemie-code');
+      const { getDirname } = await import('@/utils/paths.js');
+      vi.mocked(getDirname).mockReturnValue(devRoot);
+      const { installIdentity } = await import('@/utils/install-identity.js');
+      vi.mocked(installIdentity).mockReturnValue({
+        globalRoot: devRoot, stableEntry: '', codeRoot: devRoot, version: '1.0.0', invokedAs: 'codemie'
+      });
       const { exec } = await import('@/utils/exec.js');
       const { getNpmPrefixArgs } = await import('../npm-prefix.js');
       await expect(getNpmPrefixArgs()).resolves.toEqual([]);

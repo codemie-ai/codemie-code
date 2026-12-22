@@ -10,6 +10,7 @@
 import { realpath } from 'fs/promises';
 
 import { SyncConfigError } from '@/utils/errors.js';
+import { stableEntry } from '@/utils/install-identity.js';
 import { isScheduledSyncRun } from '@/utils/scheduled-run.js';
 
 /** launchd job label, shared with the standalone collector so install replaces its job. */
@@ -91,11 +92,11 @@ export interface JobCommand {
 
 /**
  * Resolve the job command run by the scheduled job: `process.execPath` plus the realpath of
- * the running CLI entry script (`process.argv[1]`), so a shim/symlink entry (e.g. an npm bin
- * wrapper) resolves to the real script — no `.cmd` shim on Windows.
+ * the stable global CLI entry (never the running script, which can sit in a version folder a later update
+ * prunes), so a shim/symlink entry resolves to the real script — no `.cmd` shim on Windows.
  */
 export async function resolveJobCommand(): Promise<JobCommand> {
-  const entry = await realpath(process.argv[1] ?? '');
+  const entry = await realpath(stableEntry());
   return {
     node: process.execPath,
     entry,

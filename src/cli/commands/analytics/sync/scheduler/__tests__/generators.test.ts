@@ -1,4 +1,4 @@
-import { mkdtemp, realpath, rm, symlink, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,6 @@ import {
   parseLaunchdPlist,
   parseSystemdService,
   parseTaskSchedulerXml,
-  resolveJobCommand,
   systemdUnits,
   taskSchedulerXml,
   validateSchedulerName,
@@ -122,30 +121,57 @@ describe('taskSchedulerXml', () => {
 });
 
 describe('resolveJobCommand', () => {
-  const originalArgv1 = process.argv[1];
+  const KEY = Symbol.for('codemie.install-identity');
   let dir: string | undefined;
 
   afterEach(async () => {
-    process.argv[1] = originalArgv1;
+    delete (globalThis as Record<symbol, unknown>)[KEY];
     if (dir) {
       await rm(dir, { recursive: true, force: true });
       dir = undefined;
     }
   });
 
-  it('resolves a symlinked entry to its realpath and builds argv the startup gate recognizes', async () => {
+  async function resolveUnderIdentity(stableEntry: string, codeRoot: string): Promise<JobCommand> {
+    (globalThis as Record<symbol, unknown>)[KEY] = {
+      stableEntry,
+      globalRoot: join(stableEntry, '..', '..'),
+      codeRoot,
+      version: '1.2.3',
+      invokedAs: 'codemie'
+    };
+    vi.resetModules();
+    const fresh = await import('../generators.js');
+    return fresh.resolveJobCommand();
+  }
+
+  it('resolves the stable entry to its realpath and builds argv the startup gate recognizes', async () => {
     dir = await mkdtemp(join(tmpdir(), 'codemie-job-cmd-'));
-    const target = join(dir, 'codemie.js');
-    const link = join(dir, 'codemie-shim');
+    const target = join(dir, 'real', 'codemie.js');
+    const link = join(dir, 'global', 'bin', 'codemie.js');
+    await mkdir(join(dir, 'real'), { recursive: true });
+    await mkdir(join(dir, 'global', 'bin'), { recursive: true });
     await writeFile(target, '');
     await symlink(target, link);
-    process.argv[1] = link;
 
-    const cmd = await resolveJobCommand();
+    const cmd = await resolveUnderIdentity(link, join(dir, 'versions', '1.2.3'));
 
     expect(cmd.node).toBe(process.execPath);
     expect(cmd.entry).toBe(await realpath(target));
     expect(isScheduledSyncRun([cmd.node, cmd.entry, ...cmd.args])).toBe(true);
+  });
+
+  it('points the job at the global package, never the version folder the code runs from', async () => {
+    dir = await mkdtemp(join(tmpdir(), 'codemie-job-cmd-'));
+    const entry = join(dir, 'global', 'bin', 'codemie.js');
+    await mkdir(join(dir, 'global', 'bin'), { recursive: true });
+    await writeFile(entry, '');
+    const codeRoot = join(dir, 'versions', '1.2.3', 'node_modules', '@codemieai', 'code');
+
+    const cmd = await resolveUnderIdentity(entry, codeRoot);
+
+    expect(cmd.entry).toBe(await realpath(entry));
+    expect(cmd.entry.startsWith(codeRoot)).toBe(false);
   });
 });
 

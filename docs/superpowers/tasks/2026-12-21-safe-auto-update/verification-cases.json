@@ -1,0 +1,458 @@
+{
+  "schema": 1,
+  "ticket": "safe-auto-update",
+  "generated": "2026-12-21T19:30:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 15,
+    "candidates": 19
+  },
+  "cases": [
+    {
+      "id": "safe-auto-update_TC_001",
+      "title": "Due check with a newer release starts the command at once and installs in the background",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1",
+        "AC13"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "run codemie --version with the 24 h check due, fake npm reporting 99.0.0 and an install that takes 20 s",
+          "expected": "the command exits 0 within a few seconds and prints the installed version 0.17.9"
+        },
+        {
+          "action": "look for the installer process and the update lock right after the command exits",
+          "expected": "a detached installer process is alive and holds the update lock"
+        }
+      ],
+      "verification": {
+        "approach": "exit code, elapsed time and stdout of the command; installer process and lock file after it exits (spec Approach: Automatic path)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_002",
+      "title": "After the background install finishes the next command runs on the new version",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "wait for the background install of 99.0.0 to finish",
+          "expected": "versions/99.0.0 exists, versions/active.json names 99.0.0 installed over 0.17.9, no staging folder is left"
+        },
+        {
+          "action": "run codemie --version through the global entry",
+          "expected": "it prints 99.0.0"
+        }
+      ],
+      "verification": {
+        "approach": "pointer file contents, version folder listing and stdout of the next command",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_003",
+      "title": "A failed npm install leaves the previous version working and the pointer untouched",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "start a background install whose npm install exits 1",
+          "expected": "the installer exits; no version folder, no staging folder and no pointer are left"
+        },
+        {
+          "action": "run codemie --version",
+          "expected": "exit 0, prints 0.17.9"
+        }
+      ],
+      "verification": {
+        "approach": "files under versions/ and stdout of the next command",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_004",
+      "title": "A killed installer leaves the previous version working",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5",
+        "AC8"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "with 99.0.0 active, start a background install of 99.1.0 that takes 60 s and kill the installer process tree mid-install with SIGKILL",
+          "expected": "the pointer still names 99.0.0"
+        },
+        {
+          "action": "run codemie --version",
+          "expected": "exit 0, prints 99.0.0 (the previous active version)"
+        }
+      ],
+      "verification": {
+        "approach": "pointer contents and stdout after the kill",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_005",
+      "title": "A failed update is retried on the next command and the notice shows once per target",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "after one failed background attempt for 99.0.0, run codemie --version",
+          "expected": "stderr shows one notice naming 99.0.0 with a hint to run codemie doctor; a new install attempt starts without asking the registry"
+        },
+        {
+          "action": "after that attempt fails too, run codemie --version again",
+          "expected": "no notice is printed for 99.0.0 again"
+        }
+      ],
+      "verification": {
+        "approach": "stderr of consecutive commands and the fake npm call log",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_006",
+      "title": "After 3 failed retries no more installs start until the next 24 h check",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC14"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "let 4 attempts for 99.0.0 fail (first try and 3 retries)",
+          "expected": "update-state.json counts 4 attempts"
+        },
+        {
+          "action": "run codemie --version twice more",
+          "expected": "both exit 0 on 0.17.9, no further npm install or npm view call is made, the check time is saved, and no notice is printed"
+        }
+      ],
+      "verification": {
+        "approach": "fake npm call log, update-state.json, .last-update-check and stderr",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_007",
+      "title": "codemie doctor shows the failed update, its target version and the reason",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC7"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "after a failed background update to 99.0.0, run codemie doctor",
+          "expected": "output contains the Self-update check with 'Background update to 99.0.0 failed' and the npm failure reason"
+        }
+      ],
+      "verification": {
+        "approach": "doctor stdout",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_008",
+      "title": "A second automatic start while an install runs is skipped without delaying the command",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC10"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "while a slow background install of 99.0.0 holds the lock, run codemie --version again with the check due",
+          "expected": "the command exits 0 within a few seconds and no second npm install is started"
+        }
+      ],
+      "verification": {
+        "approach": "elapsed time and fake npm install count",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_009",
+      "title": "A manual self-update during a background install says one is in progress, waits, then reports its result",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC10",
+        "AC9"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "while a background install of 99.0.0 runs, run codemie self-update",
+          "expected": "it prints that an update is already installing, waits for the background install to end, then reports 99.0.0 installed and exits 0"
+        }
+      ],
+      "verification": {
+        "approach": "self-update stdout, exit code and elapsed time against the background install duration",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_010",
+      "title": "codemie self-update installs in the foreground with progress and the next command uses it",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC9"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "run codemie self-update with fake npm offering 99.0.0",
+          "expected": "progress lines for download, verify and activate are printed, then 99.0.0 installed; exit 0"
+        },
+        {
+          "action": "run codemie --version",
+          "expected": "prints 99.0.0"
+        }
+      ],
+      "verification": {
+        "approach": "self-update stdout and the next command's stdout",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_011",
+      "title": "A hook command fired during an install completes without error",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "while a slow background install runs, invoke the global entry as a Claude Code hook (codemie hook --agent claude-code-otlp) with a SessionStart payload on stdin",
+          "expected": "it exits 0 and prints nothing to stderr"
+        }
+      ],
+      "verification": {
+        "approach": "exit code and stderr of the hook process; analytics delivery is not observed in the sandbox",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_012",
+      "title": "codemie doctor during an install does not report CodeMie missing or broken",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "while a slow background install runs, run codemie doctor",
+          "expected": "the installation and self-update checks report no missing CodeMie and no failed update"
+        }
+      ],
+      "verification": {
+        "approach": "doctor stdout during the install",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_013",
+      "title": "A hand-run global npm install drops the pointer and the global version runs",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC15"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "with 99.0.0 active, run the package's postinstall as a global npm install does (npm_config_global=true)",
+          "expected": "versions/active.json is removed"
+        },
+        {
+          "action": "run codemie --version",
+          "expected": "prints the global version 0.17.9"
+        }
+      ],
+      "verification": {
+        "approach": "pointer presence and stdout",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_014",
+      "title": "The hand-off ignores a pointer not bound to this global install",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "write a pointer for 99.0.0 whose installedOver differs from the global version",
+          "expected": "codemie --version prints the global version"
+        },
+        {
+          "action": "write a pointer for 99.0.0 whose globalDir is another folder",
+          "expected": "codemie --version prints the global version"
+        },
+        {
+          "action": "write a pointer with an unknown schema",
+          "expected": "codemie --version prints the global version"
+        }
+      ],
+      "verification": {
+        "approach": "stdout per pointer variant (spec Approach: Hand-off conditions)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "safe-auto-update_TC_015",
+      "title": "Hooks registered at the global entry keep working after an update",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC12"
+      ],
+      "preconditions": [
+        "sandbox: throwaway copy of the built package as the global install, temporary CODEMIE_HOME and HOME, fake npm on PATH (no registry, no real global install)"
+      ],
+      "steps": [
+        {
+          "action": "with 99.0.0 active, invoke the global bin/codemie.js as a hook (codemie hook --agent claude-code-otlp) with a SessionStart payload",
+          "expected": "it exits 0 with empty stderr and runs from the 99.0.0 folder (a lease appears under versions/99.0.0/.leases while it runs or the run log names 99.0.0)"
+        }
+      ],
+      "verification": {
+        "approach": "exit code and stderr of the hook; the handed-off version",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

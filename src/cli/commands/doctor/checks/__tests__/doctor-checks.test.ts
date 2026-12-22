@@ -27,6 +27,13 @@ const h = vi.hoisted(() => ({
   getUserNpmrcPrefixMock: vi.fn(),
   getCodemieNpmPrefixMock: vi.fn(),
   composeMock: vi.fn(),
+  readUpdateStateMock: vi.fn(),
+  readActiveVersionMock: vi.fn(),
+  installIdentityMock: vi.fn(),
+  versionPackageRootMock: vi.fn(),
+  readLockHolderMock: vi.fn(),
+  isNpmGlobalInstallMock: vi.fn(),
+  isElevatedProcessMock: vi.fn(),
 }));
 
 // exec() drives AwsCliCheck and UvCheck.
@@ -101,6 +108,26 @@ vi.mock('@/cli/commands/proxy/doctor/compose.js', () => ({
   composeProxyDoctor: (...args: unknown[]) => h.composeMock(...args),
 }));
 
+// SelfUpdateCheck reads the update state, the active-version pointer and the install identity.
+vi.mock('@/utils/self-update/update-state.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/self-update/update-state.js')>();
+  return { ...actual, readUpdateState: h.readUpdateStateMock };
+});
+vi.mock('@/utils/self-update/active-version.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/self-update/active-version.js')>();
+  return { ...actual, readActiveVersion: h.readActiveVersionMock, versionPackageRoot: h.versionPackageRootMock };
+});
+vi.mock('@/utils/self-update/update-lock.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/self-update/update-lock.js')>();
+  return { ...actual, readLockHolder: h.readLockHolderMock };
+});
+vi.mock('@/utils/self-update/update-eligibility.js', () => ({ isNpmGlobalInstall: h.isNpmGlobalInstallMock }));
+vi.mock('@/utils/self-update/elevation.js', () => ({ isElevatedProcess: h.isElevatedProcessMock }));
+vi.mock('@/utils/install-identity.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/install-identity.js')>();
+  return { ...actual, installIdentity: h.installIdentityMock };
+});
+
 // Import checks AFTER mocks are registered.
 import { NodeVersionCheck } from '../NodeVersionCheck.js';
 import { AwsCliCheck } from '../AwsCliCheck.js';
@@ -112,6 +139,10 @@ import { WorkflowsCheck } from '../WorkflowsCheck.js';
 import { FrameworksCheck } from '../FrameworksCheck.js';
 import { NpmPrefixOverrideCheck } from '../NpmPrefixOverrideCheck.js';
 import { ProxyCheck } from '../ProxyCheck.js';
+import { SelfUpdateCheck } from '../SelfUpdateCheck.js';
+import { mkdtemp, mkdir, utimes, writeFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { getLegacyNpmPrefixPath } from '@/utils/npm-prefix.js';
 
 /** Build a fake JWT whose payload has the given exp (seconds since epoch), or none. */
@@ -790,5 +821,185 @@ describe('ProxyCheck', () => {
     expect(result.success).toBe(false);
     expect(result.details[0].status).toBe('error');
     expect(result.details[0].message).toContain('boom');
+  });
+});
+
+// ────────────────────────────────────────────────────────────────────────────────────
+describe('SelfUpdateCheck', () => {
+  let root: string;
+  let globalRoot: string;
+  let versionRoot: string;
+
+  async function writePkg(dir: string, bin: Record<string, string>, files: string[]): Promise<void> {
+    await mkdir(path.join(dir, 'bin'), { recursive: true });
+    await writeFile(path.join(dir, 'package.json'), JSON.stringify({ name: '@codemieai/code', bin }));
+    for (const f of files) await writeFile(path.join(dir, f), '');
+  }
+
+  beforeEach(async () => {
+    root = await mkdtemp(path.join(tmpdir(), 'doctor-selfupdate-'));
+    globalRoot = path.join(root, 'global');
+    versionRoot = path.join(root, 'version');
+    h.readUpdateStateMock.mockResolvedValue(null);
+    h.readLockHolderMock.mockResolvedValue(null);
+    h.readActiveVersionMock.mockResolvedValue(null);
+    h.versionPackageRootMock.mockReturnValue(versionRoot);
+    h.installIdentityMock.mockReturnValue({ globalRoot, codeRoot: globalRoot, version: '0.17.0' });
+    h.isNpmGlobalInstallMock.mockResolvedValue(true);
+    h.isElevatedProcessMock.mockReturnValue(false);
+  });
+
+  afterEach(async () => {
+    await rm(root, { recursive: true, force: true });
+  });
+
+  it('says that an elevated process does not update CodeMie, without failing the check', async () => {
+    h.isElevatedProcessMock.mockReturnValue(true);
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    const info = result.details.find((d) => d.status === 'info');
+    expect(info?.message).toMatch(/does not update itself/);
+    expect(info?.hint).toContain('npm install -g @codemieai/code');
+    expect(info?.hint).not.toContain('sudo');
+  });
+
+  it('says that an install other than a global npm one does not update itself, without failing the check', async () => {
+    h.isNpmGlobalInstallMock.mockResolvedValue(false);
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details).toEqual([expect.objectContaining({ status: 'info', message: expect.stringMatching(/not a global npm install/) })]);
+  });
+
+  describe('when the active version is not the one that runs', () => {
+    let previousHome: string | undefined;
+
+    beforeEach(async () => {
+      previousHome = process.env.CODEMIE_HOME;
+      process.env.CODEMIE_HOME = root;
+      await writePkg(globalRoot, {}, []);
+      await mkdir(path.join(root, 'versions'));
+      await writeFile(path.join(root, 'versions', 'active.json'), '{}');
+      await utimes(path.join(root, 'versions', 'active.json'), 1000, 1000);
+      h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+    });
+
+    afterEach(() => {
+      if (previousHome === undefined) delete process.env.CODEMIE_HOME;
+      else process.env.CODEMIE_HOME = previousHome;
+    });
+
+    const damaged = async (): Promise<boolean> =>
+      (await new SelfUpdateCheck().run()).details.some((d) => d.status === 'warn' && /0\.18\.0 .*does not start/.test(d.message));
+
+    it('warns that it does not start', async () => {
+      expect(await damaged()).toBe(true);
+    });
+
+    it.each<[string, () => unknown]>([
+      ['this process started before the update', () => writeFile(path.join(root, 'versions', 'active.json'), '{}')],
+      ['a newer hand install won', () => h.installIdentityMock.mockReturnValue({ globalRoot, codeRoot: globalRoot, version: '0.19.0' })],
+      ['the process is elevated', () => h.isElevatedProcessMock.mockReturnValue(true)],
+      ['the pointer belongs to another install', async () => {
+        await mkdir(path.join(root, 'other'));
+        h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: path.join(root, 'other'), installedOver: '0.17.0' });
+      }],
+    ])('says nothing when %s', async (_name, arrange) => {
+      await arrange();
+      expect(await damaged()).toBe(false);
+    });
+  });
+
+  it('does not mention elevation for an install that never updates itself', async () => {
+    h.isElevatedProcessMock.mockReturnValue(true);
+    await mkdir(globalRoot, { recursive: true });
+    await writeFile(path.join(globalRoot, 'codemie-connect.json'), '{}');
+    expect((await new SelfUpdateCheck().run()).details.some((d) => d.status === 'info')).toBe(false);
+
+    await rm(path.join(globalRoot, 'codemie-connect.json'));
+    h.isNpmGlobalInstallMock.mockResolvedValue(false);
+    expect((await new SelfUpdateCheck().run()).details.some((d) => /elevated/.test(d.message))).toBe(false);
+  });
+
+  it('warns with the target version and reason when an update failed', async () => {
+    h.readUpdateStateMock.mockResolvedValue({
+      target: '0.18.0', attempts: 2, startedAt: 1, lastReason: 'npm install exited with code 1',
+    });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.name).toBe('Self-update');
+    expect(result.success).toBe(false);
+    const warn = result.details.find((d) => d.status === 'warn');
+    expect(warn?.message).toContain('0.18.0');
+    expect(warn?.message).toContain('npm install exited with code 1');
+  });
+
+  it('does not warn about an attempt that is still running (live update lock)', async () => {
+    h.readUpdateStateMock.mockResolvedValue({ target: '0.18.0', attempts: 1, startedAt: 1 });
+    h.readLockHolderMock.mockResolvedValue({ pid: process.pid, token: 't', heartbeatAt: Date.now() });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.some((d) => d.status === 'warn')).toBe(false);
+  });
+
+  it('warns with the target and attempt when an attempt was interrupted (no reason, no live lock)', async () => {
+    h.readUpdateStateMock.mockResolvedValue({ target: '0.18.0', attempts: 2, startedAt: 1 });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(false);
+    const warn = result.details.find((d) => d.status === 'warn');
+    expect(warn?.message).toContain('0.18.0');
+    expect(warn?.message).toContain('interrupted');
+    expect(warn?.message).toContain('attempt 2');
+  });
+
+  it('warns with the npm reinstall hint when the active version ships a command with no global shim', async () => {
+    await writePkg(globalRoot, { codemie: 'bin/codemie.js' }, ['bin/codemie.js']);
+    await writePkg(versionRoot, { codemie: 'bin/codemie.js', 'codemie-new': 'bin/codemie-new.js' }, []);
+    h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(false);
+    const warn = result.details.find((d) => d.status === 'warn');
+    expect(warn?.message).toContain('codemie-new');
+    expect(warn?.message).not.toContain('codemie,');
+    expect(warn?.hint).toBe('npm install -g @codemieai/code');
+  });
+
+  it('warns when the global bin map names the command but the mapped file is missing', async () => {
+    await writePkg(globalRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, ['bin/codemie.js']);
+    await writePkg(versionRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, []);
+    h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(false);
+    expect(result.details.find((d) => d.status === 'warn')?.message).toContain('codemie-code');
+  });
+
+  it('passes with no failed update and no missing shim', async () => {
+    await writePkg(globalRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, ['bin/codemie.js', 'bin/agent-executor.js']);
+    await writePkg(versionRoot, { codemie: 'bin/codemie.js', 'codemie-code': 'bin/agent-executor.js' }, []);
+    h.readActiveVersionMock.mockResolvedValue({ schema: 1, version: '0.18.0', globalDir: globalRoot, installedOver: '0.17.0' });
+
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.every((d) => d.status === 'ok' || d.status === 'info')).toBe(true);
+  });
+
+  it('passes when there is no state and no active version', async () => {
+    const result = await new SelfUpdateCheck().run();
+
+    expect(result.success).toBe(true);
+    expect(result.details.every((d) => d.status === 'ok' || d.status === 'info')).toBe(true);
   });
 });
