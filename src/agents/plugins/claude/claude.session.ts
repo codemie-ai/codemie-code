@@ -77,8 +77,16 @@ async function transcriptEntrypoint(path: string): Promise<string | undefined> {
   }
 }
 
-/** The transcript paths named by CodeMie records and ownership markers of sessions other than `sessionId`. */
-async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
+/**
+ * The transcript paths named by CodeMie records and ownership markers of sessions other than
+ * `sessionId`, read from the files last written at or after `since` (the run's start).
+ *
+ * Skipping the older files is safe: a record or marker names a transcript only once it exists, and
+ * the file is rewritten whenever its content changes, so one last written before `since` can name
+ * only transcripts that began before `since` — which the run's window already excludes. The next-record
+ * scan applies the same rule. (It would not hold if the system clock were set back after the write.)
+ */
+async function claimedTranscripts(sessionId: string, since: number): Promise<Set<string>> {
   const claimed = new Set<string>();
   const sessionsDir = getCodemiePath('sessions');
   let names: string[];
@@ -89,6 +97,8 @@ async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
   }
   for (const name of names) {
     try {
+      const info = await stat(join(sessionsDir, name));
+      if (info.mtimeMs < since) continue;
       if (name.endsWith('-codemie-marker.json')) {
         const marker = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as { transcriptPath?: string; codemieSessionId?: string };
         if (marker.transcriptPath && marker.codemieSessionId !== sessionId) claimed.add(marker.transcriptPath);
@@ -259,7 +269,8 @@ export class ClaudeSessionAdapter implements SessionAdapter {
     const until = await windowEnd(record, options.stranded === true);
     const { inWindow, outside, otherClientSkipped } = await selectInWindow(dir, names, record.startTime, until);
 
-    const claimed = await claimedTranscripts(record.sessionId);
+    // Nothing in the window: nothing to exclude, so no record is read
+    const claimed = inWindow.length === 0 ? new Set<string>() : await claimedTranscripts(record.sessionId, record.startTime);
     const found = inWindow
       .filter(({ path }) => !claimed.has(path))
       .sort((a, b) => a.time - b.time || a.path.localeCompare(b.path))

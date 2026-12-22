@@ -13,7 +13,14 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 
+// Passes through, but records which files are read
+vi.mock('fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs/promises')>();
+  return { ...actual, readFile: vi.fn(actual.readFile) };
+});
+
 const { logger } = await import('@/utils/logger.js');
+const { readFile } = await import('fs/promises');
 const { ClaudeSessionAdapter } = await import('../claude.session.js');
 const { ClaudePluginMetadata } = await import('../claude.plugin.js');
 
@@ -73,6 +80,7 @@ function saveRecord(session: Session): void {
 }
 
 beforeEach(() => {
+  vi.mocked(readFile).mockClear();
   root = realpathSync(mkdtempSync(join(tmpdir(), 'claude-locate-')));
   cwd = join(root, 'work.space');
   mkdirSync(cwd);
@@ -200,5 +208,31 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     transcript('later.jsonl', minute(12), minute(11));
     saveRecord(record({ sessionId: '00000000-0000-4000-8000-0000000000b5', startTime: minute(10) }));
     expect(await adapter().locateTranscript(record())).toEqual([inside]);
+  });
+
+  it('does not read a session record last written before the run started', async () => {
+    const old = join(root, 'codemie', 'sessions', '00000000-0000-4000-8000-0000000000c4.json');
+    const named = transcript('named.jsonl', minute(3), minute(2));
+    saveRecord(record({
+      sessionId: '00000000-0000-4000-8000-0000000000c4', agentName: 'claude', startTime: minute(-90), status: 'completed',
+      correlation: { status: 'matched', retryCount: 0, agentSessionFile: named },
+    }));
+    utimesSync(old, new Date(minute(-60)), new Date(minute(-60)));
+    await adapter().locateTranscript(record());
+    expect(vi.mocked(readFile).mock.calls.map(([path]) => String(path))).not.toContain(old);
+  });
+
+  it('still excludes a transcript claimed by a record or a marker written during the run', async () => {
+    const byRecord = transcript('by-record.jsonl', minute(3), minute(2));
+    const byMarker = transcript('by-marker.jsonl', minute(4), minute(3));
+    const free = transcript('free.jsonl', minute(5), minute(4));
+    saveRecord(record({
+      sessionId: '00000000-0000-4000-8000-0000000000c5', agentName: 'claude', startTime: minute(-60), status: 'completed',
+      correlation: { status: 'matched', retryCount: 0, agentSessionFile: byRecord },
+    }));
+    writeFileSync(join(root, 'codemie', 'sessions', 'abcd1234-00000000-0000-4000-8000-0000000000c6-codemie-marker.json'), JSON.stringify({
+      transcriptPath: byMarker, codemieSessionId: '00000000-0000-4000-8000-0000000000c6', codemieAgent: 'claude-acp',
+    }));
+    expect(await adapter().locateTranscript(record())).toEqual([free]);
   });
 });
