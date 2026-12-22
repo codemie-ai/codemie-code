@@ -94,6 +94,57 @@ async function claimedTranscripts(sessionId: string): Promise<Set<string>> {
 }
 
 /**
+ * Where a record's run window ends (exclusive), or undefined when nothing bounds it. A live run
+ * (onSessionEnd) ends at the next claude-acp record in its directory: another agent starting
+ * meanwhile does not end it, and its hooks may have gone quiet before a later chat. A stranded
+ * (hard-killed) run has no end of its own, so it ends at the next record of any agent, and at its
+ * last recorded activity when it has any beyond its start.
+ */
+async function windowEnd(record: Session, stranded: boolean): Promise<number | undefined> {
+  const nextStart = await nextRecordStartInDirectory(record, { anyAgent: stranded });
+  let activityBound: number | undefined;
+  if (stranded) {
+    const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
+    const lastActivity = await lastRecordedActivityAt(record);
+    activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
+  }
+  return nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
+}
+
+/**
+ * The transcripts of `names` that began in the window [start, until) and were written by an ACP
+ * client. Every file is opened to read its start time and entrypoint; the counts feed the log line.
+ */
+async function selectInWindow(
+  dir: string,
+  names: string[],
+  start: number,
+  until: number | undefined
+): Promise<{ inWindow: Array<{ path: string; time: number }>; outside: number; otherClientSkipped: number }> {
+  const inWindow: Array<{ path: string; time: number }> = [];
+  let outside = 0;
+  let otherClientSkipped = 0;
+  for (const name of names) {
+    const path = join(dir, name);
+    const info = await stat(path).catch(() => null);
+    if (!info) continue;
+    const time = await transcriptStartTime(path, info.mtimeMs);
+    if (time < start || (until !== undefined && time >= until)) {
+      outside++;
+      continue;
+    }
+    // Other Claude clients share the project directory; only an ACP entrypoint (or none, for older transcripts) is a run's
+    const entrypoint = await transcriptEntrypoint(path);
+    if (entrypoint !== undefined && !ACP_ENTRYPOINTS.has(entrypoint)) {
+      otherClientSkipped++;
+      continue;
+    }
+    inWindow.push({ path, time });
+  }
+  return { inWindow, outside, otherClientSkipped };
+}
+
+/**
  * Best-effort decode of a Claude Code project directory name back to a filesystem path.
  * Claude encodes the cwd by replacing every '/' with '-'; the encoding is lossy when the
  * original path contains '-', so this is only a hint (exact cwd is read from session messages).
@@ -194,39 +245,8 @@ export class ClaudeSessionAdapter implements SessionAdapter {
       return [];
     }
 
-    // Stat first: files outside the window are dropped before anything is read
-    // A live run (onSessionEnd) ends at the next claude-acp record in this directory: another agent
-    // starting meanwhile does not end it, and its hooks may have gone quiet before a later chat. A
-    // stranded (hard-killed) run has no end of its own, so it ends at the next record of any agent,
-    // and at its last recorded activity when it has any beyond its start.
-    const nextStart = await nextRecordStartInDirectory(record, { anyAgent: options.stranded === true });
-    let activityBound: number | undefined;
-    if (options.stranded) {
-      const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
-      const lastActivity = await lastRecordedActivityAt(record);
-      activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
-    }
-    const until = nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
-    const inWindow: Array<{ path: string; time: number }> = [];
-    let outside = 0;
-    let otherClientSkipped = 0;
-    for (const name of names) {
-      const path = join(dir, name);
-      const info = await stat(path).catch(() => null);
-      if (!info) continue;
-      const time = await transcriptStartTime(path, info.mtimeMs);
-      if (time < record.startTime || (until !== undefined && time >= until)) {
-        outside++;
-        continue;
-      }
-      // Other Claude clients share the project directory; only an ACP entrypoint (or none, for older transcripts) is a run's
-      const entrypoint = await transcriptEntrypoint(path);
-      if (entrypoint !== undefined && !ACP_ENTRYPOINTS.has(entrypoint)) {
-        otherClientSkipped++;
-        continue;
-      }
-      inWindow.push({ path, time });
-    }
+    const until = await windowEnd(record, options.stranded === true);
+    const { inWindow, outside, otherClientSkipped } = await selectInWindow(dir, names, record.startTime, until);
 
     const claimed = await claimedTranscripts(record.sessionId);
     const found = inWindow
