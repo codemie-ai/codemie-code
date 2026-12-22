@@ -36,7 +36,7 @@ import { installGlobal } from './processes.js';
 export const CLI_PACKAGE_NAME = '@codemieai/code';
 
 // The package is large: antivirus, a slow disk or a slow network can push an install past one minute.
-const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
+const INSTALL_TIMEOUT_MS = 3 * 60 * 1000;
 const START_CHECK_TIMEOUT_MS = 60 * 1000;
 const POSTINSTALL_TIMEOUT_MS = 60 * 1000;
 

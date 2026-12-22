@@ -267,13 +267,13 @@ describe('installCliVersion', () => {
     expect(await installedVersion()).toBe(OLD);
   });
 
-  it('gives npm 5 minutes and ends before the update lock expires', async () => {
+  it('gives npm 3 minutes and ends before the update lock expires', async () => {
     npmInstalls();
 
     await installCliVersion(NEW);
 
-    expect(vi.mocked(installGlobal).mock.calls[0][1]?.timeout).toBe(5 * 60 * 1000);
-    expect(CLI_INSTALL_MAX_MS).toBeGreaterThan(5 * 60 * 1000);
+    expect(vi.mocked(installGlobal).mock.calls[0][1]?.timeout).toBe(3 * 60 * 1000);
+    expect(CLI_INSTALL_MAX_MS).toBeGreaterThan(3 * 60 * 1000);
     expect(CLI_INSTALL_MAX_MS).toBeLessThan(UPDATE_LOCK_STALE_MS);
   });
 });
