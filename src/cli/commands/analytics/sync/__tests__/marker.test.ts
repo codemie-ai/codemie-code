@@ -1,9 +1,9 @@
-import { mkdtemp, readFile, stat, writeFile } from 'fs/promises';
+import { mkdir, mkdtemp, readFile, stat, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { readMarker, writeMarker } from '../marker.js';
+import { readMarker, readSyncEmailMarker, syncEmailChangeSentence, writeMarker, writeSyncEmailMarker } from '../marker.js';
 
 describe('marker', () => {
   let dir: string;
@@ -74,5 +74,46 @@ describe('marker', () => {
 
       await expect(readMarker(now, markerPath)).resolves.toEqual(at);
     });
+  });
+
+  describe('the sync email marker', () => {
+    let emailPath: string;
+
+    beforeEach(() => {
+      emailPath = join(dir, 'analytics-sync-email');
+    });
+
+    it('a missing file reads as none', async () => {
+      await expect(readSyncEmailMarker(emailPath)).resolves.toBeNull();
+    });
+
+    it.each([['blank', '  \n'], ['not JSON', 'dev@example.com'], ['a blank email', '{"email":" "}']])('%s content reads as none', async (_case, content) => {
+      await writeFile(emailPath, content, 'utf-8');
+
+      await expect(readSyncEmailMarker(emailPath)).resolves.toBeNull();
+    });
+
+    it('a marker that cannot be read (a directory at its path) reads as none', async () => {
+      await mkdir(emailPath);
+
+      await expect(readSyncEmailMarker(emailPath)).resolves.toBeNull();
+    });
+
+    it('the email alone round-trips, file mode 0600', async () => {
+      await writeSyncEmailMarker({ email: 'dev@example.com' }, emailPath);
+
+      expect(await readFile(emailPath, 'utf-8')).toBe('{"email":"dev@example.com"}');
+      await expect(readSyncEmailMarker(emailPath)).resolves.toEqual({ email: 'dev@example.com' });
+      if (process.platform !== 'win32') {
+        expect((await stat(emailPath)).mode & 0o777).toBe(0o600);
+      }
+    });
+
+  });
+
+  it('the sentence of a change names both emails and that the lookback goes out under the new one', () => {
+    expect(syncEmailChangeSentence('old@example.com', 'new@example.com')).toBe(
+      'sync email changed from old@example.com to new@example.com: the sessions of the lookback go out under new@example.com too'
+    );
   });
 });

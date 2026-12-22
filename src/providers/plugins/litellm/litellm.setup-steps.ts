@@ -6,12 +6,12 @@
 
 import type { ProviderSetupSteps, ProviderCredentials } from '../../core/types.js';
 import { LiteLLMTemplate } from './litellm.template.js';
-import inquirer from 'inquirer';
 
 export const LiteLLMSetupSteps: ProviderSetupSteps = {
   name: 'litellm',
 
   async getCredentials(_isUpdate = false): Promise<ProviderCredentials> {
+    const inquirer = (await import('inquirer')).default;
     const answers = await inquirer.prompt([
       {
         type: 'input',

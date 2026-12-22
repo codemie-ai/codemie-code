@@ -54,6 +54,8 @@ export interface OtlpHookSpoolData {
   evidence_v?: 1;
   /** This run ended before a recorded resume. Deliver it without closing the current spool lifecycle. */
   historicalEnd?: true;
+  /** The producer has no OTEL stream. Read by the completeness gate's check in `otlp-spool/session-otel-expected.ts`. */
+  otel?: false;
 }
 
 /** One hook invocation's batch, as the hook process POSTs it. */

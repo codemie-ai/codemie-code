@@ -75,7 +75,8 @@ vi.mock('../daemon-manager.js', async (importOriginal) => {
   };
 });
 // The local daemon's process is never spawned: a test answers the state it would write.
-vi.mock('../daemon-process.js', () => ({
+vi.mock('../daemon-process.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../daemon-process.js')>()),
   launchDaemonProcess: vi.fn(),
   daemonEntry: vi.fn(),
 }));
@@ -964,7 +965,7 @@ describe('proxy start', () => {
 
       await createProxyCommand().parseAsync(['start'], { from: 'user' });
 
-      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']));
+      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']), expect.any(Number));
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(consoleLogSpy).toHaveBeenCalledWith('The local analytics proxy is running on http://127.0.0.1:4001.');
       expect(exitSpy).not.toHaveBeenCalled();
@@ -2072,6 +2073,24 @@ describe('proxy status', () => {
       expect(lines.some((line) => line.startsWith('  Profile:') || line.startsWith('  Project:'))).toBe(false);
       expect(composeProxyDoctor).not.toHaveBeenCalled();
       expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
+    });
+
+    it('stopped: one session moved and not delivered, one in the local spool → the one count row, no row per session', async () => {
+      await arrangeStatus(null);
+      const folder = join(clientHome, 'analytics', 'sessions');
+      const spool = join(clientHome, 'analytics', 'spool');
+      await mkdir(folder, { recursive: true });
+      await mkdir(spool, { recursive: true });
+      await writeFile(join(folder, 's-moved.hooks.jsonl'), '{}\n');
+      await writeFile(join(spool, 's-open.hooks.ndjson'), '{}\n');
+
+      const lines = (await runStatus(['status'])).map(plain);
+
+      expect(lines[0]).toBe('Status: stopped');
+      const count = lines.indexOf('  Sessions of the last 7 days: 1 not moved yet, 1 moved — 1 not delivered yet');
+      expect(count).toBeGreaterThan(0);
+      expect(lines[count + 1]).toBe('    Run `codemie proxy analytics status` for the list.');
+      expect(lines.filter((line) => line.includes('s-moved') || line.includes('s-open'))).toEqual([]);
     });
   });
 
@@ -3302,7 +3321,7 @@ describe('proxy restart', () => {
 
       await command.parseAsync(['restart'], { from: 'user' });
 
-      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']));
+      expect(launchDaemonProcess).toHaveBeenCalledWith(expect.arrayContaining(['--mode', 'local']), expect.any(Number));
       expect(spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(loggedOutput()).toContain('The local analytics proxy is running on http://127.0.0.1:4001.');
       expect(exitSpy).not.toHaveBeenCalled();
@@ -3403,6 +3422,92 @@ describe('proxy restart', () => {
     expect(errorOutput().replace(/\s+/g, ' ')).toContain('codemie proxy start --port 4001 --profile work');
     expect(errorOutput().replace(/\s+/g, ' ')).toContain('port 4001 and its gateway key');
     expect(loggedOutput()).not.toContain('✓');
+  });
+
+  it('names the new daemon\'s pid and port and the restore command when the new daemon on another port could not be stopped', async () => {
+    const { ToolExecutionError } = await import('@/utils/errors.js');
+    const { daemon, command } = await setup({ running: true, state: runningState }, 54321);
+    const { logger } = await import('@/utils/logger.js');
+    const warnSpy = vi.spyOn(logger, 'warn');
+    vi.mocked(daemon.stopDaemon)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new ToolExecutionError(
+        'proxy-daemon',
+        'the process at pid 5151 could not be confirmed as the proxy daemon (no answer), so it was not stopped; ' +
+          'if Task Manager shows it as node.exe running CodeMie, end it, else restart Windows; then run the command again'
+      ));
+
+    await expect(command.parseAsync(['restart'], { from: 'user' })).rejects.toThrow('process.exit:1');
+
+    // The message wraps; compare it as one line.
+    const output = errorOutput().replace(/\s+/g, ' ');
+    expect(output).toContain('could not rebind port 4001; it came up on 54321 as pid 5151 and could not be stopped');
+    expect(output).toContain('could not be stopped (its cause is in the CodeMie log)');
+    expect(output).toContain(
+      'If the process at pid 5151 is the CodeMie proxy (on Windows, Task Manager shows it as node.exe running CodeMie), ' +
+        'end it, else restart the machine; then free port 4001 and run'
+    );
+    expect(output).toContain('codemie proxy start --port 4001 --profile work');
+    expect(warnSpy).toHaveBeenCalledWith(
+      '[restart] The daemon on the unexpected port could not be stopped',
+      expect.objectContaining({
+        pid: 5151,
+        port: 54321,
+        cause: expect.stringContaining('the process at pid 5151 could not be confirmed as the proxy daemon (no answer)'),
+      })
+    );
+    warnSpy.mockRestore();
+    expect(output.split('Tool proxy-daemon failed')).toHaveLength(2);
+    expect(output).not.toContain('run the command again');
+    expect(output).not.toContain('Nothing is running now');
+    expect(loggedOutput()).not.toContain('✓');
+    expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
+  });
+
+  it('names the racing daemon\'s pid and port and the restore command when a daemon started during the restart could not be stopped', async () => {
+    const { ToolExecutionError } = await import('@/utils/errors.js');
+    const { daemon, spawner, command } = await setup({ running: true, state: runningState });
+    const racing = { ...runningState, pid: 6262, port: 4002 };
+    // The read under the lock: the daemon being restarted; the re-check after its stop: a daemon a hook started.
+    vi.mocked(daemon.checkStatus)
+      .mockReset()
+      .mockResolvedValueOnce({ running: true, state: runningState })
+      .mockResolvedValueOnce({ running: true, state: racing })
+      .mockResolvedValue({ running: false, state: null });
+    const { logger } = await import('@/utils/logger.js');
+    const warnSpy = vi.spyOn(logger, 'warn');
+    vi.mocked(daemon.stopDaemon)
+      .mockResolvedValueOnce(true)
+      .mockRejectedValueOnce(new ToolExecutionError(
+        'proxy-daemon',
+        'the process at pid 6262 could not be confirmed as the proxy daemon (no answer), so it was not stopped; ' +
+          'if Task Manager shows it as node.exe running CodeMie, end it, else restart Windows; then run the command again'
+      ));
+
+    await expect(command.parseAsync(['restart'], { from: 'user' })).rejects.toThrow('process.exit:1');
+
+    const calls = warnSpy.mock.calls;
+    warnSpy.mockRestore();
+    const output = errorOutput().replace(/\s+/g, ' ');
+    expect(output).toContain(
+      'Proxy was stopped, but a daemon started meanwhile on port 4002 as pid 6262 could not be stopped ' +
+        '(its cause is in the CodeMie log)'
+    );
+    expect(output).toContain('If the process at pid 6262 is the CodeMie proxy');
+    expect(output).toContain('then free port 4001 and run: codemie proxy start --port 4001 --profile work');
+    expect(calls).toContainEqual([
+      '[restart] The daemon started during the restart could not be stopped',
+      expect.objectContaining({
+        pid: 6262,
+        port: 4002,
+        cause: expect.stringContaining('the process at pid 6262 could not be confirmed as the proxy daemon (no answer)'),
+      }),
+    ]);
+    expect(output.split('Tool proxy-daemon failed')).toHaveLength(2);
+    expect(output).not.toContain('run the command again');
+    expect(output).not.toContain('Nothing is running now');
+    expect(spawner.spawnDaemon).not.toHaveBeenCalled();
+    expect(daemon.writeConnectionRecord).not.toHaveBeenCalled();
   });
 
   it('names the lost identity and the restore command when the re-spawn fails', async () => {

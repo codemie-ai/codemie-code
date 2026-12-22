@@ -21,6 +21,9 @@ codemie analytics --open --from 2025-01-01 --to 2025-01-31
 # Filter to one project
 codemie analytics --open --project codemie-code
 
+# Several projects in one report: a session matching any pattern is included
+codemie analytics --open --project /a --project /b
+
 # Save to a specific path
 codemie analytics --export -o ~/reports/weekly.html
 
@@ -44,7 +47,7 @@ The dashboard reads every AI session CodeMie has tracked — Claude Code, Codex,
 
 Discovered sessions that CodeMie did not launch are **excluded by default**; see [Session provenance](#session-provenance).
 
-**Which CodeMie sessions the report and the export include.** Every tracked session record under `~/.codemie/sessions/` is read: a live `<id>.json`, a delivered `completed_<id>.json`, and each `/clear` [generation](#terms) `completed_<id>-<gen>.json` as its own session. A session is counted once it has recorded at least one metric delta (a turn, a tool call or a file change) — still running, completed, or completed but not yet delivered to CodeMie alike; a session with no delta yet is left out unless its transcript carries token cost. `--export json` writes the same sessions as the HTML report. A [stranded session](#terms) shows as running until the next CodeMie start finalizes it.
+**Which CodeMie sessions the report and the export include.** Every tracked session record under `~/.codemie/sessions/` is read: a live `<id>.json`, a delivered `completed_<id>.json`, and each `/clear` [generation](#terms) `completed_<id>-<gen>.json` as its own session. A session is counted once it has recorded at least one metric delta (a turn, a tool call or a file change) — still running, completed, or completed but not yet delivered to CodeMie alike; a session with no delta yet is left out unless its transcript carries token cost. `--export json` writes the same sessions as the HTML report. A [stranded session](#terms) shows as running until the next CodeMie start finalizes it. A `~/.codemie/sessions/` that does not exist reads as no sessions; one that cannot be listed (`EACCES`, not a folder) fails the report with that error and exits 1.
 
 ---
 
@@ -292,7 +295,7 @@ The JSON output deliberately ends in `.report.json` rather than `.json` so a dir
 - blanks each session's `title` — otherwise the full first user prompt, which can contain code, URLs, or secrets;
 - reduces `project` from the absolute path (which usually contains your OS user name) to its last path segment;
 - removes `agentSessionFile` (the absolute native log path) — `hadLog` still says whether a log was found;
-- replaces a `--project` filter value in `meta.projectFilter` with `<redacted>`.
+- replaces a `--project` filter value in `meta.projectFilter` with `<redacted>`. With several `--project` flags, `meta.projectFilter` is the `", "`-joined list (`analytics view --project` is single-valued).
 
 All metrics (tokens, cost, turns, tools, models, durations) are unchanged. `meta.userEmail` and `branch` are kept; branch names can still hint at a ticket or topic. It affects only the exported file — terminal output and local session data are untouched.
 
@@ -378,12 +381,14 @@ Export flags:
   --open                     Open the generated HTML report in the default browser
                               (implies --export html when --export is not given)
   --redact                   Omit prompt text and absolute paths from the exported report
+  --unreduced                Show full local data even when analytics prompt reduction is on
+                              (local report only; see "Prompt reduction" below)
 
 Filter flags:
   --last <duration>         Last N days/hours/minutes: 7d, 24h, 30m
   --from <YYYY-MM-DD>       Start date (inclusive, UTC calendar day)
   --to   <YYYY-MM-DD>       End date (inclusive: the whole UTC day, through 23:59:59.999Z)
-  --project <pattern>       Filter by project name (basename, partial, or full path)
+  --project <pattern>       Filter by project name (basename, partial, or full path; / and \ alike) (repeatable)
   --agent <name>            Filter by agent: claude, codex, agy, gemini, etc.
   --branch <name>           Filter by git branch
   --session <id>            Filter to a single session
@@ -395,6 +400,12 @@ Source flags:
 Other flags:
   -v, --verbose             Session-level breakdown in the terminal output
 ```
+
+### Prompt reduction
+
+When analytics prompt reduction is on for a session's project (or globally), the report **reduces that session by default**, in the terminal and in every export: the title becomes the command name plus ticket and MR numbers and a fixed phrase (or `Chatted with the agent`), the branch is cut to its ticket keys (`REDACTED:BRANCH` when it has none, except shared names such as `main` or `develop`), the project is shown as its folder name, and every free-text field is replaced by `REDACTED:<FIELD>`. Metrics, models, tools and costs are unchanged. The decision is made per session from that session's own project, so a report that spans projects reduces only the ones that opted in; the terminal summary is reduced when any project on the machine opted in.
+
+Pass `--unreduced` to see the full data for yourself. It applies to the local report only: `analytics sync` is always reduced. With reduction on, `--redact` is superseded by reduction. See [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
 
 The report-generation flags shown above are the complete set. Any other flag name is rejected as unknown, and an unsupported `--export` value is reported as an invalid-format error.
 
@@ -421,20 +432,23 @@ All filter, report, and export flags from the base command also apply to `analyt
 codemie analytics view --input <file> [options]
 
   --input <file>            A file written by `codemie analytics --export json` (required)
-  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp
-  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp
+  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp; the
+                            date (or the date part of a timestamp) must be a real calendar day
+  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp;
+                            the date must be a real calendar day, as for --from
   --last <duration>         Sessions from the last duration (7d, 24h, 30m); overrides --from/--to
   --agent <name>            Only this agent (claude, codex, ...)
-  --project <path>          Only this project: its exact project path or its folder name
+  --project <path>          Only this project: its exact project path or its folder name; / and \ alike
   --branch <name>           Only sessions whose main branch is this one
   --compare                 Add the totals of the same-length range just before, and the change
   --session <id>            Print one session with its step trace instead of a summary
   --export <format>         summary (JSON, the default) or html
   -o, --output <path>       Write to this file instead of stdout (required for html)
   --redact                  As `codemie analytics --redact`: no titles, project folder names only
+  --unreduced               As `codemie analytics --unreduced`: full fields of sessions with prompt reduction on
 ```
 
-`view` computes from an existing export and never opens an agent log, so it answers at once for any range the file covers. `--open`, `--verbose` and `--include-external` mean nothing for an export file and are rejected.
+`view` computes from an existing export and never opens an agent log, so it answers at once for any range the file covers. Prompt reduction applies as in `codemie analytics`: a session whose project opted in is reduced in the summary, the session trace and the HTML report unless `--unreduced` is given. `--open`, `--verbose` and `--include-external` mean nothing for an export file and are rejected.
 
 **Output contract.** stdout carries only JSON, or nothing when `-o` is given (an HTML report is always written to the `-o` file). No prompts, no colours, no start-up notices. A problem (unreadable or non-export file, bad date or duration, reversed range, unknown session id, `-o` that is a directory, `--export html` without `-o`, an unsupported flag) is one `✗ ...` line on stderr, exit code 1 and nothing on stdout.
 
@@ -446,7 +460,7 @@ codemie analytics view --input <file> [options]
 |---|---|
 | `schema` | `"codemie.analytics.summary/1"` |
 | `range` | `{ from, to, bucket }`. `to` is `--to`, or now. `from` is `--from`, or the earlier of the export's `periodStart` and the earliest matching session, so `series` and `totals` count the same sessions. `bucket` is `"day"`, or `"week"` when the range is longer than 35 days |
-| `filter` | `{ agent, project, branch }`, each `null` when not given (`project` is `"<redacted>"` when `--project` is given with `--redact`) |
+| `filter` | `{ agent, project, branch }`, each `null` when not given (`project` is `"<redacted>"` when `--project` is given and a session is redacted or reduced) |
 | `coverage[]` | Per agent: `agentName`, `sessions`, `priced` (sessions with a `costSource`), `withLog` |
 | `totals` | `sessions`, `pricedSessions`, `costUSD`, `cacheReadCostUSD`, `durationMs`, `turns`, `linesAdded`, `linesRemoved`, `netLines`, `filesChanged`, `toolCalls`, `toolSuccessRate` (percent, one decimal), `tokens` `{ input, output, cacheRead, cacheCreation, total }` |
 | `previous` | The same `totals` for the range just before, of the same length. `null` without `--compare`, when the export does not reach back that far, or when the export observed less than 99% of the current range up to now, so an archived export never reads as a drop. An export observed up to the earlier of `meta.generatedAt` and `meta.periodEnd`; a `periodEnd` that is only its last session's end (an export made without `--to`) is not a limit. An input with neither (a store merged from many exports) is taken as current |
@@ -469,7 +483,7 @@ Printed by `--session <id>`:
 | Field | Meaning |
 |---|---|
 | `schema` | `"codemie.analytics.session/1"` |
-| `session` | The session's record exactly as in the export (redacted under `--redact`) |
+| `session` | The session's record exactly as in the export (reduced when its project opted in to prompt reduction, else redacted under `--redact`) |
 | `trace[]` | The step trace: `key`, `kind` (`agent`, `skill` or `command`), `name`, `label` (`name`, or `name #n` when the kind and name repeat), `level`, `parentKey` (`null` at the top), `childKeys`, `issue` (why the step could not be placed under a parent, or `null`) |
 
 ---
@@ -643,6 +657,11 @@ redacted:
 <ISO> fail <setup|export|send> <redacted detail>
 ```
 
+A run whose sync email differs from the one the email marker holds also logs, once, before
+its targets' lines, `<ISO> warn sync email changed from <old> to <new>: the sessions of the
+lookback go out under <new> too`; `status` reads no outcome from it and prints the same sentence
+while the email it resolves now differs from the one of the last delivery.
+
 `setup` covers missing/invalid settings and identity errors; `export` covers a report-build
 failure or the 70 MB ceiling (the detail carries the size) — when the other part of the run
 was delivered, the detail carries `(sent …)`; `send` covers any other webhook
@@ -694,6 +713,7 @@ All paths resolve via `getCodemiePath()` under `~/.codemie`:
 | Settings (webhook, git target, run time, lookback, policy) | `analytics-sync.json` (mode `600`, re-applied on every write); after an uninstall the OS refused, `taskName` / `taskNames` alone — the names of the jobs left or not checked |
 | Last-sent marker (webhook) | `analytics-last-sent` (ISO timestamp; a collector-written marker is honoured as-is) |
 | Last-sent marker (git) | `analytics-last-sent-git` (ISO timestamp; tracked independently of the webhook marker) |
+| Email marker | `analytics-sync-email` (mode `600`; the sync email of the last delivery; one per machine, written after the run's first delivery; kept by `uninstall`) |
 | Git working copy | `analytics-sync-repo` (one shared shallow clone of the configured `--git-repo`, refreshed/re-cloned each run; removed and re-cloned if its remote no longer matches the settings, or by install when a test push fails) |
 | Run log | `logs/analytics-sync.log` (log directory mode `700`, log file mode `600`) |
 | macOS launchd stdout/stderr | `logs/analytics-sync.launchd.log` (kept apart from the run log so each run writes its outcome line once) |

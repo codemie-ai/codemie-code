@@ -4,7 +4,7 @@
  * the session lines.
  */
 import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
-import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
+import { backgroundCollection, collectionMode } from '@/cli/commands/shared/analytics-collection/resolve.js';
 import type { AnalyticsCollection } from '@/cli/commands/shared/analytics-collection/types.js';
 import { analyticsProjectSections, printAnalyticsProjectSections } from '../analytics-project-report.js';
 import { projectSessionLines, renderSessionLines } from '../session-lines.js';
@@ -12,18 +12,29 @@ import { errorText, guarded, type Sections } from './sections.js';
 
 export type LocalDoctor = Required<Pick<AnalyticsCollection, 'doctorSections' | 'sessionLines'>>;
 
-/** The machine's collection when it has its own doctor rows and session lines; else none. */
+/** Whether the machine's collection runs in the `local` mode of the one mode table (`collectionMode`). */
+const isLocalMode = (collection: AnalyticsCollection): boolean => collectionMode(collection.kind, null) === 'local';
+
+/** The machine's collection in the `local` mode, with its own doctor rows and session lines; else none. */
 export async function localDoctorOf(): Promise<LocalDoctor | null> {
-  const { doctorSections, sessionLines } = await backgroundCollection();
-  return doctorSections && sessionLines ? { doctorSections, sessionLines } : null;
+  const collection = await backgroundCollection();
+  const { doctorSections, sessionLines } = collection;
+  return isLocalMode(collection) && doctorSections && sessionLines ? { doctorSections, sessionLines } : null;
 }
 
-/** The local collection's rows and session lines as `local` sections. */
-async function localSections(local: LocalDoctor): Promise<Sections> {
+/**
+ * The local collection's rows and the row that counts its sessions as `local` sections; `verbose` adds a row per
+ * session.
+ */
+async function localSections(local: LocalDoctor, verbose: boolean): Promise<Sections> {
   const rows = (await local.doctorSections()).flatMap((section) => section.rows);
+  const sessions = await local.sessionLines();
+  const { localSessionCountRow, renderLocalSessionLines } = await import('@/cli/commands/shared/analytics-collection/local-lines.js');
+  const count = localSessionCountRow(sessions);
   return [
-    ...rows.map(({ status, message, hint }) => ({ id: 'local' as const, status, message, ...(hint !== undefined && { hint }) })),
-    ...(await local.sessionLines()).map((message) => ({ id: 'local' as const, status: 'info' as const, message })),
+    ...[...rows, ...(count === null ? [] : [count])]
+      .map(({ status, message, hint }) => ({ id: 'local' as const, status, message, ...(hint !== undefined && { hint }) })),
+    ...(verbose ? renderLocalSessionLines(sessions.lines) : []).map((message) => ({ id: 'local' as const, status: 'info' as const, message })),
   ];
 }
 
@@ -37,9 +48,9 @@ export async function guardedLocal(sections: Sections): Promise<LocalDoctor | nu
   }
 }
 
-/** The `local` sections of the local doctor; a failure is one error section. */
-export function localFindings(local: LocalDoctor): Promise<Sections> {
-  return guarded('local', 'Local analytics', () => localSections(local));
+/** The `local` sections of the local doctor; a failure is one error section. `verbose` adds a row per session. */
+export function localFindings(local: LocalDoctor, verbose = false): Promise<Sections> {
+  return guarded('local', 'Local analytics', () => localSections(local, verbose));
 }
 
 /** Every session the queue still holds, one `sessions` line each, with the doctor-only details. Never rejects. */
@@ -48,9 +59,12 @@ async function sessionSections(): Promise<Sections> {
   return renderSessionLines(report, { doctor: true }).map((message) => ({ id: 'sessions' as const, status: 'info' as const, message }));
 }
 
-/** The findings of the destination: the local doctor's sections, else the analytics project's and the session lines. */
-export async function destinationFindings(local: LocalDoctor | null): Promise<Sections> {
-  return local ? localFindings(local) : [...(await analyticsProjectSections()), ...(await sessionSections())];
+/**
+ * The findings of the destination: the local doctor's sections (with a row per session when `verbose`), else the
+ * analytics project's and the session lines.
+ */
+export async function destinationFindings(local: LocalDoctor | null, verbose: boolean): Promise<Sections> {
+  return local ? localFindings(local, verbose) : [...(await analyticsProjectSections()), ...(await sessionSections())];
 }
 
 /** The hints of a local-folder machine: every `proxy connect` step names the lead's install line instead. */
@@ -71,7 +85,8 @@ export async function printLocalFindings(indent: string): Promise<boolean> {
  * `false`, nothing printed, on any other.
  */
 export async function printLocalSections(sections: Sections, indent: string): Promise<boolean> {
-  if (!(await backgroundCollection()).doctorSections) return false;
+  const collection = await backgroundCollection();
+  if (!isLocalMode(collection) || !collection.doctorSections) return false;
   printAnalyticsProjectSections(sections, indent, 'local');
   return true;
 }

@@ -8,6 +8,7 @@
  */
 
 import { agentMatchesAnalyticsFilter } from '../cost/codex-agent.js';
+import { normalizePathSeparators } from '@/utils/paths.js';
 import type { ReportPayload, ReportSessionRecord } from '../report/types.js';
 import { ViewInputError } from './input.js';
 import {
@@ -55,15 +56,16 @@ function lastSegment(path: string): string {
 /**
  * Sessions that started in [from, to] and match every given text filter. `agent` matches as
  * `codemie analytics --agent` does (`codex` covers the Codex family); `project` is a full path or
- * its last segment; `branch` is the session's main branch.
+ * its last segment, `\` and `/` alike; `branch` is the session's main branch.
  */
 export function filterRecords(records: ReportSessionRecord[], f: ViewFilter): ReportSessionRecord[] {
+  const project = f.project ? normalizePathSeparators(f.project) : undefined;
   return records.filter(
     (s) =>
       (f.from === undefined || s.startTime >= f.from) &&
       (f.to === undefined || s.startTime <= f.to) &&
       (!f.agent || agentMatchesAnalyticsFilter(s.agentName, f.agent)) &&
-      (!f.project || s.project === f.project || lastSegment(s.project) === f.project) &&
+      (!project || normalizePathSeparators(s.project) === project || lastSegment(s.project) === project) &&
       (!f.branch || s.branch === f.branch)
   );
 }
