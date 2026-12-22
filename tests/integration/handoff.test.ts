@@ -167,7 +167,8 @@ describe('bin/handoff.js', () => {
     rmSync(fx.root, { recursive: true, force: true });
   });
 
-  describe('happy path', () => {
+  // Root never hands off; the elevated Windows token is faked away above, root cannot be: the folder's owner must match
+  describe.skipIf(process.geteuid?.() === 0)('happy path', () => {
     it('imports the active folder entry of the same name and returns true', async () => {
       const { handoff } = await fx.load();
 
