@@ -3,7 +3,7 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import type { SSOAuth } from '../../../auth/index.js';
-import { cliAnalyticsUrl } from '../../../sso.http-client.js';
+import { CLI_ANALYTICS_SUFFIX, type CliAnalyticsRoute } from '../../../sso.http-client.js';
 import {
   OTEL_STREAMS,
   OTEL_JSON_STREAMS,
@@ -31,7 +31,9 @@ import {
 } from './spool-io.js';
 import { areCredentialsStale, markCredentialsStale } from './auth-state.js';
 import { withSessionLock } from './session-lock.js';
-import { authHeadersFor, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
+import { resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
+import { loginSender, type Sender } from './sender.js';
+import { currentSpoolSegment } from './spool-paths.js';
 import { advertisesContract } from './policy-cache.js';
 import { MAX_SNAPSHOT_BYTES, proveHookLines, proveRange, type ProofReason } from './otlp-reader.js';
 import { proveJsonRecord } from './otlp-json-reader.js';
@@ -59,10 +61,10 @@ async function postToBackend(
   url: string,
   body: string | Buffer,
   contentType: string,
-  credentials: SSOAuth,
+  sender: Sender,
   extra: Record<string, string>
 ): Promise<WireResponse> {
-  const headers = authHeadersFor(credentials);
+  const headers = sender.headers();
   Object.assign(headers, extra);
   headers['Content-Type'] = contentType;
 
@@ -154,7 +156,7 @@ interface SendRequest {
   url: string;
   body: string | Buffer;
   contentType: string;
-  credentials: SSOAuth;
+  sender: Sender;
   /** Session-bound project, for the pre-send check (and the legacy Project header). */
   project: string;
   range: { cursor: number; end: number; filtered: boolean };
@@ -202,7 +204,7 @@ async function send(req: SendRequest): Promise<SendOutcome> {
     const guard = req.evidence ?? req.guard;
     if (!(await isSendAllowed(sessionId, stream, req.project, req.range)) || (guard && !(await sendGuard(guard.key, guard.record)))) return null;
     if (req.evidence?.newContract && !(await beginSend(req.evidence.key, sessionId))) return null;
-    return postToBackend(req.url, req.body, req.contentType, req.credentials, await requestHeaders(req));
+    return postToBackend(req.url, req.body, req.contentType, req.sender, await requestHeaders(req));
   };
   const stopped = async (ctx: EvidenceContext, reason: Parameters<typeof writeStop>[1]): Promise<void> => {
     if ((await stopSession(ctx, reason)) === 'volatile') stopUnrecorded = true;
@@ -222,7 +224,7 @@ async function send(req: SendRequest): Promise<SendOutcome> {
       const ctx = req.evidence;
       if (outcome.final && outcome.reason === 'publication_contract_unsupported' && !contractRefreshed) {
         contractRefreshed = true;
-        const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.credentials, true, undefined, true);
+        const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.sender, true, undefined, true);
         // Still advertised after the refresh: resend once (a second refusal is final). No longer advertised: hold, not stop.
         if (advertisesContract(state)) return exchange();
         outcome = { kind: 'retry', reason: 'http_422', detail: 'publication_contract_unavailable', hold: true };
@@ -409,8 +411,8 @@ async function verifiedHookPrefix(
 /** Forward the complete hook records after the hooks cursor. */
 async function forwardHooks(
   sessionId: string,
-  baseUrl: string,
-  credentials: SSOAuth,
+  routeBase: string,
+  sender: Sender,
   evidence?: EvidenceContext,
   guard?: RecordGuard,
   recordedProject?: string
@@ -451,8 +453,8 @@ async function forwardHooks(
   }
 
   const result = await send({
-    sessionId, stream: 'hooks', url: cliAnalyticsUrl(baseUrl, 'event-hooks'),
-    body: payload.ndjson, contentType: 'application/x-ndjson', credentials, project: batch.project,
+    sessionId, stream: 'hooks', url: routeUrl(routeBase, 'event-hooks'),
+    body: payload.ndjson, contentType: 'application/x-ndjson', sender, project: batch.project,
     range: { cursor: batch.cursor, end: batch.cursor + consumed, filtered: batch.filtered === true },
     evidence, guard, recordedProject,
   });
@@ -481,8 +483,8 @@ const MAX_OTEL_WINDOWS = 8;
 async function forwardOtelStream(
   sessionId: string,
   stream: OtelStream,
-  baseUrl: string,
-  credentials: SSOAuth,
+  routeBase: string,
+  sender: Sender,
   evidence?: EvidenceContext,
   guard?: RecordGuard,
   recordedProject?: string
@@ -513,8 +515,8 @@ async function forwardOtelStream(
     }
 
     const result = await send({
-      sessionId, stream, url: cliAnalyticsUrl(baseUrl, stream), body: bytes,
-      contentType: 'application/x-protobuf', credentials, project: pending.project,
+      sessionId, stream, url: routeUrl(routeBase, stream), body: bytes,
+      contentType: 'application/x-protobuf', sender, project: pending.project,
       range: { cursor: pending.cursor, end: pending.cursor + bytes.length, filtered: false },
       evidence, guard, recordedProject,
     });
@@ -531,8 +533,8 @@ async function forwardOtelStream(
 async function forwardOtelJsonStream(
   sessionId: string,
   stream: OtelJsonStream,
-  baseUrl: string,
-  credentials: SSOAuth,
+  routeBase: string,
+  sender: Sender,
   evidence?: EvidenceContext,
   guard?: RecordGuard,
   recordedProject?: string
@@ -553,7 +555,7 @@ async function forwardOtelJsonStream(
   if (batch.reduction === 'unbound') return 'idle';
   const reduced = batch.reduction === 'on';
 
-  const url = cliAnalyticsUrl(baseUrl, OTEL_SIGNAL_BY_JSON_STREAM[stream]);
+  const url = routeUrl(routeBase, OTEL_SIGNAL_BY_JSON_STREAM[stream]);
   // Acknowledge each record right after its own confirmed send — not once for the whole
   // batch — so a failure partway through a batch never re-sends what already succeeded.
   let cursor = batch.cursor;
@@ -577,7 +579,7 @@ async function forwardOtelJsonStream(
       if ((await noteProof(sessionId, stream, proof.verified, Buffer.byteLength(body), proof.hold)) === 'lost') return 'idle';
       if (proof.hold) return 'idle';
     }
-    const result = await send({ sessionId, stream, url, body, contentType: 'application/json', credentials,
+    const result = await send({ sessionId, stream, url, body, contentType: 'application/json', sender,
       project: batch.project, range, evidence, guard, recordedProject });
     if (!acknowledged(result)) return result;
     cursor += recordByteLength;
@@ -586,6 +588,11 @@ async function forwardOtelJsonStream(
 
   return { kind: 'ok' };
 }
+/** An authentication failure marks the login stale only for a sender whose credentials can go stale. */
+const markStaleIfLogin = (sender: Sender): void => {
+  if (sender.onAuthFailure === 'stale') markCredentialsStale();
+};
+const routeUrl = (routeBase: string, key: CliAnalyticsRoute): string => `${routeBase}${CLI_ANALYTICS_SUFFIX[key]}`;
 const authExpired = (r: SendOutcome | 'idle'): boolean => r !== 'idle' && r.kind === 'auth-expired';
 
 /**
@@ -625,12 +632,14 @@ export async function forwardSession(
   hooksOnly: boolean,
   credentials: SSOAuth,
   classification?: ClassResult,
-  resolved?: AnalyticsEndpoint
+  resolved?: AnalyticsEndpoint,
+  sender: Sender = loginSender(credentials, currentSpoolSegment())
 ): Promise<void> {
   // Resolved once per pass (the tick passes its own); a mismatching destination sends nothing.
-  const endpoint = resolved ?? (await resolveSessionEndpoint(sessionId, credentials));
+  const endpoint = resolved ?? (await resolveSessionEndpoint(sessionId, sender));
   if (!endpoint) return;
   const { baseUrl } = endpoint;
+  const routeBase = sender.routeBase(endpoint);
   // A segment session's legacy Project header is its recorded destination's project.
   const recordedProject = endpoint.project || undefined;
 
@@ -638,7 +647,7 @@ export async function forwardSession(
   let evidence: EvidenceContext | undefined;
   let guard: RecordGuard | undefined;
   if (status?.sendMode === 'evidence') {
-    const ctx = await evidenceContext(sessionId, baseUrl, credentials, endpoint, classification);
+    const ctx = await evidenceContext(sessionId, baseUrl, sender, endpoint, classification);
     if (!ctx) {
       logger.debug('[otlp-forwarder] evidence record unavailable, nothing sent', ...sanitizeLogArgs({ sessionId }));
       return;
@@ -654,9 +663,9 @@ export async function forwardSession(
     guard = recorded;
   }
 
-  const hooksResult = await forwardHooks(sessionId, baseUrl, credentials, evidence, guard, recordedProject);
+  const hooksResult = await forwardHooks(sessionId, routeBase, sender, evidence, guard, recordedProject);
   if (authExpired(hooksResult)) {
-    markCredentialsStale();
+    markStaleIfLogin(sender);
     return;
   }
 
@@ -668,17 +677,17 @@ export async function forwardSession(
   if (await holdForIdleReopen(sessionId)) return;
 
   for (const stream of OTEL_STREAMS) {
-    const result = await forwardOtelStream(sessionId, stream, baseUrl, credentials, evidence, guard, recordedProject);
+    const result = await forwardOtelStream(sessionId, stream, routeBase, sender, evidence, guard, recordedProject);
     if (authExpired(result)) {
-      markCredentialsStale();
+      markStaleIfLogin(sender);
       return;
     }
   }
 
   for (const stream of OTEL_JSON_STREAMS) {
-    const result = await forwardOtelJsonStream(sessionId, stream, baseUrl, credentials, evidence, guard, recordedProject);
+    const result = await forwardOtelJsonStream(sessionId, stream, routeBase, sender, evidence, guard, recordedProject);
     if (authExpired(result)) {
-      markCredentialsStale();
+      markStaleIfLogin(sender);
       return;
     }
   }

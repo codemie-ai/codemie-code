@@ -439,7 +439,7 @@ describe('OtlpPlugin — final delivery on stop', () => {
     finishEnrichment();
     await stopping;
     expect(order).toEqual(['enriched', 'tick']);
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true });
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true, sender: expect.anything() });
 
     // An enrichment that never settles: the final tick still runs, and the stop ends inside the 5 s budget.
     processSessionTickMock.mockClear();
@@ -448,7 +448,7 @@ describe('OtlpPlugin — final delivery on stop', () => {
       stopped = true;
     });
     await vi.advanceTimersByTimeAsync(5_000);
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true });
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', expect.anything(), { final: true, sender: expect.anything() });
     expect(stopped).toBe(true);
   });
 

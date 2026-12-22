@@ -3,7 +3,6 @@ import {
   CODEMIE_ENDPOINTS,
   CLI_ANALYTICS_BASE,
   CLI_ANALYTICS_SUFFIX,
-  cliAnalyticsUrl,
 } from '../sso.http-client.js';
 
 describe('CLI analytics routes', () => {
@@ -18,12 +17,12 @@ describe('CLI analytics routes', () => {
     ['metrics', CODEMIE_ENDPOINTS.CLI_ANALYTICS_METRICS],
     ['logs', CODEMIE_ENDPOINTS.CLI_ANALYTICS_LOGS],
     ['traces', CODEMIE_ENDPOINTS.CLI_ANALYTICS_TRACES],
-  ] as const)('cliAnalyticsUrl(base, %s) equals base + the endpoint constant', (key, endpoint) => {
-    expect(cliAnalyticsUrl(base, key)).toBe(base + endpoint);
+  ] as const)('base + CLI_ANALYTICS_BASE + the %s suffix equals the endpoint constant', (key, endpoint) => {
+    expect(`${base}${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX[key]}`).toBe(base + endpoint);
   });
 
   it('builds the classification-policy url', () => {
-    expect(cliAnalyticsUrl(base, 'classification-policy')).toBe(
+    expect(`${base}${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX['classification-policy']}`).toBe(
       `${base}/v1/analytics/cli-analytics/classification-policy`
     );
   });

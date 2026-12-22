@@ -16,6 +16,7 @@ import {
 } from './otlp-spool/spool-walk.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
+import { loginSender } from './otlp-spool/sender.js';
 import {
   applyConsentRefusals,
   applyStoredDestinationRefusals,
@@ -303,14 +304,16 @@ class OtlpInterceptor implements ProxyInterceptor {
     if (replaySegment && destination && !this.config?.analyticsDestination) await recordMissingDestinations(replaySegment, destination);
 
     // The spool root, then this proxy's own destination segment; no other segment is walked.
-    await walkSpool(await this.ownSegment(creds), async (sessionIds) => {
+    const segment = await this.ownSegment(creds);
+    const sender = loginSender(creds, segment);
+    await walkSpool(segment, async (sessionIds) => {
       await this.hookLifecycle?.beforeSessionTicks(sessionIds);
 
       // Different sessions are independent (per-session locking happens inside
       // processSessionTick), so they are processed concurrently.
       await Promise.all(
         sessionIds.map((sessionId) =>
-          (options.final ? processSessionTick(sessionId, creds, options) : processSessionTick(sessionId, creds)).catch((err) => {
+          processSessionTick(sessionId, creds, { ...options, sender }).catch((err) => {
             const msg = err instanceof Error ? err.message : String(err);
             logger.debug(
               '[otlp-ingest] session tick error',

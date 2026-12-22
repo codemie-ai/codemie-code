@@ -11,6 +11,7 @@ import { buildAuthHeaders, ensureApiBase } from '../../../../../core/codemie-aut
 import { LEGACY_REPROBE_MS, getPolicyState, refreshPolicy, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { forwardDecisionWithoutPolicy, readVerdictState, recordVerdict, replaceVerdict } from './verdict-store.js';
 import { currentSpoolSegment } from './spool-paths.js';
+import type { Sender } from './sender.js';
 import { readSessionDestination } from './session-destination.js';
 
 /*
@@ -45,7 +46,7 @@ export function authHeadersFor(auth: SSOAuth): Record<string, string> {
 export async function sessionPolicyState(
   ns: NamespaceId,
   baseUrl: string,
-  credentials: SSOAuth,
+  sender: Sender,
   force?: true,
   reprobe?: boolean,
   needContract?: boolean
@@ -58,7 +59,7 @@ export async function sessionPolicyState(
     reprobe && !!state?.policy && !state.policy.organization_encodings?.includes(ORG_ENCODING_V1) && !state.backoffUntil &&
     state.fetchedAt !== undefined && Date.now() - state.fetchedAt >= LEGACY_REPROBE_MS;
   if (state && !staleForReprobe && ((state.policy && !(needContract && state.refreshDue)) || !state.refreshDue || !baseUrl)) return state;
-  return refreshPolicy(ns, { baseUrl, headers: authHeadersFor(credentials), force, needContract });
+  return refreshPolicy(ns, { routeBase: sender.routeBase({ baseUrl }), headers: sender.headers(), force, needContract });
 }
 
 export const evidenceOf = (r: EvidenceRecord): Evidence => ({
@@ -205,8 +206,10 @@ export async function resolveAnalyticsEndpoint(
  */
 export async function resolveSessionEndpoint(
   sessionId: string,
-  credentials: SSOAuth
+  sender: Sender
 ): Promise<AnalyticsEndpoint | null> {
+  const credentials = sender.credentials;
+  if (!credentials) return null;
   if (!currentSpoolSegment()) return resolveAnalyticsEndpoint(credentials);
   const destination = await readSessionDestination(sessionId);
   return destination ? resolveAnalyticsEndpoint(credentials, destination) : null;

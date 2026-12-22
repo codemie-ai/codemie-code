@@ -1,6 +1,7 @@
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SSOAuth } from '../../../auth/index.js';
+import { loginSender, type Sender } from './sender.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
@@ -9,7 +10,7 @@ import { advertisesContract } from './policy-cache.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus, writeStatus, type SessionStatus } from './session-status.js';
 import { acquireForwardLock } from './forward-lock.js';
-import { OTEL_STREAMS, OTEL_JSON_STREAMS } from './spool-paths.js';
+import { OTEL_STREAMS, OTEL_JSON_STREAMS, currentSpoolSegment } from './spool-paths.js';
 import { hasPendingData, hooksGroupPresent, readSpoolState, type SpoolState } from './spool-state.js';
 import {
   applyProjectPolicyLocked,
@@ -54,7 +55,7 @@ async function stickyPersonalOf(key: string): Promise<boolean> {
  * the session lock is taken, so a slow backend never blocks spool appends. `undefined` = no identity.
  */
 async function tickPolicyState(
-  credentials: SSOAuth,
+  sender: Sender,
   endpoint: AnalyticsEndpoint,
   reprobe: boolean,
   sessionId: string
@@ -65,7 +66,7 @@ async function tickPolicyState(
   // Only a new-contract session needs the backend to advertise the contract (bounded refresh when it does not).
   const found = await readRecord(recordKey(id.api_identity, id.owner_hash, sessionId));
   const needContract = (found?.kind === 'existing' || found?.kind === 'created') && found.record.funding_route !== undefined;
-  return sessionPolicyState(ns, endpoint.baseUrl, credentials, undefined, reprobe, needContract);
+  return sessionPolicyState(ns, endpoint.baseUrl, sender, undefined, reprobe, needContract);
 }
 
 /**
@@ -215,6 +216,8 @@ async function holdEndpointMismatch(sessionId: string, now: number = Date.now())
 export interface SessionTickOptions {
   /** The proxy's final flush on stop: an ended hooks-only session is sent without the hooks-only wait. */
   final?: boolean;
+  /** The sender this tick forwards as; absent = the login sender of the credentials. */
+  sender?: Sender;
 }
 
 /** A session-end event is in the hooks spool (the caller holds the session lock). */
@@ -284,10 +287,11 @@ async function processLockedTick(
   // Re-decided every tick: the policy is refreshed (when due) before the classification below.
   // One analytics endpoint per tick, validated against the credential identity before any network call.
   // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
-  const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, credentials);
+  const sender = options.sender ?? loginSender(credentials, currentSpoolSegment());
+  const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, sender);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
   const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';
-  const policyState = endpoint ? await tickPolicyState(credentials, endpoint, reprobe, sessionId) : undefined;
+  const policyState = endpoint ? await tickPolicyState(sender, endpoint, reprobe, sessionId) : undefined;
 
   await withSessionLock(sessionId, async () => {
     const status = await readStatus(sessionId);
@@ -371,7 +375,7 @@ async function processLockedTick(
   });
 
   if (shouldForward) {
-    if (classification) await forwardSession(sessionId, hooksOnly, credentials, classification, endpoint);
-    else await forwardSession(sessionId, hooksOnly, credentials, undefined, endpoint);
+    if (classification) await forwardSession(sessionId, hooksOnly, credentials, classification, endpoint, sender);
+    else await forwardSession(sessionId, hooksOnly, credentials, undefined, endpoint, sender);
   }
 }

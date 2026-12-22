@@ -83,7 +83,7 @@ describe('the background daemon\'s forwarding login and the stored destination',
   it('forwards with a login of the stored environment and owner', async () => {
     await storeX();
     await (await daemonWith(login('A'))).tick();
-    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything());
+    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything(), { sender: expect.anything() });
   });
 
   it.each([
@@ -131,7 +131,7 @@ describe('the background daemon\'s forwarding login and the stored destination',
 
   it('with none stored forwards with its login as before', async () => {
     await (await daemonWith(login('B'))).tick();
-    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything());
+    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything(), { sender: expect.anything() });
   });
 
   it('a background batch held for the stored destination is released once the running daemon\'s login is usable, not before', async () => {

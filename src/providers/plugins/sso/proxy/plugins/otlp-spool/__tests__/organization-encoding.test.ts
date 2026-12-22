@@ -198,19 +198,19 @@ describe('hourly re-probe while held on organization_encoding_unsupported', () =
     const { sessionPolicyState } = await import('../classification.js');
     const fetchMock = vi.fn(async () => new Response(body(['utf8-b64u.v9']), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
-    await refreshPolicy(ns, { baseUrl: 'https://a.example.com/api', headers: { Cookie: 'x=1' }, now: T0 });
+    await refreshPolicy(ns, { routeBase: 'https://a.example.com/api/v1/analytics/cli-analytics', headers: { Cookie: 'x=1' }, now: T0 });
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     vi.setSystemTime(T0 + 30 * 60_000); // inside the hour: cached state is returned
-    expect((await sessionPolicyState(ns, 'https://a.example.com/api', creds, undefined, true)).policy?.organization_encodings).toEqual(['utf8-b64u.v9']);
+    expect((await sessionPolicyState(ns, 'https://a.example.com/api', (await import('../sender.js')).loginSender(creds, undefined), undefined, true)).policy?.organization_encodings).toEqual(['utf8-b64u.v9']);
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     vi.setSystemTime(T0 + 61 * 60_000); // not held (reprobe off): still the cache
-    await sessionPolicyState(ns, 'https://a.example.com/api', creds);
+    await sessionPolicyState(ns, 'https://a.example.com/api', (await import('../sender.js')).loginSender(creds, undefined));
     expect(fetchMock).toHaveBeenCalledTimes(1);
 
     fetchMock.mockImplementation(async () => new Response(body(['utf8-b64u.v9', 'utf8-b64u.v1']), { status: 200 }));
-    const state = await sessionPolicyState(ns, 'https://a.example.com/api', creds, undefined, true); // held: re-read
+    const state = await sessionPolicyState(ns, 'https://a.example.com/api', (await import('../sender.js')).loginSender(creds, undefined), undefined, true); // held: re-read
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(organizationSendable('Яндекс', state.policy?.organization_encodings)).toBe(true);
   });
@@ -220,13 +220,13 @@ describe('hourly re-probe while held on organization_encoding_unsupported', () =
     const { sessionPolicyState } = await import('../classification.js');
     const fetchMock = vi.fn(async () => new Response(body([]), { status: 200 }));
     vi.stubGlobal('fetch', fetchMock);
-    await refreshPolicy(ns, { baseUrl: 'https://a.example.com/api', headers: { Cookie: 'x=1' }, now: T0 });
+    await refreshPolicy(ns, { routeBase: 'https://a.example.com/api/v1/analytics/cli-analytics', headers: { Cookie: 'x=1' }, now: T0 });
     fetchMock.mockImplementation(async () => new Response('boom', { status: 500 }));
     vi.setSystemTime(T0 + 61 * 60_000);
-    const first = await sessionPolicyState(ns, 'https://a.example.com/api', creds, undefined, true);
+    const first = await sessionPolicyState(ns, 'https://a.example.com/api', (await import('../sender.js')).loginSender(creds, undefined), undefined, true);
     expect(first.policy?.version).toBe('v1');
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    await sessionPolicyState(ns, 'https://a.example.com/api', creds, undefined, true); // inside backoff
+    await sessionPolicyState(ns, 'https://a.example.com/api', (await import('../sender.js')).loginSender(creds, undefined), undefined, true); // inside backoff
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 });

@@ -170,7 +170,7 @@ describe('OtlpInterceptor — credential refresh', () => {
 
     expect(resolveFreshCredentialsMock).toHaveBeenCalledWith(config);
     expect(clearCredentialsStaleMock).toHaveBeenCalledTimes(1);
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds, { final: true });
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds, { final: true, sender: expect.anything() });
   });
 });
 
@@ -199,7 +199,7 @@ describe('OtlpInterceptor — bounded shutdown flush', () => {
     await vi.advanceTimersByTimeAsync(10);
     await stopped;
 
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials, { final: true });
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials, { final: true, sender: expect.anything() });
     expect(vi.getTimerCount()).toBe(0);
   });
 

@@ -35,11 +35,6 @@ export const CLI_ANALYTICS_SUFFIX = {
 
 export type CliAnalyticsRoute = keyof typeof CLI_ANALYTICS_SUFFIX;
 
-/** Full CLI analytics URL: `base` (origin + API prefix, no trailing slash) + route base + suffix. */
-export function cliAnalyticsUrl(base: string, key: CliAnalyticsRoute): string {
-  return `${base}${CLI_ANALYTICS_BASE}${CLI_ANALYTICS_SUFFIX[key]}`;
-}
-
 /**
  * CodeMie API endpoints
  */

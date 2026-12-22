@@ -5,7 +5,7 @@ import { atomicReplace, evidenceDir } from '@/agents/core/evidence/record-store.
 import type { Policy } from '@/agents/core/evidence/classify.js';
 import { logger } from '@/utils/logger.js';
 import { readBoundedBody } from './response.js';
-import { CLI_ANALYTICS_BASE, CLI_ANALYTICS_SUFFIX, cliAnalyticsUrl } from '../../../sso.http-client.js';
+import { CLI_ANALYTICS_BASE, CLI_ANALYTICS_SUFFIX } from '../../../sso.http-client.js';
 import { PUBLICATION_CONTRACT } from '@/agents/core/evidence/publication-contract.js';
 
 /*
@@ -71,8 +71,8 @@ export const advertisesContract = (state: Pick<PolicyState, 'publicationContract
   !!state.publicationContracts?.includes(PUBLICATION_CONTRACT);
 
 export interface RefreshInput extends PolicyOpts {
-  /** Analytics base URL (daemon targetUrl/url, as forwarder.resolveBaseUrl). */
-  baseUrl: string;
+  /** Analytics route base (`Sender.routeBase`): the stream suffix is appended to it. */
+  routeBase: string;
   /** Auth headers (as forwarder.buildAuthHeadersFromCreds); empty/null = unauthenticated. */
   headers: Record<string, string> | null;
   /** Bypass the 5 min backoff (e.g. 409 stale_policy). */
@@ -152,7 +152,7 @@ type Outcome =
 async function probe(input: RefreshInput): Promise<Outcome> {
   const authed = !!input.headers && Object.keys(input.headers).length > 0;
   try {
-    const url = cliAnalyticsUrl(input.baseUrl.replace(/\/+$/, ''), 'classification-policy');
+    const url = `${input.routeBase.replace(/\/+$/, '')}${CLI_ANALYTICS_SUFFIX['classification-policy']}`;
     const res = await (input.fetchImpl ?? fetch)(url, {
       method: 'GET',
       headers: { ...(input.headers ?? {}), Accept: 'application/json' },
