@@ -30,6 +30,15 @@ describe('resolveExperimental', () => {
     expect(r.experimental).toEqual({ subagent_depth: 2 });
   });
 
+  it("never lowers the user's own top-level depth (OpenCode 1.x spelling)", () => {
+    const r = resolveExperimental([
+      layer('envFile', { subagent_depth: 5 }),
+      layer('inline', { experimental: { subagent_depth: 1 } })
+    ]);
+    expect(r).toEqual({ experimental: { subagent_depth: 5 } });
+    expect(resolveExperimental([layer('envFile', { subagent_depth: 1 })])).toEqual({ experimental: { subagent_depth: 2 }, raisedFrom: undefined });
+  });
+
   it('supplies depth 2 with no layers', () => {
     expect(resolveExperimental([])).toEqual({ experimental: { subagent_depth: 2 } });
   });
