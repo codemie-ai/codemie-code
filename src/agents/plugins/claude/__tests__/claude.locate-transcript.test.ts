@@ -132,12 +132,15 @@ describe('ClaudeSessionAdapter.locateTranscript', () => {
     expect(await adapter().locateTranscript(record())).toEqual([]);
   });
 
-  it('skips a transcript written by interactive terminal Claude and logs the skipped count', async () => {
-    const acp = entrypointTranscript('acp.jsonl', 'sdk-cli', minute(2));
-    entrypointTranscript('terminal.jsonl', 'cli', minute(3));
+  it('keeps only ACP-entrypoint transcripts and logs the other-client skipped count', async () => {
+    const sdkCli = entrypointTranscript('sdk-cli.jsonl', 'sdk-cli', minute(2));
+    const sdkTs = entrypointTranscript('sdk-ts.jsonl', 'sdk-ts', minute(3));
     const legacy = entrypointTranscript('legacy.jsonl', undefined, minute(4));
-    expect(await adapter().locateTranscript(record())).toEqual([acp, legacy]);
-    expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(expect.stringContaining('terminalSkipped=1'));
+    entrypointTranscript('terminal.jsonl', 'cli', minute(5));
+    entrypointTranscript('vscode.jsonl', 'claude-vscode', minute(6));
+    entrypointTranscript('desktop.jsonl', 'claude-desktop', minute(7));
+    expect(await adapter().locateTranscript(record())).toEqual([sdkCli, sdkTs, legacy]);
+    expect(vi.mocked(logger.debug)).toHaveBeenCalledWith(expect.stringContaining('otherClientSkipped=3'));
   });
 
   it('does not take a transcript that began long after the last recorded activity of a stranded run', async () => {

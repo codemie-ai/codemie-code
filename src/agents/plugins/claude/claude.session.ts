@@ -48,7 +48,10 @@ async function transcriptStartTime(path: string, fallbackMs: number): Promise<nu
 /** How far into a transcript the first `entrypoint` is looked for: it is not on the first line (a queue-operation line comes first). */
 const ENTRYPOINT_SCAN_BYTES = 262144;
 
-/** The `entrypoint` of the first event that carries one ('cli' terminal, 'sdk-cli' ACP); undefined when none. */
+/** The `entrypoint` values an ACP run's transcripts carry; other Claude clients ('cli', 'claude-vscode', 'claude-desktop', ...) write to the same projects directory. */
+const ACP_ENTRYPOINTS: ReadonlySet<string> = new Set(['sdk-cli', 'sdk-ts']);
+
+/** The `entrypoint` of the first event that carries one ('sdk-cli' / 'sdk-ts' ACP, 'cli' terminal, 'claude-vscode', ...); undefined when none. */
 async function transcriptEntrypoint(path: string): Promise<string | undefined> {
   let handle;
   try {
@@ -206,7 +209,7 @@ export class ClaudeSessionAdapter implements SessionAdapter {
     const until = nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
     const inWindow: Array<{ path: string; time: number }> = [];
     let outside = 0;
-    let terminalSkipped = 0;
+    let otherClientSkipped = 0;
     for (const name of names) {
       const path = join(dir, name);
       const info = await stat(path).catch(() => null);
@@ -216,9 +219,10 @@ export class ClaudeSessionAdapter implements SessionAdapter {
         outside++;
         continue;
       }
-      // Interactive terminal Claude shares the project directory; it is never an ACP run's transcript
-      if ((await transcriptEntrypoint(path)) === 'cli') {
-        terminalSkipped++;
+      // Other Claude clients share the project directory; only an ACP entrypoint (or none, for older transcripts) is a run's
+      const entrypoint = await transcriptEntrypoint(path);
+      if (entrypoint !== undefined && !ACP_ENTRYPOINTS.has(entrypoint)) {
+        otherClientSkipped++;
         continue;
       }
       inWindow.push({ path, time });
@@ -230,7 +234,7 @@ export class ClaudeSessionAdapter implements SessionAdapter {
       .sort((a, b) => a.time - b.time || a.path.localeCompare(b.path))
       .map(({ path }) => path);
     logger.debug(
-      `[claude-locate] files=${names.length} found=${found.length} outsideWindow=${outside} terminalSkipped=${terminalSkipped} claimed=${inWindow.length - found.length}`
+      `[claude-locate] files=${names.length} found=${found.length} outsideWindow=${outside} otherClientSkipped=${otherClientSkipped} claimed=${inWindow.length - found.length}`
     );
     return found;
   }
