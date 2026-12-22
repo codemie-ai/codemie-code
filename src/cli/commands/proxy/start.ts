@@ -27,7 +27,7 @@ import { isRestartableState, startFromState } from './otlp-cold-start.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
 import { profileDirToRecord } from './profile-scope.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
+import { isLocalFolderMachine, projectReplacingLocalFolder, refuseProfileOverIngest, replaceLocalFolder } from './local-replacement.js';
 
 export interface ProxyStartOptions {
   port?: string;
@@ -57,6 +57,7 @@ export function parsePortOption(value: string | undefined, fallback: number): nu
 export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   // Read before any status check, which can delete the state file the port is read from.
   const requestedPort = opts.port ? parsePortOption(opts.port, DEFAULT_DAEMON_PORT) : await requestedDaemonPort();
+  if (opts.profile !== undefined) await refuseProfileOverIngest(`codemie proxy start --profile ${opts.profile}`);
   // Loaded by name, as `proxy connect` loads it: without one the environment overrides the profile's values, and the
   // next connect would restart the daemon.
   const profileName = opts.profile ?? await ConfigLoader.getActiveProfileName(process.cwd());

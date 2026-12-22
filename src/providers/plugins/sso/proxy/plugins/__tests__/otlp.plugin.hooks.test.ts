@@ -149,6 +149,71 @@ describe('OtlpPlugin — a session proxy config wires the launch key and the des
   });
 });
 
+describe('OtlpPlugin — an ingest daemon config (ingestIntake) spools into the segment its ingest sender walks', () => {
+  const SESSION = '0b7c2e7a-1f4e-4c55-9a8e-2f6a5d7c9e22';
+  const RECORD = { ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true };
+  let home = '';
+
+  beforeEach(async () => {
+    const { mkdtemp } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    home = await mkdtemp(join(tmpdir(), 'otlp-plugin-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    appendSpoolMock.mockReset();
+    appendSpoolMock.mockResolvedValue(undefined);
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await (await import('@/utils/logger.js')).logger.close();
+    const { rm } = await import('node:fs/promises');
+    await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
+
+  async function post(config: Record<string, unknown>): Promise<number> {
+    const interceptor = new OtlpPlugin(hookLifecycle).createInterceptor({ config } as never);
+    const res = fakeResponse();
+    await interceptor.handleRequest(
+      hooksContext({ agentName: 'claude-code-otlp', hookEvents: [hookEvent(SESSION)] }),
+      {} as IncomingMessage,
+      res,
+      {} as ProxyHTTPClient
+    );
+    return res.statusCode;
+  }
+
+  it('the hooks land in the ingest sender segment, and the session is recorded for the ingest collection', async () => {
+    const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { ingestSender } = await import('../otlp-spool/sender.js');
+    const { currentSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    await writeIngestDestination(RECORD);
+    const segments: Array<string | undefined> = [];
+    appendSpoolMock.mockImplementation(async () => { segments.push(currentSpoolSegment()); });
+
+    expect(await post({ ingestIntake: true })).toBe(202);
+
+    const expected = (await ingestSender({ ...RECORD, savedAt: 1 })).segment;
+    expect(expected).toBeDefined();
+    expect(segments).toEqual([expected]);
+    const { sessionCollection } = await import('../otlp-spool/session-destination.js');
+    expect(await sessionCollection(SESSION)).toBe('ingest');
+  });
+
+  it('without ingestIntake the same record is not an intake: nothing is spooled under the ingest segment', async () => {
+    const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { ingestSender } = await import('../otlp-spool/sender.js');
+    const { currentSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    await writeIngestDestination(RECORD);
+    const segments: Array<string | undefined> = [];
+    appendSpoolMock.mockImplementation(async () => { segments.push(currentSpoolSegment()); });
+
+    await post({});
+
+    expect(segments).not.toContain((await ingestSender({ ...RECORD, savedAt: 1 })).segment);
+  });
+});
+
 describe('OtlpPlugin — POST /v1/analytics/hooks', () => {
   beforeEach(() => {
     appendSpoolMock.mockReset();

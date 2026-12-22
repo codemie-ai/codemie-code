@@ -52,7 +52,7 @@ async function senderOf(): Promise<import('../sender.js').Sender> {
 }
 
 /** A pending session with hooks and logs in `segment` (the spool root when undefined), recorded for `collection`. */
-async function seed(sessionId: string, segment: string | undefined, collection: 'ingest' | 'login' | undefined): Promise<void> {
+async function seed(sessionId: string, segment: string | undefined, collection: 'ingest' | 'login' | undefined, project = ''): Promise<void> {
   const dir = segment ? join(base, segment) : base;
   await mkdir(dir, { recursive: true });
   await writeFile(join(dir, `${sessionId}.hooks.ndjson`), hookLine(sessionId, 'evt-1'));
@@ -64,7 +64,7 @@ async function seed(sessionId: string, segment: string | undefined, collection: 
   if (collection) {
     await writeFile(
       join(base, `${sessionId}.destination.json`),
-      JSON.stringify({ project: '', environmentUrl: INGEST, owner: 'receiver', collection })
+      JSON.stringify({ project, environmentUrl: INGEST, owner: 'receiver', collection })
     );
   }
 }
@@ -153,6 +153,19 @@ describe('forwarding as an ingest sender', () => {
     expect(lower(hooks?.headers ?? {})).not.toEqual(expect.arrayContaining(['authorization']));
     expect(lower(hooks?.headers ?? {})).not.toContain('cookie');
     expect(lower(hooks?.headers ?? {})).not.toContain('x-codemie-project');
+    expect(lower(hooks?.headers ?? {})).not.toContain('x-codemie-session-id');
+  });
+
+  it('a project-bound session still sends neither the Project nor the Session-Id header', async () => {
+    await seed('s1', segment, 'ingest', 'minion-1');
+    await tickIngest(await senderOf());
+
+    const sent = posts();
+    expect(sent).toHaveLength(2);
+    for (const { headers } of sent) {
+      expect(lower(headers)).not.toContain('x-codemie-project');
+      expect(lower(headers)).not.toContain('x-codemie-session-id');
+    }
   });
 
   it('an unbound session of the ingest segment is sent, not discarded as no_project', async () => {

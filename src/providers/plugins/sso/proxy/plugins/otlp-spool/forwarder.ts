@@ -170,7 +170,16 @@ interface SendRequest {
 /** A recorded session's key and frozen record: all  needs. */
 export interface RecordGuard { key: string; record: EvidenceRecord }
 
+/** The identity headers an ingest sender never sends: the platform sets session and project from its trusted context. */
+const INGEST_STRIPPED_HEADERS: ReadonlySet<string> = new Set(['x-codemie-session-id', 'x-codemie-project']);
+
 async function requestHeaders(req: SendRequest): Promise<Record<string, string>> {
+  const headers = await attributionHeaders(req);
+  if (req.sender.kind !== 'ingest') return headers;
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !INGEST_STRIPPED_HEADERS.has(name.toLowerCase())));
+}
+
+async function attributionHeaders(req: SendRequest): Promise<Record<string, string>> {
   if (req.evidence && req.evidence.wireMode !== 'legacy') return evidenceHeaders(req.sessionId, req.evidence);
   // Unrecorded producers may supply durable spool metadata; a recorded session always answers to its record.
   const wireProject = req.recordedProject ?? req.project;

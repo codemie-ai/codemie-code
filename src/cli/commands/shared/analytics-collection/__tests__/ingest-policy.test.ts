@@ -34,6 +34,11 @@ describe('IngestPolicy.admit', () => {
     expect(gate).not.toHaveBeenCalled();
   });
 
+  it('stops when the receiver does not assign the owner, though a project is named: nothing is sent', async () => {
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', project: 'proj', receiverAssignsOwner: false });
+    await expect(new IngestPolicy().admit('sid-1', gate)).resolves.toBe('stop');
+  });
+
   it('stops when the record has no project', async () => {
     await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
     await expect(new IngestPolicy().admit('sid-1', gate)).resolves.toBe('stop');

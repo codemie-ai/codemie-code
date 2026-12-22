@@ -491,6 +491,26 @@ describe('AIConfigCheck', () => {
     }
   });
 
+  it('no profile on a home whose record is an ingest URL: still the no-configuration error, not the local folder row', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'doctor-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
+      h.listProfilesMock.mockResolvedValue([]);
+
+      const result = await new AIConfigCheck().run();
+
+      expect(result.details.map((d) => d.message)).not.toContain('No CLI profile: the analytics of this machine go to the local folder');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('passes with a fully configured non-SSO provider that requires auth', async () => {
     h.listProfilesMock.mockResolvedValue([{ name: 'default', active: true }]);
     h.getActiveProfileNameMock.mockResolvedValue('default');

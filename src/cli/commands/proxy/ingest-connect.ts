@@ -3,19 +3,24 @@
  * anything is written), and the connect itself — the ingest record, Claude Code's settings and the ingest daemon, with
  * no login, profile or prompt. Exits 0 only once the daemon answers `GET <state.url>/health`.
  */
-import { unlink } from 'node:fs/promises';
+import { readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import chalk from 'chalk';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
+import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
+import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
+import { withLocalSpool } from '@/cli/commands/shared/analytics-collection/local-spool.js';
 import {
+  readBackgroundChoice,
+  storedDestinationPath,
   validIngestUrl,
   writeIngestDestination,
   type IngestDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { CONNECTION_FILE, type DaemonState } from './daemon-manager.js';
 import { SHALLOW_TIMEOUT_MS } from './health-check.js';
-import { startIngestDaemon } from './ingest-daemon.js';
+import { startIngestDaemon, stopIngestDaemon } from './ingest-daemon.js';
 import { runClaudeCodeOtlp } from './claude-code-otlp-flow.js';
 import type { ConnectOptions, ConnectOutcome } from './connect-orchestrator.js';
 
@@ -79,6 +84,51 @@ async function removeConnectionRecord(): Promise<void> {
   }
 }
 
+/** A file's bytes, or `null` when it is absent. */
+async function readRaw(path: string): Promise<string | null> {
+  try {
+    return await readFile(path, 'utf-8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null;
+    throw error;
+  }
+}
+
+/** A file put back as `raw` was, or removed when it was absent. */
+async function restoreRaw(path: string, raw: string | null): Promise<void> {
+  if (raw === null) await rm(path, { force: true });
+  else await writeFile(path, raw, { encoding: 'utf-8', mode: 0o600 });
+}
+
+/**
+ * What a failed connect puts back: the previous destination record and connection record, and no ingest daemon of this
+ * run. Best effort: a step that fails is logged, the rest still run.
+ */
+async function rollback(previous: { destination: string | null; connection: string | null }): Promise<void> {
+  const steps: Array<() => Promise<unknown>> = [
+    () => stopIngestDaemon(),
+    () => restoreRaw(storedDestinationPath(), previous.destination),
+    () => restoreRaw(CONNECTION_FILE, previous.connection),
+  ];
+  for (const step of steps) {
+    try {
+      await step();
+    } catch (error) {
+      logger.warn('[proxy] Credential-less connect rollback step failed', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    }
+  }
+}
+
+/** The local folder's half-done moves settled and its spool removed, once the ingest record has replaced it. */
+async function settleLocalFolder(): Promise<void> {
+  try {
+    await withLocalSpool(resolveMarkers);
+    await rm(localSpoolRoot(), { recursive: true, force: true });
+  } catch (error) {
+    logger.warn('[proxy] the local spool was not cleaned after the local folder was replaced', ...sanitizeLogArgs(error));
+  }
+}
+
 const NOTHING_WIRED: ConnectOutcome = { wired: false, targets: new Set() };
 
 function fail(reason: string): ConnectOutcome {
@@ -101,14 +151,21 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     ...(args.project !== undefined && { project: args.project.trim() }),
     ...(args.consent !== undefined && { consent: args.consent as 'yes' | 'no' }),
   };
+  const wasLocalFolder = (await readBackgroundChoice()).kind === 'local-folder';
+  const previous = { destination: await readRaw(storedDestinationPath()), connection: await readRaw(CONNECTION_FILE) };
+  /** A failure after the first write: the machine is put back as it was, then the reason is reported. */
+  const failAndRollback = async (reason: string): Promise<ConnectOutcome> => {
+    await rollback(previous);
+    return fail(reason);
+  };
+
   let state: DaemonState;
   try {
     await writeIngestDestination(record);
-    await removeConnectionRecord();
     state = await startIngestDaemon();
   } catch (error) {
     logger.warn('[proxy] Credential-less connect failed', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
-    return fail(error instanceof ConfigurationError ? error.message : `the ingest daemon was not started: ${error instanceof Error ? error.message : String(error)}`);
+    return failAndRollback(error instanceof ConfigurationError ? error.message : `the ingest daemon was not started: ${error instanceof Error ? error.message : String(error)}`);
   }
 
   const written = await runClaudeCodeOtlp({
@@ -117,11 +174,15 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     daemon: state,
   });
   if (!written.ok) {
+    await rollback(previous);
     process.exitCode = 1;
     return NOTHING_WIRED;
   }
   console.log(chalk.cyan(ingestModeLine(record)));
   const unhealthy = await healthFailure(state.url);
-  if (unhealthy) return fail(unhealthy);
+  if (unhealthy) return failAndRollback(unhealthy);
+  // Connected: only now the login connection record goes and a local folder is settled.
+  await removeConnectionRecord();
+  if (wasLocalFolder) await settleLocalFolder();
   return { wired: true, targets: new Set(['claudeCodeOtlp']) };
 }

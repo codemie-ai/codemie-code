@@ -9,10 +9,13 @@ import type { CollectionPolicy } from '@/agents/core/types.js';
 import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { readBackgroundChoice } from './stored-destination.js';
 
-/** The project the ingest record names; `undefined` when it names none or the record is not an ingest one. */
+/**
+ * The project the ingest record names; `undefined` when it names none, the record is not an ingest one or the receiver
+ * does not assign the owner (no owner exists, so nothing is gathered).
+ */
 async function recordedProject(): Promise<string | undefined> {
   const choice = await readBackgroundChoice();
-  return choice.kind === 'ingest' ? choice.value.project : undefined;
+  return choice.kind === 'ingest' && choice.value.receiverAssignsOwner ? choice.value.project : undefined;
 }
 
 export class IngestPolicy implements CollectionPolicy {

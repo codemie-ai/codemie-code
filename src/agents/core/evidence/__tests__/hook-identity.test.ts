@@ -25,7 +25,7 @@ vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: asyn
 vi.mock('@/utils/logger.js', () => ({ logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() } }));
 
 const { currentEvidenceIdentity } = await import('../hook-identity.js');
-const { apiIdentity, ownerHash } = await import('../api-identity.js');
+const { apiIdentity, ownerHash, RECEIVER_OWNER_HASH } = await import('../api-identity.js');
 const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
 
 const SYNC = 'https://codemie.example.com/code-assistant-api';
@@ -80,5 +80,28 @@ describe('currentEvidenceIdentity with a stopped daemon on an upgraded home (EPM
     await expect(currentEvidenceIdentity(null)).resolves.toEqual({ api_identity: apiIdentity('https://ingest.example.com/api'), owner_hash: RECEIVER_OWNER_HASH });
     choiceMock.mockResolvedValue({ kind: 'ingest', value: { ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: false, savedAt: 1 } });
     await expect(currentEvidenceIdentity(null)).resolves.toBeNull();
+  });
+});
+
+describe('currentEvidenceIdentity under an ingest record', () => {
+  const ingest = { kind: 'ingest' as const, value: { ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true, savedAt: 1 } };
+  const sessionProxy = { project: 'p', environmentUrl: SYNC, owner: 'dev@example.com', source: 'session-proxy' as const };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    readStateMock.mockResolvedValue(null);
+    readStoredMock.mockResolvedValue({ kind: 'none' });
+    readRecordMock.mockResolvedValue(null);
+    choiceMock.mockResolvedValue(ingest);
+    storedLoginMock.mockImplementation(async (url: string) => (url === SYNC ? login(url) : null));
+  });
+
+  it('a hook with no destination (a background session) is keyed by the receiver owner on the ingest URL', async () => {
+    await expect(currentEvidenceIdentity(null)).resolves.toEqual({ api_identity: apiIdentity(ingest.value.ingestUrl), owner_hash: RECEIVER_OWNER_HASH });
+  });
+
+  it('a hook of a session-proxy launch is not: the record is not read and the key is the stamp\'s login', async () => {
+    await expect(currentEvidenceIdentity(sessionProxy)).resolves.not.toEqual({ api_identity: apiIdentity(ingest.value.ingestUrl), owner_hash: RECEIVER_OWNER_HASH });
+    expect(choiceMock).not.toHaveBeenCalled();
   });
 });

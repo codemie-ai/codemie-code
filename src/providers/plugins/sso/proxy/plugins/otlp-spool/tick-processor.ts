@@ -41,7 +41,8 @@ import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
 import { applyRefusals } from './consent-refusal.js';
 import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readStoredDestination, type IngestDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 
 type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
 
@@ -254,6 +255,18 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
     // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
     const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return await applyRefusals({ owner_hash, api_identity }, { segment: spoolSegment(stored.value) });
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * A stored consent "no" of the ingest record stops and deletes what it refuses in the ingest segment, keyed by the
+ * receiver's owner on the ingest URL. Never throws.
+ */
+export async function applyIngestRefusals(record: IngestDestination, segment: string | undefined): Promise<number> {
+  try {
+    return await applyRefusals({ owner_hash: RECEIVER_OWNER_HASH, api_identity: apiIdentity(record.ingestUrl) }, segment ? { segment } : {});
   } catch {
     return 0;
   }

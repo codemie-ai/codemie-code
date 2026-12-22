@@ -18,6 +18,7 @@ const STATE = {
 
 let home: string;
 let startIngestDaemon: ReturnType<typeof vi.fn>;
+let stopIngestDaemon: ReturnType<typeof vi.fn>;
 let resolveConnectProfile: ReturnType<typeof vi.fn>;
 let promptAnalyticsConfirmation: ReturnType<typeof vi.fn>;
 let configLoad: ReturnType<typeof vi.fn>;
@@ -57,9 +58,11 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.join(' ')); });
   process.exitCode = undefined;
   startIngestDaemon = vi.fn(async () => STATE);
+  stopIngestDaemon = vi.fn(async () => true);
   vi.doMock('../ingest-daemon.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../ingest-daemon.js')>()),
     startIngestDaemon,
+    stopIngestDaemon,
   }));
   resolveConnectProfile = vi.fn();
   vi.doMock('../connect-destination.js', async (importOriginal) => ({
@@ -142,14 +145,14 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(errors).toEqual([]);
   });
 
-  it('writes the record before the daemon starts, merges the settings, and drops proxy-connection.json', async () => {
+  it('writes the record before the daemon starts, merges the settings, and drops proxy-connection.json once connected', async () => {
     const p = await paths();
     const { mkdirSync } = await import('node:fs');
     mkdirSync(join(home, '.codemie'), { recursive: true });
     writeFileSync(p.connection, '{"profile":"old"}');
     startIngestDaemon.mockImplementation(async () => {
       expect(existsSync(p.record)).toBe(true);
-      expect(existsSync(p.connection)).toBe(false);
+      expect(existsSync(p.connection)).toBe(true);
       return STATE;
     });
 
@@ -162,6 +165,7 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(env.OTEL_EXPORTER_OTLP_HEADERS).toContain(STATE.gatewayKey);
     expect(JSON.parse(env.CODEMIE_ANALYTICS_PROJECT_FILTER)).toHaveLength(1);
     expect(startIngestDaemon).toHaveBeenCalledTimes(1);
+    expect(existsSync(p.connection)).toBe(false);
   });
 
   it('without --project tracks no folder and says nothing will be sent', async () => {
@@ -232,5 +236,74 @@ describe('proxy connect --credential-less: a valid call', () => {
     await writeStoredDestination({ project: 'p', environmentUrl: 'https://codemie.example.com/api', owner: 'o', loginUrl: 'https://codemie.example.com' });
 
     expect((await readBackgroundChoice()).kind).toBe('project');
+  });
+});
+
+describe('proxy connect --credential-less: a failed connect leaves the machine as it was', () => {
+  const PREVIOUS = '{"version":2,"project":"p","environmentUrl":"https://codemie.example.com/api","owner":"o","loginUrl":"https://codemie.example.com","savedAt":1}';
+
+  async function seedLogin(): Promise<Awaited<ReturnType<typeof paths>>> {
+    const p = await paths();
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    writeFileSync(p.record, PREVIOUS);
+    writeFileSync(p.connection, '{"profile":"old"}');
+    return p;
+  }
+
+  it.each([
+    ['/health does not answer', () => fetchMock.mockImplementation(async () => { throw new TypeError('fetch failed'); })],
+    ['the daemon does not start', () => startIngestDaemon.mockImplementation(async () => { throw new Error('port busy'); })],
+  ])('%s: the previous record and connection record are restored and the ingest daemon is stopped', async (_name, arrange) => {
+    const p = await seedLogin();
+    arrange();
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(readFileSync(p.record, 'utf-8')).toBe(PREVIOUS);
+    expect(readFileSync(p.connection, 'utf-8')).toBe('{"profile":"old"}');
+    expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first connect that fails leaves no record behind', async () => {
+    const p = await paths();
+    fetchMock.mockImplementation(async () => new Response('no', { status: 503 }));
+
+    await connect({}, { project: 'minion-1' });
+
+    expect(existsSync(p.record)).toBe(false);
+  });
+});
+
+describe('proxy connect --credential-less: over the local folder', () => {
+  it('settles the local folder: its spool is removed once the ingest record replaces it', async () => {
+    const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { localSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js');
+    const { mkdirSync } = await import('node:fs');
+    await writeLocalFolderDestination();
+    mkdirSync(localSpoolRoot(), { recursive: true });
+    writeFileSync(join(localSpoolRoot(), 'left-behind'), 'x');
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(true);
+    expect(existsSync(localSpoolRoot())).toBe(false);
+  });
+
+  it('a failed connect keeps the local folder record and its spool', async () => {
+    const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { localSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js');
+    const { mkdirSync } = await import('node:fs');
+    await writeLocalFolderDestination();
+    mkdirSync(localSpoolRoot(), { recursive: true });
+    fetchMock.mockImplementation(async () => new Response('no', { status: 503 }));
+
+    await connect({}, { project: 'minion-1' });
+
+    const { readBackgroundChoice } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    expect((await readBackgroundChoice()).kind).toBe('local-folder');
+    expect(existsSync(localSpoolRoot())).toBe(true);
   });
 });

@@ -19,8 +19,9 @@ export async function currentEvidenceIdentity(
 ): Promise<{ api_identity: string; owner_hash: string } | null> {
   try {
     // The credential-less collection names no login: its record's receiver-assigned owner on the ingest URL.
-    const choice = await readBackgroundChoice();
-    if (choice.kind === 'ingest') {
+    // A session-proxy destination is a login's: the stamp keys it so, and so does this.
+    const choice = !destination || destination.source === 'background' ? await readBackgroundChoice() : null;
+    if (choice?.kind === 'ingest') {
       return choice.value.receiverAssignsOwner ? { api_identity: apiIdentity(choice.value.ingestUrl), owner_hash: RECEIVER_OWNER_HASH } : null;
     }
     const auth = await resolveHookCredentials({ destination, recordedProfile: opts.recordedProfile === true });

@@ -22,6 +22,7 @@ import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection
 import {
   applyConsentRefusals,
   applyStoredDestinationRefusals,
+  applyIngestRefusals,
   processSessionTick,
   type SessionTickOptions,
 } from './otlp-spool/tick-processor.js';
@@ -316,14 +317,21 @@ class OtlpInterceptor implements ProxyInterceptor {
     // A background daemon whose stored destination is an ingest URL sends as the ingest sender: no login is read,
     // refreshed or signed in, and a stored login is never a fallback. An unreadable record falls through to the
     // login path, which sends nothing for it (`forwardingLogin`).
-    if (!this.config?.analyticsDestination) {
+    if (this.config?.ingestIntake) {
       const choice = await readBackgroundChoice();
       if (choice.kind === 'ingest') {
         const sender = await ingestSender(choice.value);
+        // An ingest daemon walks and sweeps this one segment only (gated on its own mode), so caching it is safe; the
+        // sweep then also expires the sessions of an earlier ingest URL's segment under retention.
         this.segment = sender.segment;
+        // A stored consent "no" still stops what it refuses; held hook events still expire under retention.
+        await applyIngestRefusals(choice.value, sender.segment);
         await this.walkSessions(sender, undefined, options);
+        await processPendingOwner(undefined);
         return;
       }
+      // An ingest daemon whose record changed has no login to send with: it sends nothing until it is replaced.
+      return;
     }
 
     await this.refreshCredentialsIfStale(true);
