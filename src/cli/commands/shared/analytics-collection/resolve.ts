@@ -4,16 +4,19 @@
 import { BackendPolicy, SessionProxyPolicy } from '@/agents/core/collection-policy.js';
 import { backendCollection } from './backend.js';
 import { destinationFromEnv } from './destination.js';
+import { ingestCollection } from './ingest.js';
 import { localCollection } from './local.js';
 import { readBackgroundChoice } from './stored-destination.js';
 import type { AnalyticsCollection } from './types.js';
 
 /**
  * The machine's collection, the one a command acts on: the local one when the stored background record is the local
- * folder, else the backend one — an unreadable record included. Reads no environment.
+ * folder, the ingest one when it is an ingest URL, else the backend one — an unreadable record included. Reads no environment.
  */
 export async function backgroundCollection(): Promise<AnalyticsCollection> {
-  return (await readBackgroundChoice()).kind === 'local-folder' ? localCollection() : backendCollection();
+  const { kind } = await readBackgroundChoice();
+  if (kind === 'local-folder') return localCollection();
+  return kind === 'ingest' ? ingestCollection() : backendCollection();
 }
 
 export type CollectionLaunch = 'session-proxy' | 'none' | null;
