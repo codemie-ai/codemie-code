@@ -56,7 +56,11 @@ async function writePackage(prefix: string, version: string, options: FakePackag
   await writeFile(path.join(packageDir, 'package.json'), JSON.stringify({ type: 'module', version, bin }));
   await writeFile(
     path.join(packageDir, 'scripts', 'postinstall.mjs'),
-    "import { writeFileSync } from 'node:fs';\nwriteFileSync('postinstall-ran', process.env.npm_config_prefix);\n"
+    [
+      "import { writeFileSync } from 'node:fs';",
+      'const prefixes = new Set([process.env.npm_config_prefix, process.env.NPM_CONFIG_PREFIX]);',
+      "writeFileSync('postinstall-ran', [...prefixes].filter(Boolean).join());"
+    ].join('\n')
   );
   for (const name of commands) {
     await writeFile(path.join(packageDir, 'bin', `${name}.js`), launcher);
@@ -141,10 +145,16 @@ describe('installCliVersion', () => {
       expect(await commands()).toEqual(['codemie', 'codemie-added', 'codemie-taken'].map(commandFile).sort());
     });
 
-    it('runs postinstall from the final location', async () => {
+    it('runs postinstall from the final location, with the prefix of this install only', async () => {
+      // npm reads the variable in either case, and Windows keeps just one of the two spellings
+      vi.stubEnv('NPM_CONFIG_PREFIX', path.join(prefix, 'another-prefix'));
       npmInstalls();
 
-      await installCliVersion(NEW);
+      try {
+        await installCliVersion(NEW);
+      } finally {
+        vi.unstubAllEnvs();
+      }
 
       expect(await readFile(path.join(packageDir, 'postinstall-ran'), 'utf8')).toBe(prefix);
     });

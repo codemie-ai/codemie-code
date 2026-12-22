@@ -222,6 +222,8 @@ async function runPostinstall(packageDir: string, prefix: string): Promise<void>
     const result = await exec(process.execPath, [path.join(packageDir, 'scripts', 'postinstall.mjs')], {
       cwd: packageDir,
       env: { npm_config_global: 'true', npm_config_prefix: prefix },
+      // The same settings in upper case, inherited from the user's environment, could win over the ones above
+      unsetEnv: ['NPM_CONFIG_GLOBAL', 'NPM_CONFIG_PREFIX'],
       timeout: POSTINSTALL_TIMEOUT_MS,
       closeStdin: true
     });
