@@ -81,10 +81,10 @@ async function transcriptEntrypoint(path: string): Promise<string | undefined> {
  * The transcript paths named by CodeMie records and ownership markers of sessions other than
  * `sessionId`, read from the files last written at or after `since` (the run's start).
  *
- * Skipping the older files is safe: a record or marker names a transcript only once it exists, and
- * the file is rewritten whenever its content changes, so one last written before `since` can name
- * only transcripts that began before `since` — which the run's window already excludes. The next-record
- * scan applies the same rule. (It would not hold if the system clock were set back after the write.)
+ * Skipping the older files is safe: SessionStart names a transcript before Claude creates it, but the
+ * UserPromptSubmit hook saves the record again when the first prompt is sent, so a record whose
+ * transcript began in the window was written in the window. The next-record scan applies the same
+ * rule. (It would not hold if the system clock were set back after the write.)
  */
 async function claimedTranscripts(sessionId: string, since: number): Promise<Set<string>> {
   const claimed = new Set<string>();
