@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- The package no longer installs `codemie-code` binaries that are never run, so installs and updates are smaller: about 160 MB less on Windows x64, 110 MB on Intel Macs, 140 MB on Linux arm64 and 440 MB on Linux x64
+
 ### Fixed
 
 - The automatic update and `codemie self-update` give the install 5 minutes instead of 1, so a slow disk, network or antivirus is much less likely to interrupt it and leave no `codemie` command

@@ -44,13 +44,16 @@ vi.mock('../../../utils/logger.js', () => ({
 }));
 
 const PACKAGE_NAME = '@codemieai/codemie-opencode';
+const PLATFORMS = ['darwin-arm64', 'darwin-x64', 'linux-arm64', 'linux-x64', 'windows-x64'];
 
-function readDependencyVersion(): string {
+interface PackageJson {
+  dependencies: Record<string, string>;
+  optionalDependencies: Record<string, string>;
+}
+
+function readPackageJson(): PackageJson {
   const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../../..');
-  const pkg = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf-8')) as {
-    dependencies: Record<string, string>;
-  };
-  return pkg.dependencies[PACKAGE_NAME];
+  return JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf-8')) as PackageJson;
 }
 
 describe('CodeMieCodePlugin version support', () => {
@@ -58,10 +61,15 @@ describe('CodeMieCodePlugin version support', () => {
     vi.clearAllMocks();
   });
 
-  it('should declare the package.json dependency version as the supported version', async () => {
+  it('should ship one binary per platform, all at the supported version, and not the wrapper package', async () => {
     const { CodeMieCodePluginMetadata } = await import('../codemie-code.plugin.js');
+    const { dependencies, optionalDependencies } = readPackageJson();
 
-    expect(CodeMieCodePluginMetadata.supportedVersion).toBe(readDependencyVersion());
+    const binaries = Object.entries(optionalDependencies).filter(([name]) => name.startsWith(PACKAGE_NAME));
+    expect(Object.fromEntries(binaries)).toEqual(
+      Object.fromEntries(PLATFORMS.map((p) => [`${PACKAGE_NAME}-${p}`, CodeMieCodePluginMetadata.supportedVersion]))
+    );
+    expect(dependencies).not.toHaveProperty([PACKAGE_NAME]);
   });
 
   it('should not declare a minimum supported version so no installed build is blocked', async () => {
@@ -74,13 +82,13 @@ describe('CodeMieCodePlugin version support', () => {
     const processes = await import('../../../utils/processes.js');
     vi.mocked(processes.installGlobal).mockResolvedValue(undefined);
 
-    const { CodeMieCodePlugin } = await import('../codemie-code.plugin.js');
+    const { CodeMieCodePlugin, CodeMieCodePluginMetadata } = await import('../codemie-code.plugin.js');
     const plugin = new CodeMieCodePlugin();
 
     await plugin.installVersion('supported');
 
     expect(processes.installGlobal).toHaveBeenCalledWith(PACKAGE_NAME, {
-      version: readDependencyVersion(),
+      version: CodeMieCodePluginMetadata.supportedVersion,
     });
   });
 });

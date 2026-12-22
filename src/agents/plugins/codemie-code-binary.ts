@@ -5,8 +5,9 @@ import { logger } from '../../utils/logger.js';
 
 /**
  * Platform-specific package name mapping for @codemieai/codemie-opencode.
- * The wrapper package lists these as optionalDependencies; npm only downloads
- * the one matching the current platform.
+ * package.json lists these as optionalDependencies, so npm downloads only the one matching the current
+ * platform. The wrapper package is not a dependency: it also brings the baseline and musl builds, which
+ * nothing runs and which add 110-440 MB to an install on x64 and Linux.
  */
 export function getPlatformPackage(): string | null {
   const platform = process.platform;
