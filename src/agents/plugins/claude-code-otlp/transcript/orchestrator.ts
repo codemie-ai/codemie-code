@@ -59,7 +59,9 @@ import {
   type SessionSummaryAccumulator,
   type NamedInvocationCounts,
 } from './session-summary.js';
+import { withConfirmedKeys } from '@/agents/core/confirmed-names.js';
 import {
+  collectConfirmedNames,
   collectFailedToolUseIds,
   collectToolOutcomes,
   extractNamedInvocations,
@@ -394,6 +396,7 @@ async function buildFullAccumulator(
 ): Promise<{
   acc: SessionSummaryAccumulator;
   named: NamedInvocationCounts;
+  confirmed: ReturnType<typeof collectConfirmedNames>;
   startedAt: string;
   endedAt: string;
   hasOwnLines: boolean;
@@ -404,7 +407,7 @@ async function buildFullAccumulator(
   try {
     raw = await readFile(transcriptPath, 'utf-8');
   } catch {
-    return { acc, named: extractOrderedNamedInvocations([]), startedAt: '', endedAt: '', hasOwnLines: false };
+    return { acc, named: extractOrderedNamedInvocations([]), confirmed: collectConfirmedNames([], new Map()), startedAt: '', endedAt: '', hasOwnLines: false };
   }
 
   // Lines a continued session copied from its parent are not its own work: dropped here so no
@@ -487,7 +490,9 @@ async function buildFullAccumulator(
   const { slashPromptIds } = pass.snapshot;
   // An Agent call counts once its result has arrived and succeeded: a denied/errored or still
   // unresolved call stays out of `agents` (the next Stop recomputes from the whole transcript).
-  const named = extractOrderedNamedInvocations(parsedLines, slashPromptIds, collectToolOutcomes(parsedLines));
+  const toolOutcomes = collectToolOutcomes(parsedLines);
+  const named = extractOrderedNamedInvocations(parsedLines, slashPromptIds, toolOutcomes);
+  const confirmed = collectConfirmedNames(parsedLines, toolOutcomes);
   acc.commandsInOrder = named.commandsInOrder;
 
   const { linesAdded, linesRemoved } = collectEditLineStats(parsedLines);
@@ -511,7 +516,7 @@ async function buildFullAccumulator(
   // placeholder and local-command lines written when a continuation is opened and closed are not.
   const hasOwnLines = parsedLines.some(isOwnActivityLine);
 
-  return { acc, named, startedAt, endedAt, hasOwnLines };
+  return { acc, named, confirmed, startedAt, endedAt, hasOwnLines };
 }
 
 /**
@@ -736,7 +741,7 @@ async function deriveMainEvents(
   }
 
   if (trigger === 'Stop' || trigger === 'SessionEnd') {
-    const { acc, named, startedAt, endedAt, hasOwnLines } = await buildFullAccumulator(
+    const { acc, named, confirmed, startedAt, endedAt, hasOwnLines } = await buildFullAccumulator(
       transcriptPath,
       trigger === 'SessionEnd',
       deferredCandidates(state),
@@ -763,7 +768,7 @@ async function deriveMainEvents(
     summaryEvent.api_calls = Object.values(state.openRequests).filter(
       (r) => (r.scopeKind === 'main' || r.scopeKind === 'skill') && !r.agentId && !r.isApiError
     ).length;
-    events.push(summaryEvent);
+    events.push(withConfirmedKeys(summaryEvent, { skills: confirmed.skills, agents: confirmed.agents }));
     refreshSummaryPriceMeta(events, state);
   }
 
@@ -1338,6 +1343,7 @@ interface SubagentScanResult {
   toolErrors: Record<string, number>;
   toolResults: number;
   skillsInvoked: Record<string, number>;
+  confirmedSkills: ReadonlySet<string>;
   startedAt: string;
   endedAt: string;
   durationMs: number;
@@ -1373,6 +1379,7 @@ async function scanSubagentTranscript(filePath: string): Promise<SubagentScanRes
     toolErrors: {},
     toolResults: 0,
     skillsInvoked: {},
+    confirmedSkills: new Set(),
     startedAt: '',
     endedAt: '',
     durationMs: 0,
@@ -1419,6 +1426,7 @@ async function scanSubagentTranscript(filePath: string): Promise<SubagentScanRes
 
   const toolResults = countToolResults(parsedLines);
   const named = extractNamedInvocations(parsedLines);
+  const { skills: confirmedSkills } = collectConfirmedNames(parsedLines, collectToolOutcomes(parsedLines));
   const startedAt = firstTimestamp(parsedLines);
   const endedAt = firstTimestamp([...parsedLines].reverse());
   const diff = Date.parse(endedAt) - Date.parse(startedAt);
@@ -1429,6 +1437,7 @@ async function scanSubagentTranscript(filePath: string): Promise<SubagentScanRes
     toolErrors,
     toolResults,
     skillsInvoked: named.skillInvocations,
+    confirmedSkills,
     startedAt,
     endedAt,
     durationMs,
@@ -1528,20 +1537,19 @@ async function deriveSubagentEvents(
 
   const scan = await scanSubagentTranscript(subagentFile.filePath);
   if (!scan.isEmpty) {
-    events.push(
-      buildSubagentUsageEvent(
-        sessionId,
-        subagentFile,
-        usageRequestsForAgent,
-        scan.toolCalls,
-        scan.toolErrors,
-        scan.toolResults,
-        scan.skillsInvoked,
-        scan.startedAt,
-        scan.endedAt,
-        scan.durationMs
-      )
+    const usageEvent = buildSubagentUsageEvent(
+      sessionId,
+      subagentFile,
+      usageRequestsForAgent,
+      scan.toolCalls,
+      scan.toolErrors,
+      scan.toolResults,
+      scan.skillsInvoked,
+      scan.startedAt,
+      scan.endedAt,
+      scan.durationMs
     );
+    events.push(withConfirmedKeys(usageEvent, { skills: scan.confirmedSkills }));
   }
 
   return events;

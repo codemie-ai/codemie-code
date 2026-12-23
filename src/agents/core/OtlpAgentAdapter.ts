@@ -14,6 +14,7 @@ import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from '
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { reducePrompt } from './analytics-reduction.js';
 import { reduceHookEvent } from './hook-event-keep-list.js';
+import type { ConfirmedNames } from './confirmed-names.js';
 import { isReductionOn } from '@/utils/analytics-reduction-setting.js';
 import { isReducedSession, markReducedSession } from './reduced-session.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
@@ -641,12 +642,20 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     };
     // The one event_id call site: over the pre-reduction payload.
     event['event_id'] = this.buildEventId(event, limited, String(event['timestamp']), { reduced: ctx.reduced });
-    return ctx.reduced ? this.reduceEvent(event) : event;
+    return ctx.reduced ? this.reduceEvent(event, this.confirmedNames(event['type'], hookEvent)) : event;
   }
 
   /** Last step with reduction on: stamp the decision, then reduce the event as every other producer does. */
-  private reduceEvent(event: Record<string, unknown>): Record<string, unknown> {
-    return reduceHookEvent({ ...event, analytics_reduction: true });
+  private reduceEvent(event: Record<string, unknown>, confirmed?: ConfirmedNames): Record<string, unknown> {
+    return reduceHookEvent({ ...event, analytics_reduction: true }, confirmed);
+  }
+
+  /**
+   * The skill and agent names of an event the subclass can prove real, so reduction keeps them even with a space in
+   * them. `type` is the resolved wire type, `hookEvent` the payload as the subclass returned it. Default: none.
+   */
+  protected confirmedNames(_type: unknown, _hookEvent: Record<string, unknown>): ConfirmedNames | undefined {
+    return undefined;
   }
 
   /**

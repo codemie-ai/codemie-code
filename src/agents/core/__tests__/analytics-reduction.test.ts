@@ -308,6 +308,24 @@ describe('object keys and model-written names (EPMCDME-19112)', () => {
     });
   });
 
+  it('keeps a confirmed name with a space and still replaces an unconfirmed one beside it', () => {
+    const out = reduceHookEvent(
+      { skills: { [FREE_TEXT]: 1, 'my skill': 2 }, tools: { 'my skill': 1 }, skill_name: 'my skill', agent_type: FREE_TEXT },
+      { fields: new Set(['skill_name']), keys: { skills: new Set(['my skill']) } }
+    ) as Record<string, unknown>;
+    expect(out).toEqual({
+      skills: { 'REDACTED:SKILLS': 1, 'my skill': 2 },
+      tools: { 'REDACTED:TOOLS': 1 },
+      skill_name: 'my skill',
+      agent_type: 'REDACTED:AGENT-TYPE',
+    });
+  });
+
+  it('does not extend a confirmed key to the entries nested under it', () => {
+    const out = reduceHookEvent({ skills: { 'my skill': { 'my skill': 1 } } }, { keys: { skills: new Set(['my skill']) } }) as Record<string, unknown>;
+    expect(out.skills).toEqual({ 'my skill': { 'REDACTED:SKILLS': 1 } });
+  });
+
   it('keeps a real skill name and the empty name of an event that is not a skill call', () => {
     expect((reduceHookEvent({ skill_name: 'codemie:msgraph' }) as Record<string, unknown>).skill_name).toBe('codemie:msgraph');
     expect((reduceHookEvent({ skill_name: '' }) as Record<string, unknown>).skill_name).toBe('');

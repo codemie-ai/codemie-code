@@ -8,10 +8,11 @@
 import { logger } from '@/utils/logger.js';
 import { TICKET_RE, extractTicketMentions, findMrRefs, findTicketRefs } from './ticket-parser.js';
 import { autoPromptMarker, resolveCommandFields } from './prompt-grammar.js';
+import type { ConfirmedNames } from './confirmed-names.js';
 
 export interface KeepList {
   readonly keep: ReadonlySet<string>;
-  /** Kept string fields the model writes (a name taken from tool input): sent only when identifier-like, else replaced. */
+  /** Kept string fields the model writes (a name taken from tool input): sent only when identifier-like or confirmed by the producer, else replaced. */
   readonly identifier?: ReadonlySet<string>;
   readonly nested?: Readonly<Record<string, KeepList>>;
 }
@@ -188,7 +189,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 // `field` names the placeholder; it differs from `key` when `key` is free text that must not reach the output.
-function reduceValue(key: string, value: unknown, keepList: KeepList, field: string = key): unknown {
+function reduceValue(key: string, value: unknown, keepList: KeepList, field: string, confirmed?: ConfirmedNames): unknown {
   if (value === null || value === undefined) {
     return value;
   }
@@ -200,10 +201,10 @@ function reduceValue(key: string, value: unknown, keepList: KeepList, field: str
     return reduceRecord(value, nested);
   }
   if (keepList.identifier?.has(key) && typeof value === 'string') {
-    return value === '' || NESTED_IDENTIFIER_RE.test(value) ? value : placeholder(field);
+    return value === '' || confirmed?.fields?.has(key) || NESTED_IDENTIFIER_RE.test(value) ? value : placeholder(field);
   }
   if (keepList.keep.has(key)) {
-    return reduceKept(field, value);
+    return reduceKept(field, value, confirmed?.keys?.[key]);
   }
   if (Array.isArray(value)) {
     return [placeholder(field)];
@@ -219,18 +220,18 @@ export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
  * A kept key keeps its string verbatim, except a field on the keep-list's `identifier` set. A container
  * (array/object) under a kept key keeps scalars and identifier-like strings and keys only; any other
  * nested string or key is replaced. A replaced key becomes `REDACTED:<FIELD>` (the parent field, never
- * the key's text; `REDACTED:KEY` at the top level of a record). Entries that land on one key are
- * merged: numbers summed, objects merged, arrays concatenated, otherwise the first value stays.
+ * the key's text; `REDACTED:KEY` at the top level of a record), unless it is one of `confirmedKeys`, the
+ * container's own keys the producer proved to be real names. Entries that land on one key are merged: numbers summed, objects merged, arrays concatenated, otherwise the first value stays.
  */
-function reduceKept(key: string, value: unknown): unknown {
+function reduceKept(key: string, value: unknown, confirmedKeys?: ReadonlySet<string>): unknown {
   if (typeof value === 'string') {
     return value;
   }
-  return reduceNested(key, value);
+  return reduceNested(key, value, confirmedKeys);
 }
 
-function reduceKey(key: string, field: string): string {
-  return NESTED_IDENTIFIER_RE.test(key) ? key : placeholder(field);
+function reduceKey(key: string, field: string, confirmedKeys?: ReadonlySet<string>): string {
+  return NESTED_IDENTIFIER_RE.test(key) || confirmedKeys?.has(key) ? key : placeholder(field);
 }
 
 function defineEntry(out: Record<string, unknown>, key: string, value: unknown): void {
@@ -258,7 +259,7 @@ function setReducedEntry(out: Record<string, unknown>, key: string, value: unkno
   // otherwise keep the first value: both are already reduced placeholders or counts
 }
 
-function reduceNested(key: string, value: unknown): unknown {
+function reduceNested(key: string, value: unknown, confirmedKeys?: ReadonlySet<string>): unknown {
   if (value === null || value === undefined || typeof value === 'number' || typeof value === 'boolean') {
     return value;
   }
@@ -272,21 +273,24 @@ function reduceNested(key: string, value: unknown): unknown {
     const out: Record<string, unknown> = {};
     for (const entryKey of Object.keys(value)) {
       const entryField = NESTED_IDENTIFIER_RE.test(entryKey) ? entryKey : key;
-      setReducedEntry(out, reduceKey(entryKey, key), reduceNested(entryField, value[entryKey]));
+      setReducedEntry(out, reduceKey(entryKey, key, confirmedKeys), reduceNested(entryField, value[entryKey]));
     }
     return out;
   }
   return placeholder(key);
 }
 
-/** Reduce one record against its keep-list. Never throws; a failing field becomes `REDACTED:FAILED`. */
-export function reduceRecord<T extends Record<string, unknown>>(record: T, keepList: KeepList): T {
+/**
+ * Reduce one record against its keep-list. Never throws; a failing field becomes `REDACTED:FAILED`.
+ * `confirmed` lists the names the producer proved real: they stay as written even with a space in them.
+ */
+export function reduceRecord<T extends Record<string, unknown>>(record: T, keepList: KeepList, confirmed?: ConfirmedNames): T {
   const out: Record<string, unknown> = {};
   for (const key of Object.keys(record)) {
     const outKey = reduceKey(key, 'key');
     try {
       const field = NESTED_IDENTIFIER_RE.test(key) ? key : 'key';
-      setReducedEntry(out, outKey, reduceValue(key, record[key], keepList, field));
+      setReducedEntry(out, outKey, reduceValue(key, record[key], keepList, field, confirmed));
     } catch (err) {
       setReducedEntry(out, outKey, FAILED);
       // AC15: the failure is logged outside debug mode too (the log file only), without content.

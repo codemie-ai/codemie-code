@@ -2098,6 +2098,21 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       expect(forwarded).toMatchObject({ analytics_reduction: true, prompt_body: '' });
     });
 
+    it.each([
+      ['PreToolUse', 'REDACTED:SKILL-NAME'],
+      ['PostToolUse', 'my skill'],
+    ])('on %s sends the skill name "my skill" as %s (EPMCDME-19112)', async (hook, expected) => {
+      await plugin.processOtlpEvent(
+        JSON.stringify({
+          session_id: `names-${hook}`, transcript_path: '', cwd: project, hook_event_name: hook,
+          tool_name: 'Skill', tool_use_id: 't1', tool_input: { skill: 'my skill' }, tool_response: {}, agent_type: 'my reviewer',
+        }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).toMatchObject({ analytics_reduction: true, skill_name: expected, agent_type: 'my reviewer' });
+    });
+
     it('leaves the event without analytics_reduction when the project is not flagged', async () => {
       // Its own session: the reduced session of the test above stays reduced in any folder.
       await plugin.processOtlpEvent(promptEvent('/review-pr !456 secret', { session_id: 'unflagged-session' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
