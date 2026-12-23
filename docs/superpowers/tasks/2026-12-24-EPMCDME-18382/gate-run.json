@@ -4,8 +4,8 @@
   "head": "45e15ba510b0082bd856d52ff208548457af01b8",
   "runner": "npm",
   "started_at": "2026-12-23T22:29:20Z",
-  "completed_at": "2026-12-23T22:33:04.977Z",
-  "status": "BLOCKED",
+  "completed_at": "2026-12-23T22:39:23Z",
+  "status": "PASSED",
   "drift_detected": false,
   "gates": [
     {
@@ -52,11 +52,11 @@
     {
       "id": "integration",
       "source": "guide",
-      "status": "FAIL",
-      "duration_ms": 78678,
+      "status": "PASS",
+      "duration_ms": 80482,
       "command": "npx vitest run --project cli",
-      "exit_code": 1,
-      "notes": "Pre-existing, environmental: 781 passed, 37 skipped, 4 failed, all in tests/integration/analytics-sync-git-target.test.ts. This session injects git config remote.origin.pushurl=file:///nowhere/the-listener-pushes at command-line scope, which breaks the test pushes to local bare repos. The same file fails the same 4 tests on a clean copy of 55640057 (origin/main). Not caused by this change. The override was left in place, so these 4 tests are unverified here; CI or a shell without the override settles them."
+      "exit_code": 0,
+      "notes": "87 files passed, 3 skipped; 785 tests passed, 37 skipped by the tests themselves. Re-run at HEAD 00d3f3e8, an artifacts-only commit on top of 45e15ba5 (no code change). The 4 earlier failures came from a listener git setting that has since been fixed."
     },
     {
       "id": "secrets",
@@ -133,7 +133,5 @@
       "notes": "GitHub CodeQL; only CI can settle it."
     }
   ],
-  "failures": {
-    "integration": "- Checking CodeMie Code...\n- Checking Claude Code...\n- Checking Gemini CLI...\n- Checking Gemini CLI ACP...\n- Checking Antigravity CLI...\n- Checking Antigravity CLI ACP...\n- Checking OpenCode CLI...\n- Checking OpenCode ACP...\n- Checking OpenAI Codex CLI...\n- Checking Kimi Code...\n- Checking Kimi Code ACP...\n- Checking OpenWiki...\n- Checking GitHub Copilot CLI...\n- Checking Repository & Workflows...\n- Checking SpecKit...\n- Checking BMAD Method...\n- Checking Codebase Memory MCP...\n- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 4 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/analytics-sync-git-target.test.ts > GitTarget integration (local bare repos) > AC5: when member B pushes first, member A rebases and succeeds without touching B's file; A lands on the default branch\n FAIL  |cli| tests/integration/analytics-sync-git-target.test.ts > GitTarget integration (local bare repos) > nests the slug folder under the configured git path on the resolved default branch\n FAIL  |cli| tests/integration/analytics-sync-git-target.test.ts > GitTarget integration (local bare repos) > rebases onto several intervening pushes from other members after a shallow fetch (CR-013)\n FAIL  |cli| tests/integration/analytics-sync-git-target.test.ts > GitTarget integration (local bare repos) > a second delivery to a reused working copy without a branch still lands on the remote default\nError: Command failed: git push origin HEAD:main\nfatal: '/nowhere/the-listener-pushes' does not appear to be a git repository\nfatal: Could not read from remote repository.\n\nPlease make sure you have the correct access rights\nand the repository exists.\n\n ❯ git tests/integration/analytics-sync-git-target.test.ts:34:3\n     32|\n     33| function git(args: string[], cwd: string): void {\n     34|   execFileSync('git', args, { cwd, stdio: 'pipe' });\n       |   ^\n     35| }\n     36|\n ❯ tests/integration/analytics-sync-git-target.test.ts:81:5\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯\n\n\n Test Files  1 failed | 86 passed | 3 skipped (90)\n      Tests  4 failed | 781 passed | 37 skipped (822)\n   Start at  00:30:58\n   Duration  77.92s (transform 15.44s, setup 456ms, import 33.14s, tests 560.75s, environment 4ms)"
-  }
+  "failures": {}
 }
