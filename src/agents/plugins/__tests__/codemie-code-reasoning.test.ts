@@ -42,7 +42,7 @@ vi.mock('../../../utils/logger.js', () => ({
 // Mock installGlobal / uninstallGlobal
 vi.mock('../../../utils/processes.js', () => ({
   installGlobal: vi.fn(),
-  uninstallGlobal: vi.fn(),
+  uninstallGlobal: vi.fn(() => Promise.resolve({ removed: true })),
   wrapperOwnerFromEnv: vi.fn(() => ({})),
 }));
 

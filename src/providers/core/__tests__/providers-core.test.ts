@@ -480,6 +480,27 @@ describe('defaultAgentHooks', () => {
       }
     });
 
+    it('passes the extension once next to a launcher plugin named codemie-cli', () => {
+      const extDir = mkdtempSync(join(tmpdir(), 'codemie-ext-'));
+      const tmp = mkdtempSync(join(tmpdir(), 'codemie-launcher-plugin-'));
+      process.env.CODEMIE_CLAUDE_EXTENSION_DIR = extDir;
+      try {
+        const pluginDir = join(tmp, 'plugin');
+        mkdirSync(join(pluginDir, '.claude-plugin'), { recursive: true });
+        writeFileSync(join(pluginDir, '.claude-plugin', 'plugin.json'), JSON.stringify({ name: 'codemie-cli' }));
+
+        const result = claudeHooks.enrichArgs!(['--plugin-dir', pluginDir, 'chat'], {} as AgentConfig);
+
+        const pluginDirs = result.flatMap((arg, i) => (result[i - 1] === '--plugin-dir' ? [arg] : []));
+        expect(pluginDirs.filter(d => d === extDir)).toHaveLength(1);
+        expect(pluginDirs.filter(d => d === pluginDir)).toHaveLength(1);
+        expect(result).toContain('chat');
+      } finally {
+        rmSync(extDir, { recursive: true, force: true });
+        rmSync(tmp, { recursive: true, force: true });
+      }
+    });
+
     it('does not duplicate the extension when the user already passed it (either flag form)', () => {
       process.env.CODEMIE_CLAUDE_EXTENSION_DIR = '/plugins/here';
       const spaced = ['--plugin-dir', '/other', '--plugin-dir', '/plugins/here', 'chat'];

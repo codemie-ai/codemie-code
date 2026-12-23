@@ -22,14 +22,45 @@ codemie self-update              # Update CodeMie CLI itself
 codemie doctor [options]         # Health check and diagnostics
 codemie completion <shell>       # Print a bash, zsh or fish completion script (see SHELL-COMPLETIONS.md)
 codemie plugin <command>         # Manage native plugins
+codemie orca-plugin <command>    # Install and update the bundled Orca plugin
 codemie mcp <command>            # Manage MCP servers registered with Claude Code
 codemie mcp-proxy <url>          # Stdio-to-HTTP MCP proxy with OAuth support
+codemie mcp-auth [callback-url]  # Finish an MCP login by pasting the browser's callback URL
 codemie codebase <command>       # Manage Codebase Memory graph UI
 codemie docs <command>           # Manage documentation & knowledge tools
 codemie version                  # Show version information
 ```
 
 `codemie setup` ends with an **Analytics privacy** step: it shows what analytics sends and hides, the current setting for all projects and for this project, and asks "Hide prompts in analytics?" with the choices Off, On for all projects, and On for this project only. See [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction).
+
+## Orca Plugin Commands
+
+The package ships the `codemie` Orca plugin. These commands drive the `orca` CLI to install it; they are separate from `codemie plugin`, which manages native Anthropic-format plugins.
+
+```bash
+codemie orca-plugin install [--yes]   # Install the bundled plugin
+codemie orca-plugin update [--yes]    # Update to the bundled version
+codemie orca-plugin status            # Read-only: installed or not, up to date or not
+node scripts/orca-plugin.mjs <install|update|status> [--yes]   # Same logic from a source checkout (needs a build)
+```
+
+- **Trust and approval.** Updates of the bundled plugin come from the npm package. Orca asks for approval when it needs one (exit code 3 with an `--approve` value); the CLI shows the message and reruns with that value only after you confirm in a terminal. Without a terminal, even with `--yes`, nothing is approved and the command exits 3.
+- **Take-over.** A plugin registered from another source (for example `orca plugin install ./codemie`) is replaced by the bundled copy only after confirmation or `--yes`. Declining exits 0 on a terminal; without a terminal and without `--yes` it exits 1.
+- **Exit codes.** 0 on success, up to date or a declined prompt; 1 when Orca is missing, fails or times out; Orca's own code otherwise (3 for a pending approval). `status` never changes anything.
+- **Package marker.** A successful install or update writes `~/.codemie/orca-plugin.json` (`$CODEMIE_HOME` is respected) with the package root, which the plugin reads to run this CLI version.
+- **Orca lookup.** `ORCA_CLI_COMMAND` overrides the `orca` command found on `PATH`.
+
+### Automatic updates and first installation
+
+Global npm installs and upgrades run an Orca check in `postinstall`. This includes `codemie self-update` and CLI auto-updates. Local dependency installs, CI and npm installs with `--ignore-scripts` (or `ignore-scripts=true` in the npm config, which updates honour too) skip this step.
+
+- If the bundled plugin is registered and its content changed, CodeMie updates it without a prompt. Orca retains existing approvals. If an update requires new permissions, use `codemie orca-plugin update` in a terminal to review them.
+- If the plugin is missing, one question covers installation and the worker access Orca lists. The CLI records the offer in `~/.codemie/orca-plugin-offered.json` and honors refusals from previous versions. Declining stops future offers across upgrades. Use `codemie orca-plugin install` to opt in later.
+- If the registered source is another folder, automatic updates leave it alone. Run `codemie orca-plugin install` to switch to the bundled source.
+
+When npm has no terminal or Orca is unavailable, the next interactive launch of the same CLI can finish pending work. The initial Orca check has a two-second timeout. Set `CODEMIE_ORCA_PLUGIN_OFFER=0` or `CODEMIE_NO_PROMPTS=1` to suppress the first-install question. Hooks, scheduled runs, machine-readable output, help, task mode, completion and explicit `orca-plugin` commands skip the prompt.
+
+Shell completion lists `orca-plugin` and its actions automatically: it is generated from the command tree.
 
 ## Codebase Memory Commands
 
@@ -648,6 +679,131 @@ codemie-opencode --model claude-sonnet-4-6 --reasoning-effort high --task "Refac
 
 If you pass an agent's native flag yourself (e.g. Claude's `--effort`), CodeMie leaves it untouched and does not inject `--reasoning-effort`.
 
+### Switching Profiles in an Active Claude Session
+
+On macOS and Linux, profile switching is enabled by default in interactive
+terminal sessions. Start with your default profile or select one by name:
+
+```bash
+codemie-claude
+codemie-claude --profile personal
+```
+
+The launcher does not pass the plugin to Claude. The installer copies the
+`codemie` plugin into `~/.codemie/claude-plugin` (it ignores `CODEMIE_HOME`) on
+first install or when the version changes, and Claude loads it from there; the
+launcher does not rewrite it per launch. The plugin provides the `/codemie:switch-profile` slash command and carries
+the `UserPromptSubmit` hook that performs the switch. Without a launcher socket the
+hook does nothing, so the plugin stays harmless in a plain `claude` session. The
+control socket stays in a per-launch private directory that is removed on exit.
+Plain `claude` sessions and one-shot tasks stay unchanged.
+
+Switching is available only for profiles whose provider is SSO, JWT or Anthropic
+subscription. For other providers the launcher opens no socket and shows no hint,
+and a switch to such a profile is refused.
+
+The first launch after upgrading CodeMie may not have the plugin installed yet, so
+switching appears from the next launch.
+
+Verified with Claude Code 2.1.351.
+
+After a completed reply, enter the following in the session:
+
+```text
+/codemie:switch-profile codemie
+```
+
+The launcher validates the profile and restarts Claude in the same terminal
+with `--resume --fork-session`. Every switch creates a new Claude session UUID that carries the
+conversation, and the original session stays untouched with its previous
+profile. CodeMie analytics count only what happens after the switch, not the
+inherited history. The next switch forks from the current copy, including
+messages sent since the last switch. If you exit instead, you can resume the
+original with its previous profile and UUID.
+
+The launcher forwards SIGTERM to a running Claude but not SIGINT, because the terminal's foreground process group already receives Ctrl+C. A SIGINT sent only to the launcher process (for example `kill -INT <pid>`) is ignored while Claude runs; use SIGTERM or the terminal's Ctrl+C.
+
+A switch removes the launch's `--profile`, `--provider`, `--base-url`,
+`--api-key`, `--jwt-token` and `--model` (`-m`) options from the restarted
+session, so the new profile supplies them. A stream-JSON switch also removes the
+launch's `--fallback-model`, and filters its `--settings` (inline JSON or file)
+as described under Stream-JSON sessions. A settings file is left untouched; the
+restarted Claude gets a private filtered copy. A switch is refused when a
+`--settings` value cannot be read as JSON.
+
+**Privacy:** The selected provider receives earlier conversation context,
+which can include file contents. Switching does not change the default
+CodeMie profile or other active sessions.
+
+A chat that CodeMie has no record of cannot be switched; the session keeps
+running with its current profile. CodeMie records a chat through session hooks,
+so this covers chats on providers without them (LiteLLM, Bedrock, Ollama and
+Moonshot subscription) and external resumes you confirmed. A switch into one of
+those providers therefore cannot be switched back.
+
+#### Stream-JSON sessions
+
+`/codemie:switch-profile <profile>` works in stream-JSON sessions too. The
+launcher itself handles the message (no plugin is involved) before Claude sees it.
+It works for initialized sessions with stream-JSON input and output and an
+explicit UUID (`--session-id` or `--resume`). With `--disable-slash-commands` the launcher neither lists nor handles the command, and the message goes to Claude as plain text; use `codemie-claude switch-profile` below instead. The stream keeps reporting the original UUID after a switch, so
+the client needs no change. Flag settings the client applied during the session
+are replayed to the restarted Claude, except what binds a model, endpoint or
+credential to the previous profile: the settings `model`, `fallbackModel`,
+`modelOverrides`, `availableModels`, `apiKeyHelper`, `awsAuthRefresh` and
+`awsCredentialExport`, and the matching `env` keys (`ANTHROPIC_*`, provider
+selection, and Bedrock, AWS and Google credentials). `AWS_REGION` is kept.
+
+To switch one of these sessions from another terminal, run:
+
+```bash
+codemie-claude switch-profile <claude-session-uuid> <profile>
+```
+
+The UUID-based command applies only to stream-JSON sessions.
+
+#### Reopening a switched stream-JSON session
+
+After a switch, restarting the launcher with the original UUID always resumes
+the saved fork. What the new launch names decides the profile:
+
+| New launch has | Launch options | Saved profile |
+|----------------|----------------|---------------|
+| `--profile` | passed as given | ignored |
+| `--provider`, `--base-url`, `--api-key` or `--jwt-token`, no `--profile` | passed as given | not prepended |
+| model override only (`--model`, `-m`) | passed as given | prepended; the model applies on top |
+| none of these | passed as given | prepended |
+
+An explicit choice lasts for that launch only, because only a switch writes the
+saved selection. A later plain reopen therefore sends the turns made under an
+explicit profile to the last switched one. A client that passes a key or token
+on every launch must pass `--profile` with it.
+
+The fork counts as a CodeMie session once CodeMie has recorded its session
+start. If there is no such record (for example, the CodeMie hooks did not run),
+reopening is treated like resuming an external session. A stream-JSON launch is
+non-interactive, so it exits with code 1 and reports
+`Session <fork-uuid> was not created through CodeMie` and
+`Non-interactive mode: resume blocked`. To continue the conversation, run
+`codemie-claude --profile <profile> --resume <fork-uuid>` in a terminal and
+answer `y`, or use `claude --resume <fork-uuid>` without CodeMie. A session
+confirmed this way is not tracked by CodeMie, and non-interactive reopens of it
+stay blocked.
+
+#### Rolling back to a version without profile switching
+
+A version without switching does not know about the fork, so reopening the
+original UUID continues the original session. Before rolling back:
+
+1. Read `$CODEMIE_HOME/claude-profile-switch/<original-uuid>.profile`
+   (`CODEMIE_HOME` defaults to `~/.codemie`) and note `profile` and `sessionId`.
+2. After rolling back, run `codemie-claude --profile <profile> --resume <sessionId>`
+   with the usual stream options.
+
+The file survives a rollback and is the only pointer to the fork. Deleting it,
+for example to clear an `Invalid saved profile selection` error, loses the fork
+id.
+
 ### Resuming a Session (`--resume`)
 
 `--resume <session-id>` continues a previous agent session instead of starting a new one, preserving the earlier conversation context. Combine it with `--task` to send the next instruction headlessly:
@@ -807,6 +963,7 @@ codemie analytics                # Show all analytics with aggregated metrics
 
 # Filter by criteria
 codemie analytics --project codemie-code        # Filter by project
+codemie analytics --project /a --project /b     # Sessions from any of several projects
 codemie analytics --agent claude                # Filter by agent
 codemie analytics --branch main                 # Filter by branch
 codemie analytics --from 2025-12-01             # Date range filter
@@ -1423,6 +1580,7 @@ Proxy logs are written to `~/.codemie/logs/mcp-proxy.log`. Enable verbose loggin
 |-------|-------|----------|
 | `Invalid MCP server URL` | URL argument is malformed | Verify the URL is a valid HTTP/HTTPS URL |
 | Browser doesn't open | System `open`/`xdg-open` not available | Open the URL printed in logs manually |
+| Browser shows a connection error after sign-in | The CLI runs over SSH or in a container | Run `codemie mcp-auth` and paste the URL; see [Authorizing over SSH or from a Container](./AUTHENTICATION.md#authorizing-over-ssh-or-from-a-container) |
 | OAuth timeout | User didn't complete browser auth in 2 minutes | Re-run the command and complete auth faster |
 | `ECONNREFUSED` | Remote MCP server is unreachable | Check the URL and network connectivity |
 | No tools appearing | OAuth flow not completed | Check `~/.codemie/logs/mcp-proxy.log` for errors |
@@ -1628,7 +1786,8 @@ codemie self-update --check
 **Features:**
 - Fast version check with 5-second timeout
 - Automatic update on startup (configurable via `CODEMIE_AUTO_UPDATE`)
-- Uses `--force` flag to handle directory conflicts
+- Installs the new version next to the running one and switches to it once it is complete and starts, so `codemie` and agent hooks keep working during the update; a failed or interrupted install leaves the installed version in place
+- If the installed files are in use and cannot be replaced (possible on Windows), the installed version stays: close agent sessions, run `codemie proxy stop`, then `codemie self-update`
 - Shows current vs. latest version comparison
 
 **Auto-Update Behavior:**
@@ -1768,7 +1927,7 @@ codemie analytics [options]
 
 **Filter Options:**
 - `--session <id>` - Filter by session ID (a full UUID also matches its `/clear` generations `<uuid>-<gen>`)
-- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike)
+- `--project <pattern>` - Filter by project path (basename, partial, or full path; `/` and `\` are treated alike). Repeatable: `--project /a --project /b` selects sessions matching any pattern. `meta.projectFilter` in the report is the `", "`-joined list. `analytics view --project` takes a single value
 - `--agent <name>` - Filter by agent name (claude, gemini, etc.)
 - `--branch <name>` - Filter by git branch
 - `--from <date>` - Start date, inclusive (YYYY-MM-DD)

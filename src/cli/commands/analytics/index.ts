@@ -25,6 +25,7 @@ import { ConfigLoader } from '../../../utils/config.js';
 import { EMAIL_REGEX } from './sync/identity.js';
 import { includeExternalFor } from './sync/policy.js';
 import type { IncludeExternalPolicy } from './sync/types.js';
+import { collectProject, projectFilterLabel } from './project-filter.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import {
   DEPRECATION_REMOVE_ON,
@@ -276,7 +277,11 @@ function createSyncUninstallCommand(): Command {
 function applyCommonOptions(command: Command): Command {
   return command
     .option('--session <id>', 'Filter by session ID')
-    .option('--project <pattern>', 'Filter by project path (basename, partial, or full path)')
+    .option(
+      '--project <pattern>',
+      'Filter by project path (basename, partial, or full path) (repeatable)',
+      collectProject
+    )
     .option('--agent <name>', 'Filter by agent name (claude, gemini, etc.)')
     .option('--branch <name>', 'Filter by git branch')
     .option('--from <date>', 'Start date, inclusive (YYYY-MM-DD, UTC)')
@@ -401,13 +406,23 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
       const { index: costIndex, summary } = costResult;
       const builtPayload = buildPayload(analytics, costIndex, summary, {
         rangeLabel: options.last ?? (options.from || options.to ? 'custom' : 'all'),
-        projectFilter: options.project ?? 'all',
+        projectFilter: projectFilterLabel(options.project),
         generatedAt: new Date().toISOString(),
         ...(userEmail !== undefined && { userEmail }),
         ...(filter.fromDate !== undefined && { periodStart: filter.fromDate.toISOString() }),
         ...(filter.toDate !== undefined && { periodEnd: filter.toDate.toISOString() }),
       });
       const payload = await redactPayloadPerSession(builtPayload, options);
+
+      // The local Orca worker needs exact paths for scope and transcript identity. Keep them
+      // on its private parent channel, separate from the reduced JSON and HTML payloads.
+      if (process.send && process.env.CODEMIE_ORCA_SESSION_IPC === '1' && exportFormat === 'json') {
+        const identities = builtPayload.sessions.flatMap((session, index) =>
+          payload.sessions[index] === session ? [] : [{
+            id: session.sessionId, project: session.project, transcript: session.agentSessionFile,
+          }]);
+        process.send({ type: 'orca.sessionIdentity', identities });
+      }
 
       const targets = resolveOutputTargets(exportFormat, output, process.cwd(), userEmail);
       let htmlPath = targets.html;
@@ -480,14 +495,14 @@ function usedRemovedReportFlag(options: AnalyticsOptions): boolean {
 /**
  * Parse filter options from command line arguments
  */
-function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
+export function parseFilterOptions(options: AnalyticsOptions): AnalyticsFilter {
   const filter: AnalyticsFilter = {};
 
   if (options.session) {
     filter.sessionId = options.session;
   }
 
-  if (options.project) {
+  if (options.project?.length) {
     filter.projectPattern = options.project;
   }
 
