@@ -4649,6 +4649,8 @@ describe('names with a space in a reduced session (EPMCDME-19112)', () => {
       const events = await subagentEvents('scope-sub', { agentId: 'scope-1', filePath, agentType: 'my reviewer' });
       const usage = events.find((e) => e['type'] === 'agent.usage.request') as Record<string, unknown>;
       expect(reduce(usage)['scope_name']).toBe('my reviewer');
+      const totals = reduce(events.find((e) => e['type'] === 'agent.subagent.usage') as Record<string, unknown>);
+      expect(totals['usage']).toEqual([expect.objectContaining({ scope_kind: 'agent', scope_name: 'my reviewer' })]);
     });
   });
 

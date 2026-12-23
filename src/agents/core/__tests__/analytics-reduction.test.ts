@@ -330,6 +330,14 @@ describe('object keys and model-written names (EPMCDME-19112)', () => {
     });
   });
 
+  it('keeps only the confirmed field in the rows of a list', () => {
+    const usage = [{ scope_name: 'my reviewer', model: FREE_TEXT, deep: { scope_name: FREE_TEXT } }];
+    expect(reduceHookEvent({ usage }, { rowFields: { usage: new Set(['scope_name']) } })).toEqual({
+      usage: [{ scope_name: 'my reviewer', model: 'REDACTED:MODEL', deep: { scope_name: 'REDACTED:SCOPE-NAME' } }],
+    });
+    expect(reduceHookEvent({ usage })['usage'][0].scope_name).toBe('REDACTED:SCOPE-NAME');
+  });
+
   it('does not extend a confirmed key to the entries nested under it', () => {
     const out = reduceHookEvent({ skills: { 'my skill': { 'my skill': 1 } } }, { keys: { skills: new Set(['my skill']) } }) as Record<string, unknown>;
     expect(out.skills).toEqual({ 'my skill': { 'REDACTED:SKILLS': 1 } });

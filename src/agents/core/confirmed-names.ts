@@ -11,27 +11,18 @@ export interface ConfirmedNames {
   readonly fields?: ReadonlySet<string>;
   /** Real names among the keys of a name map, by the map's field (`skills`, `agents`). */
   readonly keys?: Readonly<Record<string, ReadonlySet<string>>>;
+  /** String fields that hold a real name in every row of a list, by the list's field (`usage`). */
+  readonly rowFields?: Readonly<Record<string, ReadonlySet<string>>>;
 }
 
-const confirmedKeysByEvent = new WeakMap<object, NonNullable<ConfirmedNames['keys']>>();
-const confirmedFieldsByEvent = new WeakMap<object, NonNullable<ConfirmedNames['fields']>>();
+const confirmedByEvent = new WeakMap<object, ConfirmedNames>();
 
-/** Remembers which keys of the event's name maps are real names; returns the same event. */
-export function withConfirmedKeys<T extends object>(event: T, keys: NonNullable<ConfirmedNames['keys']>): T {
-  confirmedKeysByEvent.set(event, keys);
+/** Remembers which names of the event are real; returns the same event. Pass that object on: a copy has no proof. */
+export function withConfirmedNames<T extends object>(event: T, names: ConfirmedNames): T {
+  confirmedByEvent.set(event, names);
   return event;
 }
 
-/** Remembers which of the event's string fields hold a real name; returns the same event. */
-export function withConfirmedFields<T extends object>(event: T, fields: NonNullable<ConfirmedNames['fields']>): T {
-  confirmedFieldsByEvent.set(event, fields);
-  return event;
-}
-
-export function confirmedFieldsOf(event: object): ConfirmedNames['fields'] {
-  return confirmedFieldsByEvent.get(event);
-}
-
-export function confirmedKeysOf(event: object): ConfirmedNames['keys'] {
-  return confirmedKeysByEvent.get(event);
+export function confirmedNamesOf(event: object): ConfirmedNames | undefined {
+  return confirmedByEvent.get(event);
 }

@@ -204,7 +204,7 @@ function reduceValue(key: string, value: unknown, keepList: KeepList, field: str
     return value === '' || confirmed?.fields?.has(key) || NESTED_IDENTIFIER_RE.test(value) ? value : placeholder(field);
   }
   if (keepList.keep.has(key)) {
-    return reduceKept(field, value, confirmed?.keys?.[key]);
+    return reduceKept(field, value, confirmed?.keys?.[key], confirmed?.rowFields?.[key]);
   }
   if (Array.isArray(value)) {
     return [placeholder(field)];
@@ -221,14 +221,29 @@ export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
  * (array/object) under a kept key keeps scalars and identifier-like strings and keys only; any other
  * nested string or key is replaced. A replaced key becomes `REDACTED:<FIELD>` (the parent field, never
  * the key's text; `REDACTED:KEY` at the top level of a record), unless it is one of `confirmedKeys`, the
- * container's own keys the producer proved to be real names. Entries that land on one key are merged: numbers summed, objects merged, arrays concatenated, a number replaces a
- * string, otherwise the first value stays.
+ * container's own keys the producer proved to be real names. `rowFields` are the string fields it proved in every
+ * row of a list. Entries that land on one key are merged: numbers summed, objects merged, arrays concatenated, a
+ * number replaces a string, otherwise the first value stays.
  */
-function reduceKept(key: string, value: unknown, confirmedKeys?: ReadonlySet<string>): unknown {
+function reduceKept(key: string, value: unknown, confirmedKeys?: ReadonlySet<string>, rowFields?: ReadonlySet<string>): unknown {
   if (typeof value === 'string') {
     return value;
   }
+  if (rowFields && Array.isArray(value)) {
+    return value.map((row) => reduceRow(key, row, rowFields));
+  }
   return reduceNested(key, value, confirmedKeys);
+}
+
+function reduceRow(key: string, row: unknown, rowFields: ReadonlySet<string>): unknown {
+  const reduced = reduceNested(key, row);
+  if (!isPlainObject(row) || !isPlainObject(reduced)) {
+    return reduced;
+  }
+  for (const field of rowFields) {
+    if (typeof row[field] === 'string') defineEntry(reduced, field, row[field]);
+  }
+  return reduced;
 }
 
 function reduceKey(key: string, field: string, confirmedKeys?: ReadonlySet<string>): string {

@@ -59,7 +59,7 @@ import {
   type SessionSummaryAccumulator,
   type NamedInvocationCounts,
 } from './session-summary.js';
-import { withConfirmedFields, withConfirmedKeys } from '@/agents/core/confirmed-names.js';
+import { withConfirmedNames } from '@/agents/core/confirmed-names.js';
 import {
   collectConfirmedNames,
   collectFailedToolUseIds,
@@ -370,7 +370,7 @@ const SCOPE_NAME_FIELD: ReadonlySet<string> = new Set(['scope_name']);
 function buildMainUsageEvent(state: TranscriptParseState, sessionId: string, request: OpenUsageRequest): Record<string, unknown> {
   const event = buildUsageRequestEvent(sessionId, request);
   const real = request.scopeName === request.attributionSkill || state.confirmedSkills?.includes(request.scopeName);
-  return real ? withConfirmedFields(event, SCOPE_NAME_FIELD) : event;
+  return real ? withConfirmedNames(event, { fields: SCOPE_NAME_FIELD }) : event;
 }
 
 /** A user line that only records a local slash command or its output (`/exit`, `/model`, ...): no model work behind it. */
@@ -801,7 +801,7 @@ async function deriveMainEvents(
     summaryEvent.api_calls = Object.values(state.openRequests).filter(
       (r) => (r.scopeKind === 'main' || r.scopeKind === 'skill') && !r.agentId && !r.isApiError
     ).length;
-    events.push(withConfirmedKeys(summaryEvent, { skills: confirmed.skills, agents: confirmed.agents }));
+    events.push(withConfirmedNames(summaryEvent, { keys: { skills: confirmed.skills, agents: confirmed.agents } }));
     refreshSummaryPriceMeta(events, state);
   }
 
@@ -1556,7 +1556,7 @@ async function deriveSubagentEvents(
     // normal request, so suppressing one cannot hide that normal request from downstream.
     if (!request.isApiError) {
       // The scope is the type of the subagent that ran, or the skill proven to have started it.
-      events.push(withConfirmedFields(buildUsageRequestEvent(sessionId, request), SCOPE_NAME_FIELD));
+      events.push(withConfirmedNames(buildUsageRequestEvent(sessionId, request), { fields: SCOPE_NAME_FIELD }));
     }
   }
   attachPriceMetaToUsage(events, state);
@@ -1583,7 +1583,8 @@ async function deriveSubagentEvents(
       scan.endedAt,
       scan.durationMs
     );
-    events.push(withConfirmedKeys(usageEvent, { skills: scan.confirmedSkills }));
+    // The rows of `usage` carry the same scope as the requests above.
+    events.push(withConfirmedNames(usageEvent, { keys: { skills: scan.confirmedSkills }, rowFields: { usage: SCOPE_NAME_FIELD } }));
   }
 
   return events;
