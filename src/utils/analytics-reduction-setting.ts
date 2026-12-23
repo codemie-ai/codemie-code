@@ -65,8 +65,10 @@ function projectConfigFile(configDir: string): string {
  * Whether prompt reduction applies: the global file or any given project config dir has it on.
  * Each entry is a project dir (holding `.codemie/`) or its `.codemie` dir; undefined, empty and
  * duplicate entries are skipped. An unreadable file counts as on and warns once until it reads clean.
+ * With `projectUnknown` (the project's own config could not be located) it is also on when any project opted in, or
+ * when that list is unreadable (fail closed).
  */
-export async function isReductionOn(opts: { configDirs: Array<string | undefined> }): Promise<boolean> {
+export async function isReductionOn(opts: { configDirs: Array<string | undefined>; projectUnknown?: boolean }): Promise<boolean> {
   const files = new Set<string>([getCodemiePath(CONFIG_FILE)]);
   for (const dir of opts.configDirs) {
     if (dir) files.add(projectConfigFile(dir));
@@ -85,6 +87,10 @@ export async function isReductionOn(opts: { configDirs: Array<string | undefined
       warnedUnreadable.delete(file);
       if (state === 'on') on = true;
     }
+  }
+  if (!on && opts.projectUnknown) {
+    const optedIn = await readOptedInProjects();
+    return optedIn === 'unreadable' || optedIn.length > 0;
   }
   return on;
 }

@@ -1,0 +1,164 @@
+{
+  "schema": 1,
+  "head": "268481fdc99acbdb62058e85d3d16c17b0bc39b8",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC2",
+      "reason": "healthy OTEL delivery graded ok needs the background proxy daemon connected to a CodeMie backend (non-local); proxy ok, down and unknown delivery were verified through a session-proxy stub"
+    },
+    {
+      "item": "AC8",
+      "reason": "an unreadable delivery spool needs the background daemon path; the bounded answer was verified against a proxy that never responds"
+    }
+  ],
+  "results": [
+    {
+      "id": "analytics-health-contract_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_001/run.stdout",
+        "evidence.local/analytics-health-contract_TC_001/run.exit"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_002/run.stdout",
+        "evidence.local/analytics-health-contract_TC_002/run.exit"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_003/run1.stdout",
+        "evidence.local/analytics-health-contract_TC_003/run2.stdout",
+        "evidence.local/analytics-health-contract_TC_003/run3.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_004/run.stdout",
+        "evidence.local/analytics-health-contract_TC_004/run.exit"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_005/run.stdout",
+        "evidence.local/analytics-health-contract_TC_005/run.exit"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_006/run.stdout",
+        "evidence.local/analytics-health-contract_TC_006/run.stderr",
+        "evidence.local/analytics-health-contract_TC_006/timing.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_007/run.stdout",
+        "evidence.local/analytics-health-contract_TC_007/status.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_008/run1.stdout",
+        "evidence.local/analytics-health-contract_TC_008/run2.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_009/run.stdout",
+        "evidence.local/analytics-health-contract_TC_009/status.stdout",
+        "evidence.local/analytics-health-contract_TC_009/doctor.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_010/run.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_011/run.stdout"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_012/scan.txt",
+        "evidence.local/analytics-health-contract_TC_012/scanned-files.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_013/help-proxy-status.stdout",
+        "evidence.local/analytics-health-contract_TC_013/help-proxy-analytics-status.stdout",
+        "evidence.local/analytics-health-contract_TC_013/help-proxy-doctor.stdout",
+        "evidence.local/analytics-health-contract_TC_013/docs.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "analytics-health-contract_TC_014",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/analytics-health-contract_TC_014/run1.stdout",
+        "evidence.local/analytics-health-contract_TC_014/run2.stderr",
+        "evidence.local/analytics-health-contract_TC_014/run3.stdout"
+      ],
+      "screenshot": null
+    }
+  ]
+}

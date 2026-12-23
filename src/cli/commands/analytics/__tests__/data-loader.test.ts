@@ -57,6 +57,80 @@ describe('MetricsDataLoader.sessionMatchesFilter', () => {
   });
 });
 
+describe('MetricsDataLoader.sessionMatchesFilter — projectPattern', () => {
+  const loader = new MetricsDataLoader('/nonexistent');
+  const inDir = (workingDirectory: string): RawSessionData => {
+    const session = rawSession('s');
+    session.startEvent.data.workingDirectory = workingDirectory;
+    return session;
+  };
+  const matches = (workingDirectory: string, projectPattern: string | string[]): boolean =>
+    loader.sessionMatchesFilter(inDir(workingDirectory), {
+      projectPattern: Array.isArray(projectPattern) ? projectPattern : [projectPattern],
+    });
+
+  const windowsPatterns = [
+    'C:/projects/qa-analytics-fixture',
+    'projects/qa-analytics-fixture',
+    'c:\\projects\\qa-analytics-fixture',
+    'C:\\projects\\qa-analytics-fixture',
+    'qa-analytics-fixture',
+  ];
+  it.each(
+    ['C:\\projects\\qa-analytics-fixture', 'C:\\projects\\qa-analytics-fixture\\src\\sub'].flatMap((dir) =>
+      windowsPatterns.map((pattern) => [dir, pattern])
+    )
+  )('a session in %s matches %s', (dir, pattern) => {
+    expect(matches(dir, pattern)).toBe(true);
+  });
+
+  it.each(['team/app', 'app', 'team\\app'])('a session in /work/team/app matches %s', (pattern) => {
+    expect(matches('/work/team/app', pattern)).toBe(true);
+  });
+
+  it.each([
+    ['/work/team/service', 'team/app'],
+    ['C:\\projects\\other', 'projects/qa-analytics-fixture'],
+  ])('a session in %s does not match %s', (dir, pattern) => {
+    expect(matches(dir, pattern)).toBe(false);
+  });
+
+  it.each([
+    'C:\\projects\\qa-analytics-fixture',
+    'C:\\projects\\qa-analytics-fixture\\src\\sub',
+    '/work/team/app',
+    '/work/team/service',
+    'C:\\projects\\other',
+  ])('an empty pattern matches a session in %s', (dir) => {
+    expect(matches(dir, '')).toBe(true);
+  });
+});
+
+describe('MetricsDataLoader.sessionMatchesFilter — several projectPatterns (any-of)', () => {
+  const loader = new MetricsDataLoader('/nonexistent');
+  const inDir = (workingDirectory: string): RawSessionData => {
+    const session = rawSession('s');
+    session.startEvent.data.workingDirectory = workingDirectory;
+    return session;
+  };
+
+  it.each([
+    ['/a/one', ['/a', '/b'], true],
+    ['/b/two', ['/a', '/b'], true],
+    ['/c/three', ['/a', '/b'], false],
+    ['/a/b/deep', ['/a', '/a/b'], true],
+    ['/c/three', [], true],
+  ])('a session in %s with patterns %j matches: %s', (dir, projectPattern, expected) => {
+    expect(loader.sessionMatchesFilter(inDir(dir), { projectPattern })).toBe(expected);
+  });
+
+  it('keeps an overlapping-pattern session once when filtering a list', () => {
+    const sessions = [inDir('/a/b/deep'), inDir('/c/x')];
+    const kept = sessions.filter((s) => loader.sessionMatchesFilter(s, { projectPattern: ['/a', '/a/b'] }));
+    expect(kept).toHaveLength(1);
+  });
+});
+
 describe('MetricsDataLoader.sessionMatchesFilter — inclusive date-only --to', () => {
   const startedAt = (iso: string): RawSessionData => {
     const session = rawSession('s');

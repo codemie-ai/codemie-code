@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 11,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 4,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "4 files per diffstat (2 modified source: native-loader.ts, turn-detector.ts; 2 new test files: a unit test and a CLI integration test) across 3 directories, 347 insertions / 4 deletions, most of it test code. Highest-scoring dimension." },
+    { "dimension": "component_scope", "reason": "One self-contained component: a new synthesizeGeminiRawSession branch plus firstGeminiPrompt helper in native-loader.ts, reusing buildNativeRawSession, claudeFamilyBounds and the Gemini adapter's isAssistantMessage/extractMessageText. Mirrors the existing Codex/Pi/agy branches; turn-detector.ts change is only the shared-helper visibility. Nearest calibration example epmcdme-10102 (S, total 11) agrees." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

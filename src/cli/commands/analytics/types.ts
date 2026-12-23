@@ -221,7 +221,8 @@ export interface RootAnalytics {
  */
 export interface AnalyticsFilter {
   sessionId?: string;
-  projectPattern?: string;
+  /** Any-of project patterns; empty or absent means no filter. */
+  projectPattern?: string[];
   agentName?: string;
   fromDate?: Date;
   toDate?: Date;
@@ -233,7 +234,8 @@ export interface AnalyticsFilter {
  */
 export interface AnalyticsOptions {
   session?: string;
-  project?: string;
+  /** Any-of project patterns (repeatable `--project`); empty or absent means no filter. */
+  project?: string[];
   agent?: string;
   from?: string;
   to?: string;
