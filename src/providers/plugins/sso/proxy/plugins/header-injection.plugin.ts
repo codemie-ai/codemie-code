@@ -130,6 +130,9 @@ export class HeaderInjectionPlugin implements ProxyPlugin {
   priority = 20;
 
   async createInterceptor(context: PluginContext): Promise<ProxyInterceptor> {
+    if (context.config.provider === 'azure-openai') {
+      return { name: 'header-injection' };
+    }
     return new HeaderInjectionInterceptor(context);
   }
 }

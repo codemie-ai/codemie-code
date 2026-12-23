@@ -76,6 +76,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 │  │  [15]  Request Sanitizer      → strip unsupported reasoning params│
 │  │  [16]  Codex/Copilot Encrypted-Content Sanitizers → reasoning replay retry│
 │  │  [17]  VS Code Request Normalizer → constrain user identifiers│
+│  │  [18]  Azure OpenAI Proxy     → wire/transport, bridge, URL + auth│
 │  │  [20]  Header Injection       → Add X-CodeMie headers      │
 │  │  [50]  Logging                → Log requests/responses     │
 │  │  [100] SSO Session Sync       → Background metrics + conversation sync│
@@ -199,7 +200,7 @@ The CodeMie Proxy is a **plugin-based HTTP streaming proxy** that sits between A
 
 - **0-3**: MCP protocol handling (MCP Auth: 3)
 - **4-10**: Endpoint blocking, gateway/local auth, and upstream authentication (Endpoint Blocker: 5, Gateway Key: 7, Auth Injection: 10)
-- **11-19**: Per-agent request normalization and sanitization (Claude/Kimi/Codex Normalizers: 14, Request Sanitizer: 15, Codex/Copilot Encrypted-Content Sanitizers: 16, VS Code Request Normalizer: 17)
+- **11-19**: Per-agent request normalization and sanitization (Claude/Kimi/Codex Normalizers: 14, Request Sanitizer: 15, Codex/Copilot Encrypted-Content Sanitizers: 16, VS Code Request Normalizer: 17) and Azure OpenAI wire negotiation, bridging, and routing (Azure OpenAI Proxy: 18; active only for the `azure-openai` provider)
 - **20-50**: Header manipulation and observability (Header Injection: 20, Logging: 50)
 - **100**: Session sync (SSO Session Sync: 100)
 
@@ -979,6 +980,13 @@ The daemon and the record change inside one hold of that lock (`proxy-daemon.loc
 
 **Safety-check usage.** Claude Code's auto mode sends a second model call for each tool decision; it reaches no transcript and no hook, so the session proxy records it itself. Its OTLP interceptor recognises the call (a system block starting with the security-monitor sentence, no tools, a safe `x-claude-code-session-id` header), copies the response without changing a byte, and holds the usage in memory per session. Once the session's stamped hook line is spooled, the next tick appends one `agent.usage.request` row (`is_classifier_call: true`, `event_id` `agent.usage.request:<session>:classifier:<message>`) to the proxy's own segment, with the identity fields of that hook line and the model of the `x-litellm-model-name` response header. It is reduced when the setting is on for the launch folder or globally, or the session was reduced before. It is written only in the tick's visit of the own segment; a session swept after its hook lines were read is written from the copy kept in memory, with its destination record written again. Only a session proxy records; the background daemon never does. Rows are lost, with the reason logged (`hook_events_held`, `no_hook_events`, `session_destination_differs`, `stop_scan_timeout`, `write_failed`, `stop_cut_short`, `no_forwarding_login`, `arrived_after_stop`), when the proxy stops before they were written, and a failed, partial, oversized or id-less response is not recorded. Known limit: the session id is the client's `x-claude-code-session-id` header, so a local caller of the session proxy could send a safety-check-shaped request naming another session, and its (real) usage would be written under that session's identity fields.
 
+### 6.16 Azure OpenAI Proxy Plugin
+
+**Priority**: 18
+**File**: `azure-openai.plugin.ts` (id `@codemie/proxy-azure-openai`); shared logic in `src/providers/plugins/azure-openai/azure-openai-{protocol,routing,sanitizer}.ts`.
+
+Returns a no-op interceptor unless the profile's provider is `azure-openai`. Picks the wire and transport, bridges Chat <-> Responses, applies the field policy, builds the upstream URL and authentication, and routes Anthropic Messages requests. For `azure-openai`, CodeMie header injection (`HeaderInjectionPlugin`) and SSO/session sync are skipped so no `X-CodeMie-*` headers, cookies or sync requests leave for Azure endpoints. The full design, the client matrix and the known limits are in [ARCHITECTURE-AZURE-OPENAI.md](ARCHITECTURE-AZURE-OPENAI.md); client-specific request quirks stay in the per-agent normalizers (§6.6).
+
 ---
 
 ## 7. Quality Attributes
@@ -1061,6 +1069,7 @@ src/providers/plugins/sso/proxy/
     ├── codex-encrypted-content-sanitizer.plugin.ts      # priority 16
     ├── copilot-encrypted-content-sanitizer.plugin.ts    # priority 16
     ├── vscode-request-normalizer.plugin.ts              # priority 17
+    ├── azure-openai.plugin.ts                          # priority 18 (azure-openai only)
     ├── header-injection.plugin.ts                       # priority 20
     ├── logging.plugin.ts                                # priority 50
     └── sso.session-sync.plugin.ts                       # priority 100

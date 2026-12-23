@@ -362,6 +362,7 @@ Validate provider config at startup; warn (not throw) on connectivity failures. 
 - Provider plugins: `src/providers/plugins/`
 - Provider core types: `src/providers/core/types.ts`
 - OTLP hook-event adapters: `docs/ARCHITECTURE-OTLP-PLUGIN.md`
+- Azure OpenAI provider and its proxy plugins: `docs/ARCHITECTURE-AZURE-OPENAI.md`
 - OpenCode plugin: `src/agents/plugins/opencode/`
 - Codex plugin: `src/agents/plugins/codex/`
 - Claude plugin: `src/agents/plugins/claude/`

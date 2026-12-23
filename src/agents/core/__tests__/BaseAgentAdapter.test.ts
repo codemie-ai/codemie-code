@@ -797,6 +797,26 @@ describe('BaseAgentAdapter', () => {
       err.mockRestore();
     });
 
+    it('takes the profile bearer token for azure-openai only (the token env var wins over the stored value)', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      const profile = JSON.stringify({ jwtConfig: { tokenEnvVar: 'MY_AZURE_TOKEN', token: 'stored-token' } });
+      const run = async (provider: string): Promise<string | undefined> => {
+        vi.mocked(CodeMieProxy).mockClear();
+        const adapter = new TestAdapter(proxyCapableMetadata);
+        await (adapter as any).setupProxy({
+          CODEMIE_PROVIDER: provider,
+          CODEMIE_AUTH_METHOD: 'jwt',
+          CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+          CODEMIE_PROFILE_CONFIG: profile,
+          MY_AZURE_TOKEN: 'env-token',
+        });
+        return vi.mocked(CodeMieProxy).mock.calls[0][0].jwtToken;
+      };
+
+      expect(await run('azure-openai')).toBe('env-token');
+      expect(await run('ai-run-sso')).toBeUndefined();
+    });
+
     it('a silent (protocol) JWT launch prints no analytics notice on either stream and still sets the off marker (CR-004)', async () => {
       const log = vi.spyOn(console, 'log').mockImplementation(() => {});
       const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);

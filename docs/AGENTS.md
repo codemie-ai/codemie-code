@@ -51,6 +51,10 @@ Anthropic's official CLI with advanced code understanding.
 - Interactive conversations
 - Non-interactive mode with `-p` flag
 
+**Provider compatibility:**
+- LiteLLM, AI/Run SSO, AWS Bedrock, Bearer Auth, Anthropic Subscription, Ollama, and Azure OpenAI are supported.
+- Azure OpenAI works only with `claude-*` / `anthropic.*` deployments and only when the gateway exposes the native Anthropic Messages route (`<endpoint>/anthropic/v1/messages`). For any other deployment the request fails fast with a readable 400; use a `claude-*` deployment or another agent.
+
 **Usage:**
 ```bash
 codemie-claude                   # Interactive mode
@@ -92,7 +96,8 @@ ACP (Agent Communication Protocol) is a stdio-based JSON-RPC protocol that enabl
 
 **Requirements:**
 - Node.js 20.0.0 or higher
-- Supported providers: LiteLLM, AI/Run SSO, or direct Anthropic API access
+- Supported providers: LiteLLM, AI/Run SSO, AWS Bedrock, Bearer Auth, Anthropic Subscription, Ollama, or Azure OpenAI
+- Azure OpenAI is limited to `claude-*` / `anthropic.*` deployments behind a gateway with the native Anthropic Messages route
 - IDE with ACP support (Zed, JetBrains, Emacs, etc.)
 
 **Features:**
@@ -171,7 +176,7 @@ Same stdio-based JSON-RPC protocol as Claude Code ACP above — this is the Code
 
 **Requirements:**
 - Node.js 20.0.0 or higher
-- Supported providers: LiteLLM, AI/Run SSO, Ollama, or Bearer Auth
+- Supported providers: LiteLLM, AI/Run SSO, Ollama, Bearer Auth, or Azure OpenAI (OpenAI models only: other deployments are replaced by a compatible OpenAI one)
 - IDE with ACP support (Zed, JetBrains, Emacs, etc.)
 
 **Features:**
@@ -241,7 +246,7 @@ Google's Antigravity CLI (`agy`), the successor of Gemini CLI.
 `agy` is a native binary, not an npm package. `codemie install agy` runs Google's installer — `curl -fsSL https://antigravity.google/cli/install.sh | bash` on Linux/macOS (installs `~/.local/bin/agy`), `install.ps1` on Windows (installs `%LOCALAPPDATA%\agy\bin\agy.exe`) — and always installs the latest version. agy updates itself (`agy update`), so `codemie update agy` names that command instead of updating it (as `~/.local/bin/agy update` when agy is not on PATH, which is also where `codemie-agy` then finds agy), and `codemie update` for all agents skips Gemini CLI. CodeMie accepts any agy 1.x from 1.5.24 on; an older agy does not start, and the message names `agy update`.
 
 **Requirements:**
-- Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth
+- Supported providers: AI/Run SSO, LiteLLM, Bearer Auth, or Azure OpenAI (model list comes from the gateway's deployments)
 - No Google sign-in is needed for CodeMie runs
 
 **How CodeMie connects agy:**
@@ -279,7 +284,7 @@ Antigravity CLI adapter for IDE integration via ACP (Agent Communication Protoco
 Same stdio-based JSON-RPC protocol as Claude Code ACP above. agy has **native** ACP support in the same binary — the `agy acp` subcommand — so `agy-acp` reuses the `agy` install of the regular agent.
 
 **Requirements:**
-- Supported providers: AI/Run SSO, LiteLLM, or Bearer Auth (same as `agy`)
+- Supported providers: AI/Run SSO, LiteLLM, Bearer Auth, or Azure OpenAI (same as `agy`)
 - IDE with ACP support (Zed, JetBrains, Emacs, etc.)
 
 **Features:**
@@ -347,9 +352,9 @@ Google's Gemini AI coding assistant with advanced code understanding.
 **Installation:** `codemie install gemini` now installs Antigravity CLI (see above)
 
 **Requirements:**
-- **Requires a valid Google Gemini API key** from https://aistudio.google.com/apikey
+- **Direct API access requires a valid Google Gemini API key** from https://aistudio.google.com/apikey
 - **Requires Gemini-compatible models only** (gemini-2.5-flash, gemini-2.5-pro, etc.)
-- LiteLLM or AI-Run SSO API keys will **not** work with Gemini CLI
+- **Direct Azure OpenAI is not supported**; use an external LiteLLM gateway for Azure-backed Gemini models
 
 **Setup:**
 ```bash
@@ -461,7 +466,7 @@ GitHub Copilot CLI managed by CodeMie for CodeMie-routed SSO and LiteLLM session
 **Requirements:**
 - Node.js 20.0.0 or higher
 - An authenticated CodeMie profile (`codemie setup`)
-- Supported providers: **AI/Run SSO** or **LiteLLM**
+- Supported providers: **AI/Run SSO**, **LiteLLM**, or **Azure OpenAI** (automatic Chat/Responses routing)
 
 **Managed-mode behavior:**
 - Launch with `codemie-copilot`
@@ -501,7 +506,7 @@ Open-source AI coding assistant with comprehensive session analytics.
 
 **Requirements:**
 - Node.js 20.0.0 or higher
-- Supported providers: LiteLLM, AI/Run SSO, or direct API access
+- Supported providers: LiteLLM, AI/Run SSO, Azure OpenAI (automatic Chat/Responses routing), or direct API access
 - OpenCode CLI installed globally (`@opencode/cli` npm package)
 
 **Features:**
@@ -572,7 +577,7 @@ Same stdio-based JSON-RPC protocol as Claude Code ACP above. Unlike Claude and C
 
 **Requirements:**
 - Node.js 20.0.0 or higher
-- Supported providers: LiteLLM, AI/Run SSO, Ollama, Bedrock, or Bearer Auth (same as `opencode`)
+- Supported providers: LiteLLM, AI/Run SSO, Ollama, Bedrock, Bearer Auth, or Azure OpenAI (same as `opencode`)
 - IDE with ACP support (Zed, JetBrains, Emacs, etc.)
 
 **Features:**
@@ -640,7 +645,7 @@ OpenWiki (https://github.com/langchain-ai/openwiki) — an agent that writes and
 **Requirements:**
 - Node.js 22.0.0 or higher (OpenWiki upstream requirement)
 - An authenticated CodeMie profile (`codemie setup`)
-- Supported providers: **AI/Run SSO**, **Bearer Auth (JWT)**, **LiteLLM**, **Ollama**, **Moonshot subscription**
+- Supported providers: **AI/Run SSO**, **Bearer Auth (JWT)**, **LiteLLM**, **Ollama**, **Moonshot subscription**, or **Azure OpenAI** (automatic Chat/Responses routing)
 
 **How CodeMie runs it:**
 OpenWiki reads its model access from `OPENWIKI_PROVIDER=openai-compatible` plus `OPENAI_COMPATIBLE_BASE_URL`/`OPENAI_COMPATIBLE_API_KEY`/`OPENWIKI_MODEL_ID`. The CodeMie adapter maps the active profile onto those variables: SSO/JWT profiles go through the local CodeMie proxy (authentication and `X-CodeMie-*` attribution headers are injected there), other providers forward their configured base URL and key. The profile model becomes `OPENWIKI_MODEL_ID`.

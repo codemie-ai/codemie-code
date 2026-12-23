@@ -114,6 +114,10 @@ export interface ProviderProfile {
   maxOutputTokens?: number;
   maxThinkingTokens?: number;
 
+  // Azure OpenAI-specific fields
+  azureApiVersion?: string;
+  azureApiMode?: 'auto' | 'classic' | 'v1';
+
   // In-memory assistants/skills state (not persisted here; stored at MultiProviderConfig level)
   codemieAssistants?: CodemieAssistant[];
 }

@@ -261,7 +261,7 @@ export const PiPluginMetadata: AgentMetadata = {
     model: [],
   },
 
-  supportedProviders: ['ai-run-sso', 'bearer-auth', 'litellm', 'ollama'],
+  supportedProviders: ['ai-run-sso', 'bearer-auth', 'litellm', 'ollama', 'azure-openai'],
 
   ssoConfig: {
     enabled: true,
@@ -321,7 +321,9 @@ export const PiPluginMetadata: AgentMetadata = {
       // CodeMie backends and would misroute them to `codemie-proxy`.
       const providerId = process.env.CODEMIE_PROVIDER === 'ollama'
         ? 'ollama'
-        : classifyPiModel(model).provider;
+        : process.env.CODEMIE_PROVIDER === 'azure-openai'
+          ? 'codemie-proxy'
+          : classifyPiModel(model).provider;
 
       // `--task` is not handled here: `flagMappings` rewrites it to Pi's `-p`, which
       // BaseAgentAdapter applies after this hook. Consuming it here would leave a bare

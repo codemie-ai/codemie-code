@@ -10,7 +10,7 @@
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.3%2B-blue.svg)](https://www.typescriptlang.org/)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
-> **Unified AI Coding Assistant CLI** - Manage Claude Code, OpenAI Codex, GitHub Copilot CLI, Google Antigravity CLI, Google Gemini, OpenCode, Pi, Kimi Code, and custom AI agents from one powerful command-line interface. Multi-provider support (CodeMie SSO, Bearer Auth, LiteLLM, AWS Bedrock, Ollama, Anthropic Subscription, Moonshot Subscription). Built-in native agent with file operations, command execution, planning mode, and plugins. Cross-platform support for Windows, Linux, and macOS.
+> **Unified AI Coding Assistant CLI** - Manage Claude Code, OpenAI Codex, GitHub Copilot CLI, Google Antigravity CLI, Google Gemini, OpenCode, Pi, Kimi Code, and custom AI agents from one powerful command-line interface. Multi-provider support (CodeMie SSO, Bearer Auth, LiteLLM, Azure OpenAI, AWS Bedrock, Ollama, Anthropic Subscription, Moonshot Subscription). Built-in native agent with file operations, command execution, planning mode, and plugins. Cross-platform support for Windows, Linux, and macOS.
 
 ---
 
@@ -23,7 +23,7 @@
 CodeMie CLI is the all-in-one AI coding assistant for developers.
 
 - ✨ **One CLI, Multiple AI Agents** - Switch between Claude Code, OpenAI Codex, GitHub Copilot CLI, Antigravity CLI, Gemini, OpenCode, Pi, Kimi Code, and built-in agent.
-- 🔄 **Multi-Provider Support** - CodeMie SSO, Bearer Authorization, LiteLLM, AWS Bedrock, Ollama, Anthropic Subscription, and Moonshot Subscription.
+- 🔄 **Multi-Provider Support** - CodeMie SSO, Bearer Authorization, LiteLLM, Azure OpenAI, AWS Bedrock, Ollama, Anthropic Subscription, and Moonshot Subscription.
 - 🚀 **Built-in Agent** - `codemie-code` ships with the CLI: file operations, command execution, planning mode, and native plugins.
 - 🖥️ **Cross-Platform** - Full support for Windows, Linux, and macOS with platform-specific optimizations.
 - 🔗 **MCP Proxy** - Connect to remote MCP servers with automatic OAuth authorization.
@@ -224,7 +224,7 @@ codemie-code --plugin-dir ./my-plugins        # load native plugins
 codemie-code --debug                          # debug logging
 ```
 
-Providers: CodeMie SSO, Bearer Auth, LiteLLM, AWS Bedrock, Ollama.
+Providers: CodeMie SSO, Bearer Auth, LiteLLM, Azure OpenAI, AWS Bedrock, Ollama.
 
 ### External Agents
 
@@ -294,7 +294,7 @@ Supported managed path for this release:
 - **Uninstall:** `codemie uninstall copilot`
 - **Launch:** `codemie-copilot`
 - **One-shot task:** `codemie-copilot --task "Explain this service"`
-- **Supported providers:** CodeMie SSO and LiteLLM
+- **Supported providers:** CodeMie SSO, LiteLLM, and Azure OpenAI (automatic Chat/Responses routing)
 
 Requirements and behavior:
 
@@ -414,6 +414,7 @@ A profile binds an agent to a provider. Run `codemie setup` to create one, or `c
 | CodeMie SSO | enterprise SSO | Enterprise default — centralized model management, proxy routing, analytics |
 | Bearer Authorization | JWT via CLI or env var | CI, service accounts, self-hosted gateways |
 | LiteLLM | API key | Universal gateway to 100+ LLM providers (OpenAI, Azure, Vertex, …) |
+| Azure OpenAI | API key + endpoint | OpenAI-compatible clients with automatic Chat/Responses routing |
 | AWS Bedrock | AWS access key + secret | Claude, Llama, Mistral & more via Amazon Bedrock |
 | Ollama | none | Local open-source models, offline work |
 | Anthropic Subscription | native Claude Code login | Bring your own Claude subscription |
@@ -422,6 +423,17 @@ A profile binds an agent to a provider. Run `codemie setup` to create one, or `c
 See [Authentication](docs/AUTHENTICATION.md) and [Configuration](docs/CONFIGURATION.md) for setup details.
 
 Claude Code Remote Control works only with the Anthropic Subscription provider, see [Remote Control and /mobile](docs/AGENTS.md#remote-control-and-mobile).
+
+### Azure OpenAI for Protocol-Specific Agents
+
+The `azure-openai` provider is supported directly by `codemie-codex` through the Azure
+Responses/Chat bridge. Native Azure v1 Responses is preferred; classic Azure Chat is used
+automatically when the Responses route is unavailable.
+
+`codemie-claude` and `codemie-claude-acp` use the gateway's native Anthropic Messages route
+(`<endpoint>/anthropic/v1/messages`) and work only with `claude-*` / `anthropic.*` deployments; other
+deployments fail fast with a readable 400. `codemie-gemini` is excluded from direct Azure metadata
+(its native protocol is Gemini's own API); use `codemie-agy` or an externally managed LiteLLM gateway.
 
 ### CodeMie Assistants as Claude Skills or Subagents
 
@@ -592,7 +604,7 @@ agy's own flags (`--continue`, `--mode`, `--output-format`, …) pass through un
 
 An organisation's MDM-managed agy admin settings override the environment variables CodeMie sets. For IDEs, use `codemie-agy-acp` — see [ACP Agent usage](#acp-agent-usage-in-ides-and-editors).
 
-Providers: CodeMie SSO, Bearer Auth, LiteLLM.
+Providers: CodeMie SSO, Bearer Auth, LiteLLM, Azure OpenAI (automatic Chat/Responses routing).
 
 ## Claude Code Statusline
 
@@ -956,6 +968,7 @@ Comprehensive guides are available in the `docs/` directory:
 - **[Examples](docs/EXAMPLES.md)** - Common workflows, multi-provider examples, CI/CD integration
 - **[Configuration Architecture](docs/ARCHITECTURE-CONFIGURATION.md)** - How configuration flows through the system from CLI to proxy plugins
 - **[Proxy Architecture](docs/ARCHITECTURE-PROXY.md)** - Proxy plugin system, MCP authorization flow
+- **[Azure OpenAI Architecture](docs/ARCHITECTURE-AZURE-OPENAI.md)** - Wire and route selection, request field policy, deployment catalog, supported clients
 - **[Claude Code Plugin](src/agents/plugins/claude/plugin/README.md)** - Built-in commands, hooks system, and plugin architecture
 
 ## Contributing

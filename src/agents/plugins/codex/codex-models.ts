@@ -3,6 +3,12 @@ import { join } from 'path';
 import type { LlmModel } from '../../../providers/plugins/sso/sso.http-client.js';
 import { buildModelLabelIndex, describeRouter, orderModelsForPicker } from '../../../providers/plugins/sso/sso.http-client.js';
 import { fetchCodeMieCatalogForEnv } from '../../../providers/plugins/sso/sso.catalog.js';
+import type { ModelInfo } from '@/providers/core/types.js';
+import type { AzureDeploymentDescriptor } from '@/providers/plugins/azure-openai/azure-deployment-descriptor.js';
+import {
+  fetchAzureDeploymentModels,
+  getAzureConnectionConfig,
+} from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { resolveHomeDir } from '../../../utils/paths.js';
@@ -501,3 +507,100 @@ export function assertExplicitCodexModelAllowed(model: string, availableModels: 
     );
   }
 }
+
+function getAzureDescriptor(model: ModelInfo): AzureDeploymentDescriptor | undefined {
+  const value = model.metadata?.descriptor;
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? value as AzureDeploymentDescriptor
+    : undefined;
+}
+
+function isAzureCodexDeployment(model: ModelInfo): boolean {
+  const underlyingModel = typeof model.metadata?.model === 'string' ? model.metadata.model : undefined;
+  const descriptor = getAzureDescriptor(model);
+  if (descriptor?.apiModes?.responses === false) return false;
+  if (underlyingModel && INCOMPATIBLE_MODEL_PATTERNS.some(pattern => pattern.test(underlyingModel))) {
+    return false;
+  }
+
+  const identifiers = [model.id, model.name, underlyingModel]
+    .filter((value): value is string => Boolean(value));
+  if (identifiers.some(value => isCodexCompatibleModelName(value))) return true;
+
+  return descriptor?.apiModes?.responses === true
+    && identifiers.some(value => /(?:^|[-_.])gpt[-_.]?4[.]?1(?:[-_.]|$)|(?:^|[-_.])o[134](?:[-_.]|$)|codex/i.test(value));
+}
+
+function isExplicitAzureDeploymentAllowedForCodex(model: ModelInfo): boolean {
+  const underlyingModel = typeof model.metadata?.model === 'string' ? model.metadata.model : undefined;
+  const descriptor = getAzureDescriptor(model);
+  if (descriptor?.apiModes?.responses === false) return false;
+  const identifiers = [model.id, model.name, underlyingModel]
+    .filter((value): value is string => Boolean(value));
+  return !identifiers.some(value => INCOMPATIBLE_MODEL_PATTERNS.some(pattern => pattern.test(value)));
+}
+
+/**
+ * Resolve Codex models from Azure deployment metadata, bypassing the SSO/JWT
+ * model catalog. Deployment IDs remain the operational model IDs sent to Azure.
+ */
+export async function resolveAzureCodexModel(env: NodeJS.ProcessEnv): Promise<CodexModelResolution> {
+  const currentModel = env.CODEMIE_MODEL?.trim();
+  const connection = getAzureConnectionConfig(env);
+  const deployments = await fetchAzureDeploymentModels(connection, currentModel || '');
+  const compatible = deployments.filter(isAzureCodexDeployment);
+
+  const currentEntry = currentModel ? deployments.find(d => d.id === currentModel) : undefined;
+  if (currentEntry && !compatible.some(d => d.id === currentEntry.id) && isExplicitAzureDeploymentAllowedForCodex(currentEntry)) {
+    compatible.unshift(currentEntry);
+  }
+
+  if (compatible.length === 0) {
+    throw new ConfigurationError(
+      'No Azure GPT/Codex deployment is available for codemie-codex. ' +
+      'Verify the Azure deployment and its underlying model.'
+    );
+  }
+
+  const rankedModels = compatible
+    .map((deployment) => {
+      const underlyingModel = typeof deployment.metadata?.model === 'string'
+        ? deployment.metadata.model
+        : undefined;
+      const descriptor = getAzureDescriptor(deployment);
+      const llmModel: LlmModel = {
+        deployment_name: deployment.id,
+        base_name: underlyingModel || deployment.id,
+        label: deployment.name || deployment.id,
+        enabled: true,
+        multimodal: descriptor?.inputModalities?.includes('image') ?? false,
+      };
+      return rankModel(llmModel);
+    })
+    .sort(compareRankedModels);
+
+  const rankedIds = rankedModels.map(entry => entry.id);
+  const selectedModel = currentModel && rankedIds.includes(currentModel)
+    ? currentModel
+    : rankedModels[0].id;
+
+  const orderedModels = orderModelsForPicker(
+    rankedModels,
+    (entry) => entry.model,
+    (entry) => entry.id === selectedModel,
+  );
+  const catalogPath = await writeCatalogFile(buildCodexCatalog(orderedModels, new Map()));
+
+  if (currentModel && currentModel !== selectedModel) {
+    console.error(
+      `[codemie-codex] Requested Azure deployment "${currentModel}" is not available; using ${selectedModel} instead.`,
+    );
+  }
+
+  return {
+    selectedModel,
+    catalogPath,
+    availableModels: orderedModels.map(entry => entry.id),
+  };
+}
+

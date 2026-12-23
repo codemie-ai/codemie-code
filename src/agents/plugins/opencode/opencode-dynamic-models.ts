@@ -17,9 +17,15 @@ import type { LlmModel } from '../../../providers/plugins/sso/sso.http-client.js
 import { isRouterModel } from '../../../providers/plugins/sso/sso.http-client.js';
 import { fetchCodeMieCatalogForEnv } from '../../../providers/plugins/sso/sso.catalog.js';
 import type { OpenCodeModelConfig } from './opencode-model-configs.js';
-import { OPENCODE_MODEL_CONFIGS } from './opencode-model-configs.js';
+import { getModelConfig, OPENCODE_MODEL_CONFIGS } from './opencode-model-configs.js';
 import { logger } from '../../../utils/logger.js';
 import { isResponsesApiModel } from '../../../utils/responses-api-models.js';
+import { fetchAzureDeploymentModels, type AzureConnectionConfig } from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
+import {
+  getAzureDeploymentWirePreference,
+  type AzureDeploymentDescriptor,
+} from '@/providers/plugins/azure-openai/azure-deployment-descriptor.js';
+import { resolveAzureMaxOutputTokens } from '@/providers/plugins/azure-openai/azure-output-limits.js';
 
 // ── Family detection ─────────────────────────────────────────────────────────
 
@@ -168,4 +174,43 @@ export async function fetchDynamicModelConfigs(
     });
     return OPENCODE_MODEL_CONFIGS;
   }
+}
+
+export function stripAzureVendorPrefix(id: string): string {
+  // Gateway ids may carry vendor segments ("anthropic.claude-...", "global.anthropic.claude-...", "zai.glm-4.7-flash").
+  // Only a segment that is followed by a letter is a prefix: "gpt-4.1" and "gpt-5.6-luna" keep their version dots.
+  return id.replace(/^(?:[a-z0-9_-]+\.)+(?=[a-z])/i, '');
+}
+
+export async function fetchAzureOpenCodeModelConfigs(
+  connection: AzureConnectionConfig,
+  selectedModel: string,
+): Promise<Record<string, OpenCodeModelConfig>> {
+  const deployments = await fetchAzureDeploymentModels(connection, selectedModel);
+  return Object.fromEntries(deployments.map(deployment => {
+    const modelHint = stripAzureVendorPrefix(typeof deployment.metadata?.model === 'string'
+      ? deployment.metadata.model
+      : deployment.id);
+    const descriptor = deployment.metadata?.descriptor && typeof deployment.metadata.descriptor === 'object'
+      && !Array.isArray(deployment.metadata.descriptor)
+      ? deployment.metadata.descriptor as AzureDeploymentDescriptor
+      : undefined;
+    const { use_responses_api: _responses, ...base } = getModelConfig(modelHint);
+    const wirePreference = getAzureDeploymentWirePreference(descriptor);
+    const output = resolveAzureMaxOutputTokens(base.limit?.output, deployment.id, descriptor);
+    const published = descriptor?.inputModalities;
+    const acceptsImage = published ? published.includes('image') : undefined;
+    return [deployment.id, {
+      ...base,
+      ...(acceptsImage === undefined ? {} : {
+        attachment: acceptsImage,
+        modalities: { input: acceptsImage ? ['text', 'image'] : ['text'], output: ['text'] },
+      }),
+      limit: { ...base.limit, context: base.limit?.context ?? 128000, output },
+      id: deployment.id,
+      name: deployment.name || deployment.id,
+      displayName: deployment.name || deployment.id,
+      ...(wirePreference === 'responses' ? { use_responses_api: true } : {}),
+    }];
+  }));
 }

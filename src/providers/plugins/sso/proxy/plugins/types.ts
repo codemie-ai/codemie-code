@@ -171,8 +171,11 @@ export interface ProxyInterceptor {
 
 export interface UpstreamResponseTools {
   readBody(response: IncomingMessage): Promise<Buffer>;
-  /** `null`/`undefined` replays a request that was sent without a body (GET, HEAD, DELETE). */
-  retry(requestBody: Buffer | null | undefined): Promise<IncomingMessage>;
+  /**
+   * `null`/`undefined` replays a request that was sent without a body (GET, HEAD, DELETE).
+   * `targetUrl` retargets the replay (used when a plugin switches the upstream route).
+   */
+  retry(requestBody: Buffer | null | undefined, targetUrl?: string): Promise<IncomingMessage>;
   fromBuffer(response: IncomingMessage, body: Buffer): IncomingMessage;
 }
 
