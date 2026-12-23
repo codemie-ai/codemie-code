@@ -7,7 +7,7 @@
  * uuids of P's lines are resolved here and excluded from C's usage events and summary.
  */
 
-import { createReadStream } from 'node:fs';
+import { createReadStream, type ReadStream } from 'node:fs';
 import { open, readdir, stat } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -114,6 +114,18 @@ class LookupBudgetError extends Error {
   }
 }
 
+/**
+ * Closes `stream` and resolves once its file is released. `destroy()` alone closes the file later, after the caller
+ * has returned: on Windows a file still open blocks deleting its directory (ENOTEMPTY).
+ */
+async function closeStream(stream: ReadStream): Promise<void> {
+  if (stream.closed) return;
+  await new Promise<void>((resolve) => {
+    stream.once('close', () => resolve());
+    stream.destroy();
+  });
+}
+
 /** Whether the file at `path` holds a `continued-in` record naming `sessionId`; streamed, so size does not matter. */
 async function fileNamesSession(path: string, sessionId: string, deadline: number = Infinity): Promise<boolean> {
   const stream = createReadStream(path, { encoding: 'utf-8' });
@@ -135,7 +147,7 @@ async function fileNamesSession(path: string, sessionId: string, deadline: numbe
     lines.close();
     // Closing the interface does not close its input: after an early match the file stays open
     // (and blocks deleting its directory on Windows) until the stream is garbage collected.
-    stream.destroy();
+    await closeStream(stream);
   }
 }
 
@@ -163,7 +175,7 @@ async function readUuids(path: string): Promise<string[]> {
     }
   } finally {
     lines.close();
-    stream.destroy();
+    await closeStream(stream);
   }
   return uuids;
 }
@@ -188,7 +200,7 @@ async function readAgentIds(parentPath: string): Promise<string[]> {
   }
 }
 
-async function readInherited(parentPath: string): Promise<Inherited> {
+export async function readInherited(parentPath: string): Promise<Inherited> {
   return { uuids: await readUuids(parentPath), agentIds: await readAgentIds(parentPath) };
 }
 

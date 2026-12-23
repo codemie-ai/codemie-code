@@ -9,7 +9,6 @@ import type { ProviderModelFetcher, ModelInfo } from '../../core/types.js';
 import type { CodeMieConfigOptions } from '../../../env/types.js';
 import { ProviderRegistry } from '../../core/registry.js';
 import { BedrockRuntimeClient } from '@aws-sdk/client-bedrock-runtime';
-import { fromIni } from '@aws-sdk/credential-providers';
 
 /**
  * Bedrock Model Proxy - Fetches models from AWS Bedrock
@@ -54,6 +53,7 @@ export class BedrockModelProxy implements ProviderModelFetcher {
       if (awsProfile) {
         // Use AWS profile - fromIni returns a credential provider function
         // that the SDK will call when needed
+        const { fromIni } = await import('@aws-sdk/credential-providers');
         clientConfig.credentials = fromIni({
           profile: awsProfile
         });

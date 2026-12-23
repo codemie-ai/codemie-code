@@ -1,0 +1,57 @@
+== 0. Environment ==
+date (UTC): 2026-12-10T14:28:07Z
+os: Darwin 27.2.0 arm64
+node: v26.13.1   npm: 11.20.0
+repo: fix/EPMCDME-16981-uninstall-verify-removal @ e8bcaf2b
+codemie package version: 0.17.7
+sandbox npm prefix: <SANDBOX>/prefix
+
+== 1. Install OpenCode V1 stand-in (opencode-ai, bin opencode) ==
+(installed)
+
+== 2. State BEFORE uninstall ==
+
+$ command -v opencode
+<SANDBOX>/prefix/bin/opencode
+
+$ npm ls -g --depth=0
+<SANDBOX>/prefix/lib -> ./
+└── opencode-ai@1.0.0-repro
+
+[exit code: 0]
+
+$ codemie list   (OpenCode CLI entry)
+  OpenCode CLI (opencode v1 (fake stand-in, EPMCDME-16981 repro))
+    Command: opencode
+    Status: ✓ installed
+    OpenCode - open-source AI coding assistant
+
+== 3. codemie uninstall opencode ==
+
+$ node <REPO>/bin/codemie.js uninstall opencode
+- Uninstalling OpenCode CLI...
+✖ Failed to uninstall OpenCode CLI
+✗ Uninstallation failed: Failed to uninstall OpenCode CLI: still present: <SANDBOX>/prefix/lib/node_modules/opencode-ai/bin/opencode.js. Remove it manually: npm uninstall -g opencode-ai
+[exit code: 1]
+
+== 4. State AFTER uninstall ==
+
+$ command -v opencode
+<SANDBOX>/prefix/bin/opencode
+
+$ npm ls -g --depth=0
+<SANDBOX>/prefix/lib -> ./
+└── opencode-ai@1.0.0-repro
+
+[exit code: 0]
+
+$ codemie list   (OpenCode CLI entry)
+  OpenCode CLI (opencode v1 (fake stand-in, EPMCDME-16981 repro))
+    Command: opencode
+    Status: ✓ installed
+    OpenCode - open-source AI coding assistant
+
+== 5. Expected vs actual ==
+Expected: uninstall fails (or removes opencode-ai); it must not report success while opencode stays on PATH.
+main (bug): step 3 prints "uninstalled successfully", exit code 0, step 4 still shows opencode-ai and the shim.
+fix:        step 3 fails with exit code 1, names the leftover path and suggests: npm uninstall -g opencode-ai.

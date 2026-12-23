@@ -238,6 +238,13 @@ describe('runAnalyticsReductionStep', () => {
     expect(connectTargets.mock.calls[0][0].aggregates).toEqual(['claude-otlp']);
   });
 
+  it('the reconnect keeps the recorded profile and never asks which profile to use', async () => {
+    isProtobuf.mockResolvedValue(true);
+    prompt.mockResolvedValueOnce({ reduction: 'global' }).mockResolvedValueOnce({ reconnect: true });
+    await runAnalyticsReductionStep();
+    expect(connectTargets.mock.calls[0][0].keepRecordedProfile).toBe(true);
+  });
+
   it('does not offer the reconnect when reduction stays off', async () => {
     isProtobuf.mockResolvedValue(true);
     prompt.mockResolvedValueOnce({ reduction: 'off' });
