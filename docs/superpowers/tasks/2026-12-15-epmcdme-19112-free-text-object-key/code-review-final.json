@@ -1,0 +1,185 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up 1f65f08c closes CR-001..CR-004; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001..CR-004 fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up 1f65f08c closes CR-001..CR-004; user approved"
+    }
+  ],
+  "reviewed_head": "1f65f08c3952edcfc99b1b07410930dc9fe51b66",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Both lenses ran (compact profile); AC10 is only partly met because a free-text key's text reappears upper-cased inside REDACTED:<KEY-TEXT> placeholders at two call sites (2 blocking). 2 advisory findings, 0 deferred, 0 dismissed; standards not run for this profile.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/analytics-reduction.ts",
+      "line": 257,
+      "title": "Free-text key leaks via nested placeholder field",
+      "problem": "reduceNested recurses with reduceNested(entryKey, value[entryKey]), passing the raw entry key as the placeholder field. Under a non-identifier key such as \"review the SECRET contract\", a string value becomes REDACTED:REVIEW-THE-SECRET-CONTRACT and nested non-identifier keys become the same placeholder, because placeholder() only upper-cases and hyphenates. Same root cause as CR-002.",
+      "impact": "The free-text key text, which AC10 requires to be dropped or redacted, is still sent upper-cased in analytics payloads (skills/tools/agents maps, tool_parameters nested values). Reachability confirmed: tool_parameters JSON reaches reduceRecord (otlp-json-reduction.ts:49) and placeholder() does no sanitising.",
+      "recommendation": "Do not pass the raw entry key as the placeholder field. When reduceKey replaced the key, use the parent field (or a fixed token) for the nested value and nested keys; keep the raw key only when it matched NESTED_IDENTIFIER_RE.",
+      "status": "fixed",
+      "fix": {
+        "change": "nested placeholder field is the parent field when the entry key is not identifier-shaped",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/analytics-reduction.ts",
+      "line": 270,
+      "title": "Top-level free-text key leaks via value placeholder",
+      "problem": "reduceRecord redacts the key via reduceKey(key, 'key') but then calls reduceValue(key, ...) with the raw key, so a string or array value under a free-text key such as \"my secret plan\" becomes REDACTED:MY-SECRET-PLAN. Same root cause as CR-001.",
+      "impact": "The redacted key's text leaks through the value placeholder for any top-level free-text key, notably tool_parameters JSON keys (otlp-json-reduction.ts:49), defeating AC10.",
+      "recommendation": "For a key that fails NESTED_IDENTIFIER_RE, build the value's placeholder field from a fixed token (not the raw key); keep the raw key only for the keep-list lookups.",
+      "status": "fixed",
+      "fix": {
+        "change": "top-level value placeholder uses fixed KEY field for a non-identifier key",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/analytics-reduction.ts",
+      "line": 229,
+      "title": "Own __proto__ key silently dropped",
+      "problem": "\"__proto__\" matches NESTED_IDENTIFIER_RE, so it is kept as a key; out[key] = value on a plain object then sets the prototype of out instead of an own entry, and the entry vanishes from the output. The comment above setReducedEntry claims own-property safety.",
+      "impact": "Trigger is narrow: JSON.parse input with an own \"__proto__\" key (e.g. tool_parameters) holding an object. Only that entry is lost and no data leaks; reachability of this exact input was not confirmed.",
+      "recommendation": "Write entries with Object.defineProperty(out, key, { value, enumerable: true, writable: true, configurable: true }), or build out with a null prototype.",
+      "status": "fixed",
+      "fix": {
+        "change": "setReducedEntry writes via Object.defineProperty so own __proto__ stays an own entry",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/analytics-reduction.ts",
+      "line": 234,
+      "title": "Colliding non-number non-object values are last-wins",
+      "problem": "When two keys reduce to the same output key, setReducedEntry sums numbers and merges plain objects, but arrays, strings and a number followed by null/undefined are overwritten by the last collider.",
+      "impact": "Narrow trigger: two free-text keys under one container whose values are arrays or a number then null. A count or array entry is lost; the output stays redacted and nothing leaks.",
+      "recommendation": "Keep the earlier number when the later value is null/undefined, and concatenate colliding arrays; or document last-wins explicitly.",
+      "status": "fixed",
+      "fix": {
+        "change": "colliding arrays concatenate, counts are kept over non-numbers, null yields to a value, otherwise first wins",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC10: free-text object keys (skills, tools, agents, tool_parameters JSON keys) dropped or replaced by REDACTED:<FIELD>",
+      "status": "partial",
+      "notes": "Keys are replaced, but the placeholder field is built from the raw key for nested values/keys and for string values, so the key text leaks."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: real (identifier-shaped) skill names kept unchanged",
+      "status": "pass",
+      "notes": "reduceKey keeps keys matching NESTED_IDENTIFIER_RE verbatim."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: identifier-shaped keys kept verbatim, other keys replaced by a REDACTED:<FIELD> key",
+      "status": "partial",
+      "notes": "Implemented in reduceKey, but the field passed to nested levels and value placeholders is the raw key."
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: colliding keys sum numbers and merge objects",
+      "status": "pass",
+      "notes": "setReducedEntry sums numbers and merges plain objects; other types are last-wins."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not run for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Both lenses ran (compact profile); AC10 is only partly met because a free-text key's text reappears upper-cased inside REDACTED:<KEY-TEXT> placeholders at two call sites (2 blocking). 2 advisory findings, 0 deferred, 0 dismissed; standards not run for this profile.",
+    "confidence": "high",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

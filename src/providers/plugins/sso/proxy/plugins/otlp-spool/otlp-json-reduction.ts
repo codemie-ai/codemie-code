@@ -5,7 +5,7 @@
  * `OTLP_ATTRIBUTE_KEEP_LIST`, a log record `body` is replaced whole, and any other string outside the structural keys
  * (ids, timestamps, units, versions) and identifier-like names is replaced. Numeric and boolean values pass unchanged. Nothing is read from settings: the caller reduces exactly the records of a session whose bound decision is on.
  */
-import { placeholder, reduceRecord } from '@/agents/core/analytics-reduction.js';
+import { NESTED_IDENTIFIER_RE, placeholder, reduceRecord } from '@/agents/core/analytics-reduction.js';
 import { OTLP_ATTRIBUTE_KEEP_LIST } from './otlp-reader.js';
 
 type JsonObject = Record<string, unknown>;
@@ -29,7 +29,6 @@ const STRUCTURAL_TEXT_KEYS = new Set([
 const STRUCTURAL_VALUE_RE = /^[A-Za-z0-9_.:+-]{0,64}$/;
 /** Names (span, metric, scope, event): kept only when a single identifier-like token. */
 const IDENTIFIER_TEXT_KEYS = new Set(['name']);
-const IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
 
 const isObject = (node: unknown): node is JsonObject => typeof node === 'object' && node !== null && !Array.isArray(node);
 
@@ -60,6 +59,10 @@ function reduceKeyValue(node: JsonObject & { key: string; value: JsonObject }): 
   if (textKey && OTLP_ATTRIBUTE_KEEP_LIST.nested?.[key]) {
     return { ...node, value: textValue(value, reduceToolParameters(value[textKey] as string)) };
   }
+  if (textKey && OTLP_ATTRIBUTE_KEEP_LIST.identifier?.has(key)) {
+    const text = value[textKey] as string;
+    return text === '' || NESTED_IDENTIFIER_RE.test(text) ? node : { ...node, value: textValue(value, placeholder(key)) };
+  }
   if (textKey && OTLP_ATTRIBUTE_KEEP_LIST.keep.has(key)) return node;
   // text not on the list, and any list / map / bytes value, which may hold content
   return { ...node, value: textValue(value, placeholder(key)) };
@@ -68,7 +71,7 @@ function reduceKeyValue(node: JsonObject & { key: string; value: JsonObject }): 
 function reduceChild(name: string, child: unknown, depth: number): unknown {
   if (name === 'body' && isObject(child)) return textValue(child, placeholder('body'));
   if (typeof child === 'string') {
-    if (IDENTIFIER_TEXT_KEYS.has(name)) return IDENTIFIER_RE.test(child) ? child : placeholder(name);
+    if (IDENTIFIER_TEXT_KEYS.has(name)) return NESTED_IDENTIFIER_RE.test(child) ? child : placeholder(name);
     if (STRUCTURAL_TEXT_KEYS.has(name)) return STRUCTURAL_VALUE_RE.test(child) ? child : placeholder(name);
     return placeholder(name);
   }
