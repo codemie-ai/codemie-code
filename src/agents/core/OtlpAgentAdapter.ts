@@ -29,6 +29,11 @@ export type ForwardDecision<TBlockOutput = Record<string, unknown>> =
     retryOnce?: boolean;
     /** Called exactly once, after the send attempt. Commits state only when accepted; always releases any lock the handler is holding. */
     finalize?: (accepted: boolean) => Promise<void>;
+    /**
+     * Set with a `finalize` that only commits records added on top of the hook's own events: how many of the hook's
+     * own events a failed stamp would lose. They have no cursor to re-derive them, so the loss is still reported.
+     */
+    lossEvents?: number;
   }
   | { decision: 'block'; reason: string; hookSpecificOutput: TBlockOutput };
 
@@ -316,11 +321,12 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
             return { events: [], pendingStored: true };
           }
         }
+        const lossEvents = decision.finalize ? decision.lossEvents : decision.payload.length;
         logger.warn(`[${this.name}] evidence record unavailable (${stamp.reason}${stamp.detail ? `: ${stamp.detail}` : ''}); event not enqueued`);
         return {
           events: [],
-          options: !decision.finalize && context.sessionId
-            ? { evidenceLoss: { sessionId: context.sessionId, reason: stamp.reason, events: decision.payload.length } }
+          options: lossEvents && context.sessionId
+            ? { evidenceLoss: { sessionId: context.sessionId, reason: stamp.reason, events: lossEvents } }
             : undefined,
           failure: 'Evidence record unavailable; hook event not enqueued',
         };

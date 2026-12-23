@@ -12,7 +12,7 @@ export { resetEventKeyCache } from '@/agents/core/analytics-event-key.js';
  * so a record that can be sent again with *newer values* must get a new id, while an exact resend
  * must keep the old one. Templates therefore use a natural key only for records whose content is
  * immutable for that key (`agent.git.snapshot`'s head, the summary's phase + end time, the
- * compaction boundary). Records that grow between passes — `agent.usage.request` (more tokens as
+ * compaction boundary, a floor decision's occurrence, the session's floor CLI state). Records that grow between passes — `agent.usage.request` (more tokens as
  * the request streams), `agent.subagent.usage` (cumulative usage as the agent file grows) — include
  * their content in the id instead, so the backend stores the updated row and can max()/latest it.
  * Everything else (`agent.session.env`, native hook events) falls back to `contentKey(payload +
@@ -65,6 +65,20 @@ const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
       ...priceMetaPart(payload['price_meta'])
     ),
   'agent.session.compact.done': (payload) => keyed('compact-done', str(payload['timestamp'])),
+  // One record per floor decision. A decision of a named start of the floor is keyed by that start and its
+  // place in it, so a record re-sent by a sibling hook or after a lost cursor is the same row, and a later
+  // start's decision never takes an earlier one's id; a floor that names no start is keyed by the occurrence.
+  'agent.floor.decision': (payload) => {
+    const kind = str(payload['floor_kind']);
+    const outcome = str(payload['floor_outcome']);
+    const start = str(payload['floor_start']);
+    if (start && typeof payload['floor_seq'] === 'number') {
+      return keyed('floor', start, kind, outcome, String(payload['floor_seq']));
+    }
+    return keyed('floor', kind, outcome, typeof payload['occurrence'] === 'number' ? String(payload['occurrence']) : '');
+  },
+  // The MR/PR CLI state is reported once per session: the first record wins.
+  'agent.floor.cli': () => 'cli',
 };
 
 /**
