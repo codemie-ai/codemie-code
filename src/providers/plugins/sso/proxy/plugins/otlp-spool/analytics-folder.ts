@@ -31,6 +31,7 @@ import { createStatus, readStatus, writeStatus, type SessionStatus } from './ses
 import { isSessionDrained, lastActivityMs, readSpoolState, type SpoolState } from './spool-state.js';
 import { readHookReduction } from './spool-files.js';
 import { holdOrSettleReductionLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
+import { reductionDecided } from './reduction-scan.js';
 import { deleteSession, isPastGrace } from './sweep.js';
 import { reduceOtlpJsonRecord } from './otlp-json-reduction.js';
 
@@ -248,8 +249,7 @@ async function folderReductionLocked(
   now: number
 ): Promise<'on' | 'off' | 'unbound'> {
   if (status.reduction) return 'on';
-  const scanned = Boolean(status.reductionScanned || status.projectScanned || status.reductionSettled);
-  if (!scanned && spool.streams.hooks.size > 0) {
+  if (!reductionDecided(status) && spool.streams.hooks.size > 0) {
     const reduced = await readHookReduction(sessionId);
     if (reduced) status.reduction = true;
     status.reductionScanned = true;
@@ -284,7 +284,7 @@ function bindFolderDecision(status: SessionStatus, decision: 'on' | 'off'): bool
     status.reduction = true;
     return true;
   }
-  if (status.reduction || status.reductionScanned || status.projectScanned || status.reductionSettled) return false;
+  if (status.reduction || reductionDecided(status)) return false;
   status.reductionScanned = true;
   return true;
 }

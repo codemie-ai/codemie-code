@@ -86,7 +86,7 @@ describe('reduction turned on during this process\'s own send', () => {
     expect(sent).toHaveLength(1);
     const status = await readStatus(SESSION);
     expect(status?.cursors.logsJson).toBe(Buffer.byteLength(nativeLine('one')));
-    expect(status?.nativeRewriteOwed).toBeUndefined();
+    expect(status?.nativeTailReduced).toBe(true);
     const tail = (await readFile(at('otel_logs.ndjson'))).subarray(status!.cursors.logsJson).toString();
     expect(tail).toContain('two');
     expect(tail).toContain('three');
@@ -132,12 +132,12 @@ describe('reduction turned on during this process\'s own send', () => {
     await appendSpool(SESSION, 'hooks', hook('agent.session.start'), ['A']);
     await appendNativeTelemetry(SESSION, 'logsJson', nativeLine('one'));
     const status = (await readStatus(SESSION)) ?? createStatus();
-    await writeStatus(SESSION, { ...status, reduction: true, nativeRewriteOwed: true });
+    await writeStatus(SESSION, { ...status, reduction: true });
     answer = 500;
 
     await processSessionTick(SESSION, credentials);
 
     expect(await readFile(at('otel_logs.ndjson'), 'utf-8')).not.toContain(SECRET);
-    expect((await readStatus(SESSION))?.nativeRewriteOwed).toBeUndefined();
+    expect((await readStatus(SESSION))?.nativeTailReduced).toBe(true);
   });
 });

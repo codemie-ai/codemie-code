@@ -1,5 +1,4 @@
 import { appendFile, mkdir, stat } from 'node:fs/promises';
-import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { OTEL_STREAMS, OTEL_JSON_STREAMS, SPOOL_STREAMS, spoolRoot, streamFile, type SpoolStream } from './spool-paths.js';
@@ -20,7 +19,8 @@ import {
 import { readOrCreateEpoch } from './epoch.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readHookReduction, readRange } from './spool-files.js';
-import { appendNativeLocked, holdOrSettleReductionLocked, reduceUnforwardedNativeLocked, reductionDecided, settleHeldNativeSafelyLocked } from './native-telemetry.js';
+import { scanHookReduction } from './reduction-scan.js';
+import { appendNativeLocked, holdOrSettleReductionLocked, nativeDecisionLocked, reduceUnforwardedNativeLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 
 export { forwarderIdentity, pendingHooksMarkedLocked } from './spool-evidence.js';
 export { appendNativeTelemetry, holdOrSettleReductionLocked, settleHeldNativeLocked } from './native-telemetry.js';
@@ -42,6 +42,7 @@ export async function resolveLegacyProjectLocked(
   applyProjectDecision(status, decideProject(await readHookProjectNames(sessionId), status));
   if (await readHookReduction(sessionId)) status.reduction = true;
   status.projectScanned = true;
+  status.reductionScanned = true;
   if (!hadConflict && status.projectConflict) warnConflictStarted(sessionId, status);
 }
 
@@ -334,6 +335,9 @@ export async function appendSpool(
           status.projectScanned = true;
         }
       }
+      // An older CLI scans for the project only and ignores the stamp: the hooks it stored are read for it once.
+      if (exists) await scanHookReduction(sessionId, status);
+      else status.reductionScanned = true;
       const hadConflict = Boolean(status.projectConflict);
       applyProjectDecision(status, decideProject(projectNames, status), sizeBefore);
       if (reduced) status.reduction = true;
@@ -360,17 +364,9 @@ export async function appendSpool(
       const wasReduced = Boolean(status.reduction);
       // A hooks file left by a daemon that did not bind the decision here: its stamps are read once. A file that cannot
       // be read does not fail the append; it stays unscanned, so a later append (or the folder move) reads it again.
-      let scanned = true;
-      if (!status.reductionScanned && exists) {
-        try {
-          if (await readHookReduction(sessionId)) status.reduction = true;
-        } catch (err) {
-          scanned = false;
-          logger.debug('[otlp-spool] hooks file not scanned for the reduction stamp', ...sanitizeLogArgs({ sessionId, err: getErrorMessage(err) }));
-        }
-      }
+      if (exists) await scanHookReduction(sessionId, status);
+      else status.reductionScanned = true;
       if (reduced) status.reduction = true;
-      if (scanned) status.reductionScanned = true;
       if (recreated) status.cursors.hooks = 0;
       if (!wasReduced && status.reduction) await reduceUnforwardedNativeLocked(sessionId, status);
       await writeStatus(sessionId, status);
@@ -401,9 +397,8 @@ export async function appendSpool(
  * "One decision per session"). Settling early would send a late-hooked session's native data unreduced.
  */
 async function reductionFieldLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<{ reduction?: 'on' | 'unbound' }> {
-  if (status.reduction) return { reduction: 'on' };
-  if (reductionDecided(status)) return {};
-  const decision = await holdOrSettleReductionLocked(sessionId, status, now);
+  const bound = await nativeDecisionLocked(sessionId, status);
+  const decision = bound === 'unbound' ? await holdOrSettleReductionLocked(sessionId, status, now) : bound;
   return decision === 'off' ? {} : { reduction: decision };
 }
 

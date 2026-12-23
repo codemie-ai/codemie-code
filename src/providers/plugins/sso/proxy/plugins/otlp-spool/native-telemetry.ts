@@ -1,4 +1,5 @@
-import { appendFile, copyFile, mkdir, readFile, rename, stat, truncate, unlink } from 'node:fs/promises';
+import { appendFile, copyFile, mkdir, readFile, stat, truncate, unlink } from 'node:fs/promises';
+import { renameWithRetry } from '@/utils/atomic-write.js';
 import { getErrorMessage } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -19,6 +20,7 @@ import {
 import { withSessionLock } from './session-lock.js';
 import { createStatus, readStatus, readStatusState, writeStatus, type SessionStatus } from './session-status.js';
 import { applyReductionMarker, ensureReductionMarker } from './reduction-marker.js';
+import { reductionDecided, scanHookReduction } from './reduction-scan.js';
 import { heldRetentionMs } from './spool-config.js';
 import { readOrCreateEpoch } from './epoch.js';
 import { fileExists, fileMayExist, readExactRange } from './spool-files.js';
@@ -64,21 +66,16 @@ export async function appendNativeLocked(sessionId: string, stream: SpoolStream,
 }
 
 /**
- * The one rule for "a decision exists" (no stamp is on `status.reduction`): a hook was scanned for a project
- * (`projectScanned`) or, with no project, for its stamp (`reductionScanned`, set by every hooks append that scanned the
- * session's hooks), or the bounded hold settled (`reductionSettled`). Shared by the native intake and the forwarder's
- * snapshots, so a session never counts as undecided for one and decided for the other: the forwarder's hold would
- * otherwise settle it fail-closed to `on` over raw native data stored under `off`.
+ * The reduction decision native telemetry is stored and sent under. `on`: a hook stamped it. `off`: the session's hooks were
+ * scanned for the stamp (or the hold settled) and none had it. `unbound`: no hook has decided yet. A session whose hooks
+ * were scanned for a project only (an older CLI) has them read for the stamp here, once; `status` is written when that
+ * changes it. Caller holds the session lock.
  */
-export function reductionDecided(status: SessionStatus): boolean {
-  return Boolean(status.projectScanned || status.reductionScanned || status.reductionSettled);
-}
-
-/**
- * The reduction decision native telemetry is stored under. `on`: a hook stamped it. `off`: the session's hooks were scanned
- * (or the hold settled) and none did. `unbound`: no hook has decided yet.
- */
-function nativeDecision(status: SessionStatus): 'on' | 'off' | 'unbound' {
+export async function nativeDecisionLocked(sessionId: string, status: SessionStatus): Promise<'on' | 'off' | 'unbound'> {
+  if (status.projectScanned && !reductionDecided(status) && (await scanHookReduction(sessionId, status))) {
+    if (status.reduction) await reduceUnforwardedNativeLocked(sessionId, status);
+    await writeStatus(sessionId, status);
+  }
   if (status.reduction) return 'on';
   return reductionDecided(status) ? 'off' : 'unbound';
 }
@@ -96,6 +93,39 @@ function reduceNdjson(text: string): string {
     out += reduced + '\n';
   }
   return out;
+}
+
+const NEWLINE = 0x0a;
+
+/**
+ * The unforwarded tail of a JSON stream, reduced with every line end left at its offset: a reduced line is padded with spaces
+ * to its old length. A process that read the tail before the rewrite acknowledges offsets of the file as it was, so its
+ * cursor still lands on a line start. A line that grew (a placeholder may be longer than a short value) moves to the end:
+ * such a sender may repeat it, never skip it. The place of a moved line, or of one that cannot be reduced, becomes leading
+ * spaces of the next line, because the forwarders do not count a blank line in their offsets.
+ */
+function reduceTailInPlace(tail: Buffer): Buffer {
+  const out: Buffer[] = [];
+  let blank = 0;
+  let moved = '';
+  for (let start = 0; start < tail.length; ) {
+    const newline = tail.indexOf(NEWLINE, start);
+    const end = newline < 0 ? tail.length : newline;
+    const next = newline < 0 ? end : end + 1;
+    const reduced = reduceOtlpJsonRecord(tail.toString('utf8', start, end));
+    const spare = reduced === undefined ? -1 : end - start - Buffer.byteLength(reduced);
+    if (newline >= 0 && spare >= 0) {
+      out.push(Buffer.from(' '.repeat(blank) + reduced + ' '.repeat(spare) + '\n'));
+      blank = 0;
+    } else {
+      blank += next - start;
+      if (reduced === undefined) logger.debug('[otlp-spool] unreducible native record dropped from the stored tail');
+      else moved += reduced + '\n';
+    }
+    start = next;
+  }
+  if (moved.length > 0) out.push(Buffer.from(' '.repeat(blank) + moved));
+  return Buffer.concat(out);
 }
 
 const isJsonStream = (stream: OtelStream | OtelJsonStream): stream is OtelJsonStream => (OTEL_JSON_STREAMS as readonly string[]).includes(stream);
@@ -215,7 +245,7 @@ export async function appendNativeTelemetry(
     // What waited before this piece is released first, so the stream keeps its order.
     await settleHeldNativeSafelyLocked(sessionId, status);
 
-    const decision = nativeDecision(status);
+    const decision = await nativeDecisionLocked(sessionId, status);
     if (decision === 'unbound') return holdNativeLocked(sessionId, stream, data, status);
     if (decision === 'on') await ensureReductionMarker(sessionId);
     if (decision === 'on' && !isJsonStream(stream)) return 'dropped';
@@ -254,7 +284,7 @@ async function removeSettledHeld(path: string): Promise<void> {
 export async function settleHeldNativeLocked(sessionId: string, status: SessionStatus, now: number = Date.now()): Promise<void> {
   if (!(await hasHeldNative(sessionId))) return;
 
-  let decision = nativeDecision(status);
+  let decision = await nativeDecisionLocked(sessionId, status);
   if (decision === 'unbound') decision = await holdOrSettleReductionLocked(sessionId, status, now);
   if (decision === 'unbound') return;
 
@@ -323,27 +353,28 @@ export async function holdOrSettleReductionLocked(
 }
 
 /**
- * Moves the offsets a status keeps past the cursor of a rewritten stream (the end of a failing range, the size at the
- * last SessionEnd) with `moved`: left as they were, a retention expiry would put the cursor inside a later record.
+ * Fits the offsets a status keeps into a rewritten stream (the end of a failing range, the size at the last SessionEnd) to
+ * its new end: line ends inside the tail did not move, so only an offset at the old end `from`, or past the new end `to`,
+ * changes. Left as it was, a retention expiry would put the cursor past the file.
  */
-function moveTailOffsets(status: SessionStatus, stream: OtelStream | OtelJsonStream, moved: (offset: number) => number): void {
-  const cursor = status.cursors[stream];
+function fitTailOffsets(status: SessionStatus, stream: OtelStream | OtelJsonStream, from: number, to: number): void {
+  const fit = (offset: number): number => (offset >= from ? to : Math.min(offset, to));
   const failing = status.delivery?.[stream];
-  if (failing && failing.cursor === cursor && failing.end > cursor) {
-    failing.end = moved(failing.end);
-    if (failing.end <= cursor) delete status.delivery![stream]; // nothing of the failing range is left
+  if (failing) {
+    failing.end = fit(failing.end);
+    if (failing.end <= failing.cursor) delete status.delivery![stream]; // nothing of the failing range is left
     if (Object.keys(status.delivery!).length === 0) delete status.delivery;
   }
   const ended = status.endedSizes?.[stream];
-  if (ended !== undefined && ended > cursor) status.endedSizes![stream] = moved(ended);
+  if (ended !== undefined) status.endedSizes![stream] = fit(ended);
 }
 
 /**
  * Replaces the unforwarded tail of one native stream (the bytes past `cursor`) as the decision `on` stores it: JSON lines
- * reduced (a line that cannot be reduced is left out), protobuf dropped (truncated to the cursor). The forwarded prefix is
- * kept byte for byte, so every cursor into it stays valid; the other offsets `status` keeps into the tail are moved to
- * the new layout. JSON is rewritten through a temporary copy renamed over the stream file, so a crash leaves either the
- * old file or the new one. Mutates `status` only. Caller holds the session lock.
+ * reduced in place (`reduceTailInPlace`), protobuf dropped (truncated to the cursor; no protobuf is stored again under
+ * `on`). The forwarded prefix is kept byte for byte. JSON is rewritten through a temporary copy renamed over the stream
+ * file, so a crash leaves either the old file or the new one; a tail that is reduced already is left alone. Mutates `status`
+ * only. Caller holds the session lock.
  */
 async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJsonStream, status: SessionStatus): Promise<void> {
   const cursor = status.cursors[stream];
@@ -358,29 +389,29 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
   if (size <= cursor) return;
   if (!isJsonStream(stream)) {
     await truncate(path, cursor);
-    moveTailOffsets(status, stream, () => cursor);
+    fitTailOffsets(status, stream, size, cursor);
     noteProtobufDropped();
     return;
   }
   // Throws when the tail cannot be read whole: taken for empty, its records would be removed with no loss recorded.
-  const tail = await readExactRange(sessionId, stream, cursor, size);
-  const reduced = reduceNdjson(tail.toString('utf8'));
-  const temp = streamFile(sessionId, stream) + REDUCING_EXT; // as `reducingFile`, through the same `streamFile`
+  const stored = await readExactRange(sessionId, stream, cursor, size);
+  let reduced = reduceTailInPlace(stored);
+  if (reduced.equals(stored)) return;
+  const temp = path + REDUCING_EXT; // as `reducingFile`, through the same `streamFile`
   try {
     await copyFile(path, temp);
-    await truncate(temp, cursor);
-    if (reduced.length > 0) await appendFile(temp, reduced, { mode: 0o600 });
     // Bytes appended to the stream file since it was read are reduced and carried over, never dropped (a few passes).
-    let covered = size;
-    for (let pass = 0; pass < 3; pass += 1) {
+    for (let pass = 0; pass < 4; pass += 1) {
       const now = (await stat(path)).size;
-      if (now <= covered) break;
-      const extra = reduceNdjson((await readExactRange(sessionId, stream, covered, now)).toString('utf8'));
-      if (extra.length > 0) await appendFile(temp, extra, { mode: 0o600 });
-      covered = now;
+      if (now > size) {
+        reduced = reduceTailInPlace(await readExactRange(sessionId, stream, cursor, now));
+        size = now;
+      } else if (pass > 0) break;
+      await truncate(temp, cursor);
+      await appendFile(temp, reduced, { mode: 0o600 });
     }
-    await rename(temp, path);
-    moveTailOffsets(status, stream, (offset) => cursor + Buffer.byteLength(reduceNdjson(tail.subarray(0, offset - cursor).toString('utf8'))));
+    await renameWithRetry(temp, path);
+    fitTailOffsets(status, stream, size, cursor + reduced.length);
   } catch (err) {
     await unlink(temp).catch(() => undefined);
     throw err;
@@ -388,23 +419,22 @@ async function reduceStreamTail(sessionId: string, stream: OtelStream | OtelJson
 }
 
 /**
- * A hooks append turned a session's decision from off to on (EPMCDME-19136): native data stored raw under `off` and not
- * forwarded yet must not stay in a stream file an older CLI forwards. Each native stream's tail past its cursor is reduced
- * (`reduceStreamTail`). Runs before the status with `reduction` is written, so a crash repeats it with the retried hooks
- * batch; reducing a reduced record gives it back unchanged. The cross-process forward lock is taken when free: CLIs
- * 0.17.5-0.17.7 read the stream files only inside a tick that holds it (`processSessionTick`), so none starts mid-rewrite.
- * A stream whose tail cannot be rewritten is discarded instead (its cursor to EOF, recorded as `lastLoss`), never left
- * raw. Put off (`nativeRewriteOwed`) while this process forwards the session: the tick acknowledges offsets of the file as
- * it read it. Skipped in the local spool while the session has a move marker (the move reduces as it
- * copies). Mutates `status` only; the
- * caller writes it. Caller holds the session lock.
+ * Reduces the native data of a session that is stored raw and not forwarded yet (EPMCDME-19136), so that an older CLI finds
+ * none of it in a stream file: when a hook turns the decision from off to on, and at the end of this version's tick for a
+ * reduced session whose status does not say it was done (`nativeTailReduced`): stored before the update, or by a CLI that
+ * turned reduction on without this. Runs before the status with `reduction` is written, so a crash repeats it with the
+ * retried hooks batch; reducing a reduced record gives it back unchanged.
+ *
+ * The cross-process forward lock is taken when free, so no older tick starts mid-rewrite. While another process holds it the
+ * rewrite runs all the same: what that process has not read yet must not leave raw, and the offsets it acknowledges stay
+ * valid (`reduceTailInPlace`). A stream whose tail cannot be rewritten is discarded instead (its cursor to EOF, recorded as
+ * `lastLoss`), never left raw. Put off while this process forwards the session (`endNativeForward` runs it). Skipped in the
+ * local spool while the session has a move marker (the move reduces as it copies). Mutates `status` only; the caller writes
+ * it. Caller holds the session lock.
  */
 export async function reduceUnforwardedNativeLocked(sessionId: string, status: SessionStatus): Promise<void> {
-  if (forwarding.has(statusFile(sessionId))) {
-    status.nativeRewriteOwed = true;
-    return;
-  }
-  delete status.nativeRewriteOwed;
+  delete status.nativeTailReduced;
+  if (forwarding.has(statusFile(sessionId))) return;
   // A move in flight holds byte offsets into these files: shortening them would leave its marker and cursors past EOF.
   // Nothing raw is lost by waiting: the move reduces by the session's decision as it copies (`copy` re-reads `reduction`).
   // Only the local spool is moved: a marker left in the folder says nothing of the same session id in the proxy's spool.
@@ -425,6 +455,7 @@ export async function reduceUnforwardedNativeLocked(sessionId: string, status: S
         logger.warn('[otlp-spool] unforwarded native telemetry not reduced; discarded', ...sanitizeLogArgs({ sessionId, stream, bytes, err: getErrorMessage(err) }));
       }
     }
+    status.nativeTailReduced = true;
   } finally {
     await lock?.release();
   }
@@ -436,16 +467,19 @@ export function beginNativeForward(sessionId: string): void {
 }
 
 /**
- * This process stopped forwarding the session: runs the rewrite put off meanwhile (or by a tick that crashed), now that
- * every acknowledged offset is on the status. Never throws; a rewrite that fails to be recorded stays owed for the next
- * tick. The caller still holds the forward lock. Takes the session lock: never call while holding it.
+ * This process stopped forwarding the session: the native tail of a reduced session is rewritten now, unless the status says
+ * it was (`nativeTailReduced`), when every acknowledged offset is on the status. That covers a rewrite put off meanwhile or
+ * by a tick that crashed, and the first tick of this version over what an older CLI stored. Never throws; a rewrite that
+ * fails to be recorded is repeated by the next tick. The caller still holds the forward lock. Takes the session lock: never
+ * call while holding it.
  */
 export async function endNativeForward(sessionId: string): Promise<void> {
   try {
     await withSessionLock(sessionId, async () => {
       forwarding.delete(statusFile(sessionId));
       const status = await readStatus(sessionId);
-      if (!status?.nativeRewriteOwed) return;
+      // The decision, not the bare field: the hooks of a session on hold may never have been read for the stamp.
+      if (!status || (await nativeDecisionLocked(sessionId, status)) !== 'on' || status.nativeTailReduced) return;
       await reduceUnforwardedNativeLocked(sessionId, status);
       await writeStatus(sessionId, status);
     });
