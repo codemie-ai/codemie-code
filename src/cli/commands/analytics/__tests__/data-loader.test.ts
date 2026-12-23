@@ -64,8 +64,10 @@ describe('MetricsDataLoader.sessionMatchesFilter — projectPattern', () => {
     session.startEvent.data.workingDirectory = workingDirectory;
     return session;
   };
-  const matches = (workingDirectory: string, projectPattern: string): boolean =>
-    loader.sessionMatchesFilter(inDir(workingDirectory), { projectPattern });
+  const matches = (workingDirectory: string, projectPattern: string | string[]): boolean =>
+    loader.sessionMatchesFilter(inDir(workingDirectory), {
+      projectPattern: Array.isArray(projectPattern) ? projectPattern : [projectPattern],
+    });
 
   const windowsPatterns = [
     'C:/projects/qa-analytics-fixture',
@@ -101,6 +103,31 @@ describe('MetricsDataLoader.sessionMatchesFilter — projectPattern', () => {
     'C:\\projects\\other',
   ])('an empty pattern matches a session in %s', (dir) => {
     expect(matches(dir, '')).toBe(true);
+  });
+});
+
+describe('MetricsDataLoader.sessionMatchesFilter — several projectPatterns (any-of)', () => {
+  const loader = new MetricsDataLoader('/nonexistent');
+  const inDir = (workingDirectory: string): RawSessionData => {
+    const session = rawSession('s');
+    session.startEvent.data.workingDirectory = workingDirectory;
+    return session;
+  };
+
+  it.each([
+    ['/a/one', ['/a', '/b'], true],
+    ['/b/two', ['/a', '/b'], true],
+    ['/c/three', ['/a', '/b'], false],
+    ['/a/b/deep', ['/a', '/a/b'], true],
+    ['/c/three', [], true],
+  ])('a session in %s with patterns %j matches: %s', (dir, projectPattern, expected) => {
+    expect(loader.sessionMatchesFilter(inDir(dir), { projectPattern })).toBe(expected);
+  });
+
+  it('keeps an overlapping-pattern session once when filtering a list', () => {
+    const sessions = [inDir('/a/b/deep'), inDir('/c/x')];
+    const kept = sessions.filter((s) => loader.sessionMatchesFilter(s, { projectPattern: ['/a', '/a/b'] }));
+    expect(kept).toHaveLength(1);
   });
 });
 
