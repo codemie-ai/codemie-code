@@ -11,7 +11,7 @@ import os from 'node:os';
 import { logger } from './logger.js';
 import { exec, type ExecOptions, type ExecResult } from './exec.js';
 import { extractRepository } from './paths.js';
-import { getNpmPrefixArgs } from '@/utils/npm-prefix.js';
+import { getNpmGlobalConfigArgs, getNpmPrefixArgs } from '@/utils/npm-prefix.js';
 
 const execAsync = promisify(childProcessExec);
 
@@ -120,6 +120,61 @@ export async function getCommandMatches(
   }
 }
 
+/**
+ * Get every PATH match for a command, uncached and in PATH order.
+ *
+ * POSIX runs `which -a`; an exit 1 with empty output means "not found". Only an option
+ * error or a throw falls back to plain `which` (`degraded: true`, first match only).
+ *
+ * @returns `answered` with the matches, or `unanswered` when no lookup produced an answer
+ */
+export async function getAllCommandMatches(
+  command: string,
+  platform: NodeJS.Platform = os.platform()
+): Promise<{ status: 'answered'; matches: string[]; degraded: boolean } | { status: 'unanswered' }> {
+  const split = (out: string): string[] =>
+    out.split(/\r?\n|\r/).map(p => p.trim()).filter(p => p);
+
+  if (platform === 'win32') {
+    try {
+      const result = await exec('C:\\Windows\\System32\\where.exe', [`$PATH:${command}`]);
+      return {
+        status: 'answered',
+        matches: result.code === 0 ? split(result.stdout) : [],
+        degraded: false
+      };
+    } catch {
+      return { status: 'unanswered' };
+    }
+  }
+
+  try {
+    const result = await exec('which', ['-a', command]);
+    if (result.code === 0) {
+      return { status: 'answered', matches: split(result.stdout), degraded: false };
+    }
+    const optionError = /usage|illegal option|invalid option|unrecognized option/i.test(
+      `${result.stderr} ${result.stdout}`
+    );
+    if (!optionError) {
+      return { status: 'answered', matches: [], degraded: false };
+    }
+  } catch {
+    // fall through to plain which
+  }
+
+  try {
+    const result = await exec('which', [command]);
+    return {
+      status: 'answered',
+      matches: result.code === 0 ? split(result.stdout) : [],
+      degraded: true
+    };
+  } catch {
+    return { status: 'unanswered' };
+  }
+}
+
 // ============================================================================
 // npm Package Management
 // ============================================================================
@@ -144,6 +199,8 @@ export interface NpmInstallOptions extends NpmOptions {
   version?: string;
   /** Force install (useful for updates where directory conflicts occur) */
   force?: boolean;
+  /** Install into this npm prefix instead of the one the running CodeMie belongs to */
+  prefix?: string;
 }
 
 /**
@@ -352,7 +409,10 @@ export async function installGlobal(
       shell: isWindows // npm is a .cmd file on Windows
     };
 
-    const args = ['install', '-g', ...(await getNpmPrefixArgs())];
+    const prefixArgs = options.prefix
+      ? ['--prefix', options.prefix, ...(await getNpmGlobalConfigArgs())]
+      : await getNpmPrefixArgs();
+    const args = ['install', '-g', ...prefixArgs];
     if (options.force) {
       args.push('--force');
     }
@@ -388,7 +448,7 @@ export async function installGlobal(
 export async function uninstallGlobal(
   packageName: string,
   options: NpmOptions = {}
-): Promise<void> {
+): Promise<{ removed: boolean }> {
   const timeout = options.timeout ?? 30000; // 30 seconds default
 
   logger.info(`Uninstalling ${packageName} globally...`);
@@ -402,7 +462,10 @@ export async function uninstallGlobal(
       shell: isWindows // npm is a .cmd file on Windows
     };
 
-    const args = ['uninstall', '-g', ...(await getNpmPrefixArgs()), packageName];
+    const prefixArgs = await getNpmPrefixArgs();
+    const wasPresent = await isPackagePresentGlobal(packageName, prefixArgs, execOptions);
+
+    const args = ['uninstall', '-g', ...prefixArgs, packageName];
     const result = await exec('npm', args, execOptions);
 
     if (result.code !== 0) {
@@ -411,11 +474,32 @@ export async function uninstallGlobal(
       );
     }
 
-    logger.success(`${packageName} uninstalled successfully`);
+    return { removed: wasPresent };
   } catch (error: unknown) {
     const { parseNpmError } = await import('./errors.js');
     throw parseNpmError(error, `Failed to uninstall ${packageName}`);
   }
+}
+
+/**
+ * Presence check used by `uninstallGlobal`: exit 0 present; exit 1 present only when the
+ * package name is listed (dependency-tree problems); any other exit is an error.
+ */
+async function isPackagePresentGlobal(
+  packageName: string,
+  prefixArgs: string[],
+  execOptions: ExecOptions
+): Promise<boolean> {
+  const result = await exec('npm', ['list', '-g', ...prefixArgs, packageName], execOptions);
+  if (result.code === 0) {
+    return true;
+  }
+  if (result.code === 1) {
+    return result.stdout.includes(packageName);
+  }
+  throw new Error(
+    `npm list exited with code ${result.code}: ${result.stderr || result.stdout}`
+  );
 }
 
 /**

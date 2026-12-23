@@ -176,7 +176,8 @@ describe('runInstall', () => {
       .fn<Scheduler['register']>()
       .mockRejectedValueOnce(new Error('schtasks /Create failed: access denied'))
       .mockResolvedValueOnce({});
-    const scheduler = makeScheduler({ register, query: vi.fn(async () => 'enabled' as const) });
+    const query = vi.fn<Scheduler['query']>(async () => 'enabled' as const);
+    const scheduler = makeScheduler({ register, query });
     const { deps, deleteSettings, restoreSettingsRaw, printed } = makeDeps({
       scheduler,
       readSettingsRaw: async () => previousRaw,
@@ -188,6 +189,9 @@ describe('runInstall', () => {
     expect(restoreSettingsRaw).toHaveBeenCalledWith(previousRaw);
     expect(deleteSettings).not.toHaveBeenCalled();
     expect(register).toHaveBeenLastCalledWith(expect.anything(), '05:30');
+    // The snapshot asks unbounded: a slow launchctl/schtasks must not read as 'unchecked' and drop the enabled job.
+    expect(query).toHaveBeenCalled();
+    for (const call of query.mock.calls) expect(call[0]).toBeUndefined();
     const output = printed.join('\n');
     expect(output).toContain('Install failed: schtasks /Create failed: access denied');
     expect(output).toContain(`previous settings and daily job (${defaultSchedulerName(process.platform)} at 05:30 local) were restored`);

@@ -48,6 +48,14 @@ export class AgentInstallationError extends CodeMieError {
   }
 }
 
+/** A new CodeMie CLI version could not be started or put in place. */
+export class CliUpdateError extends CodeMieError {
+  constructor(message: string) {
+    super(message);
+    this.name = 'CliUpdateError';
+  }
+}
+
 export class AgentUninstallationError extends CodeMieError {
   constructor(agentName: string, reason: string) {
     super(`Failed to uninstall agent ${agentName}: ${reason}`);
