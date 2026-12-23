@@ -6,6 +6,7 @@ import { CLI_ANALYTICS_BASE } from '../../../sso.http-client.js';
 import { areCredentialsStale } from './auth-state.js';
 import { authHeadersFor, type AnalyticsEndpoint } from './classification.js';
 import { forwarderIdentity } from './spool-evidence.js';
+import { mergeIngestHeaders } from '@/cli/commands/shared/analytics-collection/ingest-headers.js';
 
 /**
  * Who a forward pass sends as: the one object the forwarder, the policy fetch and the tick take in place of raw
@@ -38,8 +39,9 @@ export function loginSender(credentials: SSOAuth, segment: string | undefined): 
 }
 
 /**
- * The sender of an ingest destination: no login, so no Authorization, Cookie or project header; a failed
- * authentication is simply tried again on the next tick. The evidence identity is the receiver's own owner when it
+ * The sender of an ingest destination: no login, so no Authorization, Cookie or project header except the static
+ * headers the destination record carries (`--ingest-header`), which every request of the sender takes, the
+ * classification-policy fetch included; a failed authentication is simply tried again on the next tick. The evidence identity is the receiver's own owner when it
  * assigns one, else none.
  */
 export async function ingestSender(record: IngestDestination): Promise<Sender> {
@@ -49,7 +51,7 @@ export async function ingestSender(record: IngestDestination): Promise<Sender> {
   return {
     kind: 'ingest',
     routeBase: () => routeBase,
-    headers: () => clientHeaders(),
+    headers: () => mergeIngestHeaders(clientHeaders(), record.ingestHeaders),
     identity: record.receiverAssignsOwner ? { api_identity: apiIdentity(record.ingestUrl), owner_hash: RECEIVER_OWNER_HASH } : null,
     segment: spoolSegment({ environmentUrl: record.ingestUrl, owner: RECEIVER_OWNER_HASH }),
     onAuthFailure: 'retry',

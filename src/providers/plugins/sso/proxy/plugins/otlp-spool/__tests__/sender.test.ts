@@ -92,4 +92,23 @@ describe('ingestSender', () => {
     expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toEqual(expect.arrayContaining(['authorization']));
     expect(Object.keys(headers).map((k) => k.toLowerCase())).not.toContain('x-codemie-project');
   });
+
+  it('without ingest headers the headers are exactly the client headers, as a fresh object each call', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const { clientHeaders } = await import('@/providers/core/codemie-auth-helpers.js');
+    const s = await ingestSender(record);
+    expect(s.headers()).toEqual(clientHeaders());
+    expect(s.headers()).not.toBe(s.headers());
+    expect((await ingestSender({ ...record, ingestHeaders: {} })).headers()).toEqual(clientHeaders());
+  });
+
+  it('adds the record ingest headers to the client headers', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const { clientHeaders } = await import('@/providers/core/codemie-auth-helpers.js');
+    const s = await ingestSender({ ...record, ingestHeaders: { Authorization: 'Bearer placeholder' } });
+    expect(s.headers()).toEqual({ ...clientHeaders(), Authorization: 'Bearer placeholder' });
+    // a caller that mutates what it got does not change the next request
+    s.headers().Authorization = 'changed';
+    expect(s.headers().Authorization).toBe('Bearer placeholder');
+  });
 });

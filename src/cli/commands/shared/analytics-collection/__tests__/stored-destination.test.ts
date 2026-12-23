@@ -207,6 +207,33 @@ describe('ingest destination', () => {
     await expect(writeIngestDestination(ingest)).rejects.toBeInstanceOf(ConfigurationError);
   });
 
+  it('round-trips the ingest headers next to the URL, and a record without them has none', async () => {
+    await writeIngestDestination({ ...ingest, ingestHeaders: { Authorization: 'Bearer placeholder' } });
+    const choice = await readBackgroundChoice();
+    expect(choice.kind === 'ingest' && choice.value.ingestHeaders).toEqual({ Authorization: 'Bearer placeholder' });
+    expect(JSON.parse(readFileSync(file, 'utf-8')).ingestHeaders).toEqual({ Authorization: 'Bearer placeholder' });
+
+    await writeIngestDestination(ingest);
+    const plain = await readBackgroundChoice();
+    expect(plain.kind === 'ingest' && 'ingestHeaders' in plain.value).toBe(false);
+    expect('ingestHeaders' in JSON.parse(readFileSync(file, 'utf-8'))).toBe(false);
+  });
+
+  it.each([
+    ['a forbidden header', { Cookie: 'x' }],
+    ['a bad name', { 'A B': 'x' }],
+    ['a non-string value', { A: 1 }],
+    ['an array', ['A: 1']],
+  ])('reads unreadable for a v3 record with %s in its headers and refuses to overwrite it', async (_n, ingestHeaders) => {
+    writeFileSync(file, JSON.stringify({ version: 3, kind: 'ingest', ingestUrl: 'https://ingest.example.com', receiverAssignsOwner: true, savedAt: 1, ingestHeaders }));
+    expect(await readBackgroundChoice()).toEqual({ kind: 'unreadable' });
+    await expect(writeIngestDestination(ingest)).rejects.toBeInstanceOf(ConfigurationError);
+  });
+
+  it('refuses to save invalid headers', async () => {
+    await expect(writeIngestDestination({ ...ingest, ingestHeaders: { Cookie: 'x' } })).rejects.toBeInstanceOf(ConfigurationError);
+  });
+
   it('exposes a receiver owner hash no email can produce', () => {
     expect(RECEIVER_OWNER_HASH).toMatch(/^[0-9a-f]{64}$/);
     expect(ownerHash('user@example.com')).not.toBe(RECEIVER_OWNER_HASH);

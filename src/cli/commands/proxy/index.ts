@@ -194,6 +194,7 @@ interface UnifiedConnectOptions extends AggregateOptions {
   receiverAssignsOwner?: boolean;
   project?: string;
   consent?: string;
+  ingestHeader?: string[];
 }
 
 /** The `Next:` outcome of a connect: an analytics connector wins, then Claude Desktop; otherwise the default. */
@@ -398,8 +399,13 @@ export function createProxyCommand(): Command {
       '--include-personal-subscriptions',
       'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
     )
-    .option('--credential-less', 'With --claude-otlp --yes --ingest-url: collect without a CodeMie login, sending no identity headers')
+    .option('--credential-less', 'With --claude-otlp --yes --ingest-url: collect without a CodeMie login, sending no identity headers except those given with --ingest-header')
     .option('--ingest-url <url>', 'With --credential-less: the base URL every analytics stream and the classification policy go to')
+    .option(
+      '--ingest-header <header>',
+      'With --credential-less --ingest-url: an extra static request header "<Name>: <value>" sent on every request to the ingest URL (repeatable). Stored in the ingest record; only its name is ever shown. Cookie, Set-Cookie, Host, Content-Length and Transfer-Encoding are refused.',
+      (value: string, previous: string[] = []) => [...previous, value],
+    )
     .option('--receiver-assigns-owner', 'With --credential-less: send without the local owner stamp; the receiver assigns the owner')
     .option('--project <name>', 'With --credential-less: track this folder as that project; without it nothing is collected')
     .option('--consent <yes|no>', 'With --credential-less: the work-consent answer, recorded without a prompt')
@@ -427,6 +433,7 @@ export function createProxyCommand(): Command {
           receiverAssignsOwner: Boolean(opts.receiverAssignsOwner),
           project: opts.project,
           consent: opts.consent,
+          ingestHeaders: opts.ingestHeader,
         },
         // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.
         explicitRoutes: {

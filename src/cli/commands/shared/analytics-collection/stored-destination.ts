@@ -5,13 +5,15 @@ import { getCodemiePath } from '@/utils/paths.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
 import { atomicReplace } from '@/agents/core/evidence/record-store.js';
+import { validIngestHeaders, type IngestHeaders } from './ingest-headers.js';
 
 /*
  * The stored destination: the one background destination of the machine, kept user-local (never in a repo or profile).
  * Three kinds: a CodeMie project (version 1, written by proxy connect, and over the local folder by proxy start |
  * restart --profile), the local folder (version 2, `kind` `local-folder`, written by sync install) or an ingest URL
  * (version 3, `kind` `ingest`, written by the credential-less proxy connect). Holds no
- * credentials, intake URL, key or daemon-start values. An unreadable or unknown-version file, or one with a blank
+ * credentials, intake URL, key or daemon-start values; the ingest record may hold the static request headers the user
+ * gave with `--ingest-header` (file mode 0600; shown by name only). An unreadable or unknown-version file, or one with a blank
  * field, is `unreadable`: readers never fall back, the writers never overwrite.
  */
 
@@ -27,6 +29,8 @@ export interface IngestDestination {
   project?: string;
   consent?: 'yes' | 'no';
   receiverAssignsOwner: boolean;
+  /** Static request headers given with `--ingest-header`, sent on every request to the ingest URL. Never printed. */
+  ingestHeaders?: IngestHeaders;
   savedAt: number;
 }
 
@@ -100,9 +104,11 @@ function parseIngestRecord(v: unknown): IngestDestination | null {
   if (typeof r.savedAt !== 'number' || !Number.isFinite(r.savedAt)) return null;
   if (r.project !== undefined && !nonBlank(r.project)) return null;
   if (r.consent !== undefined && r.consent !== 'yes' && r.consent !== 'no') return null;
+  if (r.ingestHeaders !== undefined && !validIngestHeaders(r.ingestHeaders)) return null;
   const value: IngestDestination = { ingestUrl: r.ingestUrl as string, receiverAssignsOwner: r.receiverAssignsOwner, savedAt: r.savedAt };
   if (r.project !== undefined) value.project = r.project as string;
   if (r.consent !== undefined) value.consent = r.consent;
+  if (r.ingestHeaders !== undefined) value.ingestHeaders = r.ingestHeaders as IngestHeaders;
   return value;
 }
 
@@ -195,9 +201,13 @@ export async function writeIngestDestination(v: Omit<IngestDestination, 'savedAt
   if (!validIngestUrl(v.ingestUrl)) {
     throw new ConfigurationError('The background destination was not saved: the ingest URL must be http(s) without credentials, query or fragment.');
   }
+  if (v.ingestHeaders !== undefined && !validIngestHeaders(v.ingestHeaders)) {
+    throw new ConfigurationError('The background destination was not saved: an ingest header is not valid.');
+  }
   const record: Record<string, unknown> = { version: INGEST_VERSION, kind: INGEST_KIND, ingestUrl: v.ingestUrl, receiverAssignsOwner: v.receiverAssignsOwner };
   if (v.project !== undefined) record.project = v.project;
   if (v.consent !== undefined) record.consent = v.consent;
+  if (v.ingestHeaders !== undefined && Object.keys(v.ingestHeaders).length > 0) record.ingestHeaders = v.ingestHeaders;
   record.savedAt = Date.now();
   await replaceRecord((path) => atomicReplace(path, JSON.stringify(record, null, 2)));
 }

@@ -1,5 +1,5 @@
 /**
- * `codemie proxy connect --claude-otlp --credential-less --ingest-url <url>`: the arguments, their validation (before
+ * `codemie proxy connect --claude-otlp --credential-less --ingest-url <url> [--ingest-header "<Name>: <value>"]`: the arguments, their validation (before
  * anything is written), and the connect itself — the ingest record, Claude Code's settings and the ingest daemon, with
  * no login, profile or prompt. Exits 0 only once the daemon answers `GET <state.url>/health`.
  */
@@ -18,6 +18,7 @@ import {
   writeIngestDestination,
   type IngestDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { ingestHeaderNames, parseIngestHeaders } from '@/cli/commands/shared/analytics-collection/ingest-headers.js';
 import { CONNECTION_FILE, type DaemonState } from './daemon-manager.js';
 import { SHALLOW_TIMEOUT_MS } from './health-check.js';
 import { startIngestDaemon, stopIngestDaemon } from './ingest-daemon.js';
@@ -31,18 +32,20 @@ export interface IngestConnectArgs {
   receiverAssignsOwner: boolean;
   project?: string;
   consent?: string;
+  /** `--ingest-header` values as typed (`<Name>: <value>`); repeatable. */
+  ingestHeaders?: string[];
 }
 
 /** Whether any argument of the credential-less connect was typed. */
 export function ingestArgsGiven(args: IngestConnectArgs | undefined): args is IngestConnectArgs {
   return Boolean(args && (args.credentialLess || args.ingestUrl !== undefined || args.receiverAssignsOwner
-    || args.project !== undefined || args.consent !== undefined));
+    || args.project !== undefined || args.consent !== undefined || (args.ingestHeaders?.length ?? 0) > 0));
 }
 
 /** The one reason a credential-less connect with these arguments is refused, or `null`. */
 export function ingestConnectRejection(opts: ConnectOptions, args: IngestConnectArgs): string | null {
   if (!args.credentialLess || args.ingestUrl === undefined) {
-    return '--credential-less and --ingest-url go together, and --project, --consent and --receiver-assigns-owner need both';
+    return '--credential-less and --ingest-url go together, and --project, --consent, --receiver-assigns-owner and --ingest-header need both';
   }
   if (!validIngestUrl(args.ingestUrl)) {
     return '--ingest-url must be an http(s) URL without credentials, query or fragment';
@@ -55,6 +58,8 @@ export function ingestConnectRejection(opts: ConnectOptions, args: IngestConnect
   if (!t.claudeCodeOtlp || other) return 'a credential-less connect configures Claude Code analytics only (--claude-otlp)';
   if (args.consent !== undefined && args.consent !== 'yes' && args.consent !== 'no') return '--consent must be yes or no';
   if (args.project !== undefined && args.project.trim() === '') return '--project must not be blank';
+  const headers = parseIngestHeaders(args.ingestHeaders ?? []);
+  if (!headers.ok) return headers.reason;
   return null;
 }
 
@@ -62,7 +67,9 @@ export function ingestConnectRejection(opts: ConnectOptions, args: IngestConnect
 export function ingestModeLine(record: Omit<IngestDestination, 'savedAt'>): string {
   const project = record.project ?? 'none: nothing will be sent';
   const owner = record.receiverAssignsOwner ? 'receiver assigns the owner' : 'no owner: nothing will be sent';
-  return `Mode: ingest ${record.ingestUrl} | project: ${project} | consent: ${record.consent ?? 'not recorded'} | owner: ${owner}`;
+  const names = ingestHeaderNames(record.ingestHeaders);
+  const headers = names.length > 0 ? ` | headers: ${names.join(', ')}` : '';
+  return `Mode: ingest ${record.ingestUrl} | project: ${project} | consent: ${record.consent ?? 'not recorded'} | owner: ${owner}${headers}`;
 }
 
 /** The reason `GET <url>/health` does not answer, or `null` when it does. */
@@ -145,11 +152,14 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
   const rejection = ingestConnectRejection(opts, args);
   if (rejection) return fail(rejection);
 
+  const parsed = parseIngestHeaders(args.ingestHeaders ?? []);
+  const headers = parsed.ok ? parsed.headers : {};
   const record: Omit<IngestDestination, 'savedAt'> = {
     ingestUrl: args.ingestUrl as string,
     receiverAssignsOwner: args.receiverAssignsOwner,
     ...(args.project !== undefined && { project: args.project.trim() }),
     ...(args.consent !== undefined && { consent: args.consent as 'yes' | 'no' }),
+    ...(Object.keys(headers).length > 0 && { ingestHeaders: headers }),
   };
   const wasLocalFolder = (await readBackgroundChoice()).kind === 'local-folder';
   const previous = { destination: await readRaw(storedDestinationPath()), connection: await readRaw(CONNECTION_FILE) };

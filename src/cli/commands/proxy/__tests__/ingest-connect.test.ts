@@ -116,6 +116,12 @@ describe('proxy connect --credential-less: rejects before writing', () => {
     ['an unparsable URL', {}, { ingestUrl: 'not a url' }],
     ['a consent other than yes|no', {}, { consent: 'maybe' }],
     ['a blank project', {}, { project: '  ' }],
+    ['--ingest-header without the pair', {}, { credentialLess: false, ingestUrl: undefined, ingestHeaders: ['Authorization: Bearer x'] }],
+    ['--ingest-header without --ingest-url', {}, { ingestUrl: undefined, ingestHeaders: ['Authorization: Bearer x'] }],
+    ['--ingest-header without --credential-less', {}, { credentialLess: false, ingestHeaders: ['Authorization: Bearer x'] }],
+    ['an --ingest-header without a colon', {}, { ingestHeaders: ['Authorization Bearer x'] }],
+    ['a forbidden --ingest-header', {}, { ingestHeaders: ['Cookie: a=b'] }],
+    ['a bad --ingest-header name', {}, { ingestHeaders: ['A B: x'] }],
   ];
 
   it.each(rejected)('%s: exit 1, no settings.json, no record, no daemon', async (_name, over, ingest) => {
@@ -176,6 +182,33 @@ describe('proxy connect --credential-less: a valid call', () => {
       .filter((h) => h.command.includes('hook --agent claude-code-otlp'));
     expect(codemie.length).toBeGreaterThan(0);
     for (const hook of codemie) expect(hook.timeout).toBeLessThanOrEqual(10);
+  });
+
+  it('stores the --ingest-header values in the record, prints only their names, and never logs a value', async () => {
+    await connect({}, { project: 'minion-1', ingestHeaders: ['Authorization: Bearer s3cr3t-value', 'X-Extra: other-secret'] });
+
+    const record = JSON.parse(readFileSync((await paths()).record, 'utf-8'));
+    expect(record.ingestHeaders).toEqual({ Authorization: 'Bearer s3cr3t-value', 'X-Extra': 'other-secret' });
+    const line = logs.find((l) => l.includes('Mode:'))!;
+    expect(line).toContain('headers: Authorization, X-Extra');
+    for (const out of [...logs, ...errors]) {
+      expect(out).not.toContain('s3cr3t-value');
+      expect(out).not.toContain('other-secret');
+    }
+  });
+
+  it('a rejected --ingest-header never prints its value', async () => {
+    await connect({}, { ingestHeaders: ['Cookie: s3cr3t-value'] });
+
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).not.toContain('s3cr3t-value');
+  });
+
+  it('without --ingest-header the record has no ingestHeaders and the mode line names no headers', async () => {
+    await connect({}, { project: 'minion-1' });
+
+    expect('ingestHeaders' in JSON.parse(readFileSync((await paths()).record, 'utf-8'))).toBe(false);
+    expect(logs.find((l) => l.includes('Mode:'))).not.toContain('headers');
   });
 
   it('without --project tracks no folder and says nothing will be sent', async () => {

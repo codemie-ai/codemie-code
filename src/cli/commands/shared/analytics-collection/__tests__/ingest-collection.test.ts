@@ -53,7 +53,7 @@ afterEach(async () => {
   rmSync(home, { recursive: true, force: true });
 });
 
-async function ingestOf(record: { project?: string; consent?: 'yes' | 'no'; receiverAssignsOwner?: boolean } = {}) {
+async function ingestOf(record: { project?: string; consent?: 'yes' | 'no'; receiverAssignsOwner?: boolean; ingestHeaders?: Record<string, string> } = {}) {
   const { writeIngestDestination, storedDestinationPath } = await import('../stored-destination.js');
   await writeIngestDestination({ ingestUrl: URL_, receiverAssignsOwner: true, ...record });
   const { ingestCollection } = await import('../ingest.js');
@@ -111,6 +111,21 @@ describe('ingestCollection status', () => {
     expect(text).toContain('minion-1');
     expect(text).toContain('yes');
     expect(text).toContain('assigned by the receiver');
+  });
+
+  it('status and doctor show the ingest header names, never their values; no row without headers', async () => {
+    const withHeaders = await ingestOf({ project: 'p', ingestHeaders: { Authorization: 'Bearer s3cr3t-value', 'X-Extra': 'other-secret' } });
+    const status = (await withHeaders.collection.statusLines!()).join('\n');
+    const doctor = JSON.stringify(await withHeaders.collection.doctorSections!());
+    for (const text of [status, doctor]) {
+      expect(text).toContain('Authorization, X-Extra');
+      expect(text).not.toContain('s3cr3t-value');
+      expect(text).not.toContain('other-secret');
+    }
+
+    const plain = await ingestOf({ project: 'p' });
+    expect((await plain.collection.statusLines!()).join('\n')).not.toContain('Headers');
+    expect(JSON.stringify(await plain.collection.doctorSections!())).not.toContain('Headers');
   });
 
   it('prints no row when the record is not an ingest one', async () => {

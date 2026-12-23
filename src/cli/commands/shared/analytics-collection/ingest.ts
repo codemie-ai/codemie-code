@@ -4,6 +4,7 @@
  */
 import { rm } from 'node:fs/promises';
 import { IngestPolicy } from './ingest-policy.js';
+import { ingestHeaderNames } from './ingest-headers.js';
 import { readBackgroundChoice, storedDestinationPath, type IngestDestination } from './stored-destination.js';
 import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
 import { removeClaudeCodeOtlpConfig } from '../../proxy/connectors/claude-code-otlp.js';
@@ -32,11 +33,13 @@ async function recordedIngest(): Promise<IngestDestination | null> {
 
 /** The rows the status and the doctor print: the ingest URL, the project, the consent and the owner mode. */
 function ingestLines(value: IngestDestination): string[] {
+  const names = ingestHeaderNames(value.ingestHeaders);
   return [
     `Ingest URL:             ${value.ingestUrl}`,
     `Project:                ${value.project ?? 'none: nothing will be sent'}`,
     `Consent:                ${value.consent ?? 'not asked'}`,
     `Owner:                  ${value.receiverAssignsOwner ? 'assigned by the receiver' : 'not assigned by the receiver'}`,
+    ...(names.length > 0 ? [`Headers:                ${names.join(', ')} (values not shown)`] : []),
   ];
 }
 
@@ -88,6 +91,9 @@ export function ingestCollection(): AnalyticsCollection {
             : { status: 'ok', message: `Project: ${value.project}` },
           { status: 'info', message: `Consent: ${value.consent ?? 'not asked'}` },
           { status: 'info', message: `Owner: ${value.receiverAssignsOwner ? 'assigned by the receiver' : 'not assigned by the receiver'}` },
+          ...(ingestHeaderNames(value.ingestHeaders).length > 0
+            ? [{ status: 'info' as const, message: `Headers: ${ingestHeaderNames(value.ingestHeaders).join(', ')} (values not shown)` }]
+            : []),
         ],
       }];
     },

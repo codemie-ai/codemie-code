@@ -170,7 +170,7 @@ interface SendRequest {
 /** A recorded session's key and frozen record: all  needs. */
 export interface RecordGuard { key: string; record: EvidenceRecord }
 
-/** The identity headers an ingest sender never sends: the platform sets session and project from its trusted context. */
+/** The attribution headers an ingest sender never adds: the platform sets session and project from its trusted context (headers given with `--ingest-header` are the sender's own and are not touched here). */
 const INGEST_STRIPPED_HEADERS: ReadonlySet<string> = new Set(['x-codemie-session-id', 'x-codemie-project']);
 
 async function requestHeaders(req: SendRequest): Promise<Record<string, string>> {

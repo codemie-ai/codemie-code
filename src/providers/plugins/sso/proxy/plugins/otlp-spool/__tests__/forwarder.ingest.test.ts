@@ -127,6 +127,27 @@ describe('forwarding as an ingest sender', () => {
     }
   });
 
+  it('with ingest headers every request carries them: hooks, logs and the policy fetch; without them none does', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const withHeader = await ingestSender({ ...RECORD, ingestHeaders: { Authorization: 'Bearer placeholder', 'X-Extra': 'e' } });
+    await seed('s1', withHeader.segment, 'ingest');
+    await tickIngest(withHeader);
+
+    const sent = posts();
+    expect(sent.map((p) => p.url).sort()).toEqual([`${INGEST}/event-hooks`, `${INGEST}/logs`]);
+    for (const { headers } of sent) {
+      expect(headers.Authorization).toBe('Bearer placeholder');
+      expect(headers['X-Extra']).toBe('e');
+      expect(headers['X-CodeMie-Client']).toBe('codemie-cli');
+    }
+    const policyCalls = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit).method === 'GET');
+    expect(policyCalls.length).toBeGreaterThan(0);
+    for (const [url, init] of policyCalls) {
+      expect(String(url)).toBe(`${INGEST}/classification-policy`);
+      expect((init as RequestInit & { headers: Record<string, string> }).headers.Authorization).toBe('Bearer placeholder');
+    }
+  });
+
   it('an evidence send carries the routed-via and contract headers and still no identity header', async () => {
     fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
       init.method === 'GET'
