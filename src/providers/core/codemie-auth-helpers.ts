@@ -7,7 +7,9 @@ import type { SSOAuth, SSOLoginResult } from '../plugins/sso/auth/index.js';
 import { authMaterial } from '../plugins/sso/auth/material.js';
 import { buildCookieHeader } from '../plugins/sso/auth/selection.js';
 
-export const DEFAULT_CODEMIE_BASE_URL = 'https://codemie.lab.epam.com';
+import { DEFAULT_CODEMIE_BASE_URL, ensureApiBase } from './codemie-url.js';
+
+export { DEFAULT_CODEMIE_BASE_URL, ensureApiBase };
 
 export interface CodeMieUserInfo {
   userId: string;
@@ -22,19 +24,6 @@ export interface CodeMieUserInfo {
   picture: string;
   knowledgeBases: string[];
   userType?: string;
-}
-
-export function ensureApiBase(rawUrl: string): string {
-  let base = rawUrl.replace(/\/$/, '');
-  if (!/\/code-assistant-api(\/|$)/i.test(base)) {
-    // Local dev backends (localhost / 127.0.0.1) serve directly at /v1/...
-    // without the nginx-stripped /code-assistant-api prefix.
-    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(base);
-    if (!isLocal) {
-      base = `${base}/code-assistant-api`;
-    }
-  }
-  return base;
 }
 
 /** Inverse of ensureApiBase(): the CodeMie URL a `.../code-assistant-api` API base belongs to. */

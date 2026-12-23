@@ -1,7 +1,7 @@
 // Silences the logger console first: ES modules evaluate in import order, and the modules below log at import time.
 import './hook-bundle-silence.js';
 import { logger } from '../utils/logger.js';
-import { MigrationRunner } from '../migrations/index.js';
+import { hasPendingMigrations } from '../migrations/pending-check.js';
 import { runHookEntry } from './hook-entry.js';
 
 /**
@@ -11,7 +11,9 @@ import { runHookEntry } from './hook-entry.js';
 
 // Pending migrations run silently, as they do for a hook through bin/codemie.js; a failure never blocks the hook.
 try {
-  if (await MigrationRunner.hasPending()) {
+  if (await hasPendingMigrations()) {
+    // The migrations (and the configuration and provider modules they use) load only when one has to run.
+    const { MigrationRunner } = await import('../migrations/index.js');
     await MigrationRunner.runPending({ silent: true });
   }
 } catch (error) {

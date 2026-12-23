@@ -27,6 +27,9 @@ if (process.argv[2] === 'hook' && !process.argv.includes('--task') && existsSync
     });
   }
   consumeRelaunchMarker();
+  // Before the bundle's modules load, so the first run's compiled code serves every later one.
+  const { enableHookCompileCache } = await import('../dist/cli/hook-compile-cache.js');
+  enableHookCompileCache();
   await import(hookBundle);
 } else {
   await import('./codemie-startup.js');

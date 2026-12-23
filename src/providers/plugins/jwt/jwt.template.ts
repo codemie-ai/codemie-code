@@ -12,7 +12,7 @@ import type { ProviderTemplate } from '@/providers/core/types.js';
 import { ProviderName, AuthMethod } from '@/providers/core/types.js';
 import { defaultAgentHooks } from '@/providers/core/default-agent-hooks.js';
 import { resolveJwtToken } from '@/providers/plugins/jwt/jwt.utils.js';
-import { registerProvider } from '@/providers/core/index.js';
+import { registerProvider } from '@/providers/core/decorators.js';
 
 export const JWTTemplate = registerProvider<ProviderTemplate>({
   name: ProviderName.BEARER_AUTH,

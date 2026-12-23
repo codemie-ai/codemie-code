@@ -52,6 +52,7 @@ import { ensureOtlpProxy } from '../proxy/otlp-cold-start.js';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { forwardOtlpEventsToSpool } from '@/agents/plugins/utils.js';
 import { AgentRegistry } from '../../../agents/registry.js';
+import { OtlpAgents } from '../hook/otlp-agents.js';
 import { OtlpAgentAdapter } from '@/agents/core/OtlpAgentAdapter.js';
 import type { ForwardDecision, OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
 
@@ -96,11 +97,11 @@ describe('hook command analytics wiring', () => {
 
   it('calls processOtlpEvent with the parsed input and { ensureOtlpProxy, policy, destination, forwardOtlpEventsToSpool }', async () => {
     const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+    vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
     await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
 
-    expect(AgentRegistry.getAnalyticsAgent).toHaveBeenCalledWith('claude-code-otlp');
+    expect(OtlpAgents.load).toHaveBeenCalledWith('claude-code-otlp');
     expect(processOtlpEvent).toHaveBeenCalledTimes(1);
     const [input, deps] = processOtlpEvent.mock.calls[0];
     expect(JSON.parse(input as string)).toMatchObject({ hook_event_name: 'UserPromptSubmit' });
@@ -138,7 +139,7 @@ describe('hook command analytics wiring', () => {
     vi.stubEnv('CODEMIE_PROJECT', 'launch-project');
     try {
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
 
@@ -158,7 +159,7 @@ describe('hook command analytics wiring', () => {
     vi.stubEnv('CODEMIE_SESSION_ANALYTICS_HOOKS', '');
     try {
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       // The launch did not confirm its marked entry (hook file not written, plugin not loaded): the connector's sends.
       await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
@@ -183,7 +184,7 @@ describe('hook command analytics wiring', () => {
     try {
       vi.mocked(ensureOtlpProxy).mockClear();
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       // The connector's user-settings entry carries no --source marker.
       await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
@@ -203,7 +204,7 @@ describe('hook command analytics wiring', () => {
     try {
       vi.mocked(ensureOtlpProxy).mockClear();
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       // The connector's Copilot hook file entry carries no --source marker.
       await createHookCommand().parseAsync(['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted'], { from: 'user' });
@@ -231,7 +232,7 @@ describe('hook command analytics wiring', () => {
     try {
       vi.mocked(ensureOtlpProxy).mockClear();
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       await createHookCommand().parseAsync(
         ['--agent', 'copilot-cli-otlp', '--event', 'userPromptSubmitted', '--source', 'plugin'], { from: 'user' }
@@ -250,7 +251,7 @@ describe('hook command analytics wiring', () => {
     vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'test-key');
     try {
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       await createHookCommand().parseAsync(['--agent', 'copilot-chat-otlp'], { from: 'user' });
 
@@ -266,7 +267,7 @@ describe('hook command analytics wiring', () => {
     try {
       vi.mocked(ensureOtlpProxy).mockClear();
       const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-      vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+      vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
 
       await createHookCommand().parseAsync(['--agent', 'claude-code-otlp', '--source', 'plugin'], { from: 'user' });
 
@@ -300,7 +301,7 @@ describe('hook command analytics wiring', () => {
 
   it('keeps process.exitCode at 0 when ensureOtlpProxy rejects (daemon start failure)', async () => {
     vi.mocked(ensureOtlpProxy).mockRejectedValueOnce(new Error('Daemon failed to start within 5 seconds'));
-    vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue(new TrackedNoopAdapter());
+    vi.spyOn(OtlpAgents, 'load').mockResolvedValue(new TrackedNoopAdapter());
 
     await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
 
@@ -593,7 +594,7 @@ describe('a hook of the local folder posts to a local daemon alone', () => {
       vi.restoreAllMocks();
     });
     const processOtlpEvent = vi.fn().mockResolvedValue(undefined);
-    vi.spyOn(AgentRegistry, 'getAnalyticsAgent').mockReturnValue({ processOtlpEvent } as never);
+    vi.spyOn(OtlpAgents, 'load').mockResolvedValue({ processOtlpEvent } as never);
     await createHookCommand().parseAsync(['--agent', 'claude-code-otlp'], { from: 'user' });
     return (processOtlpEvent.mock.calls[0][1] as { forwardOtlpEventsToSpool: typeof forwardOtlpEventsToSpool }).forwardOtlpEventsToSpool;
   }

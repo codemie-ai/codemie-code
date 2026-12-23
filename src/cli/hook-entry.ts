@@ -1,6 +1,6 @@
 import { Command } from 'commander';
-import { installSystemProxyDispatcher } from '../utils/system-proxy-dispatcher.js';
-import { createHookCommand } from './commands/hook.js';
+import { installSystemProxyDispatcherLazily } from '../utils/lazy-system-proxy.js';
+import { createHookCommand } from './commands/hook/command.js';
 
 /**
  * The root program for a `codemie hook` run: the hook command alone, under the same root name and positional-options
@@ -18,6 +18,6 @@ export function createHookProgram(): Command {
  * a hook never does: the pending-notice print skips `hook`, and `--task` and the bare-`codemie` help are not hook runs.
  */
 export async function runHookEntry(argv: string[]): Promise<void> {
-  installSystemProxyDispatcher();
+  installSystemProxyDispatcherLazily();
   await createHookProgram().parseAsync(argv);
 }

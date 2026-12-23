@@ -17,9 +17,11 @@ import * as esbuild from 'esbuild';
 import { fileURLToPath } from 'url';
 import { dirname, join, relative, sep } from 'path';
 import { readFile } from 'fs/promises';
+import { readdirSync, rmSync, statSync } from 'fs';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const rootDir = join(__dirname, '..');
+const distCli = join(rootDir, 'dist/cli');
 
 /**
  * The package's own sources find their assets and sibling scripts relative to `import.meta.url` (bin/proxy-daemon.js,
@@ -41,10 +43,25 @@ const keepSourceUrl = {
   },
 };
 
-await esbuild.build({
+// Earlier builds' chunks go first, so dist/cli never carries chunks no entry names any more.
+for (const name of readdirSync(distCli)) if (/^hook\.chunk-.*\.mjs$/.test(name)) rmSync(join(distCli, name));
+
+const result = await esbuild.build({
   entryPoints: [join(rootDir, 'src/cli/hook-bundle-entry.ts')],
-  outfile: join(rootDir, 'dist/cli/hook.bundle.mjs'),
+  outdir: distCli,
+  // dist/cli/hook.bundle.mjs is what the launchers run; its chunks sit next to it, so the `import.meta.url` pinning
+  // below (relative to dist/cli) holds for every file of the bundle.
+  entryNames: 'hook.bundle',
+  chunkNames: 'hook.chunk-[hash]',
+  outExtension: { '.js': '.mjs' },
+  // A dynamic import() becomes a chunk loaded only when it runs: the OTLP path of a hook loads about a tenth of the code.
+  splitting: true,
   bundle: true,
+  // Whitespace and syntax only: identifiers keep their names (an error's or a class's `name` is read at run time).
+  minifyWhitespace: true,
+  minifySyntax: true,
+  treeShaking: true,
+  metafile: true,
   platform: 'node',
   format: 'esm',
   target: 'node20',
@@ -60,9 +77,21 @@ await esbuild.build({
     ].join('\n'),
   },
   plugins: [keepSourceUrl],
-  logLevel: 'info',
+  logLevel: 'warning',
   // A native addon: it loads its .node file relative to itself, so it stays a runtime import (already lazy and optional).
   external: ['keytar'],
 });
 
-console.log('Hook bundled successfully!');
+// What a hook loads when it starts: the entry and the chunks it imports statically (the rest load on demand).
+const outputs = result.metafile.outputs;
+const entryPath = Object.keys(outputs).find(path => path.endsWith('hook.bundle.mjs'));
+const loaded = new Set();
+for (const queue = [entryPath]; queue.length > 0; ) {
+  const path = queue.pop();
+  if (loaded.has(path)) continue;
+  loaded.add(path);
+  for (const edge of outputs[path].imports) if (edge.kind === 'import-statement' && !edge.external) queue.push(edge.path);
+}
+const kb = bytes => `${Math.round(bytes / 1024)} KB`;
+const size = paths => [...paths].reduce((total, path) => total + statSync(join(rootDir, path)).size, 0);
+console.log(`Hook bundled successfully! Loaded at start: ${loaded.size} files, ${kb(size(loaded))} (all ${Object.keys(outputs).length} files: ${kb(size(Object.keys(outputs)))})`);

@@ -2,10 +2,7 @@
  * The resolver of the collection: the only place that decides which `AnalyticsCollection` a process runs.
  */
 import { BackendPolicy, SessionProxyPolicy } from '@/agents/core/collection-policy.js';
-import { backendCollection } from './backend.js';
 import { destinationFromEnv } from './destination.js';
-import { ingestCollection } from './ingest.js';
-import { localCollection } from './local.js';
 import { readBackgroundChoice } from './stored-destination.js';
 import type { AnalyticsCollection } from './types.js';
 
@@ -15,8 +12,11 @@ import type { AnalyticsCollection } from './types.js';
  */
 export async function backgroundCollection(): Promise<AnalyticsCollection> {
   const { kind } = await readBackgroundChoice();
-  if (kind === 'local-folder') return localCollection();
-  return kind === 'ingest' ? ingestCollection() : backendCollection();
+  // One module per kind, loaded for the kind the machine runs: each pulls in the daemon, connect and agent modules of its own,
+  // and a hook (which resolves the collection on every tool call) needs only one of them.
+  if (kind === 'local-folder') return (await import('./local.js')).localCollection();
+  if (kind === 'ingest') return (await import('./ingest.js')).ingestCollection();
+  return (await import('./backend.js')).backendCollection();
 }
 
 export type CollectionLaunch = 'session-proxy' | 'none' | null;

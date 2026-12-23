@@ -4,7 +4,6 @@ import type { ProjectBindingState } from '@/utils/project-binding.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { getCodemiePath } from '@/utils/paths.js';
-import { getCurrentCliVersion } from '@/utils/cli-updater.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
@@ -60,7 +59,8 @@ export async function resolveIdentityFields(
   const [identityResult, projectName, version] = await Promise.all([
     resolveIdentityTier(cwd, stampedCredentials, destination),
     eventProject ?? resolveProjectName(cwd, sessionId, record, policy, destination),
-    getCurrentCliVersion().catch(() => null),
+    // Loaded here: the updater module pulls in the prompt library and the install tooling a hook never uses.
+    import('@/utils/cli-updater.js').then(m => m.getCurrentCliVersion()).catch(() => null),
   ]);
   return {
     ...identityResult,

@@ -11,9 +11,23 @@ import { isDaemonAlive, readState, stopDaemon, type DaemonState } from './daemon
 import { forgetStartFailure } from './daemon-process.js';
 import { isOlderVersionDaemon } from './daemon-compat.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
-import { requestedDaemonPort } from './connect-orchestrator.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
-import { spawnNoUpstreamDaemon, startFailedRecently } from './local-daemon.js';
+
+/*
+ * The hook's launcher runs on every agent tool call and almost always finds the daemon live, so the modules that only
+ * a start needs (the local daemon's spawn code, the connect orchestrator and the agents behind it) load where a start
+ * happens, not with this one.
+ */
+
+/** The port a new daemon asks for (connect-orchestrator.ts, loaded here because it pulls in every agent). */
+async function requestedPort(): Promise<number> {
+  return (await import('./connect-orchestrator.js')).requestedDaemonPort();
+}
+
+/** Whether a daemon start failed less than 30 s ago (local-daemon.ts). */
+async function startFailedRecently(): Promise<boolean> {
+  return (await import('./local-daemon.js')).startFailedRecently();
+}
 
 /**
  * The live ingest daemon of `state`: alive, `mode: 'ingest'`, and not of an older CLI by its version alone — an ingest
@@ -35,7 +49,7 @@ export async function ingestRecorded(): Promise<boolean> {
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function spawnIngestDaemon(port: number, opts: { unprovenPause?: boolean } = {}): Promise<DaemonState> {
-  return spawnNoUpstreamDaemon('ingest', port, opts);
+  return (await import('./local-daemon.js')).spawnNoUpstreamDaemon('ingest', port, opts);
 }
 
 /**
@@ -62,7 +76,7 @@ export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> 
     }
     if (!(await stillIngest())) return;
     if (await startFailedRecently()) return;
-    await spawnIngestDaemon(current?.port ?? (await requestedDaemonPort()), { unprovenPause: true });
+    await spawnIngestDaemon(current?.port ?? (await requestedPort()), { unprovenPause: true });
   });
 }
 
@@ -78,7 +92,7 @@ export async function startIngestDaemon(port?: number): Promise<DaemonState> {
       await refreshClaudeCodeOtlpEndpoint(state);
       return state;
     }
-    return spawnIngestDaemon(port ?? (await requestedDaemonPort()));
+    return spawnIngestDaemon(port ?? (await requestedPort()));
   });
 }
 
@@ -89,7 +103,7 @@ export async function startIngestDaemon(port?: number): Promise<DaemonState> {
 export async function restartIngestDaemon(): Promise<DaemonState> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
     const state = await readState();
-    return spawnIngestDaemon(state?.port ?? (await requestedDaemonPort()));
+    return spawnIngestDaemon(state?.port ?? (await requestedPort()));
   });
 }
 

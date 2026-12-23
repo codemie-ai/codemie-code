@@ -9,9 +9,9 @@
 
 import type { ProviderTemplate } from '../../core/types.js';
 import { AuthMethod } from '../../core/types.js';
-import { registerProvider } from '../../core/index.js';
+import { registerProvider } from '../../core/decorators.js';
 import { defaultAgentHooks } from '../../core/default-agent-hooks.js';
-import { DEFAULT_CODEMIE_BASE_URL } from '../../core/codemie-auth-helpers.js';
+import { DEFAULT_CODEMIE_BASE_URL } from '../../core/codemie-url.js';
 import { resolveJwtToken } from '../jwt/jwt.utils.js';
 
 export const SSOTemplate = registerProvider<ProviderTemplate>({

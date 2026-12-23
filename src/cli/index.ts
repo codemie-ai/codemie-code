@@ -3,6 +3,7 @@
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { isHookInvocation } from './hook-invocation.js';
+import { enableHookCompileCache } from './hook-compile-cache.js';
 
 // A hook starts on every agent tool call and must answer fast: it runs from the one-file bundle the build makes
 // (hook.bundle.mjs, scripts/bundle-hook.mjs) or, without it, from its own light entry instead of building the whole
@@ -11,6 +12,7 @@ import { isHookInvocation } from './hook-invocation.js';
 if (isHookInvocation(process.argv)) {
   const bundle = fileURLToPath(new URL('./hook.bundle.mjs', import.meta.url));
   if (existsSync(bundle)) {
+    enableHookCompileCache();
     await import(bundle);
   } else {
     const { runHookEntry } = await import('./hook-entry.js');

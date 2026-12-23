@@ -6,11 +6,6 @@ import { rm } from 'node:fs/promises';
 import { IngestPolicy } from './ingest-policy.js';
 import { ingestHeaderNames } from './ingest-headers.js';
 import { readBackgroundChoice, storedDestinationPath, type IngestDestination } from './stored-destination.js';
-import { DEFAULT_DAEMON_PORT } from '../../proxy/connect-orchestrator.js';
-import { removeClaudeCodeOtlpConfig } from '../../proxy/connectors/claude-code-otlp.js';
-import { readState } from '../../proxy/daemon-manager.js';
-import { ensureIngestOtlpProxy, restartIngestDaemon, startIngestDaemon, stopIngestDaemon } from '../../proxy/ingest-daemon.js';
-import { parsePortOption } from '../../proxy/start.js';
 import type { AnalyticsIntake } from './destination.js';
 import type { AnalyticsCollection, CollectionDoctorSection } from './types.js';
 
@@ -21,6 +16,7 @@ export function isIngestCollection(collection: AnalyticsCollection): boolean {
 
 /** The ingest daemon's intake, from its state; `null` when the state is not an ingest daemon's. */
 async function ingestIntake(): Promise<AnalyticsIntake | null> {
+  const { readState } = await import('../../proxy/daemon-manager.js');
   const state = await readState();
   return state?.mode === 'ingest' ? { url: state.url, key: state.gatewayKey } : null;
 }
@@ -49,6 +45,8 @@ function ingestLines(value: IngestDestination): string[] {
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function removeIngestLeftovers(): Promise<boolean> {
+  const { readState } = await import('../../proxy/daemon-manager.js');
+  const { stopIngestDaemon } = await import('../../proxy/ingest-daemon.js');
   const ingest = (await readBackgroundChoice()).kind === 'ingest';
   const running = (await readState())?.mode === 'ingest';
   await stopIngestDaemon();
@@ -61,6 +59,7 @@ export async function removeIngestLeftovers(): Promise<boolean> {
  * the command's own removal, then the ingest daemon stopped and the record removed.
  */
 async function ingestTeardown(removeInstall: () => Promise<void>): Promise<boolean> {
+  const { removeClaudeCodeOtlpConfig } = await import('../../proxy/connectors/claude-code-otlp.js');
   const removed = await removeClaudeCodeOtlpConfig();
   await removeInstall();
   return (await removeIngestLeftovers()) || removed.removed;
@@ -73,7 +72,7 @@ export function ingestCollection(): AnalyticsCollection {
     hookPolicy: () => new IngestPolicy(),
     destination: async () => null,
     noProjectDestination: 'The background destination is an ingest URL: the background proxy sends nothing to a CodeMie project.',
-    launcher: () => ensureIngestOtlpProxy(),
+    launcher: async () => (await import('../../proxy/ingest-daemon.js')).ensureIngestOtlpProxy(),
     intake: ingestIntake,
     statusLines: async () => {
       const value = await recordedIngest();
@@ -100,10 +99,14 @@ export function ingestCollection(): AnalyticsCollection {
     teardown: ingestTeardown,
     daemon: {
       async start(opts) {
+        const { DEFAULT_DAEMON_PORT } = await import('../../proxy/connect-orchestrator.js');
+        const { parsePortOption } = await import('../../proxy/start.js');
+        const { startIngestDaemon } = await import('../../proxy/ingest-daemon.js');
         const port = opts.port ? parsePortOption(opts.port, DEFAULT_DAEMON_PORT) : undefined;
         console.log(`The ingest analytics proxy is running on ${(await startIngestDaemon(port)).url}.`);
       },
       async restart() {
+        const { restartIngestDaemon } = await import('../../proxy/ingest-daemon.js');
         console.log(`The ingest analytics proxy is running on ${(await restartIngestDaemon()).url}.`);
       },
     },
