@@ -456,7 +456,8 @@ async function reconnectClaudeOtlp(): Promise<void> {
   const { ANALYTICS_AGGREGATES } = await import('./proxy/analytics-clients.js');
   const aggregate = ANALYTICS_AGGREGATES.find((a) => a.id === 'claude-otlp');
   const targets = Object.fromEntries((aggregate?.members ?? []).map((member) => [member, true]));
-  await connectTargets({ targets, aggregates: ['claude-otlp'] });
+  // A privacy step never asks which profile connect uses: the recorded profile is kept.
+  await connectTargets({ targets, aggregates: ['claude-otlp'], keepRecordedProfile: true });
 }
 
 /**
