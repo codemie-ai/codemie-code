@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19108_obfuscation",
+  "head": "991664ab86521967c6aafa6b1476c0bca6c75816",
+  "runner": "npm",
+  "started_at": "2026-12-15T12:56:05Z",
+  "completed_at": "2026-12-15T13:06:02Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-headers", "source": "guide", "status": "PASS", "duration_ms": 2612, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 3017, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 3066, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 6217, "command": "npm run build", "exit_code": 0},
+    {"id": "unit-tests", "source": "guide", "status": "PASS", "duration_ms": 168027, "command": "npx vitest run --project unit", "exit_code": 0, "notes": "835 files, 16259 passed, 14 skipped"},
+    {"id": "integration-tests", "source": "guide", "status": "PASS", "duration_ms": 64757, "command": "npx vitest run --project cli", "exit_code": 0, "notes": "68 files passed, 3 skipped; 541 tests passed, 37 skipped"},
+    {"id": "secrets-scan", "source": "guide", "status": "SKIPPED", "duration_ms": 608, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Self-skip: 'No staged changes to scan' (script scans only the staged diff; the branch is committed). Branch range covered by the secrets-detection-ci gate instead."},
+    {"id": "commitlint-range", "source": "guide", "status": "PASS", "duration_ms": 454, "command": "npm run commitlint:last", "exit_code": 0},
+    {"id": "pre-commit-aggregate", "source": "guide", "status": "PASS", "duration_ms": 7666, "command": "npm run check:pre-commit", "exit_code": 0},
+    {"id": "full-ci", "source": "guide", "status": "PASS", "duration_ms": 233530, "command": "npm run ci", "exit_code": 0, "notes": "Includes prices:check (not listed as its own guide gate): bundled LiteLLM prices 4 days old, OK"},
+    {"id": "cross-platform-windows", "source": "guide", "status": "N/A", "command": "(no Run field)", "notes": "Guide section has no Run field; it documents the CI test-windows job. See test-windows."},
+    {"id": "secrets-detection-ci", "source": "ci", "status": "PASS", "duration_ms": 289, "command": "git diff cabe67b2846b3d5ecd12237c42e651f827ba5a6f...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --config=/gitleaks.toml", "exit_code": 0, "notes": "Local stand-in for the CI reusable-secrets-detection job (gitleaks-action) over the branch diff; same image and .gitleaks.toml as validate:secrets. 'no leaks found'"},
+    {"id": "commitlint-branch", "source": "hook", "status": "PASS", "duration_ms": 398, "command": "npx --no -- commitlint --from cabe67b2846b3d5ecd12237c42e651f827ba5a6f --to HEAD --verbose", "exit_code": 0, "notes": ".husky/commit-msg enforces every commit; guide's commitlint:last checks only HEAD~1..HEAD. All 4 branch commits pass."},
+    {"id": "test-windows", "source": "ci", "status": "N/A", "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)", "notes": "Needs a Windows runner. The same suites passed on macOS; only CI settles Windows-specific behaviour (CRLF, paths). Guide's local CRLF repro applies to shebang .mjs/.js files, none of which changed."},
+    {"id": "codeql", "source": "ci", "status": "N/A", "command": ".github/workflows/codeql.yml", "notes": "GitHub CodeQL analysis; needs GitHub code-scanning infrastructure. Only CI can settle it."},
+    {"id": "pr-title", "source": "ci", "status": "N/A", "command": ".github/workflows/pr-title-lint.yml (reusable-commit-lint)", "notes": "Lints the PR title; no PR exists yet. The title must follow Conventional Commits."}
+  ],
+  "failures": {}
+}

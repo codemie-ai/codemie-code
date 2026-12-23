@@ -323,6 +323,12 @@ export interface AgentMetadata {
    */
   ownedSubcommands?: string[];
 
+  /**
+   * The agent's own subcommands that run a task with nobody to answer (codex `exec`, opencode `run`). A launch with
+   * one counts as unattended, as `--task` does, so `codemie msgraph` refuses `--yes` writes in it.
+   */
+  batchSubcommands?: readonly string[];
+
   // === Runtime Behavior ===
   /** Declarative mapping for multiple CLI flags */
   flagMappings?: FlagMappings;
@@ -891,6 +897,15 @@ export type ProviderSettingsCheckOutcome =
   | { kind: 'stop'; guidance: string };
 
 /**
+ * Result of a verified uninstall. `removed` is whether the npm package was present;
+ * `foreign` lists PATH matches that belong to another install and were left alone.
+ */
+export interface UninstallOutcome {
+  removed: boolean;
+  foreign: string[];
+}
+
+/**
  * Agent adapter interface - implemented by BaseAgentAdapter
  */
 export interface AgentAdapter {
@@ -900,7 +915,7 @@ export interface AgentAdapter {
   description: string;
   readonly metadata: AgentMetadata;
   install(): Promise<void>;
-  uninstall(): Promise<void>;
+  uninstall(): Promise<UninstallOutcome | void>;
   isInstalled(): Promise<boolean>;
   /** Whether another install of this agent shadows the CodeMie-managed one on PATH (win32 only). */
   checkPathShadow?(opts?: { resolvePrefix?: boolean }): Promise<ShadowVerdict>;

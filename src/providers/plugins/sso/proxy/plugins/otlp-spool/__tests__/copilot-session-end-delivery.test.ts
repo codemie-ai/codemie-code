@@ -93,7 +93,6 @@ beforeEach(async () => {
   await writeFile(events, transcript.join('\n') + '\n');
   await utimes(events, new Date(NOW - 60_000), new Date(NOW - 60_000));
   resetScheduledForTests();
-  process.env.OTLP_SEND_MAX_ATTEMPTS = '1'; // the hooks-only gate waits this many ticks for OTEL data
   sent.length = 0;
   failFirst = 0;
   fetchMock.mockReset();
@@ -107,7 +106,6 @@ beforeEach(async () => {
 
 afterEach(async () => {
   vi.unstubAllGlobals();
-  delete process.env.OTLP_SEND_MAX_ATTEMPTS;
   for (const [key, value] of [['CODEMIE_HOME', saved.home], ['COPILOT_HOME', saved.copilot], ['HOME', saved.userHome], ['USERPROFILE', saved.userProfile]] as const) {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
@@ -149,10 +147,13 @@ describe('tick: recovered session end reaches the analytics API', () => {
     await spoolHook(hook('agent.session.start', 0), hook('agent.tool.start', 1, { tool_name: 'view', tool_use_id: 'hooked-1' }));
     failFirst = 1;
 
-    await tick(); // recovery and enrichment; the hooks-only gate waits one tick for OTEL data
-    await tick(); // first send fails (500)
+    await tick(); // recovery and enrichment, then the first send: Copilot sends no OTEL, so the gate does not wait for it
+    expect(sent.map((s) => s.status)).toEqual([500]); // the real send path: the first tick sends, and the API answers 500
+    await tick(); // inside the failed send's backoff: nothing is sent
+    expect(sent).toHaveLength(1); // the persisted backoff holds the retry back
     await elapseBackoff();
     await tick(); // retried send succeeds; recovery sees the end and the summary: adds nothing
+    expect(sent.map((s) => s.status)).toEqual([500, 200]);
     // The late native sessionEnd: appended the way the hook-ingest handler does, skipped as the run is already ended.
     const late = hook('agent.session.end', 4_900);
     await appendSpool(SID, 'hooks', JSON.stringify({ agentName: COPILOT_CLI_OTLP_AGENT, hookEvent: JSON.stringify(late) }) + '\n', undefined, { skipIf: lateSessionEndSkip(COPILOT_CLI_OTLP_AGENT, SID, [late]) });

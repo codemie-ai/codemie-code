@@ -10,9 +10,10 @@ const addOptedInProject = vi.fn();
 const readOptedInProjects = vi.fn();
 const removeOptedInProject = vi.fn();
 const removeProjectReductionFlag = vi.fn();
+const addProjectConfigVersion = vi.fn();
 vi.mock('../../../utils/analytics-reduction-setting.js', () => ({
   readReductionFlag, writeProjectReductionFlag, writeGlobalReductionFlag, addOptedInProject, readOptedInProjects, removeOptedInProject,
-  removeProjectReductionFlag,
+  removeProjectReductionFlag, addProjectConfigVersion,
 }));
 const isProtobuf = vi.fn();
 vi.mock('../proxy/connectors/claude-code-otlp.js', () => ({ isClaudeCodeOtlpOnProtobuf: isProtobuf }));
@@ -29,6 +30,8 @@ beforeEach(() => {
   readReductionFlag.mockResolvedValue('off');
   readOptedInProjects.mockResolvedValue([]);
   isProtobuf.mockResolvedValue(false);
+  addProjectConfigVersion.mockResolvedValue(false);
+  removeProjectReductionFlag.mockResolvedValue(false);
 });
 
 describe('runAnalyticsReductionStep', () => {
@@ -51,6 +54,7 @@ describe('runAnalyticsReductionStep', () => {
     expect(path.isAbsolute(dir)).toBe(true);
     expect(addOptedInProject).toHaveBeenCalledWith(dir);
     expect(writeGlobalReductionFlag).not.toHaveBeenCalled();
+    expect(out).toContain('teammates need CodeMie CLI 0.17.6 or later');
   });
 
   it('with global on, offers no project choice and says the global setting applies', async () => {
@@ -61,6 +65,44 @@ describe('runAnalyticsReductionStep', () => {
     expect(q.choices.map((c: { value: string }) => c.value)).toEqual(['keep', 'off', 'projectOnly']);
     expect(out).toContain('Current: on for all projects');
     expect(writeGlobalReductionFlag).not.toHaveBeenCalled();
+  });
+
+  it('Keep with this project on adds version 2 to an unversioned project file and says to commit it', async () => {
+    readReductionFlag.mockResolvedValue('on');
+    addProjectConfigVersion.mockResolvedValueOnce(true);
+    prompt.mockResolvedValueOnce({ reduction: 'keep' });
+    await runAnalyticsReductionStep();
+    expect(addProjectConfigVersion).toHaveBeenCalledTimes(1);
+    expect(path.isAbsolute(addProjectConfigVersion.mock.calls[0][0] as string)).toBe(true);
+    expect(writeProjectReductionFlag).not.toHaveBeenCalled();
+    expect(writeGlobalReductionFlag).not.toHaveBeenCalled();
+    expect(out).toContain('Added "version": 2');
+    expect(out).toContain('teammates need CodeMie CLI 0.17.6 or later');
+  });
+
+  it('Keep says nothing about the project file when it already had a version', async () => {
+    readReductionFlag.mockResolvedValue('on');
+    prompt.mockResolvedValueOnce({ reduction: 'keep' });
+    await runAnalyticsReductionStep();
+    expect(addProjectConfigVersion).toHaveBeenCalledTimes(1);
+    expect(out).not.toContain('Added "version": 2');
+  });
+
+  it('On for all projects with this project on also versions its project file', async () => {
+    readReductionFlag.mockResolvedValueOnce('off').mockResolvedValueOnce('on');
+    addProjectConfigVersion.mockResolvedValueOnce(true);
+    prompt.mockResolvedValueOnce({ reduction: 'global' });
+    await runAnalyticsReductionStep();
+    expect(writeGlobalReductionFlag).toHaveBeenCalledWith(true);
+    expect(addProjectConfigVersion).toHaveBeenCalledTimes(1);
+    expect(out).toContain('Added "version": 2');
+  });
+
+  it('Keep with this project off leaves the project file alone', async () => {
+    readReductionFlag.mockResolvedValueOnce('on').mockResolvedValueOnce('off');
+    prompt.mockResolvedValueOnce({ reduction: 'keep' });
+    await runAnalyticsReductionStep();
+    expect(addProjectConfigVersion).not.toHaveBeenCalled();
   });
 
   it('turning global off when it was on writes explicit false', async () => {
@@ -108,6 +150,15 @@ describe('runAnalyticsReductionStep', () => {
     expect(removeOptedInProject).toHaveBeenCalledWith(dir);
     expect(out).toContain('Removed the setting');
     expect(out).toContain('Turned off for');
+  });
+
+  it('Off says the project file was deleted when nothing else was left in it', async () => {
+    readReductionFlag.mockResolvedValueOnce('off').mockResolvedValueOnce('on');
+    removeProjectReductionFlag.mockResolvedValueOnce(true);
+    prompt.mockResolvedValueOnce({ reduction: 'off' });
+    await runAnalyticsReductionStep();
+    expect(out).toContain('Deleted .codemie/codemie-cli.config.json (commit the deletion)');
+    expect(out).not.toContain('Removed the setting');
   });
 
   it('Off with global off and the project already off changes nothing', async () => {
@@ -185,6 +236,13 @@ describe('runAnalyticsReductionStep', () => {
     expect(prompt).toHaveBeenCalledTimes(2);
     expect(connectTargets).toHaveBeenCalledTimes(1);
     expect(connectTargets.mock.calls[0][0].aggregates).toEqual(['claude-otlp']);
+  });
+
+  it('the reconnect keeps the recorded profile and never asks which profile to use', async () => {
+    isProtobuf.mockResolvedValue(true);
+    prompt.mockResolvedValueOnce({ reduction: 'global' }).mockResolvedValueOnce({ reconnect: true });
+    await runAnalyticsReductionStep();
+    expect(connectTargets.mock.calls[0][0].keepRecordedProfile).toBe(true);
   });
 
   it('does not offer the reconnect when reduction stays off', async () => {

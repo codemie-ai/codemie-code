@@ -1,0 +1,318 @@
+Plan /Users/Vadym_Vlasenko/.codemie/jira/plans/2026-12-14-msgraph-native-cli/plan.json — create 3, link 4
+  1. create Story $s1 "Native codemie msgraph CLI commands replace the msgraph.js skill script" in EPMCDME-13290 labels AI/Run,AI-Generated,codemie_core,sdlc-po-approved,sdlc-factory-est-XL
+       description:
+         h3. Context
+         
+         * The Microsoft 365 skill ({{msgraph}}) runs a standalone 2,128-line script ({{msgraph.js}}) with 17 commands and about 80 flags. It covers mail, calendar, SharePoint, Teams chats and channels, OneDrive, OneNote, Planner, To Do, meeting transcripts and AI insights, people, org chart and token claims. Every SKILL.md example calls {{node …/msgraph.js}}.
+         * Sign-in is already OAuth authorization code + PKCE in the system browser. It uses CodeMie's public client ({{3d7688c6-…e922}}), tenant {{common}}, and a loopback redirect {{http://localhost:<port>}} with no path. The token is cached in {{~/.ms_graph_token_cache.json}} (mode 0600), and other skills read that file too. The README still describes device-code login, which is stale.
+         * Today {{--json}} returns raw Graph objects, which cost a lot of tokens. Only {{me}} has a trimmed shape. There is no field selection, unified search, read-only escape hatch, 503 retry, or fake-Graph switch for tests. Every write except a mail draft runs right away, including when an agent runs it unattended.
+         * {{codemie sdk …}} is the existing model for a native command family: subcommands per area, a human-readable default with {{--json}}, and one error document on stdout when {{--json}} is used. {{program.ts}} registers top-level commands, and help and shell completion pick up new ones automatically.
+         * Echo's {{echoctl}} (external reference, {{msgraph-cli-reference.md}}) proves the target design: small stable output shapes, dry-run-by-default writes, headless refusal, AI disclosure, message bodies from a file, per-entity search, and a loopback fake Graph for tests.
+         
+         h3. Story
+         
+         *As a* CodeMie user who works with Microsoft 365 through an AI agent (or directly in the terminal), *I want* a native {{codemie msgraph …}} command family with compact output and safe writes *so that* the agent reads my mail, calendar, Teams, files and tasks with far fewer tokens and never sends anything on my behalf without my explicit approval.
+         
+         h3. Background
+         
+         Today the agent drives Microsoft 365 through a large standalone script whose JSON output is raw Graph payloads. A single mail list can cost thousands of tokens, and nothing in the output says what matters. Writes (mail, Teams posts, calendar invites, uploads, task changes) run immediately, so an agent can send a message the user never saw. The script also sits outside the CodeMie CLI: it has no shared conventions, no proper tests of sign-in or retries, and its README is stale. Making it a native, typed command family gives one maintained implementation, a stable contract the skill can rely on, and a safety model that fits agent use.
+         
+         h3. Command Contract
+         
+         Product-level contract the implementation and the skill must agree on. The command and flag names are part of the contract. How they are implemented is not.
+         
+         h4. Global behaviour (every command)
+         
+         ||Flag / rule||Behaviour||
+         |default output|Compact text, one line per item: the most useful fields plus a short id. A footer reads {{(<shown> of <total|more> — use --limit / --page)}} when results are cut|
+         |{{--json}}|Prints the stable shape for the command (shapes below), never raw Graph|
+         |{{--fields a,b,c}}|With {{--json}}, keeps only the listed top-level fields. An unknown field is an error that lists the valid ones|
+         |{{--limit N}}|Caps the number of items (each command has its own default and hard maximum); {{--all}} follows paging up to the command's hard cap|
+         |{{--page <token>}}|Continues from the {{next}} token a cut-off result printed|
+         |times|{{--json}}: ISO-8601 UTC ({{…Z}}). Text: the local time with a zone label, as today|
+         |errors|Text: one line on stderr. {{--json}}: {{\{"status":"error","error":\{"code","message","hint"\}\}}} on stdout. Named codes include {{not_signed_in}} (hint: {{codemie msgraph auth login}}), {{scope_not_granted}} (hint: a tenant admin must consent; signing in again does not help), {{write_refused}}, {{invalid_input}}, {{graph_error}}|
+         |exit codes|{{0}} ok (including a dry run) · {{1}} Graph or input error · {{2}} not signed in, or the tenant has not granted a scope · {{3}} write refused (headless)|
+         |retries|429 is retried on every command. 503 is retried only on reads. Up to 3 times, honouring {{Retry-After}} (at most 60 s). A write that gets 503 is reported, not sent again, with a hint to check Sent Items or the chat|
+         
+         h4. Write safety (every command that changes data)
+         
+         ||Rule||Behaviour||
+         |dry run|Without {{--yes}}, prints {{\{sent:false, would:\{…recipients/target, subject, text…\}, next:"Nothing was sent. Show the user exactly this; run the same command with --yes only after they agree."\}}} and changes nothing|
+         |headless|With {{CODEMIE_MSGRAPH_HEADLESS=1}}, {{--yes}} is refused (exit 3) with a hint to use a draft. Drafts are always allowed. The CodeMie launcher sets it automatically for runs nobody can answer ({{--task}}, {{--silent}}, {{CODEMIE_NO_PROMPTS=1}}); users may also set it by hand|
+         |body|Message text comes from {{--file <markdown>}} (converted to HTML) or {{--text "<short>"}}. An empty body is refused. The dry run shows the same text that would be sent|
+         |AI disclosure|{{--ai <model>}} appends an italic line saying the message was written or edited by that model|
+         |recipients|Every address is validated. Comma-separated lists are split|
+         |clean failure|When sending a draft fails, the draft is deleted so retries don't pile up|
+         
+         h4. Command surface
+         
+         ||Group||Commands (key flags)||Replaces in {{msgraph.js}}||
+         |{{auth}}|{{login [--force]}}, {{logout}}, {{status}}, {{claims}} (upn, tenant, granted scopes)|{{login}}, {{logout}}, {{status}}, {{claims}}|
+         |{{me}}|{{me}}|{{me}}|
+         |{{search}}|{{search <q> [--in mail,chats,files] [--from who] [--days N] [--limit 10]}}|— (new)|
+         |{{mail}}|{{list [--folder] [--unread] [--search q] [--from] [--days N]}} · {{read <id> [--thread] [--full]}} · {{send --to --cc --bcc --subject (--file\|--text) [--attach] [--ai] [--yes]}} · {{reply <id> [--all] (--file\|--text) [--ai] [--yes]}} · {{draft --to … [--attach] [--html]}}|{{emails}} (all modes)|
+         |{{calendar}}|{{events [--from --to \| --days N]}} · {{event <id>}} · {{create --title --start --end [--attendees --location --timezone] [--yes]}} · {{availability [--start --end]}} · {{respond <id> accept\|tentative\|decline [--comment] [--yes]}}|{{calendar}}|
+         |{{teams}}|{{chats [--with text]}} · {{read <chat> [--days N]}} · {{send (--chat id \| --to email \| --self) (--file\|--text) [--ai] [--yes]}} · {{list [team]}} · {{channel <team> <channel> [--days N] [--replies]}} · {{replies <team> <channel> <msg>}} · {{post <team> <channel> [--subject] [--mention email,…] [--yes]}} · {{members <team>}} · {{user <email>}}|{{teams}}, {{channels}}|
+         |{{meetings}}|{{list [--from --to --subject]}} · {{transcript <join-url\|event-id\|meeting-id> [--vtt] [--out]}} · {{insights <meeting>}}|{{transcripts}}|
+         |{{drive}}|{{list [path]}} · {{info <ref>}} · {{download <ref> [--out]}} · {{upload <file> <dest-path> [--yes]}} (files over 4 MB go through an upload session)|{{onedrive}}|
+         |{{sharepoint}}|{{sites [--search q]}} · {{site <id\|host:/path>}} · {{drives <site>}} · {{list <drive> [--path] [--recursive --max N]}} · {{download <ref> [--out]}}|{{sharepoint}}|
+         |{{onenote}}|{{notebooks}} · {{sections <nb>}} · {{pages <section>}} · {{read <page>}} · {{search <q>}} · {{create --section --title (--file\|--text) [--yes]}}|{{onenote}}|
+         |{{planner}}|{{plans}} · {{tasks (--mine \| --plan id)}} · {{buckets <plan>}} · {{task <id>}} · {{create --plan --title [--bucket --due --assign] [--yes]}} · {{complete <id> [--yes]}}|{{planner}}|
+         |{{todo}}|{{lists}} · {{tasks <list>}} · {{create --list --title [--due] [--yes]}} · {{complete <list> <task> [--yes]}}|{{todo}}|
+         |{{people}}|{{find <q> [--contacts] [--limit 8]}} · {{org [--manager] [--reports]}}|{{people}}, {{org}}|
+         |{{graph}}|{{get <path> [--select a,b] [--top N]}} (read-only, GET only)|— (new)|
+         
+         h4. Default and maximum item counts
+         
+         ||Command||Default {{--limit}}||Hard cap ({{--all}})||
+         |{{mail list}}, {{teams chats}}, {{planner tasks}}, {{todo tasks}}, {{onenote pages}}, {{meetings list}}|10|200|
+         |{{calendar events}}|20 (default window: next 7 days)|500|
+         |{{teams read}}, {{teams channel}}|30|400|
+         |{{drive list}}, {{sharepoint list}}|50|200 per folder; {{--recursive --max}} 1000|
+         |{{search}}|10 per kind|50 per kind|
+         |{{people find}}|8|25|
+         |other lists|20|200|
+         
+         {{<ref>}} for files accepts three forms: a search/list {{ref}} ({{drives/<d>/items/<i>}}), a OneDrive path, or an item id.
+         
+         h4. Stable JSON shapes ({{--json}})
+         
+         ||Shape||Fields||
+         |mail|{{id, conversation, subject, from\{name,email\}, to[\{name,email\}], at, preview, text}} (new part of the body only, unless {{--full}}), {{files[]}}, {{invite, auth}} ({{internal\|pass\|fail\|none}}){{, url}}|
+         |event|{{id, subject, start, end, allDay, organizer\{name,email\}, attendees[\{name,email,response\}], location, online\{joinUrl\}, response, cancelled, url}}|
+         |chat|{{id, kind}} ({{oneOnOne\|group\|meeting}}){{, topic, members[\{name,email\}], last\{at,from,text≤200\}, url}}|
+         |chat message|{{id, at, from, text, files[]}}|
+         |channel post|{{id, at, from, subject, text, replies[\{at,from,text\}]}}|
+         |person|{{name, emails[], title, department, company, office}}|
+         |drive item|{{id, name, folder, size, at, by, url, ref}}|
+         |task (planner/todo)|{{id, title, status, due, assignees[], bucket, list, url}}|
+         |search result|{{\{query, results:[\{kind, id, summary, …kind fields\}], errors:[\{kind, message\}]\}}}|
+         |dry run|{{\{sent:false, would, next\}}}; after {{--yes}}: {{\{sent:true, id, url, …\}}}|
+         
+         h3. Acceptance Criteria
+         
+         *Command family and skill*
+         
+         * AC1: Given CodeMie is installed, when the user runs {{codemie msgraph --help}} or {{codemie msgraph <group> --help}}, then every group and command in the Command Contract is listed with its flags, and shell completion offers them.
+         * AC2: Given the bundled msgraph skill, when an agent loads SKILL.md, then every example uses {{codemie msgraph …}}, the skill explains {{--json}}/{{--fields}}/{{--limit}} and the dry-run → confirm → {{--yes}} routine, and no example references {{msgraph.js}}.
+         * AC3: Given the codemie-code repository after this change, when it is searched, then {{msgraph.js}} and its script-based tests are gone, and the README describes browser sign-in (not device code) and the scopes actually requested.
+         * AC4: Given each of the 17 {{msgraph.js}} commands, when its capability is invoked through the mapped {{codemie msgraph}} command, then it returns the same information (parity), covering mail conversation ordering, recursive drive listing, channel replies, the teams-list fallback and calendar time-zone labels.
+         
+         *Sign-in and token*
+         
+         * AC5: Given a user already signed in through {{msgraph.js}} (an existing {{~/.ms_graph_token_cache.json}} without {{client_id}}) and the default client configured, when they run any {{codemie msgraph}} read, then it succeeds without a new sign-in.
+         * AC6: Given no token, when the user runs {{codemie msgraph auth login}}, then the system browser opens the Microsoft sign-in, and on success the cache is written atomically with mode 0600 from creation, including {{client_id}}, and {{auth status}} shows the account, client id, tenant and expiry.
+         * AC7 (negative): Given a cached token whose {{client_id}} differs from the configured one, or has no {{client_id}} while a non-default client is configured, or a cache file that is unreadable or partly written, when any command runs, then it is treated as signed out ({{not_signed_in}}), never as a crash.
+         * AC8 (negative): Given no valid token and a non-interactive run (an agent, or no TTY), when a data command runs, then no browser opens, and it exits {{2}} with {{not signed in — run: codemie msgraph auth login}}.
+         * AC9 (negative): Given a token whose granted scopes lack the one a command needs, when that command runs, then it exits {{2}} with {{scope_not_granted}}, names the missing scope, and says a tenant admin must consent (signing in again does not help), instead of printing a raw 403.
+         
+         *Token-efficient output*
+         
+         * AC10: Given any list command, when it runs without {{--json}}, then it prints one compact line per item, no more items than the command's default limit, and, if results were cut, a footer with the shown count and how to get more.
+         * AC11: Given any command with {{--json}}, when it runs, then the output matches that command's stable shape, and no raw Graph field ({{@odata.*}}, {{body.content}} HTML, etc.) appears (except {{graph get}}, which prints Graph's JSON as returned, {{@odata.nextLink}} included).
+         * AC12: Given {{--json --fields id,subject,from}}, when a mail list runs, then each item contains only those fields. Given an unknown field, the command fails with exit {{1}} and lists the valid fields.
+         * AC13: Given {{mail read <id> --thread}}, when the thread has quoted history, then each message's {{text}} holds only its new part, the messages come oldest first, and {{--full}} returns the whole body.
+         
+         *New capabilities*
+         
+         * AC14: Given {{search "<q>" --in mail,chats,files --days 7}}, when one entity type fails (for example, files not permitted), then the hits from the other types are returned and the failure is listed in {{errors}}, with exit {{0}}.
+         * AC15: Given {{graph get /me/mailFolders --select id,displayName}}, when it runs, then Graph's JSON for that path is printed. Given a path that does not start with {{/}}, contains {{..}}, or targets another host, it is refused with exit {{1}} and nothing is requested.
+         * AC16: Given an invite in the calendar, when the user runs {{calendar respond <id> accept --yes}}, then the invite is answered, and without {{--yes}} only the dry run is printed.
+         * AC17: Given a Teams meeting the user attended, when they run {{meetings transcript <join-url>}}, then the transcript is printed as plain text ({{--vtt}} gives VTT, {{--out}} saves a file). When the organiser is external or the scope is missing, the error says which.
+         * AC18: Given a file larger than 4 MB, when the user runs {{drive upload <file> <path> --yes}}, then it is uploaded through an upload session and the drive item is returned.
+         
+         *Write safety*
+         
+         * AC19: Given any write command (mail send/reply, Teams send/post, calendar create/respond, drive upload, OneNote create, Planner/To Do create/complete), when it runs without {{--yes}}, then it prints the dry run ({{sent:false}}, {{would}}, {{next}}), exits {{0}}, and makes no change in Microsoft 365.
+         * AC20 (negative): Given {{CODEMIE_MSGRAPH_HEADLESS=1}}, when a write runs with {{--yes}}, then it is refused with exit {{3}} and a hint to use a draft, while {{mail draft}} still succeeds.
+         * AC20b (negative): Given an agent started with {{codemie claude --task "…"}} (or {{--silent}}, or {{CODEMIE_NO_PROMPTS=1}}), when it runs {{codemie msgraph mail send … --yes}}, then nothing is sent and it exits {{3}}, while {{codemie msgraph mail draft …}} succeeds. In an interactive or ACP IDE session the same {{--yes}} send goes out.
+         * AC21 (negative): Given an empty {{--file}}, an invalid recipient address, or {{--file}} and {{--text}} together, when a write runs, then it fails with exit {{1}} before any request is made.
+         * AC22: Given {{--ai "<model>"}} on a write, when it is sent, then the message ends with an italic AI-disclosure line, and the dry run shows the same line.
+         
+         *Reliability and testability*
+         
+         * AC23: Given Graph answers 429 (any command) or 503 (a read) with {{Retry-After}}, when the command runs, then it retries up to 3 times, waiting as told (at most 60 s), and fails with a clear message after that.
+         * AC23b (negative): Given a write that Graph answers with 503, when it runs with {{--yes}}, then it is not sent again, and the error says the outcome is unknown and where to check (Sent Items, the chat, the channel).
+         * AC24: Given {{CODEMIE_MSGRAPH_TEST_GRAPH=http://127.0.0.1:<port>}} pointing at a loopback fake Graph, when commands run, then every request goes to it, and a non-loopback value, a real sign-in, or a non-Graph host is refused.
+         * AC25 (negative): Given any command at any log level, when it runs, then no access token, refresh token or authorization code appears in logs, process arguments or error output.
+         
+         h3. Out of Scope
+         
+         * NG1: Changing the codemie-public-skills copy of the msgraph skill. A follow-up story switches its SKILL.md to {{codemie msgraph}} and removes its {{msgraph.js}}; until then it keeps working as today.
+         * NG2: Old {{msgraph.js}} flag forms ({{emails --unread}}, {{teams --chats}}, …) are not kept as aliases.
+         * NG3: {{$batch}} multi-request reads, colleague photos ({{User.ReadBasic.All}}), and org-domain detection.
+         * NG4: Per-tenant client id or tenant override in the CodeMie profile (an environment override is enough).
+         * NG5: Encrypting the token cache at rest; it stays a 0600 plain file shared with other skills.
+         * NG6: Echo's notes-to-self ({{48:notes}}) and mail-to-self shortcuts beyond {{teams send --self}}.
+         
+         h3. Decisions
+         
+         * D1: What happens to {{msgraph.js}} once {{codemie msgraph}} exists? → CLI only: the bundled skill calls only {{codemie msgraph …}} and {{msgraph.js}} is removed from this repo; the public-skills mirror is retired separately — user
+         * D2: Which write-safety model? → Dry run unless {{--yes}} for every write; refused under {{CODEMIE_MSGRAPH_HEADLESS}} (drafts allowed); bodies from {{--file}}/{{--text}}; {{--ai}} disclosure — user
+         * D3: Which new capabilities are in scope? → Unified search, {{graph get}} escape hatch, invite answers and meeting transcripts, mail threads (new part only, sender auth) and large uploads via upload session — user
+         * D4: Default output? → Compact text, one line per item; {{--json}} gives stable shapes, {{--fields}} selects fields, {{--limit}}/{{--page}} cap and page — user
+         * D5: Where is the token kept? → The same {{~/.ms_graph_token_cache.json}}, with an added {{client_id}}, written atomically with mode 0600; a {{client_id}} mismatch counts as signed out — user
+         * D6: Do data commands open the browser on their own when signed out? → Only in an interactive terminal. In an agent or non-TTY run they exit {{2}} and point to {{auth login}}, which always opens the browser on the user's machine — proposed by PO: {{canPromptUser()}} is false for every launched agent (technical-analysis §2, Purpose C), and a browser popping up mid-command surprises the user
+         * D7: Which scopes are requested at sign-in? → The same delegated scope set as today, so existing consents keep working; commands check the token's granted scopes and name a missing one (AC9) — proposed by PO: avoids forcing tenant re-consent (technical-analysis §2, Purpose B)
+         * D8: How are the client id and tenant overridden? → {{CODEMIE_MSGRAPH_CLIENT_ID}} / {{CODEMIE_MSGRAPH_TENANT}} environment variables; defaults unchanged — proposed by PO: Echo exposes both overrides (reference §2.2); NG4 keeps profile settings out. With an override the token file is still shared, so tools on the default client (the public-skills script) will need their own sign-in
+         * D9: Exit codes? → {{0}} ok/dry run, {{1}} error, {{2}} auth or scope, {{3}} headless refusal — proposed by PO: {{claims}} already exits {{2}} when signed out (technical-analysis §2); distinct codes let the agent branch without parsing text
+         
+         * D10: Which cached tokens count as valid? → A token without {{client_id}} is accepted only when the default client is configured; an unreadable or partly written file counts as signed out — proposed by PO: architecture review (AR-2)
+         * D11: How does the agent tell "sign in again" from "ask an admin"? → Named error codes {{not_signed_in}} and {{scope_not_granted}} under exit {{2}}, each with its own hint — proposed by PO: architecture review (AR-4)
+         * D12: How much does a command return by default? → Each list command has a stated default and hard cap (table above) — proposed by PO: architecture review (AR-5), caps from the Echo reference §3.4
+         * D13: Are writes retried on 503? → No: 503 is retried only on reads; a write reports an unknown outcome so a message is never sent twice — proposed by PO: architecture review (AR-6)
+         * D15: Should the launcher switch the headless refusal on by itself? → Yes: it sets {{CODEMIE_MSGRAPH_HEADLESS=1}} for {{--task}}, {{--silent}} and {{CODEMIE_NO_PROMPTS=1}} runs; interactive and ACP IDE sessions are unaffected; the variable stays a manual override (AR-1) — user
+         * D16: What happens to the public-skills sync? → The bundled skill in codemie-code becomes the source and is no longer synced from codemie-public-skills; a follow-up story migrates the public copy (AR-3) — user
+         * D14: What is the fake-Graph switch called? → {{CODEMIE_MSGRAPH_TEST_GRAPH}}, loopback only — proposed by PO: architecture review
+         
+         h3. Open Questions
+         
+         * None
+         
+  2. create Sub-task $t1 "codemie msgraph: foundation and communication commands" labels AI/Run,AI-Generated,codemie_core,sdlc-po-approved,sdlc-factory-est-L
+       description:
+         h3. Context
+         
+         * The parent story replaces the {{msgraph.js}} skill script with a native {{codemie msgraph}} command family. This subtask delivers the shared foundation and the communication groups. The sibling subtask {{files-tasks-and-skill}} builds on it.
+         * Sign-in is already browser PKCE with CodeMie's public client and the shared {{~/.ms_graph_token_cache.json}} (mode 0600, no {{client_id}} today). No Microsoft Graph code exists in TypeScript yet.
+         * {{codemie sdk …}} is the model for a native command family (subcommands per area, {{--json}}, one error document on stdout).
+         * The CodeMie launcher already knows when a run can't ask anyone ({{--task}}, {{--silent}}, {{CODEMIE_NO_PROMPTS=1}}), but it passes only {{CODEMIE_AGENT}} to agents, and interactive sessions set that too.
+         * {{msgraph.js}} stays in place and the skill keeps using it until the sibling subtask ships. This subtask adds commands; it removes nothing.
+         
+         h3. Story
+         
+         *As a* CodeMie user who works with Microsoft 365 through an AI agent, *I want* {{codemie msgraph}} to sign me in and to read and send mail, calendar, Teams and meeting content with compact output and approval-gated writes *so that* the agent spends far fewer tokens and never sends anything I haven't approved.
+         
+         h3. Background
+         
+         This is the first of two subtasks of the parent story. It lays down everything the whole command family shares: sign-in and token compatibility, request handling (retries, paging), the output contract (compact text, stable {{--json}} shapes, {{--fields}}, {{--limit}}/{{--page}}), write safety (dry run, {{--yes}}, headless refusal set by the launcher, AI disclosure) and a fake-Graph switch for tests. It also ships the communication groups agents use most.
+         
+         h3. Scope (from the parent's Command Contract)
+         
+         * Global behaviour, write safety, default and maximum counts, and the stable shapes for mail, event, chat, chat message, channel post, person, search result and dry run: as in the parent's Command Contract.
+         * Groups: {{auth}}, {{me}}, {{search}}, {{mail}}, {{calendar}}, {{teams}}, {{meetings}}, {{people}}, {{graph}}.
+         * Launcher: set {{CODEMIE_MSGRAPH_HEADLESS=1}} for {{--task}}, {{--silent}} and {{CODEMIE_NO_PROMPTS=1}} runs.
+         
+         h3. Acceptance Criteria
+         
+         *Command family*
+         
+         * AC1: Given CodeMie is installed, when the user runs {{codemie msgraph --help}} or {{codemie msgraph <group> --help}}, then the groups {{auth, me, search, mail, calendar, teams, meetings, people, graph}} and their commands are listed with their flags, and shell completion offers them.
+         * AC2: Given each of the {{msgraph.js}} commands {{login, logout, status, claims, me, emails, calendar, teams, channels, transcripts, people, org}}, when its capability is invoked through the mapped {{codemie msgraph}} command, then it returns the same information (parity), covering mail conversation ordering, channel replies, the teams-list fallback and calendar time-zone labels.
+         
+         *Sign-in and token*
+         
+         * AC3: Given a user already signed in through {{msgraph.js}} (a cache without {{client_id}}) and the default client configured, when they run any {{codemie msgraph}} read, then it succeeds without a new sign-in.
+         * AC4: Given no token, when the user runs {{codemie msgraph auth login}}, then the system browser opens the Microsoft sign-in, the cache is written atomically with mode 0600 from creation, including {{client_id}}, and {{auth status}} shows the account, client id, tenant and expiry.
+         * AC5 (negative): Given a cached token whose {{client_id}} differs from the configured one, or that has no {{client_id}} while a non-default client is configured, or a cache file that is unreadable or partly written, when any command runs, then it is treated as signed out ({{not_signed_in}}) and does not crash.
+         * AC6 (negative): Given no valid token in a non-interactive run (an agent, or no TTY), when a data command runs, then no browser opens, and it exits {{2}} with {{not_signed_in}} and the hint {{codemie msgraph auth login}}.
+         * AC7 (negative): Given a token that lacks a scope a command needs, when the command runs, then it exits {{2}} with {{scope_not_granted}}, names the scope, and says a tenant admin must consent.
+         
+         *Token-efficient output*
+         
+         * AC8: Given any list command in scope, when it runs without {{--json}}, then it prints one compact line per item, no more than the command's default limit, and a footer when results were cut.
+         * AC9: Given any command in scope with {{--json}}, when it runs, then the output matches its stable shape with no raw Graph fields, except {{graph get}}, which prints Graph's JSON as returned.
+         * AC10: Given {{--json --fields id,subject,from}}, when {{mail list}} runs, then each item has only those fields. Given an unknown field, the command exits {{1}} and lists the valid fields.
+         * AC11: Given {{mail read <id> --thread}}, when the thread has quoted history, then each message's {{text}} holds only its new part, the messages come oldest first, each message carries its sender-authentication verdict, and {{--full}} returns the whole body.
+         
+         *New capabilities*
+         
+         * AC12: Given {{search "<q>" --in mail,chats,files --days 7}}, when one entity type fails, then the other types' hits are returned and the failure is listed in {{errors}}, with exit {{0}}.
+         * AC13 (negative): Given {{graph get}} with a path that does not start with {{/}}, contains {{..}}, or targets another host, when it runs, then it is refused with exit {{1}} and nothing is requested.
+         * AC14: Given an invite, when the user runs {{calendar respond <id> accept --yes}}, then it is answered. Without {{--yes}}, only the dry run is printed.
+         * AC15: Given a Teams meeting the user attended, when they run {{meetings transcript <join-url>}}, then the transcript is printed as text ({{--vtt}} gives VTT, {{--out}} saves a file). An external organiser or a missing scope is named in the error.
+         
+         *Write safety*
+         
+         * AC16: Given any write in scope (mail send/reply, Teams send/post, calendar create/respond), when it runs without {{--yes}}, then it prints {{sent:false}}, {{would}} and {{next}}, exits {{0}}, and changes nothing.
+         * AC17 (negative): Given an agent started with {{codemie claude --task "…"}} (or {{--silent}}, or {{CODEMIE_NO_PROMPTS=1}}), when it runs {{codemie msgraph mail send … --yes}}, then nothing is sent and it exits {{3}}, while {{mail draft}} succeeds. In an interactive or ACP IDE session the same send goes out.
+         * AC18 (negative): Given an empty {{--file}}, an invalid recipient, or both {{--file}} and {{--text}}, when a write runs, then it exits {{1}} before any request.
+         * AC19: Given {{--ai "<model>"}}, when a message is sent, then it ends with an italic AI-disclosure line, and the dry run shows the same line.
+         
+         *Reliability and testability*
+         
+         * AC20: Given a 429 (any command) or a 503 (a read) with {{Retry-After}}, when a command runs, then it retries up to 3 times, waiting at most 60 s each time, and then fails clearly.
+         * AC21 (negative): Given a write answered with 503, when it runs with {{--yes}}, then it is not sent again, and the error says the outcome is unknown and where to check.
+         * AC22: Given {{CODEMIE_MSGRAPH_TEST_GRAPH}} set to a loopback fake Graph, when commands run, then every request goes there. A non-loopback value, a real sign-in or a non-Graph host is refused.
+         * AC23 (negative): Given any command at any log level, when it runs, then no token or authorization code appears in logs, process arguments or error output.
+         
+         h3. Out of Scope
+         
+         * NG1: The {{drive}}, {{sharepoint}}, {{onenote}}, {{planner}} and {{todo}} groups, upload sessions, the SKILL.md/README rewrite and removing {{msgraph.js}}. These are in the sibling subtask {{files-tasks-and-skill}}.
+         * NG2–NG6: As in the parent story (public-skills copy, old flag aliases, {{$batch}}/photos/org domains, profile-level client override, token encryption, notes-to-self).
+         
+         h3. Decisions
+         
+         * D1–D16: Inherited from the parent story , including D2/D15 (write safety and launcher headless), D5/D10 (token file), D9/D11 (exit and error codes), D12 (limits), D13 (no 503 retry on writes), D14 (test switch).
+         * D17: Where does the shared foundation live? → In this subtask, so the sibling only adds command groups on top of it — user (split choice)
+         
+         h3. Open Questions
+         
+         * None
+         
+  3. create Sub-task $t2 "codemie msgraph: files and tasks commands, and skill migration" labels AI/Run,AI-Generated,codemie_core,sdlc-po-approved,sdlc-factory-est-L
+       description:
+         h3. Context
+         
+         * The sibling subtask {{core-and-communication}} delivers the {{codemie msgraph}} foundation (sign-in, request handling, output contract, write safety, fake-Graph switch) plus the communication groups. This subtask depends on it.
+         * {{msgraph.js}} still covers SharePoint (sites, drives, recursive listing, downloads), OneDrive (list, info, upload via a simple PUT with no size check, download), OneNote, Planner (writes conditioned on etags; OData params rejected) and To Do.
+         * Every SKILL.md and README example calls {{node …/msgraph.js}}. The README still describes device-code sign-in. Six integration tests and their runner drive the script directly, and a plugin-sync test fixture references the script path.
+         * The bundled skill reaches users through the plugin copy, the plugin installer and the skill sync, which rewrites the plugin-root path.
+         
+         h3. Story
+         
+         *As a* CodeMie user who works with Microsoft 365 through an AI agent, *I want* files, notes and tasks in {{codemie msgraph}} too, and the msgraph skill to use only these commands *so that* one native, approval-gated, token-efficient tool covers all of Microsoft 365 and the old script is gone.
+         
+         h3. Background
+         
+         This is the second of two subtasks of the parent story. It finishes command parity with {{msgraph.js}} for files, notes and tasks, adds upload sessions for large files, and then switches the bundled skill to {{codemie msgraph}}: it rewrites SKILL.md and the README, removes the script, and replaces its tests. From then on the bundled skill is the source and is no longer synced from codemie-public-skills.
+         
+         h3. Scope (from the parent's Command Contract)
+         
+         * Groups: {{drive}}, {{sharepoint}}, {{onenote}}, {{planner}}, {{todo}}, plus the drive-item and task stable shapes, defaults and caps, and the {{<ref>}} forms, all as in the parent's Command Contract. They use the foundation's output and write-safety rules unchanged.
+         * Skill content: SKILL.md, README.md and the plugin version bump. Remove {{msgraph.js}} and replace its script-based tests.
+         
+         h3. Acceptance Criteria
+         
+         *Commands*
+         
+         * AC1: Given CodeMie is installed, when the user runs {{codemie msgraph --help}}, then the groups {{drive, sharepoint, onenote, planner, todo}} and their commands are listed with their flags, alongside the groups from the sibling subtask.
+         * AC2: Given each of the {{msgraph.js}} commands {{sharepoint, onedrive, onenote, planner, todo}}, when its capability is invoked through the mapped {{codemie msgraph}} command, then it returns the same information (parity), covering recursive drive listing with {{--max}}, site resolution by {{host:/path}}, Planner due dates and buckets.
+         * AC3: Given a drive {{<ref>}} in any of its three forms ({{drives/<d>/items/<i>}}, a OneDrive path, an item id), when {{drive info}} or {{drive download}} runs, then the same item is resolved.
+         * AC4: Given {{drive download <ref> --out <folder>}}, when the download fails partway, then no partial or existing file at the target is replaced. A name from item metadata that contains {{/}}, {{\}} or a leading dot is refused.
+         * AC5: Given a file larger than 4 MB, when the user runs {{drive upload <file> <path> --yes}}, then it is uploaded through an upload session and the drive item is returned.
+         * AC6: Given any list command in scope, when it runs with or without {{--json}}, then it follows the foundation's output contract: compact lines within the default limit, the drive-item or task stable shape, and {{--fields}}.
+         
+         *Write safety*
+         
+         * AC7: Given any write in scope ({{drive upload}}, {{onenote create}}, {{planner create/complete}}, {{todo create/complete}}), when it runs without {{--yes}}, then it prints the dry run, exits {{0}} and changes nothing. Under the headless refusal it exits {{3}}.
+         * AC8 (negative): Given {{planner complete <id> --yes}} on a task someone else changed in the meantime, when it runs, then the conflict is reported clearly, the change is not forced, and the hint says to re-read the task.
+         
+         *Skill migration*
+         
+         * AC9: Given the bundled msgraph skill, when an agent loads SKILL.md, then every example uses {{codemie msgraph …}}, and the skill explains compact output, {{--json}}/{{--fields}}/{{--limit}}, the dry-run → show the user → {{--yes}} routine, and exit codes {{2}} and {{3}}. No example references {{msgraph.js}}.
+         * AC10: Given the repository after this change, when it is searched, then {{msgraph.js}}, its runner and its script-based tests are gone, their scenarios are covered against the native commands, and the README describes browser sign-in and the scopes actually requested.
+         * AC11: Given a user upgrading CodeMie, when the skill is synced to {{~/.claude/skills/msgraph/}}, then the synced SKILL.md references only {{codemie msgraph}}, and no stale {{scripts/msgraph.js}} is left behind.
+         * AC12 (negative): Given an agent shell where {{codemie}} is not on PATH, when the skill runs a command, then SKILL.md tells the agent how to report the missing CLI instead of falling back to a removed script.
+         
+         h3. Out of Scope
+         
+         * NG1: Everything delivered by the sibling subtask {{core-and-communication}}.
+         * NG2: Changing the codemie-public-skills copy (a separate follow-up story, parent D16).
+         * NG3–NG6: As in the parent story.
+         
+         h3. Decisions
+         
+         * D1–D16: Inherited from the parent story ; D1 and D16 (remove {{msgraph.js}}; the bundled skill becomes the source) are delivered here.
+         * D17: When is {{msgraph.js}} removed? → Only in this subtask, after full parity, so the skill works on every release in between — user (split choice)
+         
+         h3. Open Questions
+         
+         * None
+         
+  4. link $t1 —Blocks→ $t2
+  5. link $s1 —Relates→ EPMCDME-18960
+  6. link $s1 —Relates→ EPMCDME-16345
+  7. link $s1 —Relates→ EPMCDME-16614
+
+DRY RUN — nothing was changed. To write: wiki.mjs jira apply /Users/Vadym_Vlasenko/.codemie/jira/plans/2026-12-14-msgraph-native-cli/plan.json --yes, only after the person approves this exact plan.

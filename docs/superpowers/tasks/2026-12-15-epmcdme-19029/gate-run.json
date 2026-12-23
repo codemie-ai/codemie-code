@@ -1,0 +1,131 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19029",
+  "head": "b68de83ecf5fbdd2e818dd2a01e0061f878c092b",
+  "runner": "npm",
+  "started_at": "2026-12-15T17:56:04Z",
+  "completed_at": "2026-12-15T18:05:56Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1928,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5068,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8270,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 16118,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 196465,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "8 failures, all in src/utils/__tests__/system-proxy.test.ts (Windows system proxy PAC tests); file not in branch diff"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 123319,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "1 failure: tests/integration/codemie-code-global-config-isolation.test.ts - output: 'package manager failed to install the right version of the codemie CLI for your platform ... codemie-opencode-darwin-arm64'; file not in branch diff"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1020,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: exit 0 but printed 'No staged changes to scan' - nothing scanned. CI secrets-detection job (codemie-ai/ci-workflows reusable-secrets-detection) scans unconditionally; to run locally, stage the branch changes or run gitleaks over the merge_base..HEAD range"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 719,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 12993,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 214500,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "license-check, prices:check, lint, build passed; stopped at vitest --project unit with the same 8 system-proxy.test.ts failures"
+    },
+    {
+      "id": "commitlint-branch-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1156,
+      "command": "npx --no -- commitlint --from 56ef752b5babbfd1b403f95a24e9a00de6aba6cd --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": ".husky/commit-msg runs commitlint on every commit; guide's commitlint:last checks only HEAD~1..HEAD, so the whole branch range was run here"
+    },
+    {
+      "id": "ci-pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/pr-title-lint.yml",
+      "notes": "Needs a GitHub PR title; runs only in CI on the pull request"
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/codeql.yml",
+      "notes": "GitHub CodeQL analysis runs only in GitHub Actions"
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "notes": "Needs a Windows runner; local host is darwin"
+    }
+  ],
+  "failures": {
+    "unit": "    328|       const mod = await loadSystemProxyWith({ AutoConfigURL: pac.pacUr…\n    329|       await expect(mod.resolveProxyForUrlDetailed(new URL('https://api…\n       |                                                                                      ^\n    330|         .resolves.toEqual({ kind: 'proxy', url: 'http://127.0.0.1:1', …\n    331|     } finally {\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯\n\n FAIL  |unit| src/utils/__tests__/system-proxy.test.ts > Windows system proxy > retries a failed PAC after the short failure TTL\nAssertionError: expected 'http://static.example:3128' to be 'http://recovered.example:8080' // Object.is equality\n\nExpected: \"http://recovered.example:8080\"\nReceived: \"http://static.example:3128\"\n\n ❯ src/utils/__tests__/system-proxy.test.ts:425:78\n    423|\n    424|       vi.advanceTimersByTime(5001);\n    425|       await expect(mod.resolveProxyForUrl(new URL('https://api.example…\n       |                                                                              ^\n    426|         .resolves.toBe('http://recovered.example:8080');\n    427|       expect(requests).toBe(2);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯\n\n FAIL  |unit| src/utils/__tests__/system-proxy.test.ts > Windows system proxy > expires successful PAC scripts and per-origin decisions\nAssertionError: expected undefined to be 'http://refreshed.example:8080' // Object.is equality\n\n- Expected:\n\"http://refreshed.example:8080\"\n\n+ Received:\nundefined\n\n ❯ src/utils/__tests__/system-proxy.test.ts:455:78\n    453|\n    454|       vi.advanceTimersByTime(5 * 60 * 1000 + 1);\n    455|       await expect(mod.resolveProxyForUrl(new URL('https://api.example…\n       |                                                                              ^\n    456|         .resolves.toBe('http://refreshed.example:8080');\n    457|       expect(requests).toBe(2);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯\n\n\n Test Files  1 failed | 854 passed (855)\n      Tests  8 failed | 16637 passed | 1 skipped (16646)\n   Start at  19:56:41\n   Duration  195.16s (transform 38.26s, setup 4.87s, import 256.82s, tests 699.94s, environment 78ms)\n\n",
+    "integration": "+ [005-skill-slug-format] Update skill directory slugs to include project/scope suffix for uniqueness\n+ ⊘ Skipped: undefined\n+\n+ [006-resolve-hook-command-paths] Rewrite installed Claude/Gemini hook commands to the absolute codemie path\n+ ⊘ Skipped: nothing-to-rewrite\n+\n+ [007-decouple-provider-workspace-config] Decouple repo/tooling-context fields from ProviderProfile into a scope-level WorkspaceConfig\n+ ⊘ Skipped: undefined\n+\n+ [008-repair-hook-shell-and-stale-paths] Repair installed hook commands: missing codemie paths and PowerShell call operator\n+ ⊘ Skipped: nothing-to-rewrite\n+\n+ [009-raise-otlp-prompt-hook-timeout] Raise the installed claude-code-otlp UserPromptSubmit hook timeout for the SSO sign-in wait\n+ ⊘ Skipped: no-settings\n+\n+ [010-clear-cloned-profile-identity] Clear CodeMie identity cloned onto every global profile by the reverted #701 migration\n+ ⊘ Skipped: pr701-not-applied\n+\n+ [011-localize-otlp-hook-commands] Rewrite installed claude-code-otlp hook commands to the absolute codemie path\n+ ⊘ Skipped: no-settings\n+\n+ [012-heal-gemini-hook-cmd-shim] Rewrite installed Gemini hook commands to the codemie .cmd shim on Windows\n+ ⊘ Skipped: not-windows\n+\n+\n+ It seems that your package manager failed to install the right version of the codemie CLI for your platform. You can try manually installing the \"codemie-opencode-darwin-arm64\" package\n+\n+ ✗ Failed to run CodeMie Code\n+\n+ CodeMie Code exited with code 1\n+\n+\n\n ❯ tests/integration/codemie-code-global-config-isolation.test.ts:94:41\n     92|     expect(result.error, describeRun(result)).toBeUndefined();\n     93|     // The engine started a session with the requested model, so it re…\n     94|     expect(output, describeRun(result)).toContain(`build · ${MODEL}`);…\n       |                                         ^\n     95|\n     96|     expect(output, describeRun(result)).not.toMatch(BROKEN_TOOL_LOAD_E…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/1]⎯\n\n\n Test Files  1 failed | 71 passed | 2 skipped (74)\n      Tests  1 failed | 603 passed | 14 skipped (618)\n   Start at  19:59:58\n   Duration  121.85s (transform 16.80s, setup 851ms, import 73.21s, tests 657.64s, environment 7ms)\n\n",
+    "full-ci": "    328|       const mod = await loadSystemProxyWith({ AutoConfigURL: pac.pacUr…\n    329|       await expect(mod.resolveProxyForUrlDetailed(new URL('https://api…\n       |                                                                                      ^\n    330|         .resolves.toEqual({ kind: 'proxy', url: 'http://127.0.0.1:1', …\n    331|     } finally {\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[6/8]⎯\n\n FAIL  |unit| src/utils/__tests__/system-proxy.test.ts > Windows system proxy > retries a failed PAC after the short failure TTL\nAssertionError: expected 'http://static.example:3128' to be 'http://recovered.example:8080' // Object.is equality\n\nExpected: \"http://recovered.example:8080\"\nReceived: \"http://static.example:3128\"\n\n ❯ src/utils/__tests__/system-proxy.test.ts:425:78\n    423|\n    424|       vi.advanceTimersByTime(5001);\n    425|       await expect(mod.resolveProxyForUrl(new URL('https://api.example…\n       |                                                                              ^\n    426|         .resolves.toBe('http://recovered.example:8080');\n    427|       expect(requests).toBe(2);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[7/8]⎯\n\n FAIL  |unit| src/utils/__tests__/system-proxy.test.ts > Windows system proxy > expires successful PAC scripts and per-origin decisions\nAssertionError: expected undefined to be 'http://refreshed.example:8080' // Object.is equality\n\n- Expected:\n\"http://refreshed.example:8080\"\n\n+ Received:\nundefined\n\n ❯ src/utils/__tests__/system-proxy.test.ts:455:78\n    453|\n    454|       vi.advanceTimersByTime(5 * 60 * 1000 + 1);\n    455|       await expect(mod.resolveProxyForUrl(new URL('https://api.example…\n       |                                                                              ^\n    456|         .resolves.toBe('http://refreshed.example:8080');\n    457|       expect(requests).toBe(2);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[8/8]⎯\n\n\n Test Files  1 failed | 854 passed (855)\n      Tests  8 failed | 16637 passed | 1 skipped (16646)\n   Start at  20:02:36\n   Duration  192.95s (transform 35.91s, setup 5.00s, import 251.13s, tests 687.37s, environment 88ms)\n\n"
+  }
+}

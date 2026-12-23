@@ -22,6 +22,8 @@ export const CodexAcpPluginMetadata: AgentMetadata = {
 
   // ACP-specific overrides
   name: 'codex-acp',
+  // An editor session: the batch subcommands of the Codex CLI do not apply.
+  batchSubcommands: undefined,
   displayName: 'Codex ACP',
   description: 'OpenAI Codex ACP adapter for editor integration (Zed, JetBrains, etc.)',
 
@@ -95,10 +97,11 @@ export const CodexAcpPluginMetadata: AgentMetadata = {
               base_url: env.CODEMIE_BASE_URL,
               env_key: 'CODEMIE_API_KEY',
               wire_api: 'responses',
+              // Per-provider fields in Codex; codex >= 0.175 rejects them at the top level.
+              stream_max_retries: 40,
+              request_max_retries: 40,
             },
           },
-          stream_max_retries: 40,
-          request_max_retries: 40,
           model_verbosity: 'medium',
         };
         if (env.CODEMIE_MODEL) {
@@ -107,13 +110,6 @@ export const CodexAcpPluginMetadata: AgentMetadata = {
         if (env.CODEMIE_CODEX_MODEL_CATALOG_JSON) {
           codexConfig.model_catalog_json = env.CODEMIE_CODEX_MODEL_CATALOG_JSON;
         }
-        // Mirror codex.plugin.ts's model-dependent max_output_tokens (same
-        // regex, sourced from env.CODEMIE_MODEL since beforeRun has no
-        // AgentConfig to read config.model from).
-        codexConfig.max_output_tokens = /gpt[-.]?6(?:[-.]|\b)|gpt[-.]?5[.-]6(?:[-.]|\b)/i.test(env.CODEMIE_MODEL ?? '')
-          ? 128000
-          : 16384;
-
         let merged = codexConfig;
         if (env.CODEX_CONFIG) {
           try {

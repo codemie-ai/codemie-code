@@ -1,0 +1,445 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "да апрув"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "The final round asked for one test of the stop's deadline and for the product owner's decisions on the narrowed criteria"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "да апрув"
+    }
+  ],
+  "reviewed_head": "68687ef8da9c8e2e302c6a64c219f2fc4282555c",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of 6 fix-set findings: 5 resolved (CR-002 by the new 5 s deadline test through stopDaemon; CR-001/004/005/006 by mapped implementer-recorded accept-as-is decisions narrowing AC2-AC4 and the spec), 1 unresolved: CR-003 is a code finding whose index.test.ts is unchanged, and a decision record cannot resolve a code finding. Evidence was recorded at 0e232d4e; HEAD 68687ef8 adds only the CR-002 test.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 4,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/bin/proxy-daemon.ts",
+      "line": 276,
+      "title": "Restart marks change macOS/Linux daemon state",
+      "problem": "restartProxy now calls markNoListener(RESTART_IN_PROGRESS_REASON) before closing its listener and markRestartFailed after a failed restart on every platform, not only Windows. On macOS/Linux the state file now carries health 'unhealthy' with a restart reason during and after an in-process restart, which the stop there never reads. AC4 (macOS/Linux behaviour preserved) is partial; the narrowing was not made by the product owner.",
+      "impact": "Off Windows, `codemie proxy doctor` / status output changes during and after an in-process restart, against the story's 'macOS and Linux unchanged'. The behaviour is arguably more accurate, which is why the fix needs intent rather than a guess.",
+      "recommendation": "Product owner decides whether AC4 allows the restart-in-progress / restart-failed marks on every platform; otherwise write them only on win32 (process.platform === 'win32') in restartProxy and markRestartFailed.",
+      "status": "decided",
+      "check_notes": "decision record mapped: accepted as is, AC4 narrowed to restart marks on every platform; non-empty rationale",
+      "decision": {
+        "outcome": "accepted as is: the daemon records an in-process restart of its listener and a failed one in its state on every platform; AC4 is narrowed to that change",
+        "rationale": "The record is true on every platform: during an in-process restart the daemon has no listener. Writing it only on Windows would make the state wrong elsewhere. The one visible change on macOS and Linux is that `codemie proxy doctor` shows 'The proxy recorded a health problem' during a restart and at the first failed restart instead of after the watcher gives up; no /health request and no throw happen off Windows. The ticket comment and the PR description state this as the decision on AC4."
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/__tests__/daemon-manager.test.ts",
+      "title": "Stop's 5 s /health deadline is untested",
+      "problem": "askStopHealth passes STOP_IDENTITY_TIMEOUT_MS (5 s) to fetchProxyHealth so a slow Windows loopback refusal is read as refused, not as no answer. The daemon-manager.test.ts fetch stub takes only the url, ignores init.signal and turns REFUSED/NO_ANSWER into immediate errors; the only real-fetch win32 case calls fetchProxyHealth directly, not stopDaemon. Dropping the third argument would fail no test (broken-verification-gap).",
+      "impact": "Consumer: stopDaemon (provenOnWindows -> windowsDaemonIdentity -> askStopHealth), reached by proxy stop/restart/connect, sync install/uninstall and hook replacements. A regression to the 1.5 s shallow deadline would turn every stale-state refusal into a not-proven error on Windows, defeating the change, with CI green.",
+      "recommendation": "In the 'stopDaemon on Windows' suite, capture init.signal in the fetch stub (or spy on AbortSignal.timeout) and assert the stop's /health request uses a 5_000 ms deadline; or route the win32 real-fetch case through stopDaemon against a closed port and assert the stale state is cleared.",
+      "status": "resolved",
+      "check_notes": "daemon-manager.test.ts:603 spies AbortSignal.timeout through real fetchProxyHealth (health-check.ts:63) via stopDaemon and asserts [5000]; askStopHealth passes STOP_IDENTITY_TIMEOUT_MS (daemon-stop-identity.ts:99)"
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/__tests__/index.test.ts",
+      "title": "Story-required Windows tests missing for commands",
+      "problem": "AC5 requires automated regression tests for Windows pid reuse on proxy stop, restart and connect. No test covers `codemie proxy stop` or `codemie proxy connect` on win32, and the proxy restart tests in index.test.ts mock stopDaemon rather than run it on win32; index.test.ts has no win32 stop case.",
+      "impact": "A required story criterion is only partially met: a regression in how these commands surface the not-proven error or clear a stale state would not be caught, though stopDaemon itself is tested directly.",
+      "recommendation": "Add win32 pid-reuse tests (process.platform stubbed to win32, real stopDaemon) for codemie proxy stop, proxy connect and proxy restart: a reused pid is not signalled and the stale state is cleared; an unproven pid fails with the not-proven error. Or have the product owner narrow AC5.",
+      "status": "wont-fix",
+      "check_notes": "kind code; index.test.ts not in changed_files and no win32 proxy stop/connect test added; the mapped AC5-narrowing decision cannot resolve a code finding - re-triage as decision or add the tests",
+      "decision": {
+        "outcome": "accepted as is: AC5 is narrowed to the stopDaemon cases on win32, a Windows-only real-loopback case, and the path tests of sync install, sync uninstall and the hooks on the real modules",
+        "rationale": "Every listed path (proxy stop, restart, connect, sync install and uninstall, the hook-driven restart) signals only through stopDaemon and none of them changes its own handling of it; stopDaemon's win32 outcomes are covered case by case in daemon-manager.test.ts. The scheduled one-time switch sends no stop. The restart's own new handling of a stop that throws is covered in index.test.ts (the port-mismatch stop and the stop of a daemon started during the restart). The ticket comment and the PR description state this as the decision on AC5."
+      },
+      "disposition": {
+        "rationale": "AC5 is narrowed by the product decision on the ticket: every listed path signals only through stopDaemon, whose win32 outcomes are tested case by case; the restart's own handling of a stop that throws is tested in index.test.ts.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 96,
+      "title": "Genuine daemons without /health answer never stopped",
+      "problem": "Identity on Windows is proven by askStopHealth alone; the story's recommended fallback (process creation time vs startedAt, executable/command line) is not implemented. A live daemon that gives no /health answer in 5 s, a pre-0.4.0 daemon, or one that died mid-restart is never stopped: the stop throws instead. AC2 is partial; the narrowing appears only in the Jira comment / PR text, not from the product owner.",
+      "impact": "On Windows, `proxy stop/restart`, sync install/uninstall and hook replacements fail with the not-proven error for a hung or old genuine daemon, leaving the user to end node.exe by hand or reboot.",
+      "recommendation": "Product owner decides: either implement the story's fallback (process creation time vs startedAt and executable/command line) so a live daemon with no /health answer can be proven and stopped, or formally narrow AC2 and the recommended fix to /health-only proof.",
+      "status": "decided",
+      "check_notes": "decision record mapped: accepted as is, AC2 narrowed to /health-only proof; non-empty rationale",
+      "decision": {
+        "outcome": "accepted as is: on Windows a daemon whose identity /health does not prove is reported and not stopped; AC2 is narrowed to that; the creation-time and command-line fallback is not taken",
+        "rationale": "A creation-time or command-line check on Windows needs a process query through PowerShell (Get-CimInstance Win32_Process) in the stop path, which was ruled out together with anything new brought in for it; tasklist gives only the image name (node.exe) and wmic is removed from current Windows 11. Not stopping an unproven pid keeps AC1 and AC3. The command names the pid and tells the user to end it if it is the CodeMie proxy, else to restart Windows; a state started before the machine's boot is cleared as stale."
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 165,
+      "title": "Refused-twice daemon cleared silently as stale",
+      "problem": "When the port refuses twice and the re-read state of the same pid/startedAt has no NO_LISTENER_REASONS mark and is unchanged, windowsDaemonIdentity returns not-daemon; stopDaemon then clears the state and returns true with no report. A live daemon whose listener is down without a mark (older CLI mid-restart, mark write failed) is declared stale. AC3 and the 'report when identity cannot be established' fix are partial.",
+      "impact": "`proxy stop` prints success for a possibly live daemon; its state is deleted, so it keeps running untracked and a new daemon can start beside it. No signal is sent, so no wrong process is killed.",
+      "recommendation": "Product owner decides whether a port refused twice with no restart mark may be treated as stale; if not, return not proven (report, keep state) unless the pid is shown not to be a CodeMie node process, so `proxy stop` never prints success for a live daemon.",
+      "status": "decided",
+      "check_notes": "decision record mapped: accepted as is, refused-twice unmarked state read as stale; non-empty rationale",
+      "decision": {
+        "outcome": "accepted as is: a port refused twice with no restart mark in an unchanged state is a stale state, cleared with no signal",
+        "rationale": "That is the ticket's main case: the daemon ended, Windows gave its pid to another program, nothing listens on the port. Reading it as unverified would block every command until a reboot; no signal is sent, so the other program is untouched. The daemon of this CLI marks its state before it closes its listener for a restart and when a restart fails, so it is not read as stale then; the accepted cost is a daemon of an older CLI mid-restart and a daemon whose listener stops for another reason before its watcher's next check (every 30 s). The ticket comment and the PR description state this as the decision on AC3."
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 259,
+      "title": "Verify and signal are separate process operations",
+      "problem": "The stop proves identity with fetchProxyHealth, then signals with a separate process.kill(state.pid, 'SIGTERM') here and process.kill(state.pid, 'SIGKILL') in daemon-manager.ts stopDaemon. The re-ask before SIGKILL shortens the pid-reuse window but does not close it. The story's recommended fix (verify and terminate the same process object) is not implemented; accepting the window was the implementer's call.",
+      "impact": "On Windows a pid freed and reused between the /health proof and the signal could still receive SIGTERM/SIGKILL, the exact failure the story targets, though the window is now small.",
+      "recommendation": "Product owner decides whether the residual pid-reuse window between the /health proof and process.kill (SIGTERM here, SIGKILL in daemon-manager.ts) is acceptable; otherwise terminate through a handle bound to the verified process (e.g. a process-handle based kill on Windows) as the story's recommended fix requires.",
+      "status": "decided",
+      "check_notes": "decision record mapped: accepted as is, residual pid-reuse window between proof and kill accepted; non-empty rationale",
+      "decision": {
+        "outcome": "accepted as is: the window between the /health answer and process.kill on the same pid is accepted; the recommended 'terminate the verified process object' is not taken",
+        "rationale": "Node signals a process only by pid; holding the verified process needs a process handle, which on Windows means PowerShell (Get-Process \u2026 .Kill()) in the stop path, ruled out. The identity is asked again before SIGKILL, after the 5 s wait, which closes the long window; the remaining window is a loopback answer followed at once by the signal. The ticket comment and the PR description state this decision."
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/bin/proxy-daemon.ts",
+      "line": 187,
+      "title": "Own-state check and mark write not atomic",
+      "problem": "markNoListener reads the state (stateIsOwn) and then calls persistState, which writes the daemon's whole in-memory currentState; a successor's state written between the two is overwritten with this process's state.",
+      "impact": "Narrow trigger: needs a successor daemon to write its state while this one is still alive and entering a restart, which only happens after this daemon was already taken for gone. Reachability unconfirmed.",
+      "recommendation": "Have persistState re-check ownership inside its serialized write (read, compare pid, then rename) so the mark never lands on a successor's state.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "The mark is written only while the state file names this daemon's own pid; a successor writing its state inside that gap during an in-process restart is a narrow race we accept.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/bin/proxy-daemon.ts",
+      "line": 276,
+      "title": "Failed restart-mark write leaves refusal read as stale",
+      "problem": "restartProxy logs and continues when markNoListener's write fails (ENOSPC, EBUSY), then closes its listener. A Windows stop arriving during that restart sees a refused port with an unchanged, unmarked state and classifies the live daemon as not-daemon. Same root cause as CR-005.",
+      "impact": "Narrow trigger: a failed state write plus a stop inside the restart window; the state is cleared and the live daemon keeps the port untracked. No wrong process is signalled.",
+      "recommendation": "If the in-progress mark cannot be written, retry it once or skip closing the listener for this restart attempt.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "A failed mark write is a disk failure (ENOSPC, EBUSY on rename); it is logged and the restart goes on.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 118,
+      "title": "Versionless state proven by any pid-less ok answer",
+      "problem": "For a state with no version, any program answering /health with {status:'ok', port} and no pid on that port proves the daemon, a weaker identity than the pid match the change uses elsewhere.",
+      "impact": "Narrow trigger: a state written by a CLI that recorded no version, its pid reused, and another program answering that exact JSON shape on the same port; that program would then be signalled.",
+      "recommendation": "Treat a missing version as older only when the state also lacks fields every pid-reporting CLI writes, or require startedAt in the answer to match the state's.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "A state with no version is of a CLI before the version field, whose daemon answers /health without a pid; requiring a pid would leave that daemon unstoppable at an update.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 157,
+      "title": "Dead marked daemon plus reused pid blocks stops",
+      "problem": "A daemon that dies while its state carries a NO_LISTENER_REASONS mark (restart in progress, failed restart, watcher give-up) leaves that state unchanged. Once Windows reuses its pid, every stop sees a refused port plus the mark and throws not proven.",
+      "impact": "Narrow trigger: crash during a marked window and pid reuse before the next stop. Workaround: reboot (the boot rule then clears it) or wait for the pid to free, as the error message says.",
+      "recommendation": "Also accept the stale reading when the mark is older than a bound (e.g. the mark's own timestamp past a few minutes) and the port still refuses.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Accepted cost stated on the ticket: a daemon that dies with a restart mark leaves its state not proven until a reboot, which the error names; a state older than the boot is cleared.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 165,
+      "title": "Another daemon's rewritten state is cleared",
+      "problem": "When the re-read state names a different pid (!sameDaemon, current not null), windowsDaemonIdentity returns not-daemon and stopDaemon's clearState unlinks that other daemon's state file.",
+      "impact": "Narrow trigger: another live daemon rewriting the state during the asks despite the daemon lock (e.g. an untracked daemon's own persistState); that daemon then runs untracked. Reachability unconfirmed.",
+      "recommendation": "Return a not-daemon outcome that keeps the state when the re-read names another pid, and skip clearState for it in stopDaemon.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "A stop and a spawn run under one daemon lock, so a re-read naming another pid is not a successor written during the asks.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/daemon-stop-identity.ts",
+      "line": 165,
+      "title": "Older-CLI daemon mid-restart cleared as stale",
+      "problem": "A daemon of a CLI before this change writes no restart mark. If a Windows stop (e.g. the update's replacement) arrives during its in-process restart, the port refuses twice with an unchanged state and it is classified not-daemon. Same root cause as CR-005.",
+      "impact": "Narrow trigger: an older daemon in its watcher-driven restart window at the moment of the stop; its state is cleared and it keeps running untracked. No signal is sent.",
+      "recommendation": "For a state of an older CLI (isOlderVersionDaemon), read refused twice as not proven rather than stale.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Accepted cost stated on the ticket: a daemon of an older CLI writes no restart mark, so in the middle of a restart it is read as a stale state.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/restart.ts",
+      "line": 108,
+      "title": "stopOrFail ignores a stop that resolves false",
+      "problem": "stopOrFail handles only a thrown stop. stopDaemon resolves false when the pid outlives the SIGKILL wait; stopRacingDaemon then continues to the spawn and rejectPortMismatch throws the plain port-mismatch error, not saying that daemon still runs.",
+      "impact": "Narrow trigger: a pid that survives SIGKILL plus 2 s; the user gets a misleading message. Same gap existed before this change.",
+      "recommendation": "Treat a false result from stopDaemon in stopOrFail like a throw and raise the same ToolExecutionError.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Not a defect: stopDaemon resolves false only with graceful: false; the restart's stops use the default and throw when the identity is not proven.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/shared/analytics-collection/local.ts",
+      "title": "Uninstall removes hooks before unproven stop",
+      "problem": "On Windows, sync uninstall removes the clients' CodeMie entries first and then fails at the daemon stop when the pid is not proven, leaving hooks gone but the job, record, state and spool in place.",
+      "impact": "Documented in docs/ANALYTICS-SYNC.md and the PR text; workaround: rerun after the process ends.",
+      "recommendation": "Is the half-done uninstall intended, or should removeLocalLeftovers run the stop/identity check before the irreversible client cleanup?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Stated on the ticket: sync uninstall that meets a not-proven daemon stops half-way, and a second run after the process is ended finishes it.",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "Expected result: the CLI reliably verifies the daemon's process identity before it sends any termination signal",
+      "status": "pass",
+      "notes": "stopDaemon calls provenOnWindows before any signal; terminateGracefully asks again before SIGKILL; /health-only proof"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: Unrelated processes with reused pids are never terminated",
+      "status": "pass",
+      "notes": "pid not proven by /health port+pid gets no SIGTERM/SIGKILL, graceful:false included; covered by 'stopDaemon on Windows' tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: Genuine daemon processes are stopped correctly",
+      "status": "partial",
+      "notes": "proven daemon stopped; on Windows a daemon with no /health answer in 5 s, pre-0.4.0, or dead mid-restart is not stopped; narrowing not by product owner"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: Unverified process identities are handled safely: no termination signal is sent, and the uncertainty is reported",
+      "status": "partial",
+      "notes": "unproven paths throw and keep state; refused twice with no restart mark is cleared as stale without a report (windowsDaemonIdentity)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: Existing macOS and Linux behaviour is preserved",
+      "status": "partial",
+      "notes": "stop asks no /health off Windows; restartProxy now writes restart marks (health unhealthy) on every platform, changing proxy doctor output"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: Automated regression tests cover Windows pid reuse and the affected paths (sync install/uninstall, hooks, switch, proxy stop, restart, connect)",
+      "status": "partial",
+      "notes": "stopDaemon win32, sync install/uninstall, hook replay covered; no test for proxy stop or connect; restart tests mock stopDaemon, not win32"
+    },
+    {
+      "kind": "spec",
+      "item": "Recommended fix: verify identity before any signal via answersOnOwnPort, otherwise by creation time vs startedAt and executable/command line",
+      "status": "partial",
+      "notes": "only the /health check is implemented; no creation-time or command-line fallback; dropped in PR text, not by product owner"
+    },
+    {
+      "kind": "spec",
+      "item": "Recommended fix: verify and terminate the same process object, not a later separate process.kill(pid)",
+      "status": "fail",
+      "notes": "verifies with fetch then calls process.kill(state.pid) separately; re-ask before SIGKILL shortens but does not close the window"
+    },
+    {
+      "kind": "spec",
+      "item": "Recommended fix: if the pid belongs to an unrelated process, clear the stale state and send nothing",
+      "status": "pass",
+      "notes": "not-daemon leads to clearState and true with no signal; tests for another pid/port, 502, non-JSON, refused twice"
+    },
+    {
+      "kind": "spec",
+      "item": "Recommended fix: if the identity cannot be established, do not terminate the process, and report it",
+      "status": "partial",
+      "notes": "unproven path throws naming pid and cause, state kept; refused-twice-without-mark case cleared without a report (same gap as AC3)"
+    },
+    {
+      "kind": "spec",
+      "item": "Recommended fix: put the check in isDaemonAlive()/stopDaemon() so every caller gets it; keep macOS/Linux path as is",
+      "status": "pass",
+      "notes": "check lives in stopDaemon, which every listed caller uses; off Windows the stop is unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "/health identity ask with a 5 s deadline; refusal re-asked after 1.5 s; pid-less answer counts only for a state older than 0.16.5",
+      "status": "pass",
+      "notes": "STOP_IDENTITY_TIMEOUT_MS, STOP_REFUSED_RETRY_MS, askStopHealth version check; tests for 1500 ms gap and versions"
+    },
+    {
+      "kind": "spec",
+      "item": "Not-proven error names pid, cause and the Task Manager / restart Windows instruction; a failed request names its cause",
+      "status": "pass",
+      "notes": "unprovenStopError and failedAskCause match the wording; tests for ECONNRESET, EPIPE, string, undefined"
+    },
+    {
+      "kind": "spec",
+      "item": "A hook repeats a not-proven stop for 30 s from a record without asking again; a command always asks; any stop that ends removes the record",
+      "status": "pass",
+      "notes": "recentUnprovenStop/writeUnprovenStop/removeUnprovenStop; unprovenPause only on hook paths; clearState removes the record"
+    },
+    {
+      "kind": "spec",
+      "item": "A state started more than 60 s before the last Windows boot is always taken as stale",
+      "status": "pass",
+      "notes": "BOOT_SKEW_MARGIN_MS and beforeBoot in windowsDaemonIdentity; tests for 2 min and 30 s before boot"
+    },
+    {
+      "kind": "spec",
+      "item": "The daemon records in-progress and failed in-process restarts in its state (only while it names its own pid); a successful start clears them",
+      "status": "pass",
+      "notes": "markNoListener/markRestartFailed in proxy-daemon.ts; health-reasons.ts; watcher GIVE_UP_PREFIX; proxy-daemon.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "proxy restart whose new or racing daemon cannot be stopped fails naming the lost port, its port and pid, the log cause and the end-it instruction",
+      "status": "pass",
+      "notes": "stopOrFail, rejectPortMismatch, stopRacingDaemon in restart.ts; two index.test.ts cases"
+    },
+    {
+      "kind": "spec",
+      "item": "sync install with a replaced daemon does not stop a second time in its undo after a stop that threw",
+      "status": "pass",
+      "notes": "local-plan.ts sets started = true only after stopDaemon returns; local-install.test.ts Windows case"
+    },
+    {
+      "kind": "spec",
+      "item": "sync uninstall of the local folder over a not-proven daemon stops half-way and a rerun after the process ends finishes it",
+      "status": "pass",
+      "notes": "stopDaemon throws in removeLocalLeftovers; local-teardown.test.ts Windows case; documented in docs/ANALYTICS-SYNC.md"
+    },
+    {
+      "kind": "spec",
+      "item": "Documentation and CHANGELOG updated",
+      "status": "pass",
+      "notes": "CHANGELOG [Unreleased], COMMANDS.md, ARCHITECTURE-PROXY.md, ARCHITECTURE-OTLP-PLUGIN.md, ANALYTICS-SYNC.md"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "all 12 subjects in 17f77413..HEAD use <type>(<scope>): <subject> with allowed types (fix, refactor, chore, test, docs) and allowed scopes (proxy, ci, cli), imperative mood, every subject under the 100-char subject-max-length"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "new and changed exports (readStateForStop, provenOnWindows, terminateGracefully, removeUnprovenStop, stopDaemon, fetchProxyHealth, spawnLocalDaemon, startFromState) carry explicit return types and JSDoc with @throws where they throw; imports use .js and @/ alias; no console.log or require; logging via logger; new daemon-stop-identity.ts is 281 lines and its functions are under 50 lines; daemon-manager.ts is at 499 lines, just under the 500-line file guideline; connect-orchestrator.ts (1550 lines) predates this change, which adds 1 line to it"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no hardcoded secrets; new log calls in daemon-stop-identity.ts, restart.ts and proxy-daemon.ts route context through sanitizeLogArgs or log only error messages, pid and port; the not-proven stop record (~/.codemie/proxy-daemon-unproven.json) holds pid, port, startedAt, timestamp and cause, no credentials, and is written via writeJsonFileAtomic; no attribution header, path-from-user-input or credential-storage surface touched; Windows signalling is gated on a /health identity proof, which narrows the wrong-pid kill risk"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran (standards clean, no coverage gap) and every candidate was checked against source; 4 decision_needed items remain (AC2 /health-only proof without the creation-time fallback, AC3 refused-twice cleared silently, AC4 restart marks on macOS/Linux, verify-then-kill on separate operations) plus 2 test patches (AC5 command tests, 5 s deadline). 14 findings incl. 8 advisory; 0 deferred; 11 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "low",
+    "risk_flags": [
+      "security"
+    ]
+  }
+}

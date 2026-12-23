@@ -9,6 +9,7 @@ import type { AnalyticsCollection } from './types.js';
 /** The backend collection: hooks under `BackendPolicy`, and the OTLP proxy as the launcher. */
 export function backendCollection(): AnalyticsCollection {
   return {
+    kind: 'backend',
     hookPolicy: () => new BackendPolicy(),
     destination: backgroundDestination,
     launcher: ensureOtlpProxy,
