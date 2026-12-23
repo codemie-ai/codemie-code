@@ -110,6 +110,31 @@ export function collectFailedToolUseIds(messages: readonly unknown[]): Set<strin
 }
 
 /**
+ * The skill and agent names with at least one successful call: Claude Code found them, so they are real names and not
+ * text the model wrote in a name's place. A call without an id or a result proves nothing.
+ */
+export function collectConfirmedNames(
+  messages: readonly unknown[],
+  toolOutcomes: ReadonlyMap<string, ToolOutcome>
+): { skills: Set<string>; agents: Set<string> } {
+  const skills = new Set<string>();
+  const agents = new Set<string>();
+  for (const raw of messages) {
+    const content = (raw as RawMessage | null)?.message?.content;
+    if (!Array.isArray(content)) continue;
+    for (const item of content as RawBlock[]) {
+      if (item?.type !== 'tool_use' || typeof item.id !== 'string' || toolOutcomes.get(item.id) !== 'ok') continue;
+      if (item.name === 'Skill' && typeof item.input?.skill === 'string') {
+        skills.add(item.input.skill.trim());
+      } else if ((item.name === 'Agent' || item.name === 'Task') && typeof item.input?.subagent_type === 'string') {
+        agents.add(item.input.subagent_type.trim());
+      }
+    }
+  }
+  return { skills, agents };
+}
+
+/**
  * Extract skill / agent / command name counts from a flat list of Claude messages.
  * Safe against missing or malformed fields — anything that isn't a recognized shape is skipped.
  * When `toolOutcomes` (see {@link collectToolOutcomes}) is given, an `Agent`/`Task` call with an id

@@ -246,6 +246,109 @@ describe('HOOK_EVENT_KEEP_LIST: model usage and session summary', () => {
   });
 });
 
+describe('object keys and model-written names (EPMCDME-19112)', () => {
+  const FREE_TEXT = 'review the SECRET contract';
+  const leaks = (value: unknown): boolean => /review|secret|contract/i.test(JSON.stringify(value));
+
+  it('replaces a free-text key of a kept map with the parent field and keeps its count', () => {
+    const out = reduceHookEvent({
+      type: 'agent.session.summary',
+      skills: { [FREE_TEXT]: 1, 'codemie:msgraph': 2 },
+      tools: { [FREE_TEXT]: 3, Read: 1 },
+      agents: { [FREE_TEXT]: 1 },
+    }) as Record<string, unknown>;
+    expect(out.skills).toEqual({ 'REDACTED:SKILLS': 1, 'codemie:msgraph': 2 });
+    expect(out.tools).toEqual({ 'REDACTED:TOOLS': 3, Read: 1 });
+    expect(out.agents).toEqual({ 'REDACTED:AGENTS': 1 });
+    expect(leaks(out)).toBe(false);
+  });
+
+  it('never names a placeholder after the text of a rejected key', () => {
+    const out = reduceHookEvent({ skills: { [FREE_TEXT]: { 'other free text': 'more free text' } } }) as Record<string, unknown>;
+    expect(out.skills).toEqual({ 'REDACTED:SKILLS': { 'REDACTED:SKILLS': 'REDACTED:SKILLS' } });
+  });
+
+  it('merges entries that land on one rejected key: numbers summed, objects merged, arrays joined', () => {
+    const out = reduceHookEvent({
+      skills: { 'a b': 1, 'c d': 2 },
+      tools: { 'a b': { calls: 1 }, 'c d': { calls: 2 } },
+      agents: { 'a b': ['x'], 'c d': ['y'] },
+    }) as Record<string, unknown>;
+    expect(out.skills).toEqual({ 'REDACTED:SKILLS': 3 });
+    expect(out.tools).toEqual({ 'REDACTED:TOOLS': { calls: 3 } });
+    expect(out.agents).toEqual({ 'REDACTED:AGENTS': ['x', 'y'] });
+  });
+
+  it('keeps the first of two merged entries of different types, except that a number replaces a string', () => {
+    const merged = (first: unknown, second: unknown): unknown =>
+      ((reduceHookEvent({ skills: { 'a b': first, 'c d': second } }) as Record<string, unknown>).skills as Record<string, unknown>)['REDACTED:SKILLS'];
+    expect(merged({ calls: 5 }, 2)).toEqual({ calls: 5 });
+    expect(merged(['x'], 2)).toEqual(['x']);
+    expect(merged(2, { calls: 5 })).toBe(2);
+    expect(merged('free text', 2)).toBe(2);
+  });
+
+  it('keeps __proto__ and constructor keys as own entries without touching the prototype', () => {
+    const skills = JSON.parse('{"__proto__": 1, "constructor": 2}');
+    const out = reduceHookEvent({ skills }) as { skills: Record<string, unknown> };
+    expect(Object.keys(out.skills)).toEqual(['__proto__', 'constructor']);
+    expect(Object.getPrototypeOf(out.skills)).toBe(Object.prototype);
+    expect(out.skills.__proto__).toBe(1);
+    expect(out.skills.constructor).toBe(2);
+  });
+
+  it('replaces a free-text top-level key with REDACTED:KEY', () => {
+    const out = reduceRecord({ [FREE_TEXT]: 'a private value', cwd: 'repo' }, HOOK_EVENT_KEEP_LIST);
+    expect(out).toEqual({ 'REDACTED:KEY': 'REDACTED:KEY', cwd: 'repo' });
+  });
+
+  it('sends skill_name, subagent_type and agent_type only when identifier-like', () => {
+    const out = reduceHookEvent({
+      tool_name: 'Skill',
+      skill_name: FREE_TEXT,
+      subagent_type: 'sdlc-factory:tech-lead',
+      agent_type: 'review the plan',
+    }) as Record<string, unknown>;
+    expect(out).toEqual({
+      tool_name: 'Skill',
+      skill_name: 'REDACTED:SKILL-NAME',
+      subagent_type: 'sdlc-factory:tech-lead',
+      agent_type: 'REDACTED:AGENT-TYPE',
+    });
+  });
+
+  it('keeps a confirmed name with a space and still replaces an unconfirmed one beside it', () => {
+    const out = reduceHookEvent(
+      { skills: { [FREE_TEXT]: 1, 'my skill': 2 }, tools: { 'my skill': 1 }, skill_name: 'my skill', agent_type: FREE_TEXT },
+      { fields: new Set(['skill_name']), keys: { skills: new Set(['my skill']) } }
+    ) as Record<string, unknown>;
+    expect(out).toEqual({
+      skills: { 'REDACTED:SKILLS': 1, 'my skill': 2 },
+      tools: { 'REDACTED:TOOLS': 1 },
+      skill_name: 'my skill',
+      agent_type: 'REDACTED:AGENT-TYPE',
+    });
+  });
+
+  it('keeps only the confirmed field in the rows of a list', () => {
+    const usage = [{ scope_name: 'my reviewer', model: FREE_TEXT, deep: { scope_name: FREE_TEXT } }];
+    expect(reduceHookEvent({ usage }, { rowFields: { usage: new Set(['scope_name']) } })).toEqual({
+      usage: [{ scope_name: 'my reviewer', model: 'REDACTED:MODEL', deep: { scope_name: 'REDACTED:SCOPE-NAME' } }],
+    });
+    expect(reduceHookEvent({ usage })['usage'][0].scope_name).toBe('REDACTED:SCOPE-NAME');
+  });
+
+  it('does not extend a confirmed key to the entries nested under it', () => {
+    const out = reduceHookEvent({ skills: { 'my skill': { 'my skill': 1 } } }, { keys: { skills: new Set(['my skill']) } }) as Record<string, unknown>;
+    expect(out.skills).toEqual({ 'my skill': { 'REDACTED:SKILLS': 1 } });
+  });
+
+  it('keeps a real skill name and the empty name of an event that is not a skill call', () => {
+    expect((reduceHookEvent({ skill_name: 'codemie:msgraph' }) as Record<string, unknown>).skill_name).toBe('codemie:msgraph');
+    expect((reduceHookEvent({ skill_name: '' }) as Record<string, unknown>).skill_name).toBe('');
+  });
+});
+
 describe('reducePrompt: commands and refs (CR-009, CR-006)', () => {
   it('does not read a path as a command when the adapter reports no command', () => {
     expect(reducePrompt('/tmp is full', { commandName: '' })).toBe('Chatted with the agent');

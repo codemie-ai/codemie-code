@@ -59,7 +59,9 @@ import {
   type SessionSummaryAccumulator,
   type NamedInvocationCounts,
 } from './session-summary.js';
+import { withConfirmedNames } from '@/agents/core/confirmed-names.js';
 import {
+  collectConfirmedNames,
   collectFailedToolUseIds,
   collectToolOutcomes,
   extractNamedInvocations,
@@ -339,6 +341,38 @@ function findSkillInvocation(parsed: TranscriptLine): string {
   return '';
 }
 
+/** Records the line's `Skill` calls and settles earlier ones by their results: a name whose call succeeded is real. */
+function trackSkillCalls(state: TranscriptParseState, parsed: TranscriptLine): void {
+  const content = parsed.message?.content;
+  if (!Array.isArray(content)) return;
+  const open = new Map(Object.entries(state.openSkillCalls ?? {}));
+  const confirmed = new Set(state.confirmedSkills);
+  for (const item of content as ContentBlock[]) {
+    if (item?.type === 'tool_use' && item.name === 'Skill' && typeof item.id === 'string' && typeof item.input?.skill === 'string') {
+      open.set(item.id, item.input.skill.trim());
+    }
+  }
+  for (const [id, outcome] of collectToolOutcomes([parsed])) {
+    const skill = open.get(id);
+    if (skill && outcome === 'ok') confirmed.add(skill);
+    open.delete(id);
+  }
+  state.openSkillCalls = Object.fromEntries(open);
+  state.confirmedSkills = [...confirmed];
+}
+
+const SCOPE_NAME_FIELD: ReadonlySet<string> = new Set(['scope_name']);
+
+/**
+ * The usage event of a main-transcript request. Its `scope_name` is a proven name when Claude Code attributed the request
+ * to that skill itself, or when a call of the skill succeeded; otherwise it may be text the model wrote.
+ */
+function buildMainUsageEvent(state: TranscriptParseState, sessionId: string, request: OpenUsageRequest): Record<string, unknown> {
+  const event = buildUsageRequestEvent(sessionId, request);
+  const real = request.scopeName === request.attributionSkill || state.confirmedSkills?.includes(request.scopeName);
+  return real ? withConfirmedNames(event, { fields: SCOPE_NAME_FIELD }) : event;
+}
+
 /** A user line that only records a local slash command or its output (`/exit`, `/model`, ...): no model work behind it. */
 function isLocalCommandTurn(parsed: TranscriptLine): boolean {
   if (parsed.type !== 'user') return false;
@@ -394,6 +428,7 @@ async function buildFullAccumulator(
 ): Promise<{
   acc: SessionSummaryAccumulator;
   named: NamedInvocationCounts;
+  confirmed: ReturnType<typeof collectConfirmedNames>;
   startedAt: string;
   endedAt: string;
   hasOwnLines: boolean;
@@ -404,7 +439,7 @@ async function buildFullAccumulator(
   try {
     raw = await readFile(transcriptPath, 'utf-8');
   } catch {
-    return { acc, named: extractOrderedNamedInvocations([]), startedAt: '', endedAt: '', hasOwnLines: false };
+    return { acc, named: extractOrderedNamedInvocations([]), confirmed: collectConfirmedNames([], new Map()), startedAt: '', endedAt: '', hasOwnLines: false };
   }
 
   // Lines a continued session copied from its parent are not its own work: dropped here so no
@@ -487,7 +522,9 @@ async function buildFullAccumulator(
   const { slashPromptIds } = pass.snapshot;
   // An Agent call counts once its result has arrived and succeeded: a denied/errored or still
   // unresolved call stays out of `agents` (the next Stop recomputes from the whole transcript).
-  const named = extractOrderedNamedInvocations(parsedLines, slashPromptIds, collectToolOutcomes(parsedLines));
+  const toolOutcomes = collectToolOutcomes(parsedLines);
+  const named = extractOrderedNamedInvocations(parsedLines, slashPromptIds, toolOutcomes);
+  const confirmed = collectConfirmedNames(parsedLines, toolOutcomes);
   acc.commandsInOrder = named.commandsInOrder;
 
   const { linesAdded, linesRemoved } = collectEditLineStats(parsedLines);
@@ -511,7 +548,7 @@ async function buildFullAccumulator(
   // placeholder and local-command lines written when a continuation is opened and closed are not.
   const hasOwnLines = parsedLines.some(isOwnActivityLine);
 
-  return { acc, named, startedAt, endedAt, hasOwnLines };
+  return { acc, named, confirmed, startedAt, endedAt, hasOwnLines };
 }
 
 /**
@@ -703,6 +740,7 @@ async function deriveMainEvents(
       if (skill) {
         state.activeSkill = skill;
       }
+      trackSkillCalls(state, head);
     }
   }
   state.mainOffset = nextOffset;
@@ -729,14 +767,14 @@ async function deriveMainEvents(
       // usageRequestKey isolates API-error rows even when request id and resolved model match a
       // normal request, so suppressing one cannot hide that normal request from downstream.
       if (!request.isApiError) {
-        events.push(buildUsageRequestEvent(sessionId, request));
+        events.push(buildMainUsageEvent(state, sessionId, request));
       }
     }
     attachPriceMetaToUsage(events, state);
   }
 
   if (trigger === 'Stop' || trigger === 'SessionEnd') {
-    const { acc, named, startedAt, endedAt, hasOwnLines } = await buildFullAccumulator(
+    const { acc, named, confirmed, startedAt, endedAt, hasOwnLines } = await buildFullAccumulator(
       transcriptPath,
       trigger === 'SessionEnd',
       deferredCandidates(state),
@@ -763,7 +801,7 @@ async function deriveMainEvents(
     summaryEvent.api_calls = Object.values(state.openRequests).filter(
       (r) => (r.scopeKind === 'main' || r.scopeKind === 'skill') && !r.agentId && !r.isApiError
     ).length;
-    events.push(summaryEvent);
+    events.push(withConfirmedNames(summaryEvent, { keys: { skills: confirmed.skills, agents: confirmed.agents } }));
     refreshSummaryPriceMeta(events, state);
   }
 
@@ -1338,6 +1376,7 @@ interface SubagentScanResult {
   toolErrors: Record<string, number>;
   toolResults: number;
   skillsInvoked: Record<string, number>;
+  confirmedSkills: ReadonlySet<string>;
   startedAt: string;
   endedAt: string;
   durationMs: number;
@@ -1373,6 +1412,7 @@ async function scanSubagentTranscript(filePath: string): Promise<SubagentScanRes
     toolErrors: {},
     toolResults: 0,
     skillsInvoked: {},
+    confirmedSkills: new Set(),
     startedAt: '',
     endedAt: '',
     durationMs: 0,
@@ -1419,6 +1459,7 @@ async function scanSubagentTranscript(filePath: string): Promise<SubagentScanRes
 
   const toolResults = countToolResults(parsedLines);
   const named = extractNamedInvocations(parsedLines);
+  const { skills: confirmedSkills } = collectConfirmedNames(parsedLines, collectToolOutcomes(parsedLines));
   const startedAt = firstTimestamp(parsedLines);
   const endedAt = firstTimestamp([...parsedLines].reverse());
   const diff = Date.parse(endedAt) - Date.parse(startedAt);
@@ -1429,6 +1470,7 @@ async function scanSubagentTranscript(filePath: string): Promise<SubagentScanRes
     toolErrors,
     toolResults,
     skillsInvoked: named.skillInvocations,
+    confirmedSkills,
     startedAt,
     endedAt,
     durationMs,
@@ -1513,7 +1555,8 @@ async function deriveSubagentEvents(
     // usageRequestKey isolates API-error rows even when request id and resolved model match a
     // normal request, so suppressing one cannot hide that normal request from downstream.
     if (!request.isApiError) {
-      events.push(buildUsageRequestEvent(sessionId, request));
+      // The scope is the type of the subagent that ran, or the skill proven to have started it.
+      events.push(withConfirmedNames(buildUsageRequestEvent(sessionId, request), { fields: SCOPE_NAME_FIELD }));
     }
   }
   attachPriceMetaToUsage(events, state);
@@ -1528,20 +1571,20 @@ async function deriveSubagentEvents(
 
   const scan = await scanSubagentTranscript(subagentFile.filePath);
   if (!scan.isEmpty) {
-    events.push(
-      buildSubagentUsageEvent(
-        sessionId,
-        subagentFile,
-        usageRequestsForAgent,
-        scan.toolCalls,
-        scan.toolErrors,
-        scan.toolResults,
-        scan.skillsInvoked,
-        scan.startedAt,
-        scan.endedAt,
-        scan.durationMs
-      )
+    const usageEvent = buildSubagentUsageEvent(
+      sessionId,
+      subagentFile,
+      usageRequestsForAgent,
+      scan.toolCalls,
+      scan.toolErrors,
+      scan.toolResults,
+      scan.skillsInvoked,
+      scan.startedAt,
+      scan.endedAt,
+      scan.durationMs
     );
+    // The rows of `usage` carry the same scope as the requests above.
+    events.push(withConfirmedNames(usageEvent, { keys: { skills: scan.confirmedSkills }, rowFields: { usage: SCOPE_NAME_FIELD } }));
   }
 
   return events;
