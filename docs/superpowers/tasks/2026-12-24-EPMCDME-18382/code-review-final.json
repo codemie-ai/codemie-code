@@ -1,0 +1,74 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "Edge-case and acceptance lenses ran with no findings and both acceptance criteria pass"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Edge-case and acceptance lenses ran with no findings and both acceptance criteria pass"
+    }
+  ],
+  "reviewed_head": "45e15ba510b0082bd856d52ff208548457af01b8",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case and acceptance lenses ran with no findings and both acceptance criteria pass; test execution was not checked by this review. The standards audit was not expected for this round; 0 deferred, 0 advisory, 0 dismissed.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "codemie install agy, kimi and claude succeed when the install path contains spaces.",
+      "status": "pass",
+      "notes": "Absolute verifyPath (agy, kimi; claude on macOS/Linux) now runs with shell: false. Claude on Windows verifies bare 'claude', already without a shell."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Unit tests cover a path with spaces on Windows and POSIX.",
+      "status": "pass",
+      "notes": "native-installer.test.ts has spaced paths for win32, linux and darwin and asserts shell: false. Test execution not checked."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not expected for this round."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not expected for this round."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not expected for this round."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case and acceptance lenses ran with no findings and both acceptance criteria pass; test execution was not checked by this review. The standards audit was not expected for this round; 0 deferred, 0 advisory, 0 dismissed.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}
