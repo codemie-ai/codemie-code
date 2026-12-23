@@ -4607,6 +4607,51 @@ describe('names with a space in a reduced session (EPMCDME-19112)', () => {
     expect(reduce(usage)).toMatchObject({ agent_type: 'my reviewer', skills: { 'my skill': 1, 'REDACTED:SKILLS': 2 } });
   });
 
+  describe('scope_name of a usage request', () => {
+    const usageLine = (id: string, extra: object = {}): string =>
+      JSON.stringify({
+        type: 'assistant', uuid: `m-${id}`, timestamp: '2026-12-01T10:00:02.000Z', ...extra,
+        message: { id, role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } },
+      });
+    const scopes = async (session: string, path: string): Promise<Record<string, unknown>> =>
+      Object.fromEntries(
+        (await mainEvents(session, path, 'Stop'))
+          .filter((e) => e['type'] === 'agent.usage.request')
+          .map((e) => [e['message_id'], reduce(e)['scope_name']])
+      );
+    const save = (name: string, lines: string[], flag = 'w'): string => {
+      const path = join(transcriptDir, name);
+      writeFileSync(path, lines.join('\n') + '\n', { flag });
+      return path;
+    };
+
+    it('replaces the name of a failed or unanswered call and keeps a real one', async () => {
+      const path = save('scope-main.jsonl', [
+        call('s1', 'Skill', { skill: 'review the SECRET contract' }), result('s1', true), usageLine('failed'),
+        call('s2', 'Skill', { skill: 'my skill' }), result('s2', false), usageLine('real'),
+        call('s3', 'Skill', { skill: 'unanswered SECRET text' }), usageLine('unanswered'),
+        usageLine('attributed', { attributionSkill: 'marked skill' }),
+      ]);
+      expect(await scopes('scope-main', path)).toEqual({
+        failed: 'REDACTED:SCOPE-NAME', real: 'my skill', unanswered: 'REDACTED:SCOPE-NAME', attributed: 'marked skill',
+      });
+    });
+
+    it('matches a result to a call read by an earlier hook', async () => {
+      const path = save('scope-split.jsonl', [call('s1', 'Skill', { skill: 'my skill' })]);
+      await scopes('scope-split', path);
+      save('scope-split.jsonl', [result('s1', false), usageLine('later')], 'a');
+      expect(await scopes('scope-split', path)).toEqual({ later: 'my skill' });
+    });
+
+    it('keeps the type of the subagent that ran', async () => {
+      const filePath = save('agent-scope-1.jsonl', [usageLine('sub')]);
+      const events = await subagentEvents('scope-sub', { agentId: 'scope-1', filePath, agentType: 'my reviewer' });
+      const usage = events.find((e) => e['type'] === 'agent.usage.request') as Record<string, unknown>;
+      expect(reduce(usage)['scope_name']).toBe('my reviewer');
+    });
+  });
+
   it('never puts the proof on the event itself', async () => {
     const events = await mainEvents('names-wire', write('names-wire.jsonl'), 'Stop');
     const summary = events.find((e) => e['type'] === 'agent.session.summary') as Record<string, unknown>;

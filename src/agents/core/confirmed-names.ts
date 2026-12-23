@@ -14,11 +14,22 @@ export interface ConfirmedNames {
 }
 
 const confirmedKeysByEvent = new WeakMap<object, NonNullable<ConfirmedNames['keys']>>();
+const confirmedFieldsByEvent = new WeakMap<object, NonNullable<ConfirmedNames['fields']>>();
 
 /** Remembers which keys of the event's name maps are real names; returns the same event. */
 export function withConfirmedKeys<T extends object>(event: T, keys: NonNullable<ConfirmedNames['keys']>): T {
   confirmedKeysByEvent.set(event, keys);
   return event;
+}
+
+/** Remembers which of the event's string fields hold a real name; returns the same event. */
+export function withConfirmedFields<T extends object>(event: T, fields: NonNullable<ConfirmedNames['fields']>): T {
+  confirmedFieldsByEvent.set(event, fields);
+  return event;
+}
+
+export function confirmedFieldsOf(event: object): ConfirmedNames['fields'] {
+  return confirmedFieldsByEvent.get(event);
 }
 
 export function confirmedKeysOf(event: object): ConfirmedNames['keys'] {

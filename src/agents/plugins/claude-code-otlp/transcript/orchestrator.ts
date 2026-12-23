@@ -59,7 +59,7 @@ import {
   type SessionSummaryAccumulator,
   type NamedInvocationCounts,
 } from './session-summary.js';
-import { withConfirmedKeys } from '@/agents/core/confirmed-names.js';
+import { withConfirmedFields, withConfirmedKeys } from '@/agents/core/confirmed-names.js';
 import {
   collectConfirmedNames,
   collectFailedToolUseIds,
@@ -339,6 +339,38 @@ function findSkillInvocation(parsed: TranscriptLine): string {
     }
   }
   return '';
+}
+
+/** Records the line's `Skill` calls and settles earlier ones by their results: a name whose call succeeded is real. */
+function trackSkillCalls(state: TranscriptParseState, parsed: TranscriptLine): void {
+  const content = parsed.message?.content;
+  if (!Array.isArray(content)) return;
+  const open = new Map(Object.entries(state.openSkillCalls ?? {}));
+  const confirmed = new Set(state.confirmedSkills);
+  for (const item of content as ContentBlock[]) {
+    if (item?.type === 'tool_use' && item.name === 'Skill' && typeof item.id === 'string' && typeof item.input?.skill === 'string') {
+      open.set(item.id, item.input.skill.trim());
+    }
+  }
+  for (const [id, outcome] of collectToolOutcomes([parsed])) {
+    const skill = open.get(id);
+    if (skill && outcome === 'ok') confirmed.add(skill);
+    open.delete(id);
+  }
+  state.openSkillCalls = Object.fromEntries(open);
+  state.confirmedSkills = [...confirmed];
+}
+
+const SCOPE_NAME_FIELD: ReadonlySet<string> = new Set(['scope_name']);
+
+/**
+ * The usage event of a main-transcript request. Its `scope_name` is a proven name when Claude Code attributed the request
+ * to that skill itself, or when a call of the skill succeeded; otherwise it may be text the model wrote.
+ */
+function buildMainUsageEvent(state: TranscriptParseState, sessionId: string, request: OpenUsageRequest): Record<string, unknown> {
+  const event = buildUsageRequestEvent(sessionId, request);
+  const real = request.scopeName === request.attributionSkill || state.confirmedSkills?.includes(request.scopeName);
+  return real ? withConfirmedFields(event, SCOPE_NAME_FIELD) : event;
 }
 
 /** A user line that only records a local slash command or its output (`/exit`, `/model`, ...): no model work behind it. */
@@ -708,6 +740,7 @@ async function deriveMainEvents(
       if (skill) {
         state.activeSkill = skill;
       }
+      trackSkillCalls(state, head);
     }
   }
   state.mainOffset = nextOffset;
@@ -734,7 +767,7 @@ async function deriveMainEvents(
       // usageRequestKey isolates API-error rows even when request id and resolved model match a
       // normal request, so suppressing one cannot hide that normal request from downstream.
       if (!request.isApiError) {
-        events.push(buildUsageRequestEvent(sessionId, request));
+        events.push(buildMainUsageEvent(state, sessionId, request));
       }
     }
     attachPriceMetaToUsage(events, state);
@@ -1522,7 +1555,8 @@ async function deriveSubagentEvents(
     // usageRequestKey isolates API-error rows even when request id and resolved model match a
     // normal request, so suppressing one cannot hide that normal request from downstream.
     if (!request.isApiError) {
-      events.push(buildUsageRequestEvent(sessionId, request));
+      // The scope is the type of the subagent that ran, or the skill proven to have started it.
+      events.push(withConfirmedFields(buildUsageRequestEvent(sessionId, request), SCOPE_NAME_FIELD));
     }
   }
   attachPriceMetaToUsage(events, state);

@@ -1,4 +1,4 @@
-import { confirmedKeysOf, type ConfirmedNames } from '@/agents/core/confirmed-names.js';
+import { confirmedFieldsOf, confirmedKeysOf, type ConfirmedNames } from '@/agents/core/confirmed-names.js';
 
 /** `agent_type` is always written by Claude Code itself: the type of an agent that is running or ran. */
 const RUNTIME_FIELDS: ReadonlySet<string> = new Set(['agent_type']);
@@ -17,8 +17,10 @@ const PROVEN_EVENT_TYPES: ReadonlySet<string> = new Set([
 
 /** The real names of one Claude Code event of the given wire `type`; `source` is the event object its builder returned. */
 export function claudeConfirmedNames(type: unknown, source: object): ConfirmedNames {
+  const byType = typeof type === 'string' && PROVEN_EVENT_TYPES.has(type) ? ALL_NAME_FIELDS : RUNTIME_FIELDS;
+  const byBuilder = confirmedFieldsOf(source);
   return {
-    fields: typeof type === 'string' && PROVEN_EVENT_TYPES.has(type) ? ALL_NAME_FIELDS : RUNTIME_FIELDS,
+    fields: byBuilder ? new Set([...byType, ...byBuilder]) : byType,
     keys: confirmedKeysOf(source),
   };
 }

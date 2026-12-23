@@ -88,9 +88,10 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'git_branch',
     'branch_dominant',
   ]),
-  // Names the model writes into a tool call (the Skill and Agent tools' input): free text there must not leave as a name,
+  // Names the model writes into a tool call (the Skill and Agent tools' input), and `scope_name`, which can be copied
+  // from one: free text there must not leave as a name,
   // so a value that is not identifier-like is sent only when the producer confirmed it (`ConfirmedNames`).
-  identifier: new Set<string>(['skill_name', 'subagent_type', 'agent_type']),
+  identifier: new Set<string>(['skill_name', 'subagent_type', 'agent_type', 'scope_name']),
 };
 
 /** The branch fields the keep-list keeps on the promise that they were already cut to their ticket keys. */
