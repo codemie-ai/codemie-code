@@ -21,6 +21,7 @@ import {
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
+import { sessionOtelExpected } from './session-otel-expected.js';
 import { forwardSession } from './forwarder.js';
 import { areCredentialsStale } from './auth-state.js';
 import {
@@ -329,7 +330,8 @@ async function processLockedTick(
 
     // Only the final flush reads the hooks spool for an end event, and only for a hooks-only session.
     const ended = options.final === true && hooksGroupPresent(spool) && (await hooksSpoolHasEnd(sessionId));
-    let decision = gateDecision(spool, status, { final: options.final, ended });
+    const otelExpected = hooksGroupPresent(spool) ? await sessionOtelExpected(sessionId) : true;
+    let decision = gateDecision(spool, status, otelExpected, { final: options.final, ended });
     // A valid evidence record proves the project is tracked (the hook stamps only tracked projects),
     // which is what the OTEL-only invariant guards: such a session no longer waits to be skipped.
     if (evidenceSend && !hooksGroupPresent(spool) && decision !== 'noop') {

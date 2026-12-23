@@ -454,7 +454,8 @@ async function reconnectClaudeOtlp(): Promise<void> {
   const { ANALYTICS_AGGREGATES } = await import('./proxy/analytics-clients.js');
   const aggregate = ANALYTICS_AGGREGATES.find((a) => a.id === 'claude-otlp');
   const targets = Object.fromEntries((aggregate?.members ?? []).map((member) => [member, true]));
-  await connectTargets({ targets, aggregates: ['claude-otlp'] });
+  // A privacy step never asks which profile connect uses: the recorded profile is kept.
+  await connectTargets({ targets, aggregates: ['claude-otlp'], keepRecordedProfile: true });
 }
 
 /**
@@ -543,8 +544,11 @@ async function readReductionContext(): Promise<ReductionContext> {
 
 function printCurrentReduction(ctx: ReductionContext): void {
   if (ctx.globalOn) {
-    // The project's own flag outlives a later global switch-off, so it is shown here too.
-    const projectPart = ctx.projectIsGlobal ? '' : ` · this project (${ctx.projectName}) ${ctx.projectState === 'off' ? 'off' : 'on'}`;
+    // The project's own flag outlives a later global switch-off, so it is still noted when set.
+    const ownSetting = ctx.projectState === 'on'
+      ? ' · this project also has its own setting'
+      : ctx.projectState === 'unreadable' ? " · this project's setting could not be read" : '';
+    const projectPart = ctx.projectIsGlobal ? '' : `, including this one (${ctx.projectName})${ownSetting}`;
     console.log(chalk.white(`\nCurrent: on for all projects${projectPart}`));
   } else if (ctx.projectIsGlobal) {
     console.log(chalk.white('\nCurrent: global off'));
