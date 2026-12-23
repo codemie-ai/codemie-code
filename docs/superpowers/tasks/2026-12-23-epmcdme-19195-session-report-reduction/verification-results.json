@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "head": "c43c166d2cf0c28709a08ee84ab587e8d155ac93",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC5",
+      "reason": "unit-test criterion: covered by the unit gate"
+    },
+    {
+      "item": "AC6",
+      "reason": "documentation text: not observable from the running app"
+    }
+  ],
+  "results": [
+    {
+      "id": "session-report-reduction_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; all checks held",
+      "evidence": [
+        "evidence.local/session-report-reduction_TC_001/exit.json",
+        "evidence.local/session-report-reduction_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "session-report-reduction_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; all checks held",
+      "evidence": [
+        "evidence.local/session-report-reduction_TC_002/exit.json",
+        "evidence.local/session-report-reduction_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "session-report-reduction_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; all checks held",
+      "evidence": [
+        "evidence.local/session-report-reduction_TC_003/exit.json",
+        "evidence.local/session-report-reduction_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "session-report-reduction_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; all checks held",
+      "evidence": [
+        "evidence.local/session-report-reduction_TC_004/export-global.json",
+        "evidence.local/session-report-reduction_TC_004/export-off.json",
+        "evidence.local/session-report-reduction_TC_004/export-project.json",
+        "evidence.local/session-report-reduction_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "session-report-reduction_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; all checks held",
+      "evidence": [
+        "evidence.local/session-report-reduction_TC_005/output.txt",
+        "evidence.local/session-report-reduction_TC_005/session-off-cwd-on.json",
+        "evidence.local/session-report-reduction_TC_005/session-on-cwd-off.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "session-report-reduction_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; all checks held",
+      "evidence": [
+        "evidence.local/session-report-reduction_TC_006/old-exit.json",
+        "evidence.local/session-report-reduction_TC_006/output.txt",
+        "evidence.local/session-report-reduction_TC_006/re-export.json",
+        "evidence.local/session-report-reduction_TC_006/second-exit.json"
+      ],
+      "screenshot": null
+    }
+  ]
+}
