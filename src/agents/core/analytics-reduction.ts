@@ -221,7 +221,8 @@ export const NESTED_IDENTIFIER_RE = /^[A-Za-z0-9_.:@/+-]{1,128}$/;
  * (array/object) under a kept key keeps scalars and identifier-like strings and keys only; any other
  * nested string or key is replaced. A replaced key becomes `REDACTED:<FIELD>` (the parent field, never
  * the key's text; `REDACTED:KEY` at the top level of a record), unless it is one of `confirmedKeys`, the
- * container's own keys the producer proved to be real names. Entries that land on one key are merged: numbers summed, objects merged, arrays concatenated, otherwise the first value stays.
+ * container's own keys the producer proved to be real names. Entries that land on one key are merged: numbers summed, objects merged, arrays concatenated, a number replaces a
+ * string, otherwise the first value stays.
  */
 function reduceKept(key: string, value: unknown, confirmedKeys?: ReadonlySet<string>): unknown {
   if (typeof value === 'string') {
@@ -253,10 +254,11 @@ function setReducedEntry(out: Record<string, unknown>, key: string, value: unkno
     defineEntry(out, key, [...prev, ...value]);
   } else if ((prev === null || prev === undefined) && value !== null && value !== undefined) {
     defineEntry(out, key, value);
-  } else if (typeof prev !== 'number' && typeof value === 'number') {
+  } else if (typeof prev === 'string' && typeof value === 'number') {
+    // a count says more than a placeholder
     defineEntry(out, key, value);
   }
-  // otherwise keep the first value: both are already reduced placeholders or counts
+  // otherwise keep the first value: both are already reduced
 }
 
 function reduceNested(key: string, value: unknown, confirmedKeys?: ReadonlySet<string>): unknown {

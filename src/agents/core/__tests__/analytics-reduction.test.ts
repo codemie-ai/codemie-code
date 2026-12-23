@@ -279,6 +279,15 @@ describe('object keys and model-written names (EPMCDME-19112)', () => {
     expect(out.agents).toEqual({ 'REDACTED:AGENTS': ['x', 'y'] });
   });
 
+  it('keeps the first of two merged entries of different types, except that a number replaces a string', () => {
+    const merged = (first: unknown, second: unknown): unknown =>
+      ((reduceHookEvent({ skills: { 'a b': first, 'c d': second } }) as Record<string, unknown>).skills as Record<string, unknown>)['REDACTED:SKILLS'];
+    expect(merged({ calls: 5 }, 2)).toEqual({ calls: 5 });
+    expect(merged(['x'], 2)).toEqual(['x']);
+    expect(merged(2, { calls: 5 })).toBe(2);
+    expect(merged('free text', 2)).toBe(2);
+  });
+
   it('keeps __proto__ and constructor keys as own entries without touching the prototype', () => {
     const skills = JSON.parse('{"__proto__": 1, "constructor": 2}');
     const out = reduceHookEvent({ skills }) as { skills: Record<string, unknown> };
