@@ -64,6 +64,10 @@ export const COMMAND_TOKEN_RE = /^[A-Za-z0-9][A-Za-z0-9_.:-]*$/;
  * (`/Users/foo`), a URL or a bare `/` yield ''. Claude Code delivers the raw typed text to
  * `UserPromptSubmit`; built-in commands such as `/model` never reach it. The authoritative
  * event for skill-backed commands stays `agent.skill.dispatch`.
+ *
+ * The function stays syntactic and does no I/O: `/tmp is full` parses as the command `tmp`.
+ * The Claude Code hook therefore counts the parsed name only when the command exists
+ * (`known-commands.ts`) and otherwise reports ''.
  */
 export function resolveCommandFields(prompt: string): CommandFields {
   const trimmed = prompt.trimStart();

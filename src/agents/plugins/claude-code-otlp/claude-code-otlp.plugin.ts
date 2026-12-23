@@ -1,5 +1,9 @@
 
-import { basename } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { isExternalOrigin } from '@/agents/core/session/session-origin-audit.js';
+import { RESUME_SESSION_ENV_KEY } from '@/agents/core/session/types.js';
+import { readInherited } from './transcript/continuation.js';
+import { loadParseState, saveParseState, withParseStateLock } from './transcript/parse-state.js';
 import type {
   ConfigChangeHookInput,
   HookInput,
@@ -23,6 +27,7 @@ import { type AuthGateResult, ensureCodeMieSsoAuthOrWait } from '@/providers/plu
 import { describeLogin, SSO_LOGIN_WAIT_MS } from '@/providers/plugins/sso/sso.detached-login.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { logger } from '@/utils/logger.js';
+import { isValidUuid } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { parsePromptFields } from '@/agents/core/ticket-parser.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
@@ -78,6 +83,7 @@ import { readClaudeOrganization } from './event-fields/claude-org.js';
 import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
+import { isKnownCommand, recordKnownCommand } from './known-commands.js';
 import { resolveCommandFields } from './event-fields/command-fields.js';
 import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { resolvePromptSource, stripInjectedContext } from './event-fields/prompt-fields.js';
@@ -193,6 +199,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   /** The one-shot user notice of this hook, printed once at the end (or merged into a block answer). */
   private pendingNotice?: string;
   private promptAuthResult?: AuthGateResult;
+  private preparedFork?: SessionStartHookInput;
 
   public override async processOtlpEvent(rawHookInput: string, deps: OtlpAdapterDeps): Promise<void> {
     this.promptAuthResult = undefined;
@@ -233,6 +240,39 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return 'stop';
   }
 
+  // The launcher requests a specific, new Claude UUID only for a profile
+  // switch. Before admitting its first event, exclude the resumed transcript
+  // from usage and summaries, just as for a native continuation. Never carry
+  // over the parent's project, consent, or publication state.
+  private async prepareProfileFork(input: SessionStartHookInput): Promise<boolean> {
+    const id = input.session_id;
+    const parent = process.env[RESUME_SESSION_ENV_KEY];
+    // Claude 2.1.351 headless (`-p --resume A --fork-session --session-id B`) sends source "fork" with the new id.
+    // 'resume' is also accepted: the interactive TUI was not observed, and the env id match scopes it to launcher forks.
+    const forkSource = input.source === 'fork' || input.source === 'resume';
+    if (!forkSource || id !== process.env.CODEMIE_CLAUDE_PROFILE_FORK ||
+        !process.env.CODEMIE_SESSION_ID || process.env.CODEMIE_AGENT !== 'claude' || isExternalOrigin(null) ||
+        !parent || !isValidUuid(parent) || !isValidUuid(id) || id === parent ||
+        !input.transcript_path || basename(input.transcript_path) !== id + '.jsonl') return false;
+
+    const inherited = await readInherited(join(dirname(input.transcript_path), parent + '.jsonl'));
+    if (!inherited.uuids.length) return false;
+    return withParseStateLock(id, async () => {
+      const state = await loadParseState(id);
+      if (state.sessionStartedAt || state.mainOffset) return false;
+      state.inheritedUuids = inherited.uuids;
+      state.inheritedAgentIds = inherited.agentIds;
+      state.inheritedResolved = true;
+      await saveParseState(id, state);
+      return true;
+    });
+  }
+
+  private freshStart(input: HookInput): boolean {
+    return input.hook_event_name === 'SessionStart' &&
+      (input.source === 'startup' || input.source === 'clear' || this.preparedFork === input);
+  }
+
   /**
    * After the global gates: a stopped session spools nothing; a non-startup hook with no record is a session of
    * unknown scope; a recorded new-contract session must still be in the same collection generation, project and
@@ -241,6 +281,9 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
    */
   protected override async transitionGate(hookInput: HookInput): Promise<'continue' | 'stop'> {
     try {
+      if (hookInput.hook_event_name === 'SessionStart' && await this.prepareProfileFork(hookInput)) {
+        this.preparedFork = hookInput;
+      }
       let id = await currentEvidenceIdentity(this.destination);
       const sessionId = hookInput.session_id;
       if (!id) {
@@ -259,8 +302,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
           id = await currentEvidenceIdentity(this.destination);
         }
         if (!id) {
-          const source = readOptionalString(hookInput, 'source');
-          const fresh = hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
+          const fresh = this.freshStart(hookInput);
           // Only a new session may later establish its first record; remember that this one began without an owner.
           if (fresh) await markOwnerlessSessionStart(sessionId);
           return fresh || (await hasPendingOwnerSession(sessionId)) || (await hasOwnerlessSessionStart(sessionId)) || (await hasRecordForSession(sessionId))
@@ -278,8 +320,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
         return found.kind === 'stamp_invalid' ? this.stopSession(key, 'resume_unknown', sessionId) : 'stop';
       }
       if (!found) {
-        const source = readOptionalString(hookInput, 'source');
-        const freshSession = hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
+        const freshSession = this.freshStart(hookInput);
         // A session that began without an owner (signed out at startup) establishes its first record once the owner is known.
         if (freshSession || (await hasPendingOwnerSession(sessionId)) || (await hasOwnerlessSessionStart(sessionId))) return 'continue';
         return this.stopSession(key, 'resume_unknown', sessionId);
@@ -298,8 +339,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
 
   /** A fresh session's start/env batch carries the session's only start: held for the daemon when it cannot be reached. */
   protected override holdsUntilDelivered(hookInput: HookInput): boolean {
-    const source = readOptionalString(hookInput, 'source');
-    return hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
+    return this.freshStart(hookInput);
   }
 
   /**
@@ -621,6 +661,9 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   private async onUserPromptExpansion(hookInput: UserPromptExpansionHookInput): Promise<ClaudeForwardDecision> {
+    // Remember the name for later prompts: whether Submit sees a command as one is decided on the name alone.
+    await recordKnownCommand(hookInput.command_name);
+
     if (hookInput.expansion_type !== 'slash_command') {
       return { decision: 'forward', payload: [] };
     }
@@ -783,13 +826,17 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       const prompt = typeof hookInput.prompt === 'string' ? hookInput.prompt : '';
       const typed = stripInjectedContext(prompt);
       const cleaned = stripPastedContentTags(typed);
+      // A leading slash alone proves nothing (`/tmp is full`): the name counts only for a command that
+      // exists (known-commands.ts). Always a string, so the reduction never re-derives a name from the first word.
+      const { command_name: typedName } = resolveCommandFields(typed);
+      const isCommand = typedName !== '' && (await isKnownCommand(typedName, hookInput.cwd));
       return {
         decision: 'forward',
         payload: [{
           ...hookInput,
           ...parsePromptFields(typed),
           prompt_length: prompt.length,
-          ...resolveCommandFields(typed),
+          command_name: isCommand ? typedName : '',
           ...(cleaned !== prompt && { prompt: cleaned }),
           prompt_source: resolvePromptSource(prompt),
         }],

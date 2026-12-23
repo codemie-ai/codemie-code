@@ -24,6 +24,7 @@ to [the local folder](#the-local-folder), the run also delivers the sessions the
 proxy gathered there, as OTLP files beside the report.
 
 Command groups and worked use cases: [Proxy and Analytics Commands](PROXY-AND-ANALYTICS.md).
+The sync state as one machine-readable result: [Analytics Health](ANALYTICS-HEALTH.md).
 
 ## Quickstart
 
@@ -201,7 +202,10 @@ fails and leaves the local folder, the job and the settings as they were.
 
 A CodeMie profile on the machine is no obstacle. A session started through a CodeMie launcher
 (`codemie-claude`, `codemie-copilot`) on a CodeMie profile goes to that profile's project
-through the launcher's own proxy, as on any machine, and is not gathered into the folder.
+through the launcher's own proxy, as on any machine, and is not gathered into the folder;
+Claude Code's own telemetry of a `codemie-claude` launch goes to your own collector instead
+when the install skipped Claude Code for it
+([your own collector](PROXY-AND-ANALYTICS.md#your-own-opentelemetry-collector-for-claude-code)).
 
 ### What is gathered
 

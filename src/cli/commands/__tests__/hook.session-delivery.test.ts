@@ -53,6 +53,18 @@ vi.mock('../../../providers/plugins/sso/auth/index.js', async (importOriginal) =
   };
 });
 
+// The analytics clients' retry backoff (1 s, 2 s, 5 s per failed send) is shortened to 1 ms: the deadline and
+// abort checks around each sleep stay real. A test that needs the real wait sets `realBackoff`.
+let realBackoff = false;
+vi.mock('../../../providers/plugins/sso/session/bounded-request.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../providers/plugins/sso/session/bounded-request.js')>();
+  return {
+    ...actual,
+    backoffWithin: vi.fn((ms: number, bounds: Parameters<typeof actual.backoffWithin>[1]) =>
+      actual.backoffWithin(realBackoff ? ms : Math.min(ms, 1), bounds)),
+  };
+});
+
 const { processEvent, createHookCommand } = await import('../hook.js');
 const { deliverSessionRecord } = await import('../hook/delivery.js');
 const { renameSessionFiles } = await import('../../../agents/core/session/session-generation.js');
@@ -239,6 +251,7 @@ function endMetricOkOthersHang(): { endMetricAt: number[]; abortedAt: number[]; 
 }
 
 beforeEach(() => {
+  realBackoff = false;
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('CODEMIE_')) vi.stubEnv(key, undefined);
   }
@@ -1444,6 +1457,7 @@ describe('SessionEnd inside the agent hook process', () => {
   }
 
   it('generation B\'s SessionEnd over generation A\'s live completed record left undelivered, the server down (503): A stays queued under a name the start pass lists, unmarked; the next healthy start delivers it', async () => {
+    realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
     const a = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
     const id = a.sessionId;
     writeRecord(a);
@@ -1600,6 +1614,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a SessionEnd that met a failing server is delivered by the next start: once, then nothing more', async () => {
+    realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
     const session = baseRecord();
     writeRecord(session);
     writeDeltas(session.sessionId, [{ timestamp: session.startTime + SECOND }]);
@@ -2026,6 +2041,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start whose requests are all answered 503 and whose 10 s deadline ends between two tries spends no attempt', async () => {
+    realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
     clearLogs();
     const session = endMetricAndConversationRecord();
     writeDeltas(session.sessionId, [{ timestamp: session.startTime + SECOND }]);
@@ -2747,7 +2763,15 @@ describe('SessionStart source=clear closes the previous generation', () => {
     writeRecord(session);
     const before = Date.now();
 
-    await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    // The close delivers within GENERATION_CLOSE_BUDGET_MS of wall-clock time; on a loaded CI runner the real send can
+    // outlast it, and an undelivered generation is queued under a fresh id instead of moved aside. Hold the clock still
+    // so this test sees the delivered case it is about; timers stay real, so the send itself still runs.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    } finally {
+      vi.useRealTimers();
+    }
 
     const movedPath = join(sessionsDir, `completed_${session.sessionId}-gen-resumed-over.json`);
     expect(existsSync(movedPath)).toBe(true);

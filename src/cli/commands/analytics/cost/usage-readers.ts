@@ -15,6 +15,7 @@ import { isCodexFamilyAgent } from './codex-agent.js';
 import { isPiFamilyAgent } from './pi-agent.js';
 import { isAgyFamilyAgent } from './agy-agent.js';
 import { PI_FORKED_CONTINUATION } from '@/agents/plugins/pi/pi.session.js';
+import { codexTurnContextModel } from '@/agents/plugins/codex/codex-message-types.js';
 import { logger } from '@/utils/logger.js';
 // Plain JS + hand-written .d.mts, not compiled TS modules: these are the exact files any agent's
 // statusline deploys as a sibling (see routing-headers.mjs's own header comment for why).
@@ -541,9 +542,7 @@ export function extractCodexUsageRecords(parsed: ParsedSession): UsageRecord[] {
   let turnIndex = 0;
 
   for (const raw of codexLines(parsed)) {
-    if (raw.type === 'turn_context' && raw.payload?.model?.trim()) {
-      currentModel = raw.payload.model.trim();
-    }
+    currentModel = codexTurnContextModel(raw) ?? currentModel;
     if (raw.type !== 'event_msg' || raw.payload?.type !== 'token_count' || !raw.payload.info?.last_token_usage) {
       continue;
     }
@@ -567,9 +566,7 @@ function readCodex(parsed: ParsedSession): UsageMap {
   let lastTotal: CodexTokenBlock | undefined;
 
   for (const raw of codexLines(parsed)) {
-    if (raw.type === 'turn_context' && raw.payload?.model?.trim()) {
-      currentModel = raw.payload.model.trim();
-    }
+    currentModel = codexTurnContextModel(raw) ?? currentModel;
     if (raw.type === 'event_msg' && raw.payload?.type === 'token_count' && raw.payload.info?.total_token_usage) {
       lastTotal = raw.payload.info.total_token_usage;
     }

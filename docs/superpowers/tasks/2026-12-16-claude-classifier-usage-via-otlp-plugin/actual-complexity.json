@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the SSO proxy plugins (otlp.plugin, routing-header-injector, decode-body), new otlp-spool modules (classifier-response, classifier-usage, owner-pending-replay) and the shared claude-code-otlp event-id helper." },
+    { "dimension": "technical_risk", "reason": "Reads usage from a decoded copy of upstream responses (gzip/SSE), holds it per session with bounds, and writes spool rows; no exact precedent, memory/robustness and data-handling sensitivity." },
+    { "dimension": "file_change_estimate", "reason": "About 12 files (7 source, 1 doc, 4 tests), +1150/-30 across 4 commits; the count is approximate (diffstat given as 'about 12', not exact)." }
+  ],
+  "red_flags_applied": [
+    "File count taken from the approximate diffstat; changed_files list was partly summarised, not enumerated.",
+    "Technical Risk held at L: new response-copy parsing and bounded in-memory hold; no deploy-time irreversibility."
+  ],
+  "split_recommendation": null
+}

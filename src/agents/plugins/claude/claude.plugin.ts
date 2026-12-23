@@ -34,13 +34,17 @@ import { isClaudeCodeOtlpConnected } from '../../../cli/commands/proxy/connector
 import {
   CODEMIE_ENV_FIXED_VALUES,
   healClaudeSettingsHooks,
+  isOwnedLocalDaemonOtlpEnv,
 } from '../../../cli/commands/proxy/connectors/claude-code-otlp.js';
+import { readManagedSettingsEnv, readSettingsEnv, settingsLayerPaths } from '../../core/claude-settings.js';
+import { hasOwnCollector } from './own-collector.js';
 
 /**
  * Claude Code's OTel settings for a launch with a session proxy, or null without one. The connector's whole fixed set
  * (telemetry on, `http/json`, the three `otlp` exporters — a never-connected home has none of them), the generic
  * endpoint plus all three signal-specific ones (a connected home's user settings carry those, and each overrides the
- * generic endpoint for its signal), and the intake key as the Authorization header.
+ * generic endpoint for its signal), the protocol once more per signal (a signal-specific protocol of the user's
+ * environment would otherwise override the generic one for its signal), and the intake key as the Authorization header.
  */
 function sessionProxyTelemetryEnv(env: NodeJS.ProcessEnv): Record<string, string> | null {
   const url = env.CODEMIE_SESSION_ANALYTICS_URL?.trim().replace(/\/+$/, '');
@@ -53,13 +57,17 @@ function sessionProxyTelemetryEnv(env: NodeJS.ProcessEnv): Record<string, string
     OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${endpoint}/v1/logs`,
     OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${endpoint}/v1/metrics`,
     OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${endpoint}/v1/traces`,
+    OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: CODEMIE_ENV_FIXED_VALUES.OTEL_EXPORTER_OTLP_PROTOCOL,
+    OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: CODEMIE_ENV_FIXED_VALUES.OTEL_EXPORTER_OTLP_PROTOCOL,
+    OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: CODEMIE_ENV_FIXED_VALUES.OTEL_EXPORTER_OTLP_PROTOCOL,
     OTEL_EXPORTER_OTLP_HEADERS: `Authorization=Bearer ${key}`,
   };
 }
 
 /**
- * Claude Code's OTel settings for a launch that reports no analytics (a JWT launch): telemetry off and every exporter
- * `none`, so nothing a connected home's user settings name is exported. No key, no endpoint.
+ * Claude Code's OTel settings for a JWT launch (it reports no analytics) unless the user set their own collector:
+ * telemetry off and every exporter `none`, so nothing a connected home's user settings name is exported. No key, no
+ * endpoint.
  */
 const TELEMETRY_OFF_ENV: Readonly<Record<string, string>> = {
   CLAUDE_CODE_ENABLE_TELEMETRY: '0',
@@ -361,7 +369,8 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // Disable Claude Code telemetry to prevent 404s on /api/event_logging/batch
       // when using proxy (telemetry endpoint doesn't exist on CodeMie backend)
       // https://code.claude.com/docs/en/settings
-      // A launch with a session proxy turns it on for its own process only, by the per-launch --settings file below.
+      // A launch with a session proxy turns it on for its own process only, by the per-launch --settings file below,
+      // unless the user set their own collector.
       if (!env.CLAUDE_CODE_ENABLE_TELEMETRY) {
         env.CLAUDE_CODE_ENABLE_TELEMETRY = '0';
       }
@@ -672,11 +681,27 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // proxy's analytics intake. Delivered by the per-launch --settings file, never the process env: a connected
       // home's ~/.claude/settings.json `env` block beats the process env for all four values, and only --settings
       // beats it. Its signal-specific endpoints are overridden too, or the launch key would reach the user's endpoints.
+      // A collector the user set (in the process env, the user settings or the managed settings — the file, its
+      // drop-in files, the macOS managed plists; Claude Code ignores the exporters of the project layers) is left to
+      // the user: no OTel `env` is written. User settings that hold CodeMie's own local-daemon pair are a connected
+      // home, not the user's collector, whatever the managed settings or the environment hold.
       const sessionTelemetry = sessionProxyTelemetryEnv(env);
-      // A JWT launch reports no analytics (the off marker, BaseAgentAdapter.setupProxy): the same per-launch file turns
-      // Claude Code's own OTel export off, or a connected home's user settings would keep exporting to the daemon.
+      // A JWT launch reports no analytics (the off marker, BaseAgentAdapter.setupProxy): unless the user set their own
+      // collector, the same per-launch file turns Claude Code's own OTel export off, or a connected home's user settings
+      // would keep exporting to the daemon.
       const analyticsOff = env.CODEMIE_SESSION_ANALYTICS_OFF?.trim() === 'jwt';
-      if (sessionTelemetry) {
+      let ownCollector = false;
+      if (sessionTelemetry || analyticsOff) {
+        const [userSettings, managedSettings] = await Promise.all([
+          readSettingsEnv([settingsLayerPaths(process.cwd(), env)[0]]),
+          readManagedSettingsEnv(),
+        ]);
+        const seen = { ...env, ...userSettings, ...managedSettings };
+        ownCollector = hasOwnCollector(seen) && !isOwnedLocalDaemonOtlpEnv(userSettings);
+      }
+      if (ownCollector) {
+        logger.debug("[Claude] Claude Code's telemetry is left to the user's own collector");
+      } else if (sessionTelemetry) {
         launchSettings.env = sessionTelemetry;
       } else if (analyticsOff) {
         launchSettings.env = TELEMETRY_OFF_ENV;
@@ -691,6 +716,9 @@ export const ClaudePluginMetadata: AgentMetadata = {
       if (sessionTelemetry && this.metadata.name === 'claude' && pluginDir && installedPluginHasMarkedHooks(pluginDir)) {
         env.CODEMIE_SESSION_ANALYTICS_HOOKS = CLAUDE_MARKED_HOOK_AGENT;
       }
+      // A path inherited from an enclosing launch is never this launch's file; empty, not deleted: the launch env is
+      // merged back into the process env, which never removes a key, and the reader passes --settings only when set.
+      if (env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS) env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS = '';
       if (Object.keys(launchSettings).length > 0) {
         try {
           const settingsJson = JSON.stringify(launchSettings);
@@ -717,8 +745,9 @@ export const ClaudePluginMetadata: AgentMetadata = {
       // 'claude-acp' — and reaches neither the daemon nor the connection record.
       // Bounded by PRE_SPAWN_OTLP_REFRESH_TIMEOUT_MS: ensureOtlpProxy's SSO/daemon
       // checks have no timeout of their own and must not stall this synchronous path.
-      // Skipped for every launch that has a session proxy: an SSO launch's telemetry and hooks go to that proxy, a JWT
-      // launch's are not reported at all, and neither writes ~/.claude/settings.json or starts the background daemon.
+      // Skipped for every launch that has a session proxy: an SSO launch's hooks go to that proxy and its telemetry to
+      // that proxy or the user's own collector, a JWT launch reports nothing to CodeMie, and neither writes
+      // ~/.claude/settings.json or starts the background daemon.
       if (!sessionTelemetry && !analyticsOff && (await isClaudeCodeOtlpConnected())) {
         // Repair stale CodeMie CLI paths in the shared OTLP hooks (EPMCDME-17164); never blocks launch.
         try {
