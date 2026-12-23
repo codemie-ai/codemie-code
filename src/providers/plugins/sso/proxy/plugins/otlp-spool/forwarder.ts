@@ -170,13 +170,20 @@ interface SendRequest {
 /** A recorded session's key and frozen record: all  needs. */
 export interface RecordGuard { key: string; record: EvidenceRecord }
 
-/** The attribution headers an ingest sender never adds: the platform sets session and project from its trusted context (headers given with `--ingest-header` are the sender's own and are not touched here). */
-const INGEST_STRIPPED_HEADERS: ReadonlySet<string> = new Set(['x-codemie-session-id', 'x-codemie-project']);
+/**
+ * The attribution headers an ingest sender never adds: the platform takes owner and project from its trusted context
+ * and ignores a client's (headers given with `--ingest-header` are the sender's own and are not touched here).
+ */
+const INGEST_STRIPPED_HEADERS: ReadonlySet<string> = new Set(['x-codemie-project', 'x-codemie-project-source']);
+const SESSION_ID_HEADER = 'X-CodeMie-Session-Id';
 
 async function requestHeaders(req: SendRequest): Promise<Record<string, string>> {
   const headers = await attributionHeaders(req);
   if (req.sender.kind !== 'ingest') return headers;
-  return Object.fromEntries(Object.entries(headers).filter(([name]) => !INGEST_STRIPPED_HEADERS.has(name.toLowerCase())));
+  const kept = Object.fromEntries(Object.entries(headers).filter(([name]) => !INGEST_STRIPPED_HEADERS.has(name.toLowerCase())));
+  // The receiver requires the session id on every batch (400 session_id_required without it), also for a legacy request.
+  if (!Object.keys(kept).some((name) => name.toLowerCase() === SESSION_ID_HEADER.toLowerCase())) kept[SESSION_ID_HEADER] = req.sessionId;
+  return kept;
 }
 
 async function attributionHeaders(req: SendRequest): Promise<Record<string, string>> {

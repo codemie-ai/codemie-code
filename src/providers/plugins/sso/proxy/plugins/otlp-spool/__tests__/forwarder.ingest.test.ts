@@ -122,6 +122,7 @@ describe('forwarding as an ingest sender', () => {
       expect(lower(headers)).not.toContain('authorization');
       expect(lower(headers)).not.toContain('cookie');
       expect(lower(headers)).not.toContain('x-codemie-project');
+      expect(headers['X-CodeMie-Session-Id']).toBe('s1');
       expect(headers['X-CodeMie-Client']).toBe('codemie-cli');
       expect(headers['X-CodeMie-CLI']).toMatch(/^codemie-cli\//);
     }
@@ -174,10 +175,12 @@ describe('forwarding as an ingest sender', () => {
     expect(lower(hooks?.headers ?? {})).not.toEqual(expect.arrayContaining(['authorization']));
     expect(lower(hooks?.headers ?? {})).not.toContain('cookie');
     expect(lower(hooks?.headers ?? {})).not.toContain('x-codemie-project');
-    expect(lower(hooks?.headers ?? {})).not.toContain('x-codemie-session-id');
+    expect(lower(hooks?.headers ?? {})).not.toContain('x-codemie-project-source');
+    expect(hooks?.headers['X-CodeMie-Session-Id']).toBe('s1');
+    expect(hooks?.headers['X-CodeMie-Subscription-Type']).toBeDefined();
   });
 
-  it('a project-bound session still sends neither the Project nor the Session-Id header', async () => {
+  it('a project-bound session sends the Session-Id header but never the Project header', async () => {
     await seed('s1', segment, 'ingest', 'minion-1');
     await tickIngest(await senderOf());
 
@@ -185,7 +188,7 @@ describe('forwarding as an ingest sender', () => {
     expect(sent).toHaveLength(2);
     for (const { headers } of sent) {
       expect(lower(headers)).not.toContain('x-codemie-project');
-      expect(lower(headers)).not.toContain('x-codemie-session-id');
+      expect(headers['X-CodeMie-Session-Id']).toBe('s1');
     }
   });
 

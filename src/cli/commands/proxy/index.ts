@@ -399,7 +399,7 @@ export function createProxyCommand(): Command {
       '--include-personal-subscriptions',
       'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
     )
-    .option('--credential-less', 'With --claude-otlp --yes --ingest-url: collect without a CodeMie login, sending no identity headers except those given with --ingest-header')
+    .option('--credential-less', 'With --claude-otlp --yes --ingest-url: collect without a CodeMie login, sending no login, owner or project headers (the session id is sent: the receiver requires it) except those given with --ingest-header')
     .option('--ingest-url <url>', 'With --credential-less: the base URL every analytics stream and the classification policy go to')
     .option(
       '--ingest-header <header>',
