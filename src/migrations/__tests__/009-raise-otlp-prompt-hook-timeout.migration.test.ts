@@ -68,6 +68,14 @@ describe('009-raise-otlp-prompt-hook-timeout', () => {
     expect(await run()).toMatchObject({ success: true, migrated: false });
   });
 
+  it('leaves a credential-less connect\'s 10s prompt hook alone: no sign-in waits there', async () => {
+    const seeded = { hooks: { UserPromptSubmit: [{ matcher: '', hooks: [{ type: 'command', command: `/abs/${CODEMIE}`, timeout: 10 }] }] } };
+    await seed(seeded);
+
+    expect(await run()).toMatchObject({ success: true, migrated: false });
+    expect(JSON.parse(await readFile(settingsFile(), 'utf-8'))).toEqual(seeded);
+  });
+
   it('is a no-op without a settings file or with malformed JSON', async () => {
     expect(await run()).toMatchObject({ success: true, migrated: false });
 

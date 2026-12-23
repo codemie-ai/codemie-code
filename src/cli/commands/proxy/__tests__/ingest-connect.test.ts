@@ -168,6 +168,16 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(existsSync(p.connection)).toBe(false);
   });
 
+  it('writes every codemie hook with a timeout of at most 10s: no sign-in ever waits in a credential-less collection', async () => {
+    await connect({}, { project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
+
+    const hooks = JSON.parse(readFileSync((await paths()).settings, 'utf-8')).hooks as Record<string, Array<{ hooks: Array<{ command: string; timeout: number }> }>>;
+    const codemie = Object.values(hooks).flatMap((groups) => groups.flatMap((g) => g.hooks))
+      .filter((h) => h.command.includes('hook --agent claude-code-otlp'));
+    expect(codemie.length).toBeGreaterThan(0);
+    for (const hook of codemie) expect(hook.timeout).toBeLessThanOrEqual(10);
+  });
+
   it('without --project tracks no folder and says nothing will be sent', async () => {
     await connect();
 

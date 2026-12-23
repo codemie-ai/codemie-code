@@ -172,6 +172,7 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     overwrite: opts.overwrite,
     scope: record.project !== undefined ? 'project' : 'user',
     daemon: state,
+    credentialLess: true,
   });
   if (!written.ok) {
     await rollback(previous);
