@@ -23,6 +23,7 @@ With prompt reduction on, the report written when a managed session ends still h
 - No rewriting or deleting exit files already on disk (stored data is not rewritten).
 - No change to the reduction rules or keep-list, `buildPayload`, `generateReportJson`, or the other report routes.
 - No change to when the report is written or how failures are handled (`BaseAgentAdapter` logs and swallows them, so a failed reduction leaves no new file).
+- No reduction decision at session start. The setting is read when the session ends, so a project setting turned off during the session, or a removed project directory with no global or opted-in setting left, gives a raw file.
 
 ## Approaches
 
