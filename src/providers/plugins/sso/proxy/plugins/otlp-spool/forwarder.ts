@@ -105,13 +105,22 @@ interface WireResponse {
  * An accepted new-contract response is publication only with the contract echo and a destination; for consent
  * (N1) the destination must be the project and the bound project must equal the frozen one (case-insensitive).
  * Funding is never compared. A recognised discard needs no echo (the backend omits it).
+ *
+ * Ingest sender (a credential-less connect; the receiver assigns the owner): the platform, not the folder, decides the
+ * project. The local `--project` only picks which folder is tracked; the receiver stores the data under the project of
+ * its own trusted context (a CodeMinions session record) and reports it as the bound project. So the bound project is
+ * accepted as the binding whatever it is, provided it is reported at all; the contract version and the `project`
+ * destination are still required. A login sender keeps the equality rule: there the backend binds the project the
+ * client named.
  */
 function echoVerified(echo: WireResponse['echo'], ctx: EvidenceContext): boolean {
   if (echo.contract !== PUBLICATION_CONTRACT) return false;
   const dest = echo.destination?.toLowerCase();
   if (dest !== 'project' && dest !== 'personal') return false;
   if (!ctx.consent) return true;
-  return dest === 'project' && !!echo.boundProject && echo.boundProject.toLowerCase() === (ctx.record.project ?? '').toLowerCase();
+  if (dest !== 'project' || !echo.boundProject) return false;
+  if (ctx.sender.kind === 'ingest') return true;
+  return echo.boundProject.toLowerCase() === (ctx.record.project ?? '').toLowerCase();
 }
 
 /** Persist the stop; a failed marker write is kept as a stop intent that blocks every later send and retries (stop-intent.ts). */
