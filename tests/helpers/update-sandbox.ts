@@ -27,6 +27,7 @@ import { delimiter, dirname, join, resolve } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { expect } from 'vitest';
 
 const run = promisify(execFile);
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -39,6 +40,8 @@ const COMMAND_TIMEOUT_MS = 120_000;
 const EVENT_TIMEOUT_MS = 10_000;
 
 export const NEXT_VERSION = '99.0.0';
+/** A release that installs but does not start. */
+export const BROKEN_VERSION = '98.0.0';
 export const CLIENTS = ['claude', 'copilot-cli', 'copilot-chat'] as const;
 export type Client = (typeof CLIENTS)[number];
 
@@ -76,9 +79,10 @@ interface Tarball {
 }
 
 export interface UpdatePackages {
-  /** Version of this checkout, installed first. */
+  /** This checkout, installed first unless a test starts from another package. */
   readonly currentVersion: string;
   readonly current: Tarball;
+  readonly broken: Tarball;
   readonly next: Tarball;
   readonly gate: Tarball;
   /** npm's download cache, shared by the sandboxes of one test file. */
@@ -133,6 +137,11 @@ export async function packVersions(): Promise<UpdatePackages> {
   manifest.dependencies = { ...manifest.dependencies, [GATE_PACKAGE]: '1.0.0' };
   writeFileSync(join(nextDir, 'package.json'), JSON.stringify(manifest, null, 2));
 
+  const next = await pack(nextDir, root);
+
+  writeFileSync(join(nextDir, 'bin', 'codemie.js'), "#!/usr/bin/env node\nthrow new Error('this release does not start');\n");
+  writeFileSync(join(nextDir, 'package.json'), JSON.stringify({ ...manifest, version: BROKEN_VERSION }, null, 2));
+
   const gateDir = join(root, 'gate');
   mkdirSync(gateDir);
   writeFileSync(join(gateDir, 'package.json'), JSON.stringify({ name: GATE_PACKAGE, version: '1.0.0' }));
@@ -140,26 +149,58 @@ export async function packVersions(): Promise<UpdatePackages> {
   return {
     currentVersion: current.manifest.version,
     current,
-    next: await pack(nextDir, root),
+    next,
+    broken: await pack(nextDir, root),
     gate: await pack(gateDir, root),
     cache: join(root, 'npm-cache'),
     cleanup: () => rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }),
   };
 }
 
-/** The `@codemieai` scope of an npm registry, with downloads that can be held. */
+/** A version from npmjs.org, to start an update from what users have installed. */
+export async function packPublished(version: string, packages: UpdatePackages): Promise<Tarball> {
+  const destination = mkdtempSync(join(dirname(packages.current.file), 'published-'));
+  await run('npm', ['pack', `${CLI_PACKAGE}@${version}`, '--pack-destination', destination], { cwd: destination });
+  const [filename] = readdirSync(destination);
+  const file = join(destination, filename);
+  await run('tar', ['-xzf', file, '-C', destination]);
+  return { manifest: readManifest(join(destination, 'package')), file };
+}
+
+/** What went wrong in each failed hook; a client shows its stderr to the user, so output there counts too. */
+export function hookFailures(hooks: HookRun[]): string[] {
+  return hooks
+    .filter(({ code, stderr }) => code !== 0 || stderr.trim() !== '')
+    .map(({ client, code, stderr }) => `${client}: exit ${code}: ${stderr.trim().slice(0, 300)}`);
+}
+
+/** `codemie` runs this version, every client's hook succeeds and its event is stored. */
+export async function expectWorking(cli: UpdateSandbox, version: string): Promise<void> {
+  expect(await cli.version()).toBe(version);
+  const hooks = await cli.fireEveryHook();
+  expect(hookFailures(hooks)).toEqual([]);
+  expect(await cli.lostEvents(hooks)).toEqual([]);
+}
+
+/** The `@codemieai` scope of an npm registry, with downloads that can be held or refused. */
 class HoldingRegistry {
   latest: string;
+  /** Answer 403 to downloads, as a company registry that blocks a package does. */
+  refuseDownloads = false;
   private readonly server: Server;
   private readonly tarballs: Tarball[];
   private held: { name: string; version: string; reached: () => void; released: Promise<void> } | null = null;
 
-  constructor(packages: UpdatePackages) {
-    this.latest = packages.currentVersion;
-    this.tarballs = [packages.current, packages.next, packages.gate];
+  constructor(packages: UpdatePackages, installed: Tarball) {
+    this.latest = installed.manifest.version;
+    this.tarballs = [installed, packages.next, packages.broken, packages.gate];
     this.server = createServer((request, response) => {
       const path = decodeURIComponent((request.url ?? '').split('?')[0]);
       const tarball = this.tarballs.find(({ manifest }) => path === `/-/${manifest.name}/${manifest.version}.tgz`);
+      if (tarball && this.refuseDownloads) {
+        response.writeHead(403).end();
+        return;
+      }
       if (tarball) {
         void this.download(tarball).then(() => createReadStream(tarball.file).pipe(response));
         return;
@@ -240,6 +281,16 @@ function readHooks(file: string): RegisteredHook[] {
   return found;
 }
 
+export interface SandboxOptions {
+  /** The package installed first; by default this checkout. */
+  installed?: Tarball;
+  /**
+   * Where npm is told about the registry: for the `@codemieai` scope in the user's `.npmrc`, or for everything in
+   * npm's global config alone, as on a machine set up by a company.
+   */
+  registryIn?: 'user config' | 'global config';
+}
+
 export class UpdateSandbox {
   private readonly root = realpathSync(mkdtempSync(join(tmpdir(), 'codemie-update-')));
   private readonly home = join(this.root, 'home');
@@ -250,13 +301,16 @@ export class UpdateSandbox {
   private readonly children = new Set<ChildProcess>();
   private readonly hooks = new Map<Client, RegisteredHook>();
 
-  private constructor(private readonly packages: UpdatePackages) {
-    this.registry = new HoldingRegistry(packages);
+  private readonly installed: Tarball;
+
+  private constructor(private readonly packages: UpdatePackages, private readonly options: SandboxOptions) {
+    this.installed = options.installed ?? packages.current;
+    this.registry = new HoldingRegistry(packages, this.installed);
   }
 
-  /** Install the current version with npm and connect the three clients. */
-  static async create(packages: UpdatePackages): Promise<UpdateSandbox> {
-    const sandbox = new UpdateSandbox(packages);
+  /** Install the first version with npm and connect the three clients. */
+  static async create(packages: UpdatePackages, options: SandboxOptions = {}): Promise<UpdateSandbox> {
+    const sandbox = new UpdateSandbox(packages, options);
     try {
       await sandbox.install();
       await sandbox.connectClients();
@@ -281,6 +335,20 @@ export class UpdateSandbox {
     return Object.fromEntries(Object.values(this.clientFiles()).map((file) => [file, readFileSync(file, 'utf-8')]));
   }
 
+  /** Make a version the newest one in the registry; its downloads can be refused. */
+  publish(version: string, options: { refuseDownloads?: boolean } = {}): void {
+    this.registry.latest = version;
+    this.registry.refuseDownloads = options.refuseDownloads ?? false;
+  }
+
+  /** Folders that hold a copy of this CodeMie version, wherever the updater keeps them. */
+  copiesOf(version: string): string[] {
+    return [this.prefix, this.home].flatMap((dir) => readdirSync(dir, { recursive: true, encoding: 'utf-8' })
+      .filter((file) => file.endsWith(join(...CLI_PACKAGE.split('/'), 'package.json')))
+      .map((file) => dirname(join(dir, file)))
+      .filter((copy) => readManifest(copy).version === version));
+  }
+
   /**
    * Publish the next version, start an update and resolve once npm has reached `stage`, where it stays until
    * `release` or `kill`. The background check is the one any `codemie` command makes once a day.
@@ -290,7 +358,7 @@ export class UpdateSandbox {
     release: () => void;
     kill: () => Promise<void>;
   }> {
-    this.registry.latest = NEXT_VERSION;
+    this.publish(NEXT_VERSION);
     const { reached, release } = stage === 'download'
       ? this.registry.hold(CLI_PACKAGE, NEXT_VERSION)
       : this.registry.hold(GATE_PACKAGE, '1.0.0');
@@ -403,17 +471,22 @@ export class UpdateSandbox {
     symlinkSync(realpathSync(stdout.trim()), join(this.standIns, 'npm'));
     for (const name of ['launchctl', 'systemctl', 'loginctl']) this.standIn(name, 'exit 0');
     for (const name of ['claude', 'copilot']) this.standIn(name, 'echo 99.0.0');
+    const global = this.options.registryIn === 'global config';
+    if (global) {
+      mkdirSync(join(this.prefix, 'etc'));
+      writeFileSync(join(this.prefix, 'etc', 'npmrc'), `registry=${this.registry.url}/\n`);
+    }
     writeFileSync(join(this.home, '.npmrc'), [
+      ...(global ? [] : [`@codemieai:registry=${this.registry.url}/`]),
       `prefix=${this.prefix}`,
       `cache=${this.packages.cache}`,
-      `@codemieai:registry=${this.registry.url}/`,
       'replace-registry-host=never',
       'audit=false',
       'fund=false',
       'update-notifier=false',
       '',
     ].join('\n'));
-    await this.mustRun('npm', ['install', '-g', `${CLI_PACKAGE}@${this.packages.currentVersion}`]);
+    await this.mustRun('npm', ['install', '-g', `${CLI_PACKAGE}@${this.installed.manifest.version}`]);
   }
 
   private async connectClients(): Promise<void> {

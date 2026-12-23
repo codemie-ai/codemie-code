@@ -8,18 +8,11 @@
  */
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
-  CLIENTS, NEXT_VERSION, packVersions, UpdateSandbox, type HookLoad, type HookRun, type UpdatePackages,
+  CLIENTS, expectWorking, hookFailures, NEXT_VERSION, packVersions, UpdateSandbox, type HookLoad, type HookRun, type UpdatePackages,
 } from '../helpers/update-sandbox.js';
 
 const SETUP_TIMEOUT_MS = 120_000;
 const TEST_TIMEOUT_MS = 240_000;
-
-/** What went wrong in each failed hook; a client shows its stderr to the user, so output there counts too. */
-function failures(hooks: HookRun[]): string[] {
-  return hooks
-    .filter(({ code, stderr }) => code !== 0 || stderr.trim() !== '')
-    .map(({ client, code, stderr }) => `${client}: exit ${code}: ${stderr.trim().slice(0, 300)}`);
-}
 
 /**
  * The hooks that did not run while the installed files were being replaced. Known gap: the updater swaps the package
@@ -45,13 +38,6 @@ describe.skipIf(process.platform === 'win32')('updating an installed CodeMie', (
     sandbox = undefined;
   }, SETUP_TIMEOUT_MS);
 
-  async function expectWorking(cli: UpdateSandbox, version: string): Promise<void> {
-    expect(await cli.version()).toBe(version);
-    const hooks = await cli.fireEveryHook();
-    expect(failures(hooks)).toEqual([]);
-    expect(await cli.lostEvents(hooks)).toEqual([]);
-  }
-
   it('keeps the hooks of every client working during an automatic update', async () => {
     const cli = (sandbox = await UpdateSandbox.create(packages));
     await expectWorking(cli, packages.currentVersion);
@@ -70,7 +56,7 @@ describe.skipIf(process.platform === 'win32')('updating an installed CodeMie', (
 
     const counted = awayFromReplacement(during);
     expect(new Set(counted.map(({ client }) => client))).toEqual(new Set(CLIENTS));
-    expect(failures(counted)).toEqual([]);
+    expect(hookFailures(counted)).toEqual([]);
     // After the replacement the first hook restarts the proxy, and events of that moment can be lost
     const beforeReplacement = counted.filter(({ endedAt }) => !during.replaced || endedAt < during.replaced.from);
     expect(await cli.lostEvents(beforeReplacement)).toEqual([]);
