@@ -59,7 +59,9 @@ const isRelaunched = consumeRelaunchMarker();
 
 // Imported after the console switch: their module graph logs at import time.
 const { MigrationRunner } = await import('../dist/migrations/index.js');
-const { checkAndPromptForUpdate } = await import('../dist/utils/cli-updater.js');
+// Not loaded for a hook: it never checks for an update, and its module graph is time a hook (started on every agent
+// tool call) must not spend.
+const { checkAndPromptForUpdate } = isHookProcess ? {} : await import('../dist/utils/cli-updater.js');
 
 // Auto-run pending migrations (happens at startup)
 // Migrations are tracked in ~/.codemie/migrations.json and only run once
