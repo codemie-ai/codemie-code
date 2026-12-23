@@ -13,6 +13,7 @@ import { ProviderRegistry } from '@/providers/core/registry.js';
 import { handleAuthValidationFailure } from '@/providers/core/auth-validation.js';
 import { applySystemProxyEnvironment } from '@/utils/system-proxy.js';
 import { installNetworkErrorCapture } from '@/utils/network-error-capture.js';
+import { installSdkProxyTunnel } from '@/utils/sdk-proxy-tunnel.js';
 
 export interface AuthenticationOptions {
   /**
@@ -61,6 +62,7 @@ export async function getAuthenticatedClient(
     await applySystemProxyEnvironment(config.baseUrl);
     // Must precede the constructor: axios.create() copies the default adapter.
     installNetworkErrorCapture();
+    installSdkProxyTunnel();
     return new CodeMieClient({
       codemie_api_domain: config.baseUrl,
       external_token: token,

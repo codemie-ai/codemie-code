@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Fixed
+
+- `codemie assistants chat` and other CodeMie SDK commands reach an HTTPS CodeMie through an HTTP proxy with a CONNECT tunnel; they used to send a plain forwarded request, which some corporate proxies answer with a redirect until the command fails with `Maximum number of redirects exceeded`
+
 ## [0.17.10] - 2026-12-22
 
 ### Added
