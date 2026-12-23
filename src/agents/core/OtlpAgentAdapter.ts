@@ -4,7 +4,7 @@ import { AnalyticsSourceError, CodeMieError } from '@/utils/errors.js';
 import { boundedText, maskAndBoundFields, MAX_PROMPT_CHARS } from './otlp-field-limits.js';
 import { AgentAdapterType, type CollectionPolicy, type OtlpAdapterDeps } from './types.js';
 import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.js';
-import { findAllConfigDirs, resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
+import { findReductionScope, resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy, type ReductionScope } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
 import { PROJECT_UNRESOLVED, stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
 import { frozenProfileOf, isProxyOrigin, type EvidenceRecord } from './evidence/record-store.js';
@@ -587,17 +587,20 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
    * once a hook of the session reduced, every later one does too, so a cwd that leaves the project cannot turn it off.
    */
   private async decideReduction(cwd: string, sessionId: string | undefined): Promise<boolean> {
-    const allDirs = async (start: string | undefined): Promise<string[]> => {
-      if (!start) return [];
+    const scopeOf = async (start: string | undefined): Promise<ReductionScope> => {
+      if (!start) return { configDirs: [], projectUnknown: false };
       try {
-        return await findAllConfigDirs(start);
+        return await findReductionScope(start);
       } catch (error) {
         logger.debug(`[${this.name}] project lookup for the reduction setting failed (${error instanceof Error ? error.name : 'error'})`);
-        return [start];
+        return { configDirs: [start], projectUnknown: false };
       }
     };
-    const [pinnedDirs, cwdDirs] = await Promise.all([allDirs(process.env['CLAUDE_PROJECT_DIR']?.trim()), allDirs(cwd)]);
-    const on = await isReductionOn({ configDirs: [...pinnedDirs, ...cwdDirs] });
+    const [pinned, atCwd] = await Promise.all([scopeOf(process.env['CLAUDE_PROJECT_DIR']?.trim()), scopeOf(cwd)]);
+    const on = await isReductionOn({
+      configDirs: [...pinned.configDirs, ...atCwd.configDirs],
+      projectUnknown: pinned.projectUnknown || atCwd.projectUnknown
+    });
     if (!sessionId) return on;
     if (on) {
       await markReducedSession(this.name, sessionId);
