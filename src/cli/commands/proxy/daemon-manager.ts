@@ -40,6 +40,8 @@ export interface DaemonState {
   version?: string;
   /** Consent protocol the daemon enforces; absent in state files from older daemons. */
   consentProtocol?: number;
+  /** The held-retention window (ms) the daemon enforces, read from its own start env; absent in older state files. */
+  heldRetentionMs?: number;
   /** When the daemon noticed Claude Desktop connected to it; absent while it is not. Written by the daemon alone. */
   desktopConnectedSince?: string;
   /** `'local'` for the daemon of the local folder (no upstream, no profile); absent for a daemon of a profile. */

@@ -272,6 +272,7 @@ describe('CoworkEventProducer.run', () => {
     const lines = spooled();
     expect(lines.map((spoolLine) => spoolLine.event['type'])).toEqual(FIRST_PROCESSING_TYPES);
     expect(new Set(lines.map((spoolLine) => spoolLine.agentName))).toEqual(new Set(['claude-code-otlp']));
+    expect(lines.every((spoolLine) => (JSON.parse(spoolLine.raw) as { otel?: unknown }).otel === false)).toBe(true);
     for (const { event } of lines) {
       expect(event).toMatchObject({
         platform: 'claude-code', entrypoint: 'local-agent', session_id: CLI, codemie_project_name: 'synthetic-project', schema_version: 2,

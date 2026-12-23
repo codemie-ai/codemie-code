@@ -132,4 +132,42 @@ describe('AgentCLI.handleRun — CODEMIE_MODEL_SOURCE propagation', () => {
       undefined
     );
   });
+  describe('provider that blanks CODEMIE_MODEL (anthropic-subscription)', () => {
+    function mockBlankedModel() {
+      mockHandleRunDependencies('sonnet');
+      vi.spyOn(ConfigLoader, 'exportProviderEnvVars').mockReturnValue({
+        CODEMIE_MODEL: '',
+        CODEMIE_API_KEY: '',
+      });
+    }
+
+    it('keeps the explicit --model so it reaches the agent', async () => {
+      mockBlankedModel();
+      const run = vi.fn().mockResolvedValue(undefined);
+      const cli = new AgentCLI(createAdapter({ run })) as unknown as {
+        handleRun: (args: string[], options: Record<string, unknown>) => Promise<void>;
+      };
+
+      await cli.handleRun([], { model: 'claude-haiku-5-5', task: 'do something' });
+
+      expect(run).toHaveBeenCalledWith(
+        expect.any(Array),
+        expect.objectContaining({ CODEMIE_MODEL: 'claude-haiku-5-5', CODEMIE_MODEL_SOURCE: 'cli' }),
+        undefined
+      );
+    });
+
+    it('still defers to the agent defaults when no --model is passed', async () => {
+      mockBlankedModel();
+      const run = vi.fn().mockResolvedValue(undefined);
+      const cli = new AgentCLI(createAdapter({ run })) as unknown as {
+        handleRun: (args: string[], options: Record<string, unknown>) => Promise<void>;
+      };
+
+      await cli.handleRun([], {});
+
+      const [, env] = run.mock.calls[0] as [string[], Record<string, unknown>, unknown];
+      expect(env.CODEMIE_MODEL).toBe('');
+    });
+  });
 });

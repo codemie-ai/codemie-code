@@ -23,12 +23,9 @@ import { withLocalSpool } from './local-spool.js';
 import { readBackgroundChoice, storedDestinationPath } from './stored-destination.js';
 import type { AnalyticsCollection } from './types.js';
 
-/** The collections `localCollection` made: what `isLocalCollection` answers for. */
-const made = new WeakSet<AnalyticsCollection>();
-
 /** Whether `collection` is the local one, as `backgroundCollection()` answers it. */
 export function isLocalCollection(collection: AnalyticsCollection): boolean {
-  return made.has(collection);
+  return collection.kind === 'local';
 }
 
 /** Whether the machine's background collection is still the local one: asked again under the daemon lock. */
@@ -137,7 +134,8 @@ export function localCollection(): AnalyticsCollection {
   let folder: Promise<Map<string, number> | null> | undefined;
   const listing = (): Promise<Map<string, number> | null> =>
     (folder ??= import('./local-lines.js').then(({ folderSessions }) => folderSessions()));
-  const collection: AnalyticsCollection = {
+  return {
+    kind: 'local',
     hookPolicy: () => new LocalPolicy(),
     destination: async () => null,
     noProjectDestination: 'The background destination is the local folder: the background proxy sends nothing to a CodeMie project.',
@@ -169,6 +167,4 @@ export function localCollection(): AnalyticsCollection {
       },
     },
   };
-  made.add(collection);
-  return collection;
 }

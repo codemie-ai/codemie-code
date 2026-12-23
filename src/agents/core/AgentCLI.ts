@@ -40,6 +40,9 @@ import { createClaudeModelsCommand } from '../../cli/commands/claude-models.js';
 import { deprecateRunningReplacement, type DeprecationEntry } from '../../cli/deprecation.js';
 import { isTargetAgent } from '../../cli/commands/shared/agent-targets.js';
 
+/** Config-only options (not passed to agent, handled by CodeMie CLI) */
+export const CONFIG_ONLY_OPTIONS = ['profile', 'provider', 'apiKey', 'baseUrl', 'timeout', 'model', 'silent', 'status', 'jwtToken', 'reasoningEffort', 'analyticsReport'];
+
 /**
  * Universal CLI builder for any agent
  * Builds commander programs from agent metadata
@@ -488,6 +491,12 @@ export class AgentCLI {
         : ConfigLoader.modelResolutionOf(config)?.envModelUsed
           ? 'env'
           : 'default';
+      // A provider whose exportEnvVars blanks CODEMIE_MODEL (anthropic-subscription defers to
+      // Claude's own defaults) would drop a model typed with --model: the flag is consumed here,
+      // so nothing else forwards it to the agent. An explicit choice wins over that blank.
+      if (typeof options.model === 'string' && options.model) {
+        providerEnv.CODEMIE_MODEL = options.model;
+      }
       // Always set, so a nested launch never inherits a stale override marker for the banner.
       const envModelShown = providerEnv.CODEMIE_MODEL_SOURCE === 'env' && Boolean(providerEnv.CODEMIE_MODEL);
       providerEnv[MODEL_ENV_ORIGIN_ENV] = envModelShown ? (resolveModelEnvOrigin(process.env) ?? '') : '';
@@ -737,12 +746,10 @@ export class AgentCLI {
     options: Record<string, unknown>
   ): string[] {
     const agentArgs = [...args];
-    // Config-only options (not passed to agent, handled by CodeMie CLI)
-    const configOnlyOptions = ['profile', 'provider', 'apiKey', 'baseUrl', 'timeout', 'model', 'silent', 'status', 'jwtToken', 'reasoningEffort', 'analyticsReport'];
 
     for (const [key, value] of Object.entries(options)) {
       // Skip config-only options (handled by CodeMie CLI layer)
-      if (configOnlyOptions.includes(key)) continue;
+      if (CONFIG_ONLY_OPTIONS.includes(key)) continue;
 
       // Build flag key (--task or -t)
       const flagKey = key.length === 1 ? `-${key}` : `--${key}`;

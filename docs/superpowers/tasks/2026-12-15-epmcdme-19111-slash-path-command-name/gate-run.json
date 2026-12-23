@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19111_slash-path-command-name",
+  "head": "28ef4a92ee783315b380cc0240f008fb00c06878",
+  "runner": "npm",
+  "started_at": "2026-12-15T14:34:14Z",
+  "completed_at": "2026-12-15T14:39:03Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 1245, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 2636, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 3358, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 6233, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 166493, "command": "npx vitest run --project unit", "exit_code": 0, "notes": "836 files passed, 16271 tests passed, 14 skipped"},
+    {"id": "integration", "source": "guide", "status": "PASS", "duration_ms": 68495, "command": "npx vitest run --project cli", "exit_code": 0, "notes": "68 files passed, 3 skipped; 541 tests passed, 37 skipped. Includes the 3 hook-stdout what's-new tests that failed in the prior run (node_modules now symlinked)."},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 606, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Self-skip: output 'No staged changes to scan' (script scans staged changes only; commits are already made). CI runs the secrets-detection reusable workflow (codemie-ai/ci-workflows reusable-secrets-detection.yml) against the PR; to run locally, stage changes and have Docker running for Gitleaks."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 470, "command": "npm run commitlint:last", "exit_code": 0, "notes": "Covers HEAD~1..HEAD only (found 0 problems, 0 warnings)."}
+  ],
+  "failures": {}
+}
