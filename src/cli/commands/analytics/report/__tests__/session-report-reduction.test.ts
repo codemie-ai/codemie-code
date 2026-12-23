@@ -81,6 +81,11 @@ async function expectReducedLikeExport(session: ReportSessionRecord): Promise<vo
   expect(session.project).toBe('acme-bank-payroll');
   expect(session.agentSessionFile).toBeUndefined();
 
+  const written = readFileSync(join(root, 'exit.json'), 'utf-8');
+  for (const raw of [PROMPT, 'Acme', JSON.stringify(project).slice(1, -1), BRANCH]) {
+    expect(written).not.toContain(raw);
+  }
+
   const out = join(root, 'export.json');
   await runAnalytics({ session: SESSION_ID, export: 'json', output: out }, new SessionsSource());
   const exported = firstSession(out);

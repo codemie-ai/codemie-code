@@ -311,7 +311,7 @@ When an interactive agent session exits — `codemie-claude`, `codemie-codex`, `
 - **Disable per run** with `--no-analytics-report`, e.g. `codemie claude --no-analytics-report ...` (the flag is available on every agent that supports the feature).
 - **Non-fatal** — a failure never blocks session exit, and the report is skipped when the session produced no analytics data.
 - **Reduced when prompt reduction is on** — globally or for the session's project, the file is reduced like the other reports. It has no unreduced opt-in.
-- **Files written before this fix** are not rewritten and may hold the raw prompt, project path and branch. Delete them, or, while the session's records still exist, re-export with `codemie analytics --session <id> --export json`.
+- **Files written before this fix** are not rewritten and may hold the raw prompt, project path and branch. Delete them. To get a reduced copy afterwards, you can optionally re-export with `codemie analytics --session <id> --export json` while prompt reduction is still on and the session's records still exist.
 
 ---
 

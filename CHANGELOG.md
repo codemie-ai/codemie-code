@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Fixed
 
-- The automatic per-session report written when an agent session exits is now reduced when prompt reduction is on, globally or for the session's project; it has no unreduced opt-in. Exit files written before this fix are not rewritten and may hold the raw prompt, project path and branch: delete them, or, while the session's records still exist, re-export with `codemie analytics --session <id> --export json`
+- The automatic per-session report written when an agent session exits is now reduced when prompt reduction is on, globally or for the session's project; it has no unreduced opt-in. Exit files written before this fix are not rewritten and may hold the raw prompt, project path and branch: delete them. To get a reduced copy afterwards, you can optionally re-export with `codemie analytics --session <id> --export json` while prompt reduction is still on and the session's records still exist
 
 ## [0.17.10] - 2026-12-22
 
