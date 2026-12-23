@@ -59,6 +59,10 @@ function reduceKeyValue(node: JsonObject & { key: string; value: JsonObject }): 
   if (textKey && OTLP_ATTRIBUTE_KEEP_LIST.nested?.[key]) {
     return { ...node, value: textValue(value, reduceToolParameters(value[textKey] as string)) };
   }
+  if (textKey && OTLP_ATTRIBUTE_KEEP_LIST.identifier?.has(key)) {
+    const text = value[textKey] as string;
+    return text === '' || NESTED_IDENTIFIER_RE.test(text) ? node : { ...node, value: textValue(value, placeholder(key)) };
+  }
   if (textKey && OTLP_ATTRIBUTE_KEEP_LIST.keep.has(key)) return node;
   // text not on the list, and any list / map / bytes value, which may hold content
   return { ...node, value: textValue(value, placeholder(key)) };
