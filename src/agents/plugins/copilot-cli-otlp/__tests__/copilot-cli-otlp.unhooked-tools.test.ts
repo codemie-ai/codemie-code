@@ -32,6 +32,27 @@ describe('buildUnhookedToolEvents', () => {
     expect(JSON.stringify([startEvent, endEvent])).not.toContain('agent output');
   });
 
+  it('keeps a skill name with a space once the call succeeded, also through the final pass (EPMCDME-19112)', () => {
+    const events = [
+      hookedPre('hooked-1', 1),
+      start('ok', 'skill', { skill: 'my skill' }, 2),
+      complete('ok', 3),
+      start('bad', 'skill', { skill: 'review the SECRET contract' }, 4),
+      complete('bad', 5, { success: false, error: { message: 'unknown skill' } }),
+    ];
+    const expected = [
+      ['agent.tool.start', 'REDACTED:SKILL-NAME'],
+      ['agent.tool.end', 'my skill'],
+      ['agent.tool.start', 'REDACTED:SKILL-NAME'],
+      ['agent.tool.error', 'REDACTED:SKILL-NAME'],
+    ];
+    const names = (out: Record<string, unknown>[]): unknown[] =>
+      out.filter((e) => 'skill_name' in e).map((e) => [e['type'], e['skill_name']]);
+
+    expect(names(buildUnhookedToolEvents(SID, events, { reduced: true }))).toEqual(expected);
+    expect(names(buildDeferredUsageEvents({ session_id: SID }, events, '1.0.0', { reduced: true }))).toEqual(expected);
+  });
+
   it('is unchanged when reduction is off', () => {
     const events = [hookedPre('hooked-1', 1), start('runtime-1', 'read_agent', { agent_id: 'agent-0' }, 2)];
     expect(buildUnhookedToolEvents(SID, events)).toEqual(buildUnhookedToolEvents(SID, events, { reduced: false }));
