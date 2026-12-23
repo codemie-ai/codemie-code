@@ -26,15 +26,18 @@ async function realTarget(filePath: string): Promise<string> {
   }
 }
 
-/** Renames `from` over `to`; on Windows a target held open for a moment (`EPERM`, `EACCES`, `EBUSY`) is tried again. */
-export async function renameWithRetry(from: string, to: string): Promise<void> {
+/**
+ * Renames `from` over `to`; on Windows a target held open for a moment (`EPERM`, `EACCES`, `EBUSY`) is tried again.
+ * The pause grows by 20 ms each time: the default 10 attempts take about a second.
+ */
+export async function renameWithRetry(from: string, to: string, maxAttempts = RENAME_MAX_ATTEMPTS): Promise<void> {
   for (let attempt = 1; ; attempt++) {
     try {
       await fs.rename(from, to);
       return;
     } catch (error) {
       const code = (error as NodeJS.ErrnoException)?.code ?? '';
-      if (process.platform !== 'win32' || attempt >= RENAME_MAX_ATTEMPTS || !RENAME_RETRY_CODES.has(code)) {
+      if (process.platform !== 'win32' || attempt >= maxAttempts || !RENAME_RETRY_CODES.has(code)) {
         throw error;
       }
       await new Promise((resolve) => setTimeout(resolve, RENAME_RETRY_STEP_MS * attempt));
