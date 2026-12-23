@@ -157,6 +157,116 @@ describe('projectSessionLines', () => {
     expect(line).toMatchObject({ state: 'waiting_login', command: `codemie profile login --url ${STORED.loginUrl}`, environment: STORED.environmentUrl });
   });
 
+  it('a pending entry held for an earlier destination: not sent, no connect command, the retention action (EPMCDME-18451)', async () => {
+    const { projectSessionLines, renderSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('earlier', spoolSegment({ environmentUrl: STORED.environmentUrl, owner: 'a@example.com' }));
+    const report = await projectSessionLines();
+    const [line] = report.lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination' });
+    expect(line.command).toBeUndefined();
+    expect(line.action).toContain('earlier account or destination');
+    expect(line.action).toContain('24h');
+    const [text] = renderSessionLines(report, { doctor: false });
+    expect(text).not.toContain('codemie proxy connect');
+    expect(text).toContain('Not sent yet — held for an earlier account or destination');
+  });
+
+  it('an earlier-destination pending entry without a record names no environment, not the current one', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('earlier-env', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination', environment: null });
+    expect(line.environmentIsCurrent).toBeUndefined();
+  });
+
+  it('root spool data held for an earlier destination is not labelled as the current destination', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await spoolSession('earlier-root');
+    await pending('earlier-root', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'not_sent', reason: 'earlier_destination', environment: null });
+    expect(line.environmentIsCurrent).toBeUndefined();
+  });
+
+  it('names the retention window the running daemon reports, not this shell\'s setting', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '30');
+    m.daemon = { running: true, state: { version: '1', heldRetentionMs: 90 * 60_000 } as never };
+    await storeDestination();
+    await pending('earlier-window', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line.action).toContain('deleted 90m after');
+  });
+
+  it('names this shell\'s retention window when no running daemon reports one', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    vi.stubEnv('OTLP_HELD_RETENTION_MINUTES', '30');
+    await storeDestination();
+    await pending('earlier-local', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line.action).toContain('deleted 30m after');
+  });
+
+  it('a hold for another destination the session record names gives that environment\'s sign-in, not the deletion notice', async () => {
+    const { projectSessionLines, renderSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await writeFile(join(base, 'proxy-held.destination.json'), JSON.stringify(OTHER));
+    await pending('proxy-held', spoolSegment(OTHER));
+    const report = await projectSessionLines();
+    const [line] = report.lines;
+    expect(line).toMatchObject({
+      state: 'not_sent',
+      reason: 'other_destination',
+      command: `codemie profile login --url ${OTHER.environmentUrl}`,
+      environment: OTHER.environmentUrl,
+    });
+    expect(line.environmentIsCurrent).toBeUndefined();
+    // Status says when the sign-in works, not only doctor: an earlier background destination is sent only once restored.
+    const [text] = renderSessionLines(report, { doctor: false });
+    expect(text).toContain(`Not sent yet — run: codemie profile login --url ${OTHER.environmentUrl} (held for another destination:`);
+    expect(text).toContain('the current background destination cannot, unless that destination is restored');
+  });
+
+  it('the other destination\'s sign-in keeps the deployment path of its API address', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    const underPath = { ...OTHER, environmentUrl: 'https://other.example.com/team/code-assistant-api' };
+    await storeDestination();
+    await writeFile(join(base, 'path-held.destination.json'), JSON.stringify(underPath));
+    await pending('path-held', spoolSegment(underPath));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ reason: 'other_destination', command: 'codemie profile login --url https://other.example.com/team' });
+  });
+
+  it('a session held under an earlier destination and the stored one shows the stored destination\'s sign-in', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await storeDestination();
+    await pending('both-holds', spoolSegment(OTHER));
+    await pending('both-holds', spoolSegment(STORED));
+    const report = await projectSessionLines();
+    expect(report.lines).toHaveLength(1);
+    expect(report.lines[0]).toMatchObject({ state: 'waiting_login', command: `codemie profile login --url ${STORED.loginUrl}` });
+  });
+
+  it('a pending entry bound to a login fingerprint keeps the connect command', async () => {
+    const { projectSessionLines, renderSessionLines } = await mod();
+    await storeDestination();
+    await pending('fp-held', 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90');
+    const report = await projectSessionLines();
+    expect(report.lines[0]).toMatchObject({ state: 'waiting_login', command: 'codemie proxy connect' });
+    expect(renderSessionLines(report, { doctor: false })[0]).toContain('Waiting for login — run: codemie proxy connect');
+  });
+
+  it('without a stored destination a segment-bound pending entry keeps the connect command', async () => {
+    const { projectSessionLines, spoolSegment } = await mod();
+    await pending('no-stored', spoolSegment(OTHER));
+    const [line] = (await projectSessionLines()).lines;
+    expect(line).toMatchObject({ state: 'waiting_login', command: 'codemie proxy connect' });
+    expect(line.action).toBeUndefined();
+  });
+
   it('falls back record, status project, evidence record, pending project, then unknown', async () => {
     const { projectSessionLines, recordKey, NO_DESTINATION_HOLD } = await mod();
     await spoolSession('a', { status: { project: 'Status A' }, record: OTHER });
@@ -288,6 +398,26 @@ describe('projectSessionLines', () => {
     const call = vi.mocked(logger.debug).mock.calls.find(([text]) => String(text).startsWith('[session-lines] unavailable'));
     expect(call?.[0]).toBe('[session-lines] unavailable');
     expect(call).toHaveLength(2);
+  });
+
+  it('projectSessionLine answers one session\'s line with the same state, without the owner lookup or the daemon check', async () => {
+    const { projectSessionLine, spoolSegment, NO_DESTINATION_HOLD } = await mod();
+    await spoolSession('consent', { segment: spoolSegment(OTHER), status: { holds: { session: { reason: 'work_consent_required', since: 1 } } } });
+    await spoolSession('other', { status: { holds: { session: { reason: 'work_consent_required', since: 1 } } } });
+    await pending('pend-1', NO_DESTINATION_HOLD);
+    const dm = await import('../daemon-manager.js');
+    vi.mocked(dm.readDaemonStatus).mockClear();
+    expect(await projectSessionLine('consent')).toMatchObject({ id: 'consent', state: 'waiting_consent', reason: 'work_consent_required' });
+    expect(await projectSessionLine('pend-1')).toMatchObject({ id: 'pend-1', state: 'waiting_login' });
+    expect(await projectSessionLine('absent')).toBeUndefined();
+    expect(m.identityCalls).toEqual([]);
+    expect(dm.readDaemonStatus).not.toHaveBeenCalled();
+  });
+
+  it('projectSessionLine rejects when the queue cannot be read', async () => {
+    const { projectSessionLine } = await mod();
+    m.storedThrows = true;
+    await expect(projectSessionLine('x')).rejects.toThrow();
   });
 });
 

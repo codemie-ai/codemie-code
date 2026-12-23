@@ -41,11 +41,29 @@ vi.mock('@/providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
   fetchCodeMieUserInfo,
 }));
 vi.mock('open', () => ({ default: vi.fn() }));
+const pasteReaders = vi.hoisted((): Array<import('events').EventEmitter & { close: () => void }> => []);
+vi.mock('readline', async () => {
+  const { EventEmitter } = await import('events');
+  return {
+    createInterface: vi.fn(() => {
+      const reader = Object.assign(new EventEmitter(), { close: vi.fn() });
+      pasteReaders.push(reader);
+      return reader;
+    }),
+  };
+});
 vi.mock('@/utils/analytics-auth-status.js', () => ({ clearAnalyticsAuthStatus: vi.fn() }));
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: vi.fn() }));
+vi.mock('../sso.detached-login.js', () => ({ clearUnansweredStreak: vi.fn() }));
+// authenticate opens the browser with explorer.exe on Windows; a test must not open a real tab.
+vi.mock('child_process', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('child_process')>()),
+  spawn: vi.fn(() => ({ unref: vi.fn() })),
+}));
 
 import { deriveExpiresAt, CodeMieSSO } from '../sso.auth.js';
 import { resolveSSOAuthForUrl } from '../auth/index.js';
+import { clearUnansweredStreak } from '../sso.detached-login.js';
 
 beforeEach(() => {
   retrieveSSOCredentials.mockReset().mockResolvedValue(null);
@@ -154,6 +172,23 @@ describe('CodeMieSSO.authenticate storage', () => {
   });
 });
 
+describe('CodeMieSSO.authenticate — the unanswered sign-in streak', () => {
+  it.each([
+    ['fails', (): Promise<unknown> => Promise.resolve({ success: false, error: 'timeout' })],
+    ['rejects', (): Promise<unknown> => Promise.reject(new Error('Authentication timeout'))],
+  ])('keeps the streak when the sign-in callback %s', async (_label, callback) => {
+    vi.mocked(clearUnansweredStreak).mockClear();
+    const sso = new CodeMieSSO();
+    vi.spyOn(sso as never, 'startLocalServer').mockResolvedValue(1234 as never);
+    vi.spyOn(sso as never, 'waitForCallback').mockImplementation(callback as never);
+
+    const result = await sso.authenticate({ codeMieUrl: 'https://codemie.example.com', quiet: true });
+
+    expect(result.success).toBe(false);
+    expect(clearUnansweredStreak).not.toHaveBeenCalled();
+  });
+});
+
 describe('CodeMieSSO.authenticate storage — JWT fallback', () => {
   const codeMieUrl = 'https://codemie.example.com';
   const apiUrl = `${codeMieUrl}/code-assistant-api`;
@@ -205,7 +240,7 @@ describe('CodeMieSSO.authenticate storage — JWT fallback', () => {
       (parser as unknown as { codeMieUrl: string }).codeMieUrl = codeMieUrl;
       const token = Buffer.from(JSON.stringify({ cookies: { '': 'x', session: 'v\u0007' }, authorization: 'Bearer abc.def.ghi' })).toString('base64');
       const parsed = await (parser as unknown as { handleCallback(u: URL): Promise<Record<string, unknown>> })
-        .handleCallback(new URL(`http://localhost:1234/?token=${encodeURIComponent(token)}`));
+        .handleCallback(new URL(`http://localhost:1234/auth?token=${encodeURIComponent(token)}`));
 
       const [, init] = fetchMock.mock.calls[0] as [string, { headers: Record<string, string> }];
       expect(init.headers).toEqual({ authorization: 'Bearer abc.def.ghi' });
@@ -254,7 +289,7 @@ describe('CodeMieSSO callback parsing', () => {
     const sso = new CodeMieSSO();
     (sso as unknown as { codeMieUrl: string }).codeMieUrl = codeMieUrl;
     const token = Buffer.from(JSON.stringify(payload)).toString('base64');
-    const url = new URL(`http://localhost:1234/?token=${encodeURIComponent(token)}`);
+    const url = new URL(`http://localhost:1234/auth?token=${encodeURIComponent(token)}`);
     return (sso as unknown as { handleCallback(u: URL): Promise<Record<string, unknown>> }).handleCallback(url);
   }
 
@@ -287,5 +322,42 @@ describe('CodeMieSSO callback parsing', () => {
 
     expect(result).toEqual({ success: false, error: 'Token missing cookies and authorization fields' });
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('CodeMieSSO.authenticate — pasted callback URL', () => {
+  it('signs in with the callback URL pasted into the terminal, re-prompting on input that is not a URL', async () => {
+    const cookies = { codemie_access_token: 'abc' };
+    const token = Buffer.from(JSON.stringify({ cookies })).toString('base64');
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('', { status: 404 }));
+    vi.spyOn(console, 'log').mockImplementation(() => {});
+    const wasTTY = process.stdin.isTTY;
+    process.stdin.isTTY = true;
+    pasteReaders.length = 0;
+    vi.mocked(clearUnansweredStreak).mockClear();
+
+    try {
+      const sso = new CodeMieSSO();
+      vi.spyOn(sso as never, 'startLocalServer').mockResolvedValue(1234 as never);
+      const login = sso.authenticate({ codeMieUrl: 'https://codemie.example.com', timeout: 5000 });
+      await vi.waitFor(() => expect(pasteReaders).toHaveLength(1));
+      const [reader] = pasteReaders;
+
+      reader.emit('line', 'not a url');
+      // Another port or host is not this login's callback server
+      reader.emit('line', `http://localhost:1/?token=${token}`);
+      reader.emit('line', `http://evil.example.com:1234/?token=${token}`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(reader.close).not.toHaveBeenCalled();
+      reader.emit('line', `http://localhost:1234/auth?token=${token}`);
+
+      await expect(login).resolves.toMatchObject({ success: true, cookies });
+      expect(reader.close).toHaveBeenCalled();
+      // A completed sign-in (`codemie profile login` included) ends the unanswered background streak.
+      expect(clearUnansweredStreak).toHaveBeenCalledTimes(1);
+    } finally {
+      process.stdin.isTTY = wasTTY;
+      vi.restoreAllMocks();
+    }
   });
 });

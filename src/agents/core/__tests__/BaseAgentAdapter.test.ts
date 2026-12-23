@@ -58,9 +58,10 @@ vi.mock('../../../utils/processes.js', () => ({
   detectGitRemoteRepo: vi.fn(() => Promise.resolve(null)),
   exec:               vi.fn(),
   installGlobal:      vi.fn(),
-  uninstallGlobal:    vi.fn(),
+  uninstallGlobal:    vi.fn(() => Promise.resolve({ removed: true })),
   getCommandPath:     vi.fn(() => Promise.resolve(null)),
   getCommandMatches:  vi.fn(() => Promise.resolve({ status: 'unanswered' })),
+  getAllCommandMatches: vi.fn(() => Promise.resolve({ status: 'answered', matches: [], degraded: false })),
   processStartedAt:   vi.fn(() => 0),
   WRAPPER_PID_ENV: 'CODEMIE_WRAPPER_PID',
   WRAPPER_STARTED_AT_ENV: 'CODEMIE_WRAPPER_STARTED_AT',
@@ -128,6 +129,10 @@ vi.mock('child_process', async (importOriginal) => {
     spawn: vi.fn(() => mockSpawnedProcess),
   };
 });
+
+// The launch folder's prompt reduction decides the branch the proxy sends; pass it through unless a test says otherwise.
+const { mockBranchToSend } = vi.hoisted(() => ({ mockBranchToSend: vi.fn(async (branch: string | undefined) => branch) }));
+vi.mock('../reduction-decision.js', () => ({ branchToSend: mockBranchToSend }));
 
 // Stub CodeMieProxy so setupProxy doesn't try to start a real proxy server
 const { mockProxyStop } = vi.hoisted(() => ({ mockProxyStop: vi.fn(() => Promise.resolve()) }));
@@ -463,6 +468,23 @@ describe('BaseAgentAdapter', () => {
 
       expect(env.CODEMIE_TARGET_API_URL).toBe('https://llm-gateway.example.com');
       expect(env.CODEMIE_BASE_URL).toBe('http://127.0.0.1:0');
+    });
+
+    it('gives the proxy the branch as prompt reduction cuts it for the launch folder (EPMCDME-17748)', async () => {
+      const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
+      vi.mocked(CodeMieProxy).mockClear();
+      mockBranchToSend.mockResolvedValueOnce('EPMCDME-3');
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+        CODEMIE_GIT_BRANCH: 'feature/acme-bank-EPMCDME-3',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      expect(mockBranchToSend).toHaveBeenCalledWith('feature/acme-bank-EPMCDME-3', process.cwd());
+      expect(vi.mocked(CodeMieProxy).mock.calls[0][0].branch).toBe('EPMCDME-3');
     });
 
     it('SSO launch hands out the session proxy address, a 32-byte launch key and the login owner, key apart from gatewayKey', async () => {

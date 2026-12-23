@@ -2,15 +2,23 @@
  * The state of one queued session and the command that fixes it: the reason-to-state table `proxy analytics status`,
  * `proxy doctor` and the held totals share, and the shapes of the per-session lines (the `sessions` of `--json`).
  */
+import { shellArg } from '@/utils/hint.js';
 import type { StopReason } from '@/agents/core/evidence/stop-marker.js';
 import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 
 /** The states a queued session can be in; a session with nothing unsent has none. */
 export type SessionStateId = 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent';
 
+/** The binding of a held batch as the session lines classify it. */
+export type PendingBinding = 'no_destination' | 'stored_segment' | 'other_destination' | 'earlier_destination' | 'other';
+
 /** What is known about one queued session, the input of {@link sessionState}. */
 export interface SessionFacts {
-  pending?: { binding: 'no_destination' | 'stored_segment' | 'other' };
+  /**
+   * Where a held batch is bound: `other_destination` is another destination's segment whose destination the session's
+   * record names (a session proxy's, or an earlier background destination's); `earlier_destination` is one no record names.
+   */
+  pending?: { binding: PendingBinding };
   holdReason?: HoldReason;
   stopCode?: StopReason; // undefined = marker unreadable
   endingDiscardReason?: string;
@@ -18,6 +26,8 @@ export interface SessionFacts {
   hasUnsent: boolean;
   project: string | null;
   storedLoginUrl?: string;
+  otherLoginUrl?: string; // the login address of an `other_destination` binding's environment
+  heldRetentionMs?: number; // how long a held batch is kept before it is deleted
 }
 
 /** The state of one session with the command that fixes it, as {@link sessionState} answers it. */
@@ -25,6 +35,7 @@ export interface SessionVerdict {
   state: SessionStateId | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string; // printed by status and doctor
+  action?: string; // prose remedy, printed by status and doctor when no single command fixes it
   doctorDetail?: string; // printed by doctor only
 }
 
@@ -39,6 +50,7 @@ export interface SessionLine {
   state: 'waiting_login' | 'waiting_consent' | 'rejected' | 'not_sent' | null;
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string;
+  action?: string; // prose remedy when no single command fixes it
 }
 
 /** What `projectSessionLines()` answers. `olderDaemon`: the running daemon is older than the CLI. */
@@ -51,10 +63,29 @@ export interface SessionReport {
   failed?: true;
 }
 
+/** How many lines are in each state; a state no line is in is absent, as is a line with no state. */
+export function sessionCountsByState<S extends string>(lines: readonly { state: S | null }[]): Partial<Record<S, number>> {
+  const counts: Partial<Record<S, number>> = {};
+  for (const { state } of lines) {
+    if (state) counts[state] = (counts[state] ?? 0) + 1;
+  }
+  return counts;
+}
+
 const CONNECT_COMMAND = 'codemie proxy connect';
 const CONSENT_COMMAND = 'codemie proxy analytics consent grant';
 const RESEND_COMMAND = 'codemie proxy analytics resend';
 const RESTART_COMMAND = 'codemie proxy restart';
+
+/**
+ * The work-consent fix, shared by the session lines, doctor's `On hold` row and `analytics health`. `text` carries the
+ * resend step that follows a yes; `command` is the one literal command to run first. Typed structurally (the contract's
+ * `Fix`), so this module imports nothing from the contract, which imports it.
+ */
+export const WORK_CONSENT_FIX: { readonly text: string; readonly command: string } = {
+  text: `${CONSENT_COMMAND}, then ${RESEND_COMMAND} once a yes stands`,
+  command: CONSENT_COMMAND,
+};
 
 /** Stop codes the backend (or its response) caused; any other code, or an unreadable marker, is a local stop. */
 const BACKEND_STOP_CODES: readonly StopReason[] = ['contract_unsupported', 'consent_invalid', 'requires_session', 'response_unverified'];
@@ -64,6 +95,21 @@ export function isoTime(ms: number): string | undefined {
   const at = new Date(ms);
   return Number.isNaN(at.getTime()) ? undefined : at.toISOString();
 }
+
+/**
+ * A retention window as whole hours (`24h`), else minutes (`90m`, a fraction to one decimal: `1.5m`), else under a
+ * minute seconds (`15s`). The window's env knob takes fractional minutes, so a debug override is named as set.
+ */
+function retentionText(ms: number): string {
+  const HOUR_MS = 3_600_000;
+  const MINUTE_MS = 60_000;
+  if (ms % HOUR_MS === 0) return `${ms / HOUR_MS}h`;
+  if (ms < MINUTE_MS) return `${Math.max(1, Math.round(ms / 1000))}s`;
+  return `${Math.round((ms / MINUTE_MS) * 10) / 10}m`;
+}
+
+/** The held-retention window when the caller names none: the spool's default, 24 hours. */
+const DEFAULT_HELD_RETENTION_MS = 24 * 3_600_000;
 
 type HoldRow = (facts: SessionFacts) => SessionVerdict;
 
@@ -76,7 +122,7 @@ const HOLD_ROWS: Record<HoldReason, HoldRow> = {
   work_consent_required: () => ({
     state: 'waiting_consent',
     reason: 'work_consent_required',
-    command: `${CONSENT_COMMAND}, then ${RESEND_COMMAND} once a yes stands`,
+    command: WORK_CONSENT_FIX.text,
   }),
   publication_stopped: ({ stopCode }) =>
     stopCode !== undefined && BACKEND_STOP_CODES.includes(stopCode)
@@ -118,10 +164,42 @@ const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
  * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
  * with that reason.
  */
+/**
+ * The sign-in for a login address: the `codemie profile login` command, or — for an address this platform's shell
+ * cannot take unchanged (`shellArg`) — the same step in prose, naming the address.
+ */
+export function loginRemedy(loginUrl: string): { command: string } | { action: string } {
+  const arg = shellArg(loginUrl);
+  return arg !== undefined
+    ? { command: `codemie profile login --url ${arg}` }
+    : { action: `sign in at ${loginUrl} with codemie profile login --url and that address` };
+}
+
 export function sessionState(facts: SessionFacts): SessionVerdict {
   if (facts.pending) {
     if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
-      return { state: 'waiting_login', command: `codemie profile login --url ${facts.storedLoginUrl}` };
+      return { state: 'waiting_login', ...loginRemedy(facts.storedLoginUrl) };
+    }
+    const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+    // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
+    // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
+    // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
+    if (facts.pending.binding === 'other_destination' && facts.otherLoginUrl) {
+      const signIn = loginRemedy(facts.otherLoginUrl);
+      const how = `held for another destination: a running CodeMie launch of it sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted ${retention} after it was held otherwise`;
+      return {
+        state: 'not_sent',
+        reason: 'other_destination',
+        ...('command' in signIn ? { command: signIn.command, action: how } : { action: `${signIn.action}; ${how}` }),
+      };
+    }
+    // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
+    if (facts.pending.binding === 'earlier_destination' || facts.pending.binding === 'other_destination') {
+      return {
+        state: 'not_sent',
+        reason: 'earlier_destination',
+        action: `held for an earlier account or destination: the current destination cannot send it; deleted ${retention} after it was held unless that account's destination is restored`,
+      };
     }
     return { state: 'waiting_login', command: CONNECT_COMMAND };
   }

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-16619_gemini-native-turns-models",
+  "head": "debdb3ae15d8706926d6f2555871b4bd05423718",
+  "runner": "npm",
+  "started_at": "2026-12-18T17:13:16Z",
+  "completed_at": "2026-12-18T17:24:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license", "source": "guide", "status": "PASS", "duration_ms": 1636, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 19567, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 6345, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 10239, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 166189, "command": "npx vitest run --project unit", "exit_code": 0},
+    {"id": "integration", "source": "guide", "status": "PASS", "duration_ms": 64626, "command": "npx vitest run --project cli", "exit_code": 0},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 172, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Exited 0 without scanning; output line: \"No staged changes to scan\". The script scans only `git diff --staged`; stage the changes to run it for real. The branch range was scanned instead by gate secrets-range."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 286, "command": "npm run commitlint:last", "exit_code": 0, "notes": "Checks HEAD~1..HEAD only; the full branch range is covered by commitlint-range."},
+    {"id": "pre-commit", "source": "guide", "status": "PASS", "duration_ms": 27298, "command": "npm run check:pre-commit", "exit_code": 0},
+    {"id": "full-ci", "source": "guide", "status": "PASS", "duration_ms": 288075, "command": "npm run ci", "exit_code": 0, "notes": "Mismatch: the package.json `ci` script also runs `prices:check` (passed), which the guide's Full CI entry does not list and .github/workflows/ci.yml does not run."},
+    {"id": "commitlint-range", "source": "hook", "status": "PASS", "duration_ms": 480, "command": "npx --no -- commitlint --from origin/main --to HEAD --verbose", "exit_code": 0, "notes": "Covers the 3 branch commits the commit-msg hook (commitlint --edit) checks one by one; the guide gate checks only the last."},
+    {"id": "secrets-range", "source": "ci", "status": "PASS", "duration_ms": 301, "command": "git diff origin/main...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --config=/gitleaks.toml", "exit_code": 0, "notes": "Local approximation of the CI secrets-detection reusable workflow (same image and .gitleaks.toml as scripts/validate-secrets.js, run over the branch diff). The CI workflow itself still runs only in CI."},
+    {"id": "lint-staged", "source": "hook", "status": "N/A", "notes": "pre-commit hook runs eslint and `vitest related` on staged *.ts files; nothing is staged. Covered by the lint, unit and integration gates."},
+    {"id": "test-windows", "source": "ci", "status": "N/A", "notes": "CI job test-windows needs a windows-latest runner; the guide gives no local command. Owed to CI. Local CRLF repro is described in the guide."},
+    {"id": "pr-title", "source": "ci", "status": "N/A", "notes": "pr-title-lint.yml (reusable-commit-lint) checks the PR title and runs only on a pull request; none exists yet. Owed to CI."},
+    {"id": "codeql", "source": "ci", "status": "N/A", "notes": "codeql.yml runs on GitHub-hosted infrastructure; it cannot run locally. Owed to CI."}
+  ],
+  "failures": {}
+}

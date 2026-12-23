@@ -1,0 +1,143 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19356_sso-tab-backoff",
+  "head": "c07be8b29c73a955f39bbed8afe1135cbacd134e",
+  "runner": "npm",
+  "started_at": "2026-12-21T16:03:33Z",
+  "completed_at": "2026-12-21T17:10:41Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6043,
+      "command": "npm run license-check",
+      "exit_code": 0,
+      "notes": "Guide describes Apache-2.0 header check in src/; scripts/license-check.js actually reports dependency licenses. Guide/script mismatch."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 49098,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 17081,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 51751,
+      "command": "npm run build",
+      "exit_code": 0,
+      "notes": "Both esbuild bundles present in dist/."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 778590,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "First run: 67 failed / 17118 passed in 12 files (exit 1). Retried the 12 failing files once with VITEST_MAX_WORKERS=3 (exit 1, 290982 ms): 59 failed in 9 files; load flakes cleared (continuation, hook.session-delivery, metrics-api-client.superseded). Still failing: 55 tests with EPERM on fs symlink (no symlink privilege on this Windows host) in sdk/hosted deploy-input, download, deploy-dry-run, codex-desktop-roundtrip, vscode-claude-code, msgraph meetings-people, scheduler generators; 2 copilot-cli-otlp desktop-preamble tests read story id EPMCDME-19356 from the current branch name; 2 analytics-collection local-install tests (.codemie/analytics left behind; also fails without the home override). None of the failing files are in the branch diff; not compared against merge base. HOME/USERPROFILE/CODEMIE_HOME pointed at a scratch dir."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 599894,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "First run: 47 failed / 513 passed in 18 files (exit 1, suite took 592 s under load, mostly 10-60 s timeouts). Retried the 18 failing files once with VITEST_MAX_WORKERS=3 (exit 1, 498405 ms): 30 failed in 8 files (skills, cli-startup-update-relaunch, hook-stdout, completion stdout-purity, analytics-sync-git-target, workflow, msgraph-cli-foundation: timeouts and EPERM on temp-dir cleanup). proxy-daemon-lifecycle.test.ts exercises src/bin/proxy-daemon.ts (in the diff) and fails 4 of 11 also when run alone: the daemon's state reports a random port instead of the requested 47317 (port free, not in Windows excluded ranges), then health/stream checks get ECONNREFUSED on 47317; the diff to proxy-daemon.ts has no port changes; not compared against merge base. HOME/USERPROFILE/CODEMIE_HOME pointed at a scratch dir."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 6012,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\" (exit 0). Script scans only the staged diff; staging changes would enable it. First attempt exited 1 with \"No container engine found\" while the rancher-desktop WSL distro timed out (Wsl/Service/0x8007274c); re-run after Docker recovered. Branch content is scanned by secrets-branch-diff."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7762,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Covers HEAD~1..HEAD only; the commit-msg hook enforces every commit, see commitlint-branch."
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 84545,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 952100,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "license-check, prices:check (4691 rows, 5 days old), lint and build passed; stopped at vitest --project unit (68 failed: same EPERM symlink, branch-name and local-install groups plus load flakes in hook.session-delivery, MetricsWriter, metrics-api-client.superseded, logger-write-error, continuation); --project cli never ran. prices:check is in npm run ci but not in .github/workflows/ci.yml."
+    },
+    {
+      "id": "commitlint-branch",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 8355,
+      "command": "npx commitlint --from 1a2e09bb4cabdb90f85f97ba8357cc0dbc9d541a --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": "All 5 branch commits checked, 0 problems. Added because .husky/commit-msg enforces every commit while the guide gate checks only the last one."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx lint-staged",
+      "notes": "Nothing staged, so the hook would run nothing; its eslint --max-warnings=0 is covered by lint and its adjacent __tests__ run by unit."
+    },
+    {
+      "id": "secrets-branch-diff",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 2935,
+      "command": "git diff 1a2e09bb4cabdb90f85f97ba8357cc0dbc9d541a...HEAD | docker run --rm -i -v D:/Projects/codemie-code/.gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "gitleaks v8.30.1 with repo .gitleaks.toml and --redact over the merge-base...HEAD diff (~103 KB): no leaks found. Local stand-in for the reusable-secrets-detection CI job (remote workflow, not run itself)."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml (GitHub PR title)",
+      "notes": "Needs an open GitHub PR; lints the PR title via a remote reusable workflow. Only CI can settle it."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/codeql.yml (GitHub CodeQL)",
+      "notes": "GitHub CodeQL analysis runs on PRs to main; needs GitHub CodeQL infrastructure. Only CI can settle it."
+    }
+  ],
+  "failures": {
+    "unit": "+ true\n\n ❯ src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts:524:61\n    522|     expect((error as Error).message).toBe('The local analytics proxy s…\n    523|     expect(existsSync(recordPath())).toBe(false);\n    524|     expect(existsSync(join(home, '.codemie', 'analytics'))).toBe(false…\n       |                                                             ^\n    525|     expect(existsSync(join(home, '.claude', 'settings.json'))).toBe(fa…\n    526|   });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[57/59]⎯\n\n FAIL  |unit| src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts > runLocalPlan > the local daemon's start failing inside the hold: its own error, the records as before, the folder gone, the lock free\nAssertionError: expected true to be false // Object.is equality\n\n- Expected\n+ Received\n\n- false\n+ true\n\n ❯ src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts:551:61\n    549|     expect(readFileSync(recordPath(), 'utf-8')).toBe(before);\n    550|     expect(readFileSync(connection, 'utf-8')).toBe(raw);\n    551|     expect(existsSync(join(home, '.codemie', 'analytics'))).toBe(false…\n       |                                                             ^\n    552|     expect(await withDaemonLock(1_000, async () => 'free')).toBe('free…\n    553|   }, 60_000);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[58/59]⎯\n\n FAIL  |unit| src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts > resolveJobCommand > resolves a symlinked entry to its realpath and builds argv the startup gate recognizes\nError: EPERM: operation not permitted, symlink 'C:\\Users\\DMYTRO~1\\AppData\\Local\\Temp\\codemie-job-cmd-LtuJ8W\\codemie.js' -> 'C:\\Users\\DMYTRO~1\\AppData\\Local\\Temp\\codemie-job-cmd-LtuJ8W\\codemie-shim'\n ❯ src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts:141:5\n    139|     const link = join(dir, 'codemie-shim');\n    140|     await writeFile(target, '');\n    141|     await symlink(target, link);\n       |     ^\n    142|     process.argv[1] = link;\n    143|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[59/59]⎯\n\n\n Test Files  9 failed | 3 passed (12)\n      Tests  59 failed | 500 passed | 7 skipped (566)\n   Start at  18:21:29\n   Duration  249.07s (transform 37.56s, setup 342ms, import 35.28s, tests 298.31s, environment 3ms)\n\n",
+    "integration": "AssertionError: expected 1 to be 7 // Object.is equality\n\n- Expected\n+ Received\n\n- 7\n+ 1\n\n ❯ tests/integration/cli-commands/skills.test.ts:254:29\n    252|       STUB_STDERR: 'CODEMIE_SKILL_EGRESS_BLOCKED audit attempt',\n    253|     });\n    254|     expect(result.exitCode).toBe(7);\n       |                             ^\n    255|     expect(result.stderr).toContain('CODEMIE_SKILL_EGRESS_BLOCKED');\n    256|   });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[27/34]⎯\n\n FAIL  |cli| tests/integration/completion/stdout-purity.test.ts > completion stdout purity > completion fish prints the script only, with pending migrations, update check and CODEMIE_DEBUG=true\nError: Test timed out in 30000ms.\nIf this is a long-running test, pass a timeout value as the last argument or configure it globally with \"testTimeout\".\n ❯ tests/integration/completion/stdout-purity.test.ts:116:5\n    114|\n    115|   for (const shell of ['bash', 'zsh', 'fish'] as const) {\n    116|     it(`completion ${shell} prints the script only, with pending migra…\n       |     ^\n    117|       const expected = await quietScript(shell);\n    118|       expect(expected.length).toBeGreaterThan(0);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[28/34]⎯\n\n FAIL  |cli| tests/integration/completion/stdout-purity.test.ts > completion stdout purity > completion fish prints the script only, with pending migrations, update check and CODEMIE_DEBUG=true\nError: EPERM, Permission denied: \\\\?\\C:\\Users\\DMYTRO~1\\AppData\\Local\\Temp\\codemie-completion-stdout-TTa07i '\\\\?\\C:\\Users\\DMYTRO~1\\AppData\\Local\\Temp\\codemie-completion-stdout-TTa07i'\n ❯ tests/integration/completion/stdout-purity.test.ts:52:7\n     50|     registryHits = 0;\n     51|     for (const home of homes.splice(0)) {\n     52|       rmSync(home, { recursive: true, force: true, maxRetries: 5, retr…\n       |       ^\n     53|     }\n     54|   });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[29/34]⎯\n\n\n Test Files  8 failed | 10 passed (18)\n      Tests  30 failed | 87 passed | 7 skipped (124)\n   Start at  18:39:46\n   Duration  484.79s (transform 39.62s, setup 426ms, import 18.59s, tests 1403.39s, environment 5ms)\n\n",
+    "full-ci": "    551|     expect(existsSync(join(home, '.codemie', 'analytics'))).toBe(false…\n       |                                                             ^\n    552|     expect(await withDaemonLock(1_000, async () => 'free')).toBe('free…\n    553|   }, 60_000);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[65/68]⎯\n\n FAIL  |unit| src/providers/plugins/sso/session/processors/metrics/__tests__/metrics-api-client.superseded.test.ts > MetricsSender with a superseded-credentials check > memoised check > lets concurrent failures share one in-flight check\nAssertionError: expected \"vi.fn()\" to be called 1 times, but got 0 times\n ❯ src/providers/plugins/sso/session/processors/metrics/__tests__/metrics-api-client.superseded.test.ts:216:60\n    214|\n    215|       const sends = [send(sender), send(sender), send(sender)].map((p)…\n    216|       await vi.waitFor(() => expect(credentialsSuperseded).toHaveBeenC…\n       |                                                            ^\n    217|       release(true);\n    218|       await Promise.all(sends);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[66/68]⎯\n\n FAIL  |unit| src/providers/plugins/sso/session/processors/metrics/__tests__/metrics-api-client.superseded.test.ts > MetricsSender with a superseded-credentials check > memoised check > counts the TTL from the moment the check answered, not from when it was asked\nAssertionError: expected \"vi.fn()\" to be called 1 times, but got 0 times\n ❯ src/providers/plugins/sso/session/processors/metrics/__tests__/metrics-api-client.superseded.test.ts:245:60\n    243|\n    244|       const first = expect(send(sender)).rejects.toThrow(/401/);\n    245|       await vi.waitFor(() => expect(credentialsSuperseded).toHaveBeenC…\n       |                                                            ^\n    246|       vi.advanceTimersByTime(TTL_MS * 2);\n    247|       release(true);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[67/68]⎯\n\n FAIL  |unit| src/providers/plugins/sso/session/processors/metrics/__tests__/MetricsWriter.test.ts > MetricsWriter.appendDeltas > appends one delta to a 20 000-line file quickly (a guard, not a benchmark)\nAssertionError: expected 1696.5027 to be less than 1000\n ❯ src/providers/plugins/sso/session/processors/metrics/__tests__/MetricsWriter.test.ts:169:43\n    167|     expect(result.written).toBe(1);\n    168|     // Guards against a full-file rewrite or a quadratic scan (seconds…\n    169|     expect(performance.now() - startedAt).toBeLessThan(1000);\n       |                                           ^\n    170|   });\n    171|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[68/68]⎯\n\n\n Test Files  14 failed | 868 passed (882)\n      Tests  68 failed | 17117 passed | 132 skipped (17317)\n   Start at  18:55:25\n   Duration  824.92s (transform 246.40s, setup 20.92s, import 846.85s, tests 3439.64s, environment 504ms)\n\n"
+  }
+}

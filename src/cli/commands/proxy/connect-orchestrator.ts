@@ -117,6 +117,7 @@ import { confirmLocalReplacement, isLocalFolderMachine, replaceLocalFolder } fro
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   PROFILE_SOURCE_LABELS,
+  recordedProfileHint,
   confirmConnectDestination,
   destinationSaver,
   hasBackgroundConnector,
@@ -150,6 +151,8 @@ export interface ConnectOptions {
   /** Replace client config CodeMie did not write (`--overwrite`). */
   overwrite?: boolean;
   verbose?: boolean;
+  /** Never ask which profile to use over a recorded one (the `codemie setup` reconnect). */
+  keepRecordedProfile?: boolean;
   /** Pin a specific model for the Codex desktop target. */
   model?: string;
   /**
@@ -631,6 +634,7 @@ async function rollbackOwnDaemon(pid: number): Promise<void> {
  * spool stays for the daemon started here. One that is still alive afterwards
  * throws, so nothing is started and no answer is confirmed while it can send.
  * Called under the daemon lock.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureDaemon(
   requested: RequestedDaemonConfig,
@@ -1261,7 +1265,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     }
 
     // Before SSO, the daemon or any config is touched: an unreadable stored destination refuses here.
-    const destinationOptions = { profile: opts.profile, yes: Boolean(opts.yes), clientLabel: label, commandExample };
+    const destinationOptions = {
+      profile: opts.profile,
+      yes: Boolean(opts.yes),
+      clientLabel: label,
+      commandExample,
+      ...(opts.keepRecordedProfile && { keepRecordedProfile: true }),
+    };
     // Over the local folder every connect replaces it with the project: the one daemon has one destination.
     localFolder = await isLocalFolderMachine();
     const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets) || localFolder, destinationOptions);
@@ -1282,6 +1292,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     // record, keeps the record's folder.
     const fromWorkingFolder = resolved.profileSource !== 'record' || foundIn === 'local' || foundIn === 'global';
     recordedDir = fromWorkingFolder ? await profileDirToRecord(profile) : undefined;
+    const profileHint = recordedProfileHint(profile, 'recordNote' in resolved ? resolved.recordNote : undefined);
     // Resolved here because the confirmation header needs the profile and the effective URL.
     otlpDisplay = activeTargets.claudeCodeOtlp
       ? {
@@ -1290,14 +1301,16 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
             ? resolveProfileCodeMieUrl(config.baseUrl, config.codeMieUrl)
             : undefined,
           routedClients: routePlan.routed.map((member) => MEMBER_LABELS[member]),
+          ...(profileHint ? { profileHint } : {}),
         }
       : undefined;
+    const hintSuffix = profileHint ? ` ${profileHint}` : '';
     const printProfileLine = () => console.log(verbose
       ? chalk.cyan(
         `Using profile: ${profile} ` +
-        `(source: ${PROFILE_SOURCE_LABELS[resolved.profileSource]})`
+        `(source: ${PROFILE_SOURCE_LABELS[resolved.profileSource]})${hintSuffix}`
       )
-      : chalk.cyan(`Using profile: ${profile}`));
+      : chalk.cyan(`Using profile: ${profile}${hintSuffix}`));
     // The confirmation prompt opens with its own `Using profile:` summary line, so this
     // one is skipped when that prompt will be shown to avoid printing it twice. The
     // non-interactive-without-`--yes` case already threw above.

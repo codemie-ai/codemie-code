@@ -253,3 +253,27 @@ describe('a session that fired a hook in an excluded folder', () => {
     expect(receivedSessions()).toContain('chat-1');
   });
 });
+
+describe('Copilot with no local daemon', () => {
+  it.each([
+    {
+      client: 'Copilot CLI userPromptTransformed',
+      make: () => new CopilotCliOtlpPlugin(),
+      hook: JSON.stringify({ sessionId: 'down-1', cwd: tracked, timestamp: 1_764_000_000_000, codemieEventName: 'userPromptTransformed', prompt: 'hi' }),
+    },
+    {
+      client: 'Copilot Chat UserPromptSubmit',
+      make: () => new CopilotChatOtlpPlugin(),
+      hook: JSON.stringify({ hook_event_name: 'UserPromptSubmit', timestamp: '2026-11-25T10:00:00.000Z', session_id: 'down-1', cwd: tracked, prompt: 'hi' }),
+    },
+  ])('$client: the event is dropped, no block output', async ({ make, hook }) => {
+    rmSync(join(codemieHome, 'proxy-daemon.json'));
+    const log = vi.spyOn(console, 'log');
+
+    await make().processOtlpEvent(hook, deps());
+
+    expect(log.mock.calls).toEqual([]);
+    expect(received).toEqual([]);
+    log.mockRestore();
+  });
+});

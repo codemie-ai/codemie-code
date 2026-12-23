@@ -8,7 +8,7 @@ import type { CollectionPolicy } from '@/agents/core/types.js';
 import {
   isSessionExcluded,
   markSessionExcluded,
-} from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-exclusion-mark.js';
+} from '@/agents/core/analytics-exclusion-mark.js';
 import { leadAdmits } from '../../analytics/sync/policy.js';
 
 export class LocalPolicy implements CollectionPolicy {
@@ -54,5 +54,10 @@ export class LocalPolicy implements CollectionPolicy {
   /** No event of the local folder names a project: the working folder's config and the pin are not asked. */
   eventProject(): string {
     return '';
+  }
+
+  /** An enforced event whose batch the local intake did not take goes on, the event dropped: no sign-in to protect. */
+  onBatchNotTaken(): 'block' | 'pass' {
+    return 'pass';
   }
 }

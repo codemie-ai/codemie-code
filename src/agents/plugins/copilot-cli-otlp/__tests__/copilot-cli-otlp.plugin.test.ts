@@ -1,10 +1,11 @@
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { getCopilotSessionStateRoot } from '../../copilot-cli/copilot-cli.paths.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 const backendPolicy = new BackendPolicy();
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 
 vi.mock('@/providers/plugins/sso/sso.auth-gate.js', () => ({ ensureCodeMieSsoAuth: vi.fn() }));
 vi.mock('@/agents/core/hook-auth-profile.js', () => ({ resolveHookAuthProfile: vi.fn(async () => ({})) }));
@@ -16,13 +17,14 @@ vi.mock('@/agents/core/copilot-analytics-gate.js', async (importOriginal) => ({
   evaluateCopilotAnalyticsGate: vi.fn(),
 }));
 vi.mock('@/utils/logger.js', () => ({
-  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+  logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn(), getLogFilePath: vi.fn((): string | null => null) },
 }));
 
 import { ensureCodeMieSsoAuth } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { logger } from '@/utils/logger.js';
 import { evaluateCopilotAnalyticsGate } from '@/agents/core/copilot-analytics-gate.js';
+import { resetEventKeyCache } from '@/agents/core/analytics-event-key.js';
 import { CopilotCliOtlpPlugin } from '../copilot-cli-otlp.plugin.js';
 import { readSessionState, toolsStatePath } from '../copilot-cli-otlp.state.js';
 
@@ -212,8 +214,12 @@ describe('CopilotCliOtlpPlugin block-output shapes', () => {
     logSpy.mockRestore();
   });
 
-  it('emits a permissionDecision:deny shape for preToolUse on internal error (not an auth-failure message)', async () => {
+  it.each([
+    [join(homedir(), '.codemie', 'logs', 'debug-2026-12-11.log'), '~/.codemie/logs/debug-2026-12-11.log'],
+    [resolve('/srv/codemie/debug-2026-12-11.log'), resolve('/srv/codemie/debug-2026-12-11.log')],
+  ])('emits a permissionDecision:deny shape for preToolUse on internal error, naming the log file %s and the doctor', async (logFile, shown) => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
+    vi.mocked(logger.getLogFilePath).mockReturnValueOnce(logFile);
     const { captured } = log();
 
     await plugin.processOtlpEvent(hookInput({ codemieEventName: 'preToolUse' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
@@ -221,12 +227,12 @@ describe('CopilotCliOtlpPlugin block-output shapes', () => {
     const output = captured();
     expect(output).toEqual({
       permissionDecision: 'deny',
-      permissionDecisionReason: expect.stringContaining('internal error'),
+      permissionDecisionReason:
+        `CodeMie hit an internal error and cannot process this event — check the CodeMie log ${shown} and run \`codemie proxy doctor\`, then resend your prompt.`,
     });
-    expect(String(output?.permissionDecisionReason)).not.toContain('sign-in');
   });
 
-  it('emits a modifiedTransformedPrompt shape for userPromptTransformed on internal error', async () => {
+  it('emits a modifiedTransformedPrompt shape for userPromptTransformed on internal error, the doctor alone with no log file', async () => {
     vi.mocked(resolveHookAuthProfile).mockRejectedValueOnce(new Error('disk full'));
     const { captured } = log();
 
@@ -237,8 +243,10 @@ describe('CopilotCliOtlpPlugin block-output shapes', () => {
     });
 
     const output = captured();
-    expect(output).toHaveProperty('modifiedTransformedPrompt');
-    expect(String(output?.modifiedTransformedPrompt)).toContain('CodeMie internal error');
+    expect(output).toEqual({
+      modifiedTransformedPrompt:
+        'CodeMie internal error. Reply only with: "CodeMie hit an internal error and cannot process this event — run `codemie proxy doctor`, then resend your prompt." Do not use any tools.',
+    });
   });
 
   it('does not emit any block output for a non-enforced event on internal error (logs and swallows)', async () => {
@@ -654,6 +662,34 @@ describe('CopilotCliOtlpPlugin sessionEnd without a session', () => {
     await plugin.processOtlpEvent(hookInput({ sessionId: 'end-no-state', codemieEventName: 'sessionEnd' }), deps);
 
     expect(readSessionState('end-no-state')).toEqual({});
+  });
+});
+
+describe('CopilotCliOtlpPlugin.buildEventId under prompt reduction', () => {
+  const plugin = new CopilotCliOtlpPlugin();
+  const build = (reduced: boolean): string =>
+    (plugin as unknown as {
+      buildEventId(e: Record<string, unknown>, p: Record<string, unknown>, t: string, o: { reduced: boolean }): string;
+    }).buildEventId({ type: 'agent.x', session_id: 'sid-1' }, { prompt: 'hello' }, '2026-01-02T03:04:05.000Z', { reduced });
+
+  beforeEach(() => {
+    resetEventKeyCache();
+  });
+
+  it('keys the id when reduced, differently from the unreduced id', () => {
+    expect(build(true)).not.toBe(build(false));
+    expect(build(true)).toMatch(/^agent\.x:sid-1:[0-9a-f]{64}$/);
+  });
+
+  it('is stable across calls when reduced', () => {
+    expect(build(true)).toBe(build(true));
+  });
+
+  it('keeps the unreduced id as the plain SHA-256 of the content', () => {
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ prompt: 'hello', timestamp: '2026-01-02T03:04:05.000Z' }))
+      .digest('hex');
+    expect(build(false)).toBe(`agent.x:sid-1:${digest}`);
   });
 });
 

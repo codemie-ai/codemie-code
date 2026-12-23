@@ -352,6 +352,9 @@ function buildCodexCatalog(models: RankedModel[], labelIndex: Map<string, string
       support_verbosity: true,
       default_verbosity: 'medium',
       apply_patch_tool_type: 'freeform',
+      // `text_and_image` makes Codex add `search_content_types: ["text","image"]` to its
+      // `web_search` tool. Bedrock-routed GPT deployments reject that field with HTTP 400 on
+      // every turn, because the tool is sent with each request; `text` omits it (EPMCDME-18864).
       web_search_tool_type: 'text',
       truncation_policy: {
         mode: 'tokens',

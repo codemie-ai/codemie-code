@@ -168,3 +168,64 @@ describe('rawPricesFromLiteLlm: bare-name aliases and local fallbacks', () => {
     expect(raw['claude-3-5-haiku']).toMatchObject({ input: 8e-7, output: 4e-6, cache_read: 8e-8, origin: 'local' });
   });
 });
+
+describe('isPricedRow for image models', () => {
+  it('accepts an image_generation row that bills both input and output by the token', () => {
+    expect(isPricedRow({ input_cost_per_token: 5e-7, output_cost_per_token: 3e-6, mode: 'image_generation' })).toBe(true);
+  });
+
+  it('rejects an image_generation row with an input rate alone (its output is billed per image)', () => {
+    expect(isPricedRow({ input_cost_per_token: 5e-7, mode: 'image_generation' })).toBe(false);
+  });
+});
+
+describe('rawPricesFromLiteLlm: missing 1-hour cache-write rate on a Bedrock geography row', () => {
+  const regional = {
+    input_cost_per_token: 1.1e-6,
+    output_cost_per_token: 5.5e-6,
+    cache_read_input_token_cost: 1.1e-7,
+    cache_creation_input_token_cost: 1.375e-6,
+    mode: 'chat',
+  };
+  const APAC = 'apac.anthropic.claude-haiku-4-5-20251001-v1:0';
+
+  it('takes the 1-hour rate of a sibling geography row whose other rates are the same', () => {
+    const out = rawPricesFromLiteLlm({
+      [APAC]: regional,
+      'jp.anthropic.claude-haiku-4-5-20251001-v1:0': { ...regional, cache_creation_input_token_cost_above_1hr: 2.2e-6 },
+    });
+    expect(out[APAC]).toMatchObject({ cache_write: 1.375e-6, cache_write_1h: 2.2e-6 });
+  });
+
+  it('copies nothing from a sibling at a different tier', () => {
+    const out = rawPricesFromLiteLlm({
+      [APAC]: regional,
+      'global.anthropic.claude-haiku-4-5-20251001-v1:0': {
+        input_cost_per_token: 1e-6,
+        output_cost_per_token: 5e-6,
+        cache_read_input_token_cost: 1e-7,
+        cache_creation_input_token_cost: 1.25e-6,
+        cache_creation_input_token_cost_above_1hr: 2e-6,
+      },
+      'us-gov.anthropic.claude-haiku-4-5-20251001-v1:0': { ...regional, input_cost_per_token: 1.2e-6, cache_creation_input_token_cost_above_1hr: 2.4e-6 },
+    });
+    expect(out[APAC].cache_write_1h).toBeUndefined();
+  });
+
+  it('never replaces a 1-hour rate the row lists, and leaves non-geography rows alone', () => {
+    const out = rawPricesFromLiteLlm({
+      [APAC]: { ...regional, cache_creation_input_token_cost_above_1hr: 2.5e-6 },
+      'us.anthropic.claude-haiku-4-5-20251001-v1:0': { ...regional, cache_creation_input_token_cost_above_1hr: 2.2e-6 },
+      'aihubmix/claude-haiku-4-5': regional,
+    });
+    expect(out[APAC].cache_write_1h).toBe(2.5e-6);
+    expect(out['aihubmix/claude-haiku-4-5'].cache_write_1h).toBeUndefined();
+  });
+
+  it('fills the APAC Haiku 4.5 row of the bundled file', async () => {
+    const { readFileSync } = await import('node:fs');
+    const { join } = await import('node:path');
+    const bundled = JSON.parse(readFileSync(join(__dirname, '..', 'litellm', 'model_prices.json'), 'utf-8')) as Record<string, LiteLlmRow>;
+    expect(rawPricesFromLiteLlm(bundled)[APAC].cache_write_1h).toBe(2.2e-6);
+  });
+});
