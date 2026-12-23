@@ -115,6 +115,30 @@ describe('awaiting-login listener', () => {
       });
     });
 
+    it('asks for a user sign-in for a model call and a background one for anything else', async () => {
+      const onSignInRequest = vi.fn().mockResolvedValue('please sign in');
+      const { url } = await start({ gatewayKey: KEY, onSignInRequest });
+      const headers = { Authorization: `Bearer ${KEY}` };
+
+      await fetch(`${url}/v1/messages`, { method: 'POST', headers, body: '{}' });
+      await fetch(`${url}/v1/llm_models?include_all=true`, { headers });
+
+      expect(onSignInRequest.mock.calls).toEqual([['user'], ['background']]);
+    });
+
+    it('answers the plain message and starts no sign-in for the proxy watcher\'s health check', async () => {
+      const onSignInRequest = vi.fn().mockResolvedValue('please sign in');
+      const { url } = await start({ gatewayKey: KEY, onSignInRequest });
+
+      const res = await fetch(`${url}/v1/llm_models?include_all=true`, {
+        headers: { Authorization: `Bearer ${KEY}`, 'X-CodeMie-Health-Check': '1' },
+      });
+
+      expect(res.status).toBe(401);
+      expect(await res.json()).toEqual({ type: 'error', error: { type: 'authentication_error', message: MESSAGE } });
+      expect(onSignInRequest).not.toHaveBeenCalled();
+    });
+
     it('falls back to the plain message when the sign-in hook rejects', async () => {
       const onSignInRequest = vi.fn().mockRejectedValue(new Error('spawn failed'));
       const { url } = await start({ gatewayKey: KEY, onSignInRequest });

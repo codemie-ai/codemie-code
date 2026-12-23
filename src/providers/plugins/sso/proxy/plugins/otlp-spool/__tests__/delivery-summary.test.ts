@@ -7,9 +7,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { summarizeSpoolDelivery } from '../delivery-summary.js';
+import { sessionDeliveryFacts, summarizeSpoolDelivery } from '../delivery-summary.js';
 import { createStatus, type SessionStatus } from '../session-status.js';
-import { spoolRoot, statusFile, streamFile, type SpoolStream } from '../spool-paths.js';
+import { heldFile, spoolRoot, statusFile, streamFile, type SpoolStream } from '../spool-paths.js';
 
 describe('summarizeSpoolDelivery', () => {
   let home: string;
@@ -61,6 +61,12 @@ describe('summarizeSpoolDelivery', () => {
     expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 60 + 50 + 30, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
+  it('counts native telemetry held for the reduction decision as unsent, but not as on hold', async () => {
+    await session('undecided', {});
+    await writeFile(heldFile('undecided', 'logsJson'), 'x'.repeat(70));
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 70, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+  });
+
   it('flags a mismatch hold only while the session has pending data', async () => {
     const hold = (s: SessionStatus): void => { s.holds = { session: { reason: 'analytics_endpoint_mismatch', since: 1 } }; };
     await session('held', { hooks: 10 }, hold);
@@ -100,7 +106,7 @@ describe('summarizeSpoolDelivery', () => {
       s.holds = { session: { reason: 'publication_stopped', since: 1 } };
       s.delivery = { hooks: failure(0, 100, 1000, 'request_error') };
     });
-    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 120, heldBytes: 120, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 120, heldBytes: 120, heldByReason: { publication_stopped: 120 }, heldSessions: { publication_stopped: 1 }, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('counts the bytes of sessions held as a whole, across sessions, as held', async () => {
@@ -112,6 +118,17 @@ describe('summarizeSpoolDelivery', () => {
     expect(summary.heldBytes).toBe(150);
   });
 
+  it('sums the held bytes per reason across sessions; heldBytes keeps its meaning (the total)', async () => {
+    await session('consent-a', { hooks: 30 }, (s) => { s.holds = { session: { reason: 'work_consent_required', since: 1 } }; });
+    await session('consent-b', { hooks: 20, logs: 5 }, (s) => { s.holds = { session: { reason: 'work_consent_required', since: 1 } }; });
+    await session('stopped', { hooks: 100 }, (s) => { s.holds = { session: { reason: 'publication_stopped', since: 1 } }; });
+    await session('healthy', { hooks: 500 });
+    const summary = await summarizeSpoolDelivery();
+    expect(summary.heldByReason).toEqual({ work_consent_required: 55, publication_stopped: 100 });
+    expect(summary.heldSessions).toEqual({ work_consent_required: 2, publication_stopped: 1 });
+    expect(summary.heldBytes).toBe(155);
+  });
+
   it('does not count a hold the status names on its own, or the short wait of a new session, as held', async () => {
     for (const reason of ['analytics_endpoint_mismatch', 'publication_contract_unavailable', 'organization_encoding_unsupported', 'stamp_pending'] as const) {
       await session(reason, { hooks: 10 }, (s) => { s.holds = { session: { reason, since: 1 } }; });
@@ -119,12 +136,15 @@ describe('summarizeSpoolDelivery', () => {
     const summary = await summarizeSpoolDelivery();
     expect(summary.pendingBytes).toBe(40);
     expect(summary).not.toHaveProperty('heldBytes');
+    expect(summary).not.toHaveProperty('heldByReason');
   });
 
   it('does not count a session held on a single stream, nor a held session with nothing pending', async () => {
     await session('stream-held', { hooks: 100, logs: 20 }, (s) => { s.holds = { logs: { reason: 'otlp_unparseable', since: 1 } }; });
     await session('drained', { hooks: 10 }, (s) => { s.cursors.hooks = 10; s.holds = { session: { reason: 'publication_stopped', since: 1 } }; });
-    expect(await summarizeSpoolDelivery()).not.toHaveProperty('heldBytes');
+    const summary = await summarizeSpoolDelivery();
+    expect(summary).not.toHaveProperty('heldBytes');
+    expect(summary).not.toHaveProperty('heldByReason');
   });
 
   it('keeps the failure of a stream that is held on its own, because that stream is still retried', async () => {
@@ -234,5 +254,84 @@ describe('summarizeSpoolDelivery', () => {
       s.lastLoss = { reason: 'delivery_failed', at: 3_000, bytes: 50 };
     });
     expect((await summarizeSpoolDelivery()).latestDrop).toEqual({ reason: 'delivery_failed', at: 3_000, local: true });
+  });
+});
+
+describe('sessionDeliveryFacts', () => {
+  let home: string;
+  let prev: string | undefined;
+
+  beforeEach(async () => {
+    prev = process.env.CODEMIE_HOME;
+    home = await mkdtemp(join(tmpdir(), 'otlp-session-facts-'));
+    process.env.CODEMIE_HOME = home;
+    await mkdir(spoolRoot(), { recursive: true });
+  });
+  afterEach(async () => {
+    if (prev === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = prev;
+    await rm(home, { recursive: true, force: true });
+  });
+
+  async function session(id: string, sizes: Partial<Record<SpoolStream, number>>, patch: (status: SessionStatus) => void = () => undefined): Promise<void> {
+    for (const [stream, size] of Object.entries(sizes)) await writeFile(streamFile(id, stream as SpoolStream), 'x'.repeat(size));
+    const status = createStatus();
+    patch(status);
+    await writeFile(statusFile(id), JSON.stringify(status));
+  }
+
+  it('answers the unsent bytes of a session without a status', async () => {
+    await writeFile(streamFile('bare', 'hooks'), 'x'.repeat(12));
+    expect(await sessionDeliveryFacts('bare')).toEqual({ unsentBytes: 12 });
+  });
+
+  it('answers the hold reason, ending discard, project and last delivery of one session', async () => {
+    await session('held', { hooks: 10, logs: 5 }, (s) => {
+      s.cursors.hooks = 4;
+      s.holds = { session: { reason: 'work_consent_required', since: 1 } };
+      s.endingDiscard = { reason: 'session_project_conflict', stream: 'hooks', bytes: 3, at: 9 };
+      s.project = 'Proj';
+      s.lastDeliveryAt = 1_700;
+      s.delivery = { hooks: { reason: 'delivery_failed', since: 1, cursor: 4, end: 10, attempts: 1, nextAt: 5_000 } };
+    });
+    expect(await sessionDeliveryFacts('held')).toEqual({
+      unsentBytes: 11,
+      holdReason: 'work_consent_required',
+      endingDiscardReason: 'session_project_conflict',
+      project: 'Proj',
+      lastDeliveryAt: 1_700,
+    });
+  });
+
+  it('answers the live failure that retries first of a session held on no stream', async () => {
+    await session('failing', { hooks: 100, logs: 50 }, (s) => {
+      s.delivery = {
+        hooks: { reason: 'destination_unavailable', since: 1, cursor: 0, end: 100, attempts: 1, nextAt: 3_000 },
+        logs: { reason: 'delivery_failed', since: 1, cursor: 0, end: 50, attempts: 1, nextAt: 2_000 },
+      };
+    });
+    expect((await sessionDeliveryFacts('failing')).failure).toEqual({ reason: 'delivery_failed', nextAt: 2_000 });
+  });
+
+  it('answers a backend rejection before a failure of another stream that retries sooner', async () => {
+    await session('rejected', { hooks: 100, logs: 50, traces: 20 }, (s) => {
+      s.delivery = {
+        hooks: { reason: 'delivery_rejected', detail: 'http_413', since: 1, cursor: 0, end: 100, attempts: 1, nextAt: 3_000 },
+        logs: { reason: 'delivery_failed', since: 1, cursor: 0, end: 50, attempts: 1, nextAt: 2_000 },
+        traces: { reason: 'delivery_rejected', detail: 'http_400', since: 1, cursor: 0, end: 20, attempts: 1, nextAt: 2_500 },
+      };
+    });
+    expect((await sessionDeliveryFacts('rejected')).failure).toEqual({ reason: 'delivery_rejected', detail: 'http_400', nextAt: 2_500 });
+  });
+
+  it('answers native telemetry held for the reduction decision as unsent bytes', async () => {
+    await session('undecided', {});
+    await writeFile(heldFile('undecided', 'logsJson'), 'x'.repeat(70));
+    expect(await sessionDeliveryFacts('undecided')).toEqual({ unsentBytes: 70 });
+  });
+
+  it('answers no unsent bytes for a drained session', async () => {
+    await session('done', { hooks: 10 }, (s) => { s.cursors.hooks = 10; });
+    expect(await sessionDeliveryFacts('done')).toEqual({ unsentBytes: 0 });
   });
 });

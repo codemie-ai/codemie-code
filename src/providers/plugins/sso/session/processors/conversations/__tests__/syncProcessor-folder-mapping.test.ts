@@ -126,6 +126,50 @@ describe('createSyncProcessor — Copilot folder mapping', () => {
     expect(upsertConversation.mock.calls[0][3]).toBe('gemini');
   });
 
+  it.each([
+    ['codemie-agy', 'agy'],
+    ['codemie-agy-acp', 'agy-acp'],
+  ])('routes %s sessions to the agy folder', async (clientType, agentName) => {
+    const { createSyncProcessor } = await import('../syncProcessor.js');
+
+    const sessionsDir = join(tempHome, 'sessions');
+    mkdirSync(sessionsDir, { recursive: true });
+    writeFileSync(
+      join(sessionsDir, `sess-${agentName}_conversation.jsonl`),
+      JSON.stringify({
+        payloadId: 'agy-conv-1@0',
+        timestamp: Date.now(),
+        isTurnContinuation: false,
+        historyIndices: [0, 0],
+        messageCount: 2,
+        payload: {
+          conversationId: 'agy-conv-1',
+          history: [
+            { role: 'User', message: 'hello', history_index: 0 },
+            { role: 'Assistant', message: 'world', history_index: 0 },
+          ],
+        },
+        status: 'pending',
+      }) + '\n'
+    );
+
+    const processor = createSyncProcessor();
+    const result = await processor.process(
+      { sessionId: `sess-${agentName}`, agentName } as never,
+      {
+        apiBaseUrl: 'http://localhost:4000',
+        cookies: '',
+        clientType,
+        version: '0.0.0',
+        dryRun: false,
+      } as never,
+    );
+
+    expect(result.success).toBe(true);
+    expect(upsertConversation).toHaveBeenCalledTimes(1);
+    expect(upsertConversation.mock.calls[0][3]).toBe('agy');
+  });
+
   it('routes codemie-opencode-acp sessions to the opencode folder', async () => {
     const { createSyncProcessor } = await import('../syncProcessor.js');
 

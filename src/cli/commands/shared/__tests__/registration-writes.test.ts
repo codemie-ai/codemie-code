@@ -128,30 +128,42 @@ describe('registerAllOrAbort', () => {
 });
 
 describe('persistPartialWrites', () => {
-  it('saves the already-written items alongside the untouched ones', async () => {
+  const merge = {
+    add: (_previous: { id: string }, written: { id: string }) => written,
+    remove: () => null,
+  };
+
+  it('saves the list with what the batch already wrote', async () => {
     const { persistPartialWrites } = await import('../helpers.js');
+    const { RegistrationList } = await import('../registration-targets.js');
+    const list = new RegistrationList([{ id: 'untouched' }], merge);
+    list.added({ id: 'written' });
     const save = vi.fn(async () => {});
 
-    await persistPartialWrites([{ id: 'written' }], [{ id: 'untouched' }], save);
+    await persistPartialWrites(list, save);
 
     expect(save).toHaveBeenCalledWith([{ id: 'untouched' }, { id: 'written' }]);
   });
 
-  it('does not save at all when nothing was written', async () => {
+  it('does not save at all when the batch changed nothing', async () => {
     const { persistPartialWrites } = await import('../helpers.js');
+    const { RegistrationList } = await import('../registration-targets.js');
     const save = vi.fn(async () => {});
 
-    await persistPartialWrites([], [{ id: 'untouched' }], save);
+    await persistPartialWrites(new RegistrationList([{ id: 'untouched' }], merge), save);
 
     expect(save).not.toHaveBeenCalled();
   });
 
   it('swallows a save failure so it cannot mask the original registration error', async () => {
     const { persistPartialWrites } = await import('../helpers.js');
+    const { RegistrationList } = await import('../registration-targets.js');
+    const list = new RegistrationList<{ id: string }>([], merge);
+    list.added({ id: 'written' });
     const save = vi.fn(async () => {
       throw new Error('config write failed');
     });
 
-    await expect(persistPartialWrites([{ id: 'written' }], [], save)).resolves.toBeUndefined();
+    await expect(persistPartialWrites(list, save)).resolves.toBeUndefined();
   });
 });

@@ -1,5 +1,6 @@
 import type { AgentMetadata, HookTransformer } from '../../core/types.js';
 import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
+import { getAgentLauncherCommand } from '../../core/agent-aliases.js';
 import { GeminiHookTransformer } from './gemini.hook-transformer.js';
 import { GeminiSessionAdapter } from './gemini.session-adapter.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
@@ -26,11 +27,25 @@ const GEMINI_SUPPORTED_VERSION = '0.59.0';
  */
 const GEMINI_MINIMUM_SUPPORTED_VERSION = '0.29.5';
 
+/** Date codemie-gemini and codemie-gemini-acp are removed in favour of codemie-agy. */
+const GEMINI_REMOVE_ON = '2027-06-30';
+
+/** Retires a Gemini launcher: it runs the `replacedBy` agent in its place, and its description says so. */
+export function retiredInFavourOf(
+  description: string,
+  replacedBy: string,
+): Required<Pick<AgentMetadata, 'description' | 'deprecation'>> {
+  return {
+    description: `${description} (deprecated: runs ${getAgentLauncherCommand(replacedBy)} instead)`,
+    deprecation: { replacedBy, removeOn: GEMINI_REMOVE_ON },
+  };
+}
+
 // Define metadata first (used by both lifecycle and analytics)
 const metadata = {
   name: 'gemini',
   displayName: 'Gemini CLI',
-  description: 'Google Gemini CLI - AI coding assistant',
+  ...retiredInFavourOf('Google Gemini CLI - AI coding assistant', 'agy'),
 
   npmPackage: '@google/gemini-cli',
   cliCommand: 'gemini',

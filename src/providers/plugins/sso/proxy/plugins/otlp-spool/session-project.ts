@@ -41,13 +41,24 @@ export type DeliveryLossReason = (typeof DELIVERY_LOSS_REASONS)[number];
  * A loss keeps its hold reason, except an expired `stamp_pending`, which is `no_evidence_timeout`.
  * `no_project`: the tick discarded the backlog of a session that has hook events but no CodeMie project.
  * `project_conflict_discard`: the backlog of a session whose folders belong to different CodeMie projects was discarded.
+ * `native_hold_cap`: native telemetry dropped at `MAX_HELD_NATIVE_BYTES`. `native_unreduced_discard`: raw native data a
+ * turn to reduction could not rewrite was discarded (EPMCDME-19136).
  */
-export type LossReason = Exclude<HoldReason, 'stamp_pending'> | 'no_evidence_timeout' | 'no_project' | 'project_conflict_discard' | DeliveryLossReason;
+export type LossReason =
+  | Exclude<HoldReason, 'stamp_pending'>
+  | 'no_evidence_timeout'
+  | 'no_project'
+  | 'project_conflict_discard'
+  | 'native_hold_cap'
+  | 'native_unreduced_discard'
+  | DeliveryLossReason;
 export const LOSS_REASONS: readonly LossReason[] = [
   ...HOLD_REASONS.filter((reason): reason is Exclude<HoldReason, 'stamp_pending'> => reason !== 'stamp_pending'),
   'no_evidence_timeout',
   'no_project',
   'project_conflict_discard',
+  'native_hold_cap',
+  'native_unreduced_discard',
   ...DELIVERY_LOSS_REASONS,
 ];
 
@@ -146,6 +157,16 @@ export function hookEventProjectNames(event: unknown): string[] {
   collect(event);
   collect((event as Record<string, unknown> | null)?.['raw']);
   return names;
+}
+
+/**
+ * The hook's reduction decision (EPMCDME-17748): true when the event carries `analytics_reduction: true`, at the top
+ * level or inside `raw`. Absent or any other value = the hook did not decide reduction for this event.
+ */
+export function hookEventReduced(event: unknown): boolean {
+  const reduced = (holder: unknown): boolean =>
+    typeof holder === 'object' && holder !== null && (holder as Record<string, unknown>)['analytics_reduction'] === true;
+  return reduced(event) || reduced((event as Record<string, unknown> | null)?.['raw']);
 }
 
 export type ProjectDecision =

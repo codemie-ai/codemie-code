@@ -26,6 +26,7 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { renderHint } from '@/utils/hint.js';
 import { adviceForReason } from './analytics-hints.js';
 import { hasClaudeCodeOtlpHooks } from './connectors/claude-code-otlp.js';
+import { readDesktopGateway } from './connectors/desktop.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
@@ -121,8 +122,21 @@ export function storeForConnector(connectorId: AnalyticsConnectorId): AnalyticsS
   };
 }
 
+/** The command that sends sessions held locally once what held them is resolved. */
+export const RESEND_COMMAND = 'codemie proxy analytics resend';
+
 export function errorMessage(error: unknown): string {
   return error instanceof ConfigurationError ? error.message : error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * The sentence a command prints where it needs a project destination and the machine's destination is the local
+ * folder; none under a CodeMie project. The collection's resolver is loaded on demand: a static import would load the
+ * daemon's cold start with every command module that imports this one.
+ */
+export async function localFolderSentence(): Promise<string | undefined> {
+  const { backgroundCollection } = await import('@/cli/commands/shared/analytics-collection/resolve.js');
+  return (await backgroundCollection()).noProjectDestination;
 }
 
 export async function withErrorHandling(action: () => Promise<void>): Promise<void> {
@@ -220,6 +234,14 @@ async function connectorState(entry: AnalyticsConnector): Promise<ConnectorState
   } catch (error) {
     logger.debug(`[proxy analytics] ${entry.id} activity check failed:`, error);
     unreadable = true;
+  }
+  // Claude Desktop alone is a Claude analytics channel for enable/disable, though `isActive` (hooks) ignores it
+  if (!active && entry.id === CLAUDE_CODE_OTLP_AGENT_NAME) {
+    try {
+      active = Boolean(await readDesktopGateway());
+    } catch (error) {
+      logger.debug('[proxy analytics] Claude Desktop gateway read failed:', error);
+    }
   }
   if ('invalid' in (await entry.readScope())) {
     unreadable = true;

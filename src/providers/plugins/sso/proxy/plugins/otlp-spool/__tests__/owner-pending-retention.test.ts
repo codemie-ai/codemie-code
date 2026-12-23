@@ -6,6 +6,7 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 import { mkdtemp, readdir, readFile, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -34,7 +35,7 @@ vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn(), info: vi.fn(), w
 
 const SESSION = 'sess-r3';
 const API = 'https://api.example.com/code-assistant-api';
-const credentials = { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: API, email: 'a@example.com' };
+const credentials = toSSOAuth({ type: 'cookie', record: { cookies: { _oauth2_proxy: 'cookie-A' }, apiUrl: API, email: 'a@example.com' } }, API);
 const T0 = Date.UTC(2026, 10, 3, 9);
 const MIN = 60_000;
 const DAY = 24 * 60 * MIN;
@@ -95,14 +96,14 @@ describe('owner-pending handover keeps the original age as an exact range', () =
     return n;
   };
 
-  async function holdAtT0(d: Daemon): Promise<void> {
+  async function holdAtT0(d: Daemon, extra: { undelivered?: true } = {}): Promise<void> {
     const fields = {
       session_id: SESSION, launch_mode: 'native' as const, routed_via_codemie: false, routing_proof: 'unproven' as const,
       project: 'A', project_source: 'none' as const, api_identity: d.apiIdentity(API), collection_generation: 0,
     };
     const stored = await d.enqueuePendingOwner({
       fp: d.credentialFingerprint(credentials), agentName: 'claude-code-otlp', api_identity: d.apiIdentity(API),
-      session_id: SESSION, fields, cwd: '/work', project_at_cwd: 'A', events: [hookEvent(1)],
+      session_id: SESSION, fields, cwd: '/work', project_at_cwd: 'A', events: [hookEvent(1)], ...extra,
     }, T0);
     expect(stored).toBe(true);
   }
@@ -169,9 +170,21 @@ describe('owner-pending handover keeps the original age as an exact range', () =
     expect((await d.readStatus(SESSION))!.carriedAge!.hooks).toEqual([expect.objectContaining({ since: T0 })]);
   });
 
+  it.each([
+    ['an undelivered start the daemon never took', { undelivered: true as const }, 'daemon_undelivered_expired'],
+    ['an entry held for an unresolved owner', {}, 'owner_unresolved_expired'],
+  ])('expiry names its own loss: %s', async (_name, extra, reason) => {
+    const d = await daemon();
+    await holdAtT0(d, extra);
+    at(DAY + MIN);
+    await d.processPendingOwner(undefined, T0 + DAY + MIN); // no login at all: only the sweep runs
+    expect(await queued()).toBe(0);
+    expect((await d.readStatus(SESSION))!.stampLoss).toMatchObject({ reason, events: 1 });
+  });
+
   it.each(['session hold', 'endpoint mismatch'])('%s: at the carried deadline only the carried hook bytes are dropped; fresh hooks/logs/metrics keep their own windows', async (kind) => {
     const d = await daemon();
-    await d.appendSpool(SESSION, 'hooks', rawLine(1), ['A'], T0); // carried; evidence record missing / endpoint wrong
+    await d.appendSpool(SESSION, 'hooks', rawLine(1), ['A'], { carriedSince: T0 }); // carried; evidence record missing / endpoint wrong
     const carriedEnd = (await d.readStatus(SESSION))!.carriedAge!.hooks![0].end;
     at(DAY - MIN);
     await d.appendSpool(SESSION, 'hooks', rawLine(2), ['A']); // fresh hook behind the carried one
@@ -195,7 +208,7 @@ describe('owner-pending handover keeps the original age as an exact range', () =
 
   it('stale credentials: the carried range still expires at its own deadline through the tick; younger bytes stay and nothing is sent', async () => {
     const d = await daemon();
-    await d.appendSpool(SESSION, 'hooks', rawLine(1), ['A'], T0); // carried, original age T0
+    await d.appendSpool(SESSION, 'hooks', rawLine(1), ['A'], { carriedSince: T0 }); // carried, original age T0
     const carriedEnd = (await d.readStatus(SESSION))!.carriedAge!.hooks![0].end;
     at(DAY - MIN);
     await d.appendSpool(SESSION, 'hooks', rawLine(2), ['A']); // younger hook behind it
@@ -217,7 +230,7 @@ describe('owner-pending handover keeps the original age as an exact range', () =
 
   it('stale credentials, before the deadline: nothing expires', async () => {
     const d = await daemon();
-    await d.appendSpool(SESSION, 'hooks', rawLine(1), ['A'], T0);
+    await d.appendSpool(SESSION, 'hooks', rawLine(1), ['A'], { carriedSince: T0 });
     stale.value = true;
     at(DAY - MIN);
     await d.processSessionTick(SESSION, credentials as never);
@@ -232,7 +245,7 @@ describe('owner-pending handover keeps the original age as an exact range', () =
     let accepted = 0;
     for (let n = 0; n < 65; n++) {
       at(n * 1000);
-      if (await d.appendSpool(SESSION, 'hooks', rawLine(n), ['A'], T0 + n * 1000)) accepted++;
+      if (await d.appendSpool(SESSION, 'hooks', rawLine(n), ['A'], { carriedSince: T0 + n * 1000 })) accepted++;
     }
     const st = (await d.readStatus(SESSION))!;
     expect(accepted).toBe(64);
@@ -240,7 +253,7 @@ describe('owner-pending handover keeps the original age as an exact range', () =
     expect(new Set(st.carriedAge!.hooks!.map((x) => x.since)).size).toBe(64); // distinct clocks, none merged
     st.cursors.hooks = await hooksSize(); // everything pending acknowledged
     await d.writeStatus(SESSION, st);
-    expect(await d.appendSpool(SESSION, 'hooks', rawLine(64), ['A'], T0 + 64_000)).toBe(true);
+    expect(await d.appendSpool(SESSION, 'hooks', rawLine(64), ['A'], { carriedSince: T0 + 64_000 })).toBe(true);
     const last = (await d.readStatus(SESSION))!.carriedAge!.hooks!;
     expect(last).toEqual([expect.objectContaining({ since: T0 + 64_000 })]);
   });
@@ -262,6 +275,23 @@ describe('owner-pending handover keeps the original age as an exact range', () =
     expect(twice.map((l) => JSON.parse(JSON.parse(l).hookEvent).event_id)).toEqual(['e1', 'e1']); // duplicate copy, identical event_id (backend dedupes by identity)
     expect((await d.readStatus(SESSION))!.carriedAge!.hooks!.map((x) => x.since)).toEqual([T0, T0]); // age present for both copies
     expect(await queued()).toBe(0);
+  });
+
+  it('EPMCDME-17854: an undelivered start lands behind a later hook that reached the spool first (backend unavailable); an identity-outage entry still waits for the prefix', async () => {
+    const d = await daemon();
+    await holdAtT0(d, { undelivered: true });
+    await d.appendSpool(SESSION, 'hooks', rawLine(7), ['A']); // the later hook, live; nothing is acknowledged (backend down)
+    at(MIN);
+    await d.processPendingOwner(credentials as never, T0 + MIN);
+
+    expect(await queued()).toBe(0);
+    const ids = (await readFile(join(state.root, SESSION + '.hooks.ndjson'), 'utf8')).trim().split('\n').map((l) => JSON.parse(JSON.parse(l).hookEvent).event_id);
+    expect(ids).toEqual(['e7', 'e1']); // each exactly once
+    expect((await d.readStatus(SESSION))!.carriedAge).toBeUndefined(); // plain data: no original-age range, no head requirement
+
+    await holdAtT0(d); // identity-outage entry (R3): unchanged, waits until the prefix is acknowledged
+    await d.processPendingOwner(credentials as never, T0 + MIN);
+    expect(await queued()).toBe(1);
   });
 
   it('a plain append gets no carried age', async () => {

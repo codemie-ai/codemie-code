@@ -28,6 +28,7 @@ import { checkProxyHealth } from './health-check.js';
 import { collectDeliveryHealth, type DeliveryHealth } from './delivery-health.js';
 import { renderHint } from '@/utils/hint.js';
 import { formatReportRows, type ReportRow } from './analytics-report.js';
+import { destinationRows } from './analytics-status.js';
 import {
   errorMessage,
   forEachTarget,
@@ -43,7 +44,13 @@ import {
   type ConnectorOptions,
 } from './analytics-targets.js';
 import { addConsentCommands } from './analytics-consent-command.js';
+import { addResendCommand } from './analytics-resend-command.js';
 import { vendorFlag } from './flag-list.js';
+import { printSessionAnalyticsNotice, SESSION_ANALYTICS_NOTICE } from './session-analytics-notice.js';
+import { projectSessionLines, renderSessionLines } from './session-lines.js';
+import { backgroundCollection } from '@/cli/commands/shared/analytics-collection/resolve.js';
+import type { AnalyticsCollection } from '@/cli/commands/shared/analytics-collection/types.js';
+import { localHint } from '@/cli/commands/shared/analytics-collection/local-hint.js';
 
 export { resolveAnalyticsConnector, selectTargetConnectors, type TargetSelection } from './analytics-targets.js';
 
@@ -60,7 +67,7 @@ async function setEnabledFor(connectorId: AnalyticsConnectorId, enabled: boolean
     printSaved(store);
   }
   if (!enabled) {
-    console.log(chalk.dim(coverageNote(connectorId)));
+    console.log(chalk.dim(coverageNote(connectorId, 'disable')));
     return true;
   }
   const resume = changed ? resumeNote(connectorId) : undefined;
@@ -74,6 +81,7 @@ async function setEnabledFor(connectorId: AnalyticsConnectorId, enabled: boolean
 async function setEnabled(enabled: boolean, opts: ConnectorOptions): Promise<void> {
   const verb = enabled ? 'enable' : 'disable';
   const succeeded = await forEachTarget(verb, opts, (connector) => setEnabledFor(connector.id, enabled));
+  if (!enabled) printSessionAnalyticsNotice();
   if (succeeded) printNext(`proxy analytics ${verb}`);
 }
 
@@ -118,12 +126,13 @@ async function excludeFor(connectorId: AnalyticsConnectorId, path: string | unde
     return true;
   }
   printSaved(store, ` (project: ${canonical})`);
-  console.log(chalk.dim(coverageNote(connectorId)));
+  console.log(chalk.dim(coverageNote(connectorId, 'exclude')));
   return true;
 }
 
 async function excludeProject(path: string | undefined, opts: ConnectorOptions): Promise<void> {
   await forEachTarget('exclude', opts, (connector) => excludeFor(connector.id, path));
+  printSessionAnalyticsNotice();
 }
 
 /** An excluded entry other than `target` itself that still covers it, or undefined. */
@@ -241,11 +250,42 @@ async function selectStatusConnectors(opts: ConnectorOptions, fallback: Analytic
  * The signed-in account's consented folders: empty when nobody is signed in (no consent can apply then), null when
  * the store cannot be read.
  */
-async function readConsentedFolders(): Promise<Array<{ folder: string; project: string }> | null> {
-  const identity = await currentEvidenceIdentity();
+async function readConsentedFolders(): Promise<Array<{ folder: string; project: string; allFolders?: true }> | null> {
+  const identity = await currentEvidenceIdentity(null, { recordedProfile: true });
   if (!identity) return [];
   const listed = await listConsents(identity);
-  return listed.kind === 'ok' ? listed.entries.map(({ folder, project }) => ({ folder, project })) : null;
+  return listed.kind === 'ok'
+    ? listed.entries.map(({ folder, project, all_folders }) => ({ folder, project, ...(all_folders && { allFolders: true as const }) }))
+    : null;
+}
+
+/**
+ * The status of a machine whose collection has its own rows (the local folder): the connectors, then the collection's
+ * rows and per-session lines in place of the destination, consent and delivery rows; the hints that name
+ * `codemie proxy connect` name the lead's install line. The JSON keeps its keys: no delivery, no consented folder.
+ * Sessions that could not be read throw, in text and in JSON, so the command fails.
+ */
+async function showLocalStatus(
+  statuses: Array<{ entry: AnalyticsConnector; status: Awaited<ReturnType<AnalyticsConnector['collect']>> }>,
+  local: Required<Pick<AnalyticsCollection, 'doctorSections' | 'sessionLines'>>,
+  json: boolean
+): Promise<void> {
+  const { renderLocalSessionLines } = await import('@/cli/commands/shared/analytics-collection/local-lines.js');
+  const sessions = await local.sessionLines();
+  if (sessions.unread) throw new ConfigurationError(`The local analytics sessions could not be read: ${sessions.unreadMessage}`);
+  const lines = renderLocalSessionLines(sessions.lines);
+  if (json) {
+    const connectors = statuses.map(({ entry, status }) => ({ ...status, connector: entry.id }));
+    console.log(JSON.stringify({ delivery: null, connectors, consentedFolders: [], sessions: lines }, null, 2));
+    return;
+  }
+  const sections = await Promise.all(statuses.map(async ({ entry, status }) => localHint(await entry.format(status))));
+  const rows: ReportRow[] = (await local.doctorSections())
+    .flatMap((section) => section.rows)
+    .map(({ message, hint }) => ({ message, ...(hint !== undefined && { hint }) }));
+  const hint = renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' });
+  console.log([...sections, [...formatReportRows([...rows, ...lines.map((message) => ({ message }))]), hint].join('\n')].join('\n\n'));
+  printNext('proxy analytics status');
 }
 
 async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<void> {
@@ -257,13 +297,20 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
     }
     const shown = await selectStatusConnectors(opts, connector);
     const statuses = await Promise.all(shown.map(async (entry) => ({ entry, status: await entry.collect() })));
+    const { doctorSections, sessionLines } = await backgroundCollection();
+    if (doctorSections && sessionLines) {
+      await showLocalStatus(statuses, { doctorSections, sessionLines }, Boolean(opts.json));
+      return;
+    }
     const consentedFolders = await readConsentedFolders();
+    // Every session the queue still holds, whatever the daemon's state and with no connector connected.
+    const sessionReport = await projectSessionLines();
     if (opts.json) {
       // Delivery stays in the JSON for scripts (null unless a connector is connected and the daemon runs);
-      // the text report leaves it to `proxy doctor`.
+      // the text report leaves it to `proxy doctor`. `sessions` carries the lines only, never the doctor details.
       const delivery = (await hasActiveAnalyticsConnector()) ? await collectStatusDelivery() : null;
       const connectors = statuses.map(({ entry, status }) => ({ ...status, connector: entry.id }));
-      console.log(JSON.stringify({ delivery, connectors, consentedFolders }, null, 2));
+      console.log(JSON.stringify({ delivery, connectors, consentedFolders, sessions: sessionReport.lines }, null, 2));
       return;
     }
     const sections = await Promise.all(statuses.map(({ entry, status }) => entry.format(status)));
@@ -272,9 +319,14 @@ async function showStatus(opts: ConnectorOptions & { json?: boolean }): Promise<
         ? { message: 'Consented folders: unknown (the work-consent store cannot be read)' }
         : consentedFolders.length === 0
           ? { message: 'Consented folders: none' }
-          : { message: 'Consented folders:', items: consentedFolders.map((c) => `${c.folder} (${c.project})`) };
+          : { message: 'Consented folders:', items: consentedFolders.map((c) => (c.allFolders ? 'any repository' : `${c.folder} (${c.project})`)) };
+    const sessionRow: ReportRow = { message: SESSION_ANALYTICS_NOTICE };
     const hint = renderHint({ reason: 'Delivery health', command: 'codemie proxy doctor' });
-    console.log([...sections, [...formatReportRows([consentRow]), hint].join('\n')].join('\n\n'));
+    const destination = await destinationRows();
+    const sessionRows: ReportRow[] = renderSessionLines(sessionReport, { doctor: false }).map((message) => ({ message }));
+    console.log(
+      [...sections, [...formatReportRows([...destination, ...sessionRows, consentRow, sessionRow]), hint].join('\n')].join('\n\n')
+    );
     printNext('proxy analytics status');
   });
 }
@@ -286,7 +338,7 @@ export function createProxyAnalyticsCommand(): Command {
   );
 
   withConnectorOptions(
-    analytics.command('disable').description('Stop all analytics collection (every connected connector, or the flagged one; hooks stay installed)')
+    analytics.command('disable').description('Stop all analytics collection (every connected connector, or the flagged one; for Claude this covers hooks, Cowork and Claude Desktop chats; hooks stay installed)')
   ).action((opts: ConnectorOptions) => setEnabled(false, opts));
 
   withConnectorOptions(analytics.command('enable').description('Resume analytics collection (every connected connector, or the flagged one)')).action(
@@ -306,11 +358,12 @@ export function createProxyAnalyticsCommand(): Command {
   ).action((path: string | undefined, opts: ConnectorOptions) => includeProject(path, opts));
 
   addConsentCommands(analytics);
+  addResendCommand(analytics);
 
   withConnectorOptions(
     analytics.command('status').description('Show the effective analytics configuration for the connector')
   )
-    .option('--json', 'Emit status as JSON instead of formatted output')
+    .option('--json', 'Emit status as JSON instead of formatted output (for scripts, the stable contract is `codemie analytics health --json`, see docs/ANALYTICS-HEALTH.md)')
     .action((opts: ConnectorOptions & { json?: boolean }) => showStatus(opts));
 
   return analytics;

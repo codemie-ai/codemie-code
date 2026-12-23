@@ -3,15 +3,15 @@ import { logger } from '@/utils/logger.js';
 import { buildAttributionHeaders } from '../header-injection.plugin.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
-import type { SSOCredentials, JWTCredentials } from '../../../../../core/types.js';
+import type { SSOAuth } from '../../../auth/index.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
-import { consentHolds } from '@/agents/core/evidence/consent-store.js';
-import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
+import { consentStatus } from '@/agents/core/evidence/consent-store.js';
+import { consentInForce, consentScope, currentGeneration, hasScopeEvidence, revocationStops } from '@/agents/core/evidence/session-scope.js';
 import { stopIntentPending } from './stop-intent.js';
-import { readClaudeAnalyticsPreferences } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.preferences.js';
 import { classifySession, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import { publicationMode, type PublicationMode } from './publication-mode.js';
+import { readStatus } from './session-status.js';
 
 /** Project the session is bound to; the backend gates analytics on it. */
 export const PROJECT_HEADER = 'X-CodeMie-Project';
@@ -22,7 +22,7 @@ export interface EvidenceContext {
   record: EvidenceRecord;
   ns: NamespaceId;
   baseUrl: string;
-  credentials: SSOCredentials | JWTCredentials;
+  credentials: SSOAuth;
   result: ClassResult;
   /** The session selected contract mode: contract and frozen funding go on every request. */
   newContract: boolean;
@@ -34,8 +34,9 @@ export interface EvidenceContext {
 /**
  * Whether this session may make a NEW network send right now (checked at tick and before every attempt).
  * A stopped session sends nothing, backlog included. For the new contract the frozen collection generation must
- * equal the current one and a frozen consent entry must still hold; a mismatch persists a stop (never a downgrade
- * that would send under another scope). Unreadable evidence is no send, never open.
+ * equal the current one and a frozen consent entry must still hold; a changed generation or a revoked consent
+ * persists a stop (never a downgrade that would send under another scope). What cannot be told (unreadable
+ * preferences, a consent that cannot be told) is no send and no stop: the next check decides.
  */
 export async function sendGuard(key: string, record: EvidenceRecord): Promise<boolean> {
   if ((await isStopped(key)) || (await stopIntentPending(key, record.session_id))) return false;
@@ -45,9 +46,9 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
       await writeStop(key, 'scope_unproven', record.session_id);
       return false;
     }
-    const prefs = await readClaudeAnalyticsPreferences();
-    if (prefs.kind !== 'ok') return false;
-    if (prefs.value.collectionGeneration !== record.collection_generation) {
+    const generation = await currentGeneration(record);
+    if (generation === undefined) return false;
+    if (generation !== record.collection_generation) {
       await writeStop(key, 'generation_changed', record.session_id);
       return false;
     }
@@ -56,17 +57,21 @@ export async function sendGuard(key: string, record: EvidenceRecord): Promise<bo
       await writeStop(key, 'consent_project_unsupported', record.session_id);
       return false;
     }
-    if (record.consent_ref && !(await consentHolds(record.consent_ref, scopeOf(record)))) {
-      await writeStop(key, 'consent_revoked', record.session_id);
-      return false;
+    if (record.consent_ref) {
+      const consent = await consentStatus(record.consent_ref, consentScope(record));
+      if (consent === 'unknown') return false;
+      if (consent === 'revoked') {
+        // An API-key session is not stopped: its classification holds it if it needs a consent (`consentInForce`).
+        if (!revocationStops(record)) return true;
+        await writeStop(key, 'consent_revoked', record.session_id);
+        return false;
+      }
     }
     return true;
   } catch {
     return false;
   }
 }
-
-const scopeOf = (r: EvidenceRecord) => ({ owner_hash: r.owner_hash, api_identity: r.api_identity, project: r.project ?? '' });
 
 /**
  * Evidence headers (spec item 6; backend `EVIDENCE_HEADERS`), from the record's frozen values and
@@ -94,6 +99,25 @@ export function evidenceHeaders(sessionId: string, ctx: EvidenceContext): Record
 }
 
 /**
+ * Unrecorded producer evidence persisted through the shared spool boundary. No producer discovery, contract or consent
+ * is inferred here. Missing/mismatched metadata and a project that cannot travel as a header retain legacy behavior.
+ */
+export async function producerAttributionHeaders(sessionId: string, project: string): Promise<Record<string, string> | undefined> {
+  const attribution = (await readStatus(sessionId))?.producerAttribution;
+  if (!attribution || attribution.project.toLowerCase() !== project.toLowerCase()) return undefined;
+  const { headers } = buildAttributionHeaders({
+    destination: 'analytics',
+    sessionId,
+    routedViaCodemie: attribution.routedViaCodemie,
+    subscriptionType: 'codemie',
+    routingUnproven: false,
+    project,
+    projectSource: attribution.projectSource,
+  });
+  return headers[PROJECT_HEADER] ? headers : undefined;
+}
+
+/**
  * Build the evidence context; `null` = nothing may be sent (fail closed, I2). The tick normally
  * passes the classification it decided (consumer seam, sticky verdict, holds); a direct caller
  * without one gets the same decision here, and anything but `send` sends nothing.
@@ -101,7 +125,7 @@ export function evidenceHeaders(sessionId: string, ctx: EvidenceContext): Record
 export async function evidenceContext(
   sessionId: string,
   baseUrl: string,
-  credentials: SSOCredentials | JWTCredentials,
+  credentials: SSOAuth,
   endpoint: AnalyticsEndpoint,
   decided: ClassResult | undefined
 ): Promise<EvidenceContext | null> {
@@ -125,7 +149,9 @@ export async function evidenceContext(
     : await publicationMode(key, found.record, state ?? await getPolicyState(ns, { needContract: true }), result);
   if (!wireMode) return null;
   const newContract = wireMode === 'contract';
-  return { key, record: found.record, ns, baseUrl, credentials, result, newContract, wireMode, consent: newContract && !!found.record.consent_ref };
+  // An API-key session whose consent was revoked is sent with no consent claim (`consentInForce`).
+  const consent = newContract && (await consentInForce(found.record)) === true;
+  return { key, record: found.record, ns, baseUrl, credentials, result, newContract, wireMode, consent };
 }
 
 /**

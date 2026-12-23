@@ -1,0 +1,50 @@
+{
+  "schema": 1,
+  "task": "Slice 3b of the analytics-proxy proposal: per-session status (project, environment, last confirmed delivery, one of three waiting states) in `proxy analytics status` and `doctor`, a project access check at `proxy connect`, `--claude-otlp` no longer adding app inference, `proxy analytics resend` showing the destination and asking first, and the Copilot own-login question put to the requester.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four largely independent changes across several subsystems: the proxy spool plugin (per-session status record, delivery summary, the forwarder that must record a confirmed delivery), the status and doctor reports (analytics status rows, analytics project report, doctor delivery sections), the connect flow (destination resolution plus the account project list in the provider auth helpers), the analytics client aggregates behind `--claude-otlp` (also consumed by background connectors, the scope preflight and disconnect), and the resend command with the deprecation registry. A new abstraction is needed: a mapping of 16 hold reasons, 5 delivery-loss reasons and owner-pending holds onto three waiting states. Scored XL directly on the rubric (4+ components, multiple subsystems, new abstraction); no red-flag bump added on top."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "The target state is named by the proposal, but several design decisions are open: no mapping from the existing hold and loss reasons to the three waiting states is recorded; what counts as a 'confirmed delivery' has to be turned into a stored per-session field; the access check is 'membership if the backend supports it, otherwise show the backend's rejection'; resend may either keep its released unattended form or deprecate it with a notice; and the Copilot own-login item is an unanswered product question whose answer decides whether there is any implementation at all. The technical analysis also predates slice 3a, which changed the connect and analytics-collection modules it describes."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base M: each item has a nearby pattern (the ask-before-replace prompt in the connect destination module, the account project list used by the launch project prompt, the deprecation registry, per-session status records). Closest pattern for the access check is the profile-with-no-project / no-verified-owner stop in destination resolution, which does not cover membership. Bumped to L because the slice adds an authorization check and changes the behaviour of released command forms (`resend` run unattended by scripts, `--claude-otlp` implying Desktop and extension routing) that must keep working or be deprecated with a notice."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Roughly 11-15 source files modified across the proxy command folder, the doctor sections, the spool plugin folder, the provider auth helpers and the deprecation registry, plus about 8 existing test files (analytics-status, analytics-project-report, analytics-resend-command, connect-destination, connect-orchestrator, index, doctor-compose, spool tests) and a few new files for the waiting-state mapping and the access check with their tests. Docs are out of scope (3c), which keeps this at XL rather than XXL."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "CLI output and prompts (UI/API), the spool and reporting logic (Service), the on-disk per-session status record gaining a last-delivery field (Persistence, with old records to be left unchanged and not guessed), and the CodeMie backend user endpoint for the access check (External). Three to four layers including a persisted-record change."
+    }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from M to L: affects authorization (project access check before the destination is stored)"
+  ],
+  "split_recommendation": null
+}

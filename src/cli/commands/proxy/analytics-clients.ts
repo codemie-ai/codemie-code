@@ -20,7 +20,7 @@ import { ANALYTICS_CONNECTORS, type AnalyticsConnectorId } from './analytics-con
 import { CLAUDE_CODE_OTLP_LABEL } from './claude-code-otlp-flow.js';
 import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG, vendorFlag, type FlagRow } from './flag-list.js';
 import { hasClaudeCodeOtlpHooks } from './connectors/claude-code-otlp.js';
-import { readDesktopGateway } from './connectors/desktop.js';
+import { readCodeMieDesktopGateway, readDesktopGateway } from './connectors/desktop.js';
 import { readVsCodeClaudeCodeGateway } from './connectors/vscode-claude-code.js';
 import { getVsCodeProductDir, type ConnectorGateway } from './connectors/vscode.js';
 import type { DaemonState } from './daemon-manager.js';
@@ -60,8 +60,8 @@ export const ANALYTICS_AGGREGATES: readonly AnalyticsAggregate[] = [
     members: ['claudeDesktop', 'vscodeClaudeCode', 'claudeCodeOtlp'],
     connectDescription:
       'Analytics for every Claude client, found on this machine or not — Claude Code, the VS Code Claude Code extension, ' +
-      'Claude Desktop (Claude Code analytics plus --claude-desktop --vscode-claude-code); routes Claude Desktop and ' +
-      `the extension through the CodeMie proxy, and codemie proxy disconnect ${CLAUDE_OTLP_FLAG} removes that route`,
+      'Claude Desktop; the extension and Desktop are routed through the proxy only when they are not configured yet ' +
+      `(--vscode-claude-code / --claude-desktop route them explicitly), and codemie proxy disconnect ${CLAUDE_OTLP_FLAG} gives them back their Claude login`,
     disconnectDescription:
       'Turn off analytics for every Claude client and remove the CodeMie proxy route of Claude Desktop and the ' +
       'VS Code Claude Code extension',
@@ -132,13 +132,18 @@ export function withAggregateFlags(flags: string[], aggregates: readonly Aggrega
 }
 
 export interface AnalyticsClientRow {
-  client: 'claude-code' | 'vscode-claude-code' | 'claude-desktop' | 'copilot-chat' | 'copilot-cli';
+  client: 'claude-code' | 'vscode-claude-code' | 'vscode-claude-code-insiders' | 'claude-desktop' | 'copilot-chat' | 'copilot-cli';
   label: string;
   found: boolean;
+  /** Its application is on this machine, whether or not its analytics are on (`found` also counts a connected client). */
+  installed: boolean;
+  /** Its analytics are on: the hooks for Claude Code and the extension, the gateway for Desktop, the scope for Copilot. */
   connected: boolean;
   flag: string;
   /** Desktop's applied config is a loopback gateway with a key this proxy does not accept. */
   otherGateway: boolean;
+  /** Its model requests go through the proxy: the extension's route, Desktop's gateway. */
+  routed: boolean;
 }
 
 /** A lookup that fails counts as found: a member is never skipped, nor a row shown `not found`, on a guess. */
@@ -290,41 +295,60 @@ export function failAggregateInvalidProjectList(
   return undefined;
 }
 
-/**
- * Whether a disconnect has something of the member to remove: Claude Desktop, Claude Code and the Copilot members
- * read connected to this proxy; the extension — its VS Code directory exists. Never rejects; a reader that fails
- * reads as configured.
- */
-export async function isMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
-  try {
-    switch (member) {
-      case 'claudeDesktop':
-        return (await readDesktopGateway()) !== null;
-      case 'vscodeClaudeCode':
-        return existsSync(getVsCodeProductDir(run.insiders));
-      case 'claudeCodeOtlp':
-        return await hasClaudeCodeOtlpHooks();
-      case 'copilotChatOtlp':
-        return await isConnectorActive(COPILOT_CHAT_OTLP_AGENT_NAME);
-      case 'copilotCliOtlp':
-        return await isConnectorActive(COPILOT_CLI_OTLP_AGENT_NAME);
-    }
-  } catch (error) {
-    logger.debug(`[proxy] ${member} configuration read failed; counted as configured`, ...sanitizeLogArgs(error));
-    return true;
+/** What a member's configuration read answered: something to remove, nothing, or a read that failed. */
+export type MemberConfiguration = 'configured' | 'absent' | 'unchecked';
+
+async function readMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+  switch (member) {
+    case 'claudeDesktop':
+      // The applied config, or the CodeMie entry while another config is applied: disconnect cleans either.
+      return (await readDesktopGateway()) !== null || (await readCodeMieDesktopGateway()) !== null;
+    case 'vscodeClaudeCode':
+      return existsSync(getVsCodeProductDir(run.insiders));
+    case 'claudeCodeOtlp':
+      return await hasClaudeCodeOtlpHooks();
+    case 'copilotChatOtlp':
+      return await isConnectorActive(COPILOT_CHAT_OTLP_AGENT_NAME);
+    case 'copilotCliOtlp':
+      return await isConnectorActive(COPILOT_CLI_OTLP_AGENT_NAME);
   }
 }
 
-function row({ client, label, lookedUp, connected, aggregateFlag, otherGateway = false }: {
+/**
+ * Whether a disconnect has something of the member to remove: Claude Desktop, Claude Code and the Copilot members
+ * read connected to this proxy; the extension — its VS Code directory exists. Never rejects; a reader that fails is
+ * `unchecked`, which a disconnect treats as configured and a listing names as not checked.
+ */
+export async function memberConfiguration(member: AnalyticsMember, run: { insiders: boolean }): Promise<MemberConfiguration> {
+  try {
+    return (await readMemberConfigured(member, run)) ? 'configured' : 'absent';
+  } catch (error) {
+    logger.debug(`[proxy] ${member} configuration read failed; counted as configured`, ...sanitizeLogArgs(error));
+    return 'unchecked';
+  }
+}
+
+/** {@link memberConfiguration} as a yes or no: a reader that fails reads as configured. Never rejects. */
+export async function isMemberConfigured(member: AnalyticsMember, run: { insiders: boolean }): Promise<boolean> {
+  return (await memberConfiguration(member, run)) !== 'absent';
+}
+
+function row({ client, label, lookedUp, connected, aggregateFlag, otherGateway = false, routed = false, foundOnly = false }: {
   client: AnalyticsClientRow['client'];
   label: string;
   lookedUp: boolean;
   connected: boolean;
   aggregateFlag: string;
   otherGateway?: boolean;
+  routed?: boolean;
+  /** `found` is the lookup alone: the connected state does not vouch for the application (a VS Code edition). */
+  foundOnly?: boolean;
 }): AnalyticsClientRow {
   // The vendor flag connects a client whether or not its application is found.
-  return { client, label, found: lookedUp || connected, connected, flag: aggregateFlag, otherGateway };
+  return {
+    client, label, found: foundOnly ? lookedUp : lookedUp || connected, installed: lookedUp, connected,
+    flag: aggregateFlag, otherGateway, routed,
+  };
 }
 
 /**
@@ -337,9 +361,10 @@ function isExtensionRouted(routes: (ConnectorGateway | null)[], state: DaemonSta
 }
 
 /**
- * The five analytics clients `proxy connect` turns on, found and connected. With `state` null (no daemon) Claude
+ * The six analytics clients `proxy connect` turns on (one extension row per VS Code edition), found and connected. With `state` null (no daemon) Claude
  * Desktop is not connected and its gateway config is not read. The extension is connected when the hooks are in
- * place and its route is in VS Code's settings. Reads files only; never rejects.
+ * place; its route in VS Code's settings (routed through the proxy) is `routed`, a
+ * separate fact. Reads files only; never rejects.
  */
 export async function collectAnalyticsClients(state: DaemonState | null): Promise<AnalyticsClientRow[]> {
   // With no daemon the route's key is not judged.
@@ -362,17 +387,19 @@ export async function collectAnalyticsClients(state: DaemonState | null): Promis
       readVsCodeClaudeCodeGateway(routeKey, true),
     ]);
   const [claude, copilot] = ANALYTICS_AGGREGATES.map((aggregate) => aggregate.flag);
-  const vscode = stableDir || insidersDir;
   const desktopConnected = state !== null && isDesktopConnectedTo(gateway, state.gatewayKey, state.port);
   const otherGateway = state !== null && gateway !== null && !isDesktopPointedAtLocalProxy(gateway, state.gatewayKey);
   return [
     row({ client: 'claude-code', label: 'Claude Code', lookedUp: claudeBinary,
       connected: hooks, aggregateFlag: claude }),
     row({ client: 'vscode-claude-code', label: 'VS Code Claude Code extension',
-      lookedUp: vscode, connected: hooks && isExtensionRouted([stableRoute, insidersRoute], state),
-      aggregateFlag: insidersDir && !stableDir ? `${claude} --insiders` : claude }),
+      lookedUp: stableDir, connected: hooks,
+      routed: isExtensionRouted([stableRoute], state), aggregateFlag: claude }),
+    row({ client: 'vscode-claude-code-insiders', label: 'VS Code Insiders Claude Code extension',
+      lookedUp: insidersDir, connected: hooks && insidersDir, foundOnly: true,
+      routed: isExtensionRouted([insidersRoute], state), aggregateFlag: `${claude} --insiders` }),
     row({ client: 'claude-desktop', label: 'Claude Desktop', lookedUp: desktopApp,
-      connected: desktopConnected, aggregateFlag: claude, otherGateway }),
+      connected: desktopConnected, aggregateFlag: claude, otherGateway, routed: desktopConnected }),
     row({ client: 'copilot-chat', label: 'Copilot Chat', lookedUp: stableDir,
       connected: chatOn, aggregateFlag: copilot }),
     row({ client: 'copilot-cli', label: 'Copilot CLI', lookedUp: copilotBinary,
@@ -384,17 +411,36 @@ export async function collectAnalyticsClients(state: DaemonState | null): Promis
 export const ANALYTICS_CLIENT_TARGET_IDS: Record<AnalyticsClientRow['client'], string> = {
   'claude-code': CLAUDE_CODE_OTLP_AGENT_NAME,
   'vscode-claude-code': 'vscode-claude-code',
+  'vscode-claude-code-insiders': 'vscode-claude-code-insiders',
   'claude-desktop': 'claude-desktop',
   'copilot-chat': COPILOT_CHAT_OTLP_AGENT_NAME,
   'copilot-cli': COPILOT_CLI_OTLP_AGENT_NAME,
 };
 
+/** The extension whose hooks are on and whose model route is not CodeMie's. */
+export const EXTENSION_ANALYTICS_ON = 'configured (uses your Claude login; model routing unchanged)';
+
+/** The extension whose hooks are on while VS Code is not on this machine: nothing runs it yet. */
+export const EXTENSION_ANALYTICS_ON_NOT_INSTALLED = 'analytics on (VS Code not installed yet)';
+
+/** The note of an extension routed through CodeMie, with the command that gives it back its Claude login. */
+export function routedExtensionNote(flag: string): string {
+  const insiders = flag.endsWith('--insiders') ? ' --insiders' : '';
+  return 'routed through the proxy — ' +
+    `to use your Claude login: codemie proxy disconnect --vscode-claude-code${insiders}`;
+}
+
 /**
  * The one-line state of an analytics client that is not connected, with the command that connects it: its vendor
  * flag, whether or not the client is found. `commands` false (a daemon of an older CLI, whose restart
- * comes first) names no command for a found client. Undefined for a connected client.
+ * comes first) names no command for a found client. Undefined for a connected client, except the extension, whose
+ * analytics-on state says whether its model route is CodeMie's (and how to give it back).
  */
 export function analyticsClientHint(row: AnalyticsClientRow, commands: boolean): string | undefined {
+  if (row.client.startsWith('vscode-claude-code') && row.connected) {
+    if (row.routed) return routedExtensionNote(row.flag);
+    return row.installed ? EXTENSION_ANALYTICS_ON : EXTENSION_ANALYTICS_ON_NOT_INSTALLED;
+  }
   if (row.connected) return undefined;
   if (row.found && !commands) return 'not connected';
   const command = `codemie proxy connect ${row.flag}`;

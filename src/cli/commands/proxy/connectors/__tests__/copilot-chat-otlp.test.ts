@@ -143,6 +143,31 @@ describe('copilot-chat-otlp connector', () => {
       expect(await readScopeRecord()).toEqual({ enabled: true, scope: 'user' });
     });
 
+    it('with a runtime each entry runs its Node and holds its env; without one, the running Node and no env', async () => {
+      await writeSettingsRaw('{}');
+      const codemieHome = join(testDir, 'local-home');
+      const entries = async (): Promise<Array<Record<string, unknown>>> => {
+        const hookFile = JSON.parse(await readFile(getCopilotChatHookFilePath(), 'utf-8')) as {
+          hooks: Record<string, Array<Record<string, unknown>>>;
+        };
+        return Object.values(hookFile.hooks).map((list) => list[0]);
+      };
+
+      await writeCopilotChatOtlpConfig({ scope: 'user', runtime: { node: '/opt/node/bin/node', env: { CODEMIE_HOME: codemieHome } } });
+
+      for (const entry of await entries()) {
+        expect(String(entry.command).startsWith('"/opt/node/bin/node" ')).toBe(true);
+        expect(entry.env).toEqual({ CODEMIE_HOME: codemieHome });
+      }
+
+      await writeCopilotChatOtlpConfig({ scope: 'user' });
+
+      for (const entry of await entries()) {
+        expect(String(entry.command).startsWith(`${JSON.stringify(process.execPath)} `)).toBe(true);
+        expect(entry).not.toHaveProperty('env');
+      }
+    });
+
     it('keys the hook file ~/-relative (VS Code skips absolute and /-prefixed paths) and drops the legacy keys', async () => {
       mocks.home = join(testDir, 'home');
       process.env.CODEMIE_HOME = join(mocks.home, '.codemie');

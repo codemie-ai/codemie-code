@@ -6,13 +6,14 @@ import {
   getSessionConversationPath,
   getSessionMetricsPath
 } from '@/agents/core/session/session-config.js';
-import { CodeMieSSO } from '@/providers/plugins/sso/sso.auth.js';
+import { resolveSSOAuthForUrl, type SSOAuthType } from '@/providers/plugins/sso/auth/index.js';
 import { discoverClaudeDesktopSessions } from '@/telemetry/clients/claude-desktop/claude-desktop.discovery.js';
 import {
   getClaudeDesktopBaseDir,
   getClaudeDesktopCodeSessionsRoot,
   getClaudeDesktopLocalSessionsRoot
 } from '@/telemetry/clients/claude-desktop/claude-desktop.paths.js';
+import { readClaudeAnalyticsSwitch } from '@/telemetry/runtime/analytics-switch.js';
 import type { LocalTelemetryDiscoveredSession } from '@/telemetry/runtime/types.js';
 import type { DaemonState } from './daemon-manager.js';
 
@@ -26,6 +27,7 @@ interface DesktopInspectionResult {
   codeSessionsRoot: string;
   credentialsUrl?: string;
   hasCredentials: boolean;
+  authType?: SSOAuthType;
   sessions: DesktopSessionInspection[];
 }
 
@@ -80,6 +82,7 @@ async function inspectSessions(
   const connectedSince = daemonState?.desktopConnectedSince
     ? new Date(daemonState.desktopConnectedSince).getTime()
     : undefined;
+  const analytics = await readClaudeAnalyticsSwitch();
   const inspections: DesktopSessionInspection[] = [];
 
   for (const discovered of sessions) {
@@ -93,6 +96,12 @@ async function inspectSessions(
       reasons.push('daemon-of-older-cli');
     } else if (connectedSince === undefined) {
       reasons.push('desktop-not-connected');
+    }
+
+    if (analytics === 'off') {
+      reasons.push('analytics-disabled');
+    } else if (analytics === 'corrupt') {
+      reasons.push('analytics-preferences-corrupt');
     }
 
     if (connectedSince !== undefined && discovered.createdAt < connectedSince && !persisted) {
@@ -129,8 +138,8 @@ export async function inspectDesktopProxy(
   const codeSessionsRoot = getClaudeDesktopCodeSessionsRoot();
   const desktopBaseDir = getClaudeDesktopBaseDir();
   const credentialsUrl = daemonState?.syncCodeMieUrl || daemonState?.targetUrl;
-  const credentials = credentialsUrl
-    ? await new CodeMieSSO().getStoredCredentials(credentialsUrl).catch(() => null)
+  const auth = credentialsUrl
+    ? await resolveSSOAuthForUrl(credentialsUrl).catch(() => null)
     : null;
   const discovered = await discoverClaudeDesktopSessions(0);
   const sortedSessions = discovered
@@ -144,7 +153,8 @@ export async function inspectDesktopProxy(
     localSessionsRoot,
     codeSessionsRoot,
     credentialsUrl,
-    hasCredentials: Boolean(credentials?.cookies),
+    hasCredentials: auth !== null,
+    authType: auth?.type,
     // The kept state of a daemon that is not running fills the header alone: its sessions have no daemon.
     sessions: await inspectSessions(sortedSessions, daemonRunning ? daemonState : null)
   };
@@ -166,7 +176,7 @@ export async function printDesktopInspection(
   console.log(`Desktop base dir:    ${result.desktopBaseDir} (${formatBoolean(existsSync(result.desktopBaseDir))})`);
   console.log(`Local sessions root: ${result.localSessionsRoot} (${formatBoolean(existsSync(result.localSessionsRoot))})`);
   console.log(`Code sessions root:  ${result.codeSessionsRoot} (${formatBoolean(existsSync(result.codeSessionsRoot))})`);
-  console.log(`SSO credentials:     ${formatBoolean(result.hasCredentials)}${result.credentialsUrl ? ` (${result.credentialsUrl})` : ''}`);
+  console.log(`SSO credentials:     ${formatBoolean(result.hasCredentials)}${result.authType ? ` [${result.authType}]` : ''}${result.credentialsUrl ? ` (${result.credentialsUrl})` : ''}`);
   console.log('');
 
   if (result.sessions.length === 0) {

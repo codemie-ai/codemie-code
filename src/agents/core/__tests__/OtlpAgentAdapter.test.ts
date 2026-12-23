@@ -1,4 +1,6 @@
+import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { evidenceDir } from '../evidence/record-store.js';
+import { pendingOwnerDir } from '../evidence/owner-pending.js';
 import { describe, it, expect, vi, beforeEach, afterEach, afterAll } from 'vitest';
 import { createHash } from 'node:crypto';
 import { format } from 'node:util';
@@ -6,9 +8,17 @@ import { mkdirSync, mkdtempSync, rmSync, existsSync, readdirSync, readFileSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AnalyticsSourceError } from '@/utils/errors.js';
+import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
 // The real daemon-manager resolves its state file at load and the real cold start writes Claude Code's settings:
 // both land under a home of this file's own.
+const backendPolicy = new BackendPolicy();
+/** The backend's steps with the local mode's answer for a batch the intake did not take. */
+class PassPolicy extends BackendPolicy {
+  override onBatchNotTaken(): 'block' | 'pass' {
+    return 'pass';
+  }
+}
 const isolatedHome = await vi.hoisted(async () => {
   const fs = await import('node:fs');
   const os = await import('node:os');
@@ -54,7 +64,7 @@ const readPinnedProjectNameMock = vi.fn();
 const pinProjectNameMock = vi.fn();
 const loadLocalConfigProfileMock = vi.fn();
 const loadGlobalConfigProfileMock = vi.fn();
-const getStoredPlatformCredentialsMock = vi.fn();
+const resolveSSOAuthMock = vi.fn();
 
 vi.mock('../hook-credentials.js', () => ({ resolveHookCredentials: resolveHookCredentialsMock }));
 vi.mock('../identity-resolver.js', async () => ({
@@ -70,11 +80,13 @@ vi.mock('@/utils/config.js', () => ({
     isLocalProfile: vi.fn(async () => false),
     loadLocalConfigProfile: loadLocalConfigProfileMock,
     loadGlobalConfigProfile: loadGlobalConfigProfileMock,
+    // No proxy analytics project: a missing method would read as a failed lookup, which is never pinned
+    analyticsProjectOf: vi.fn(async () => undefined),
   },
 }));
-vi.mock('@/providers/core/codemie-auth-helpers.js', async () => ({
-  ...(await vi.importActual<typeof import('@/providers/core/codemie-auth-helpers.js')>('@/providers/core/codemie-auth-helpers.js')),
-  getStoredPlatformCredentials: getStoredPlatformCredentialsMock,
+vi.mock('@/providers/plugins/sso/auth/index.js', async () => ({
+  ...(await vi.importActual<typeof import('@/providers/plugins/sso/auth/index.js')>('@/providers/plugins/sso/auth/index.js')),
+  resolveSSOAuth: resolveSSOAuthMock,
 }));
 vi.mock('@/utils/cli-updater.js', () => ({ getCurrentCliVersion: getCurrentCliVersionMock }));
 vi.mock('../session-project-pin.js', () => ({
@@ -98,8 +110,8 @@ vi.mock('@/cli/commands/proxy/daemon-manager.js', async () => ({
   writeConnectionRecord: writeConnectionRecordMock,
   seedConnectionRecord: seedConnectionRecordMock,
   checkStatus: checkStatusMock,
-  spawnDaemon: spawnDaemonMock,
   stopDaemon: stopDaemonMock,
+  spawnDaemon: spawnDaemonMock,
 }));
 
 const { OtlpAgentAdapter } = await import('../OtlpAgentAdapter.js');
@@ -156,11 +168,16 @@ class FakeAdapter extends OtlpAgentAdapter<FakeInput> {
     return event['kind'] === 'start' ? 'fake.start' : 'fake.event';
   }
   /** Test-only deterministic id: `<type>:<session>:<sha256(payload + timestamp)>`. */
+  /** The `reduced` option each event id was asked for, so a test can check the adapter keys a reduced id. */
+  readonly idOptions: Array<{ reduced: boolean } | undefined> = [];
+
   protected buildEventId(
     event: Record<string, unknown>,
     payload: Record<string, unknown>,
-    timestamp: string
+    timestamp: string,
+    options?: { reduced: boolean }
   ): string {
+    this.idOptions.push(options);
     const hash = createHash('sha256').update(`${JSON.stringify(payload)}::${timestamp}`).digest('hex');
     return `${String(event['type'])}:${String(event['session_id'])}:${hash}`;
   }
@@ -173,10 +190,14 @@ const AWS = 'AKIAIOSFODNN7EXAMPLE'; // gitleaks:allow
 const tokenWith = (claims: Record<string, unknown>): string =>
   `h.${Buffer.from(JSON.stringify(claims)).toString('base64url')}.s`;
 
+/** A stored cookie login as the SSO resolver hands it out. */
+const cookieAuth = (cookies: Record<string, string>, apiUrl: string) =>
+  toSSOAuth({ type: 'cookie', record: { cookies, apiUrl } }, apiUrl);
+
 describe('OtlpAgentAdapter.processOtlpEvent', () => {
   const ensureOtlpProxy = vi.fn(async () => {});
   const forwardToSpool = vi.fn(async () => true);
-  const deps = { ensureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
+  const deps = { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
   let adapter: FakeAdapter;
 
   const run = (input: Partial<FakeInput> = {}) =>
@@ -191,17 +212,13 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     adapter = new FakeAdapter();
     detectGitBranchMock.mockResolvedValue('main');
     detectGitRemoteRepoMock.mockResolvedValue('org/repo');
-    resolveHookCredentialsMock.mockResolvedValue({
-      cookies: { codemie_access_token: tokenWith({ email: 'dev@example.com' }) },
-      apiUrl: 'https://api',
-      timestamp: 0,
-    });
+    resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'https://api'));
     resolveIdentityMock.mockResolvedValue({ developerName: 'dev@example.com', identitySource: 'jwt' });
     getActiveProfileNameMock.mockResolvedValue('work');
     configLoadMock.mockResolvedValue({ codeMieProject: 'proj-1' });
     getCurrentCliVersionMock.mockResolvedValue('1.2.3');
     readPinnedProjectNameMock.mockResolvedValue(undefined);
-    pinProjectNameMock.mockImplementation(async (_sessionId: string, project: string) => project);
+    pinProjectNameMock.mockImplementation(async (_sessionId: string, project: string, origin?: 'proxy') => (origin ? { project, origin } : { project }));
     getRawGitOriginMock.mockResolvedValue('https://user:secret@git.example.com/org/repo.git');
     resolveProjectOriginMock.mockResolvedValue('profile');
     hasLocalConfigMock.mockResolvedValue(false);
@@ -275,7 +292,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       const { ensureOtlpProxy: realEnsureOtlpProxy } = await import('@/cli/commands/proxy/otlp-cold-start.js');
       await adapter.processOtlpEvent(
         JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }], hook_event_name: event }),
-        { ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
+        { policy: backendPolicy, ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
       );
     };
 
@@ -361,7 +378,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       configLoadMock.mockResolvedValue({ name: 'p', baseUrl: 'https://x.example.com/api', codeMieProject: 'proj-1' });
       readConnectionRecordMock.mockResolvedValue({ version: 1, profile: 'p', clientType: 'fake', updatedAt: '' });
       loadLocalConfigProfileMock.mockResolvedValue({ name: 'p' });
-      getStoredPlatformCredentialsMock.mockResolvedValue({ cookies: {}, apiUrl: 'https://api', timestamp: 0 });
+      resolveSSOAuthMock.mockResolvedValue(cookieAuth({ s: 'x' }, 'https://api'));
       readStateMock.mockResolvedValue(null);
       checkStatusMock.mockResolvedValue({ running: false, state: null });
       spawnDaemonMock.mockResolvedValue({ pid: process.pid, port: 4001, url: 'http://127.0.0.1:4001', startedAt: new Date().toISOString() });
@@ -370,7 +387,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
 
       await adapter.processOtlpEvent(
         JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }], block: true }),
-        { ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
+        { policy: backendPolicy, ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool }
       );
 
       expect(spawnDaemonMock).toHaveBeenCalledTimes(1);
@@ -550,7 +567,9 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       process.env['CLAUDE_PROJECT_DIR'] = '   ';
       await run();
       expect(getActiveProfileNameMock).toHaveBeenCalledWith('/repo');
-      expect(hasLocalConfigMock).not.toHaveBeenCalled();
+      // The reduction decision looks up the hook cwd's project (walking to the filesystem root outside git);
+      // the blank pin is never used as a start.
+      expect(hasLocalConfigMock.mock.calls.map(([dir]) => dir)).toEqual(['/repo', '/']);
     });
 
     it('resolves the config from CLAUDE_PROJECT_DIR, not the hook cwd, when it is set', async () => {
@@ -583,7 +602,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     });
 
     it('returns the pinned project for a session without re-resolving from cwd', async () => {
-      readPinnedProjectNameMock.mockResolvedValue('pinned-project');
+      readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-project' });
       await run({ sessionId: 's1' });
       expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'pinned-project' });
       expect(getActiveProfileNameMock).not.toHaveBeenCalled();
@@ -594,12 +613,19 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(pinProjectNameMock).toHaveBeenCalledWith('s1', 'proj-1');
     });
 
-    it('CODEMIE_PROJECT wins over a pinned project, and is never itself pinned', async () => {
+    it('a pinned project wins over CODEMIE_PROJECT, so a resumed session keeps its project', async () => {
+      process.env['CODEMIE_PROJECT'] = 'env-project';
+      readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-project' });
+      await run({ sessionId: 's1' });
+      expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'pinned-project' });
+      expect(pinProjectNameMock).not.toHaveBeenCalled();
+    });
+
+    it('with no pin and no proxy analytics project, CODEMIE_PROJECT wins and is pinned with no origin', async () => {
       process.env['CODEMIE_PROJECT'] = 'env-project';
       await run({ sessionId: 's1' });
       expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'env-project' });
-      expect(readPinnedProjectNameMock).not.toHaveBeenCalled();
-      expect(pinProjectNameMock).not.toHaveBeenCalled();
+      expect(pinProjectNameMock).toHaveBeenCalledWith('s1', 'env-project');
     });
 
     it('does not consult or write the pin for a hook with no sessionId', async () => {
@@ -609,7 +635,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     });
 
     it("uses this hook's own resolved value when it loses the pin race", async () => {
-      pinProjectNameMock.mockResolvedValue('winner-project');
+      pinProjectNameMock.mockResolvedValue({ project: 'winner-project' });
       await run({ sessionId: 's1' });
       expect(forwarded()[0]).toMatchObject({ codemie_project_name: 'winner-project' });
     });
@@ -983,7 +1009,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       });
       // No proxy came up, so the spool refuses the batch; a later hook finds it accepted.
       forwardToSpool.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
-      const realDeps = { ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
+      const realDeps = { policy: backendPolicy, ensureOtlpProxy: realEnsureOtlpProxy, forwardOtlpEventsToSpool: forwardToSpool };
       const input = JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }] });
 
       await adapter.processOtlpEvent(input, realDeps);
@@ -1034,6 +1060,37 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       adapter.enforced = true;
       forwardToSpool.mockResolvedValue(true);
       await expect(run()).resolves.toBeUndefined();
+    });
+
+    it("under a policy answering 'pass', an enforced event the intake did not take goes on: no throw, one warn line, finalize(false)", async () => {
+      adapter.enforced = true;
+      const finalize = vi.fn(async () => {});
+      vi.spyOn(adapter as any, 'evaluate').mockResolvedValue({ decision: 'forward', payload: [{ a: 1 }], finalize });
+      const onHookError = vi.spyOn(adapter as any, 'onHookError');
+      forwardToSpool.mockResolvedValue(false);
+      const { logger } = await import('@/utils/logger.js');
+
+      await expect(
+        adapter.processOtlpEvent(JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }] }), { ...deps, policy: new PassPolicy() })
+      ).resolves.toBeUndefined();
+
+      expect(onHookError).not.toHaveBeenCalled();
+      expect(finalize).toHaveBeenCalledWith(false);
+      expect(logger.warn).toHaveBeenCalledWith(
+        '[fake] the analytics intake did not take the fake.event event; it is dropped and the hook goes on. Run `codemie proxy doctor`'
+      );
+    });
+
+    it("under the local mode's policy, which answers 'pass', an enforced event the intake took logs no warn line", async () => {
+      adapter.enforced = true;
+      forwardToSpool.mockResolvedValue(true);
+      const { logger } = await import('@/utils/logger.js');
+      const { LocalPolicy } = await import('@/cli/commands/shared/analytics-collection/local-policy.js');
+
+      await adapter.processOtlpEvent(JSON.stringify({ cwd: '/repo', payload: [{ a: 1 }] }), { ...deps, policy: new LocalPolicy(async () => true) });
+
+      expect(forwardToSpool).toHaveBeenCalled();
+      expect(logger.warn).not.toHaveBeenCalledWith(expect.stringContaining('the analytics intake did not take'));
     });
 
     it('honors a successful retry for an enforced event, without throwing', async () => {
@@ -1095,7 +1152,18 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       prevHome = process.env['CODEMIE_HOME'];
       home = mkdtempSync(join(tmpdir(), 'ev-'));
       process.env['CODEMIE_HOME'] = home;
+      // A home with a connection record and no stored destination: a login-less hook is lost as before the stored destination.
+      readConnectionRecordMock.mockResolvedValue({ version: 1, profile: 'work', updatedAt: 'x' });
       adapter = new StampAdapter();
+    });
+
+    it('with neither a connection record nor a stored destination, a login-less hook holds its batch instead of losing it (AC18)', async () => {
+      readConnectionRecordMock.mockResolvedValue(null);
+      resolveHookCredentialsMock.mockResolvedValue(null);
+      await run({ sessionId: 's-held', payload: [{ session_id: 's-held' }] });
+      expect(forwardToSpool).not.toHaveBeenCalled();
+      const { hasPendingOwnerSession } = await import('../evidence/owner-pending.js');
+      expect(await hasPendingOwnerSession('s-held')).toBe(true);
     });
     afterEach(() => {
       if (prevHome === undefined) delete process.env['CODEMIE_HOME'];
@@ -1128,6 +1196,16 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(forwardToSpool).toHaveBeenCalledWith([], 'fake', {
         evidenceLoss: { sessionId: 's1', reason: 'no_credentials', events: 1 },
       });
+    });
+
+    it("a failed stamp on an enforced hook throws under a policy answering 'pass' too", async () => {
+      adapter.enforced = true;
+      resolveHookCredentialsMock.mockResolvedValue(null);
+      vi.spyOn(adapter as any, 'evaluate').mockResolvedValue({ decision: 'forward', payload: [{ a: 1 }] });
+
+      await expect(
+        adapter.processOtlpEvent(JSON.stringify({ cwd: '/repo', sessionId: 's1', payload: [{ a: 1 }] }), { ...deps, policy: new PassPolicy() })
+      ).rejects.toThrow(AnalyticsSourceError);
     });
 
     it('stamps a record, marks the envelope with evidence_v 1 and adds no event field', async () => {
@@ -1180,7 +1258,7 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
     it('keeps the record project when the project changes mid-session; a later pin never overrides it', async () => {
       await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
       configLoadMock.mockResolvedValue({ codeMieProject: 'proj-2' });
-      readPinnedProjectNameMock.mockResolvedValue('pinned-other');
+      readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-other' });
       process.env['CODEMIE_PROJECT'] = 'env-other';
       await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
       expect(forwarded().map((e) => e['codemie_project_name'])).toEqual(['proj-1', 'proj-1']);
@@ -1189,8 +1267,9 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
 
     it.each([
       ['no credentials', () => resolveHookCredentialsMock.mockResolvedValue(null)],
-      ['unparsable api url', () => resolveHookCredentialsMock.mockResolvedValue({ cookies: { codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, apiUrl: 'not a url', timestamp: 0 })],
-      ['no owner', () => resolveHookCredentialsMock.mockResolvedValue({ cookies: {}, apiUrl: 'https://api', timestamp: 0 })],
+      ['unparsable api url', () => resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'not a url'))],
+      // A login without an owner is normally held for replay (owner-pending.test.ts); with an API URL that cannot key a hold, there is nothing to hold.
+      ['no owner and nothing to hold', () => resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ s: 'x' }, 'not a url'))],
     ])('enqueues nothing and logs a reason code when %s', async (_n, arrange) => {
       arrange();
       const { logger } = await import('@/utils/logger.js');
@@ -1258,6 +1337,180 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       expect(forwardToSpool).not.toHaveBeenCalled();
     });
 
+    describe('events held until the daemon is up (EPMCDME-17854)', () => {
+      class HoldAdapter extends StampAdapter {
+        protected override holdsUntilDelivered(): boolean {
+          return true;
+        }
+      }
+      const held = () => {
+        const root = pendingOwnerDir();
+        return existsSync(root)
+          ? readdirSync(root).flatMap((d) => readdirSync(join(root, d)).filter((f) => f.endsWith('.json')).map((f) => JSON.parse(readFileSync(join(root, d, f), 'utf-8')) as Record<string, any>))
+          : [];
+      };
+      const finalize = vi.fn(async () => undefined);
+      const unreachable = (reached: boolean) =>
+        forwardToSpool.mockImplementation((async (_e: unknown, _n: string, opts?: { undelivered?: { value: boolean } }) => {
+          if (opts?.undelivered) opts.undelivered.value = reached;
+          return false;
+        }) as never);
+      const start = () => {
+        (adapter as FakeAdapter).evaluate = async () => ({ decision: 'forward', payload: [{ session_id: 's1', type: 'a' }, { session_id: 's1', type: 'b' }], finalize });
+        return run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
+      };
+
+      beforeEach(() => {
+        adapter = new HoldAdapter();
+        finalize.mockClear();
+      });
+
+      it('holds the exact built batch when the daemon was not reached, accepts it for the cursor, and records the session', async () => {
+        const { credentialFingerprint } = await import('@/providers/core/credential-owner.js');
+        unreachable(true);
+        await start();
+
+        const sent = forwardToSpool.mock.calls[0][0] as Record<string, unknown>[];
+        const [entry, ...more] = held();
+        expect(more).toEqual([]);
+        expect(entry).toMatchObject({ session_id: 's1', agentName: 'fake', api_identity: expect.any(String) });
+        expect(entry.events.map((e: Record<string, unknown>) => e['event_id'])).toEqual(sent.map((e) => e['event_id']));
+        expect(entry.events).toEqual(sent); // same bytes: hook-time facts and ids, nothing rebuilt
+        expect(entry.fields).not.toHaveProperty('owner_hash');
+        expect(readRecords()).toHaveLength(1); // evidence persisted at hook time
+        expect(finalize).toHaveBeenCalledWith(true);
+        // bound to the exact login that stamped the record, and marked so replay lands it behind live hooks of the session
+        const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/plugins/sso/auth/types.js').SSOAuth;
+        expect(entry.fp).toBe(credentialFingerprint(stamping));
+        expect(entry.undelivered).toBe(true);
+        // the options keep the evidence marker the daemon needs and ask the transport to report an unreceived batch
+        expect(forwardToSpool.mock.calls[0][2]).toMatchObject({ evidenceV: 1, undelivered: { value: expect.any(Boolean) } });
+      });
+
+      it('round trip: the daemon replay accepts the held entry for the stamping login, once, with the hook-time batch, and the record is untouched', async () => {
+        unreachable(true);
+        (adapter as HoldAdapter).inputs = { routing: { routed: true, routing_proof: 'proven' }, collection_generation: 0 } as never; // a recorded scope, as Claude Code stamps
+        await start();
+        const sent = forwardToSpool.mock.calls[0][0] as Record<string, unknown>[];
+        const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/plugins/sso/auth/types.js').SSOAuth;
+        const recordsBefore = readRecords();
+        expect(held()).toHaveLength(1);
+
+        const { processPendingOwner } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/owner-pending-replay.js');
+        const { streamFile } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js');
+        await processPendingOwner(stamping);
+        await processPendingOwner(stamping); // a later tick finds nothing left to replay
+
+        expect(held()).toEqual([]);
+        const lines = readFileSync(streamFile('s1', 'hooks'), 'utf-8').trim().split('\n').map((l) => JSON.parse(l) as { agentName: string; hookEvent: string; evidence_v?: number });
+        const spooled = lines.map((l) => JSON.parse(l.hookEvent) as Record<string, unknown>);
+        expect(lines.every((l) => l.agentName === 'fake' && l.evidence_v === 1)).toBe(true);
+        expect(spooled.map((e) => e['event_id'])).toEqual(sent.map((e) => e['event_id'])); // each id once, in order
+        expect(spooled).toEqual(sent.map((e) => ({ ...e, user_email: 'dev@example.com', developer_name: 'dev@example.com', identity_source: 'jwt' }))); // hook-time facts kept
+        expect(readRecords()).toEqual(recordsBefore); // the session keeps the record its later hooks will find
+      });
+
+      it('fresh-start recovery: the event identity is the stamping login even though the daemon state appears or is absent at field resolution', async () => {
+        const creds = cookieAuth({ codemie_access_token: tokenWith({ email: 'dev@example.com' }) }, 'https://api');
+        // Only the recorded-profile lookup finds the login (no daemon state); a plain lookup, as event fields would make, finds nothing.
+        resolveHookCredentialsMock.mockImplementation(async (opts?: { recordedProfile?: boolean }) => (opts?.recordedProfile ? creds : null));
+        (adapter as HoldAdapter).inputs = { routing: { routed: true, routing_proof: 'proven' }, recoverWithoutDaemon: true } as never;
+        resolveIdentityMock.mockClear();
+        await start();
+        expect(resolveIdentityMock).toHaveBeenCalledWith(creds, expect.anything());
+        expect(forwarded().every((e) => e['user_email'] === 'dev@example.com')).toBe(true);
+        expect(resolveHookCredentialsMock).toHaveBeenCalledTimes(1);
+      });
+
+      it('a sibling hook (no recovery opt-in) still resolves its event identity itself, with the default lookup', async () => {
+        resolveHookCredentialsMock.mockClear();
+        await start();
+        expect(resolveHookCredentialsMock.mock.calls).toEqual([[{ recordedProfile: false }], []]); // stamp, then the event identity lookup
+      });
+
+      it('an earlier attempt that may have been received keeps the batch out of the queue even when the retry is refused', async () => {
+        const calls: boolean[] = [false, true]; // first: timeout (may have been spooled), then the daemon refuses
+        forwardToSpool.mockImplementation((async (_e: unknown, _n: string, opts?: { undelivered?: { value: boolean } }) => {
+          if (opts?.undelivered) opts.undelivered.value = calls.shift() ?? true;
+          return false;
+        }) as never);
+        (adapter as FakeAdapter).evaluate = async () => ({ decision: 'forward', payload: [{ session_id: 's1', type: 'a' }], retryOnce: true, finalize });
+        await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
+        expect(forwardToSpool).toHaveBeenCalledTimes(2);
+        expect(held()).toEqual([]);
+        expect(finalize).toHaveBeenCalledWith(false);
+      });
+
+      it("a proxy-origin session's held entry stores the record's own project as project_at_cwd", async () => {
+        readPinnedProjectNameMock.mockResolvedValue({ project: 'proxy-p', origin: 'proxy' });
+        unreachable(true);
+        await start();
+        const [entry] = held();
+        expect(entry.fields).toMatchObject({ project: 'proxy-p', po: 'p', project_source: 'profile' });
+        expect(entry.project_at_cwd).toBe('proxy-p');
+      });
+
+      it("a proxy-origin session held for its owner stores the project as project_at_cwd; a cwd one keeps the folder's", async () => {
+        resolveHookCredentialsMock.mockResolvedValue(cookieAuth({ session: 'opaque' }, 'https://api'));
+        readPinnedProjectNameMock.mockResolvedValue({ project: 'proxy-p', origin: 'proxy' });
+        await start();
+        expect(held()).toEqual([expect.objectContaining({ project_at_cwd: 'proxy-p', fields: expect.objectContaining({ po: 'p' }) })]);
+
+        readPinnedProjectNameMock.mockResolvedValue({ project: 'pinned-cwd' });
+        await run({ sessionId: 's2', payload: [{ session_id: 's2' }] });
+        const second = held().find((e) => e.session_id === 's2');
+        expect(second?.project_at_cwd).toBe('proj-1');
+        expect(second?.fields).not.toHaveProperty('po');
+      });
+
+      it('holds once when every attempt was refused', async () => {
+        unreachable(true);
+        (adapter as FakeAdapter).evaluate = async () => ({ decision: 'forward', payload: [{ session_id: 's1', type: 'a' }], retryOnce: true, finalize });
+        await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
+        expect(forwardToSpool).toHaveBeenCalledTimes(2);
+        expect(held()).toHaveLength(1);
+        expect(finalize).toHaveBeenCalledWith(true);
+      });
+
+      it('asks for the recorded-profile login only when the start recovers without a daemon', async () => {
+        for (const recover of [true, undefined]) {
+          resolveHookCredentialsMock.mockClear();
+          (adapter as HoldAdapter).inputs = { routing: { routed: true, routing_proof: 'proven' }, ...(recover ? { recoverWithoutDaemon: true as const } : {}) } as never;
+          await start();
+          expect(resolveHookCredentialsMock).toHaveBeenCalledWith({ recordedProfile: recover === true });
+        }
+      });
+
+      it('does not hold when delivery is ambiguous (the daemon may have spooled the batch)', async () => {
+        unreachable(false);
+        await start();
+        expect(held()).toEqual([]);
+        expect(finalize).toHaveBeenCalledWith(false);
+      });
+
+      it('does not hold when the daemon accepted the batch', async () => {
+        await start();
+        expect(held()).toEqual([]);
+        expect(finalize).toHaveBeenCalledWith(true);
+      });
+
+      it('a hold that cannot be written is not accepted, so the cursor stays and the next start retries', async () => {
+        unreachable(true);
+        mkdirSync(join(home, 'analytics'), { recursive: true });
+        writeFileSync(join(home, 'analytics', 'state'), 'not a directory'); // the queue directory cannot be created
+        await start();
+        expect(finalize).toHaveBeenCalledWith(false);
+      });
+
+      it('an adapter that does not opt in never holds', async () => {
+        adapter = new StampAdapter();
+        unreachable(true);
+        await start();
+        expect(held()).toEqual([]);
+        expect(finalize).toHaveBeenCalledWith(false);
+      });
+    });
+
     it('stamps nothing for an untracked project and leaves the event path unchanged', async () => {
       (adapter as FakeAdapter).tracked = false;
       await run({ sessionId: 's1' });
@@ -1271,6 +1524,152 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
       await run({ sessionId: 's1', payload: [{ session_id: 's1' }] });
       expect(forwardToSpool).toHaveBeenCalledWith(expect.any(Array), 'fake');
       expect(readRecords()).toEqual([]);
+    });
+  });
+  describe('prompt reduction (EPMCDME-17748)', () => {
+    const roots: string[] = [];
+    const makeRepo = (flag: boolean): { repo: string; cwd: string } => {
+      const repo = mkdtempSync(join(tmpdir(), 'otlp-reduction-repo-'));
+      roots.push(repo);
+      mkdirSync(join(repo, '.git'));
+      mkdirSync(join(repo, '.codemie'));
+      if (flag) writeFileSync(join(repo, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+      const cwd = join(repo, 'packages', 'x');
+      mkdirSync(cwd, { recursive: true });
+      hasLocalConfigMock.mockImplementation(async (dir: string) => dir === repo);
+      return { repo, cwd };
+    };
+    const payload = (): Record<string, unknown>[] => [{
+      command_name: 'review-pr',
+      prompt: '/review-pr !456 secret',
+      prompt_source: 'user',
+      tool_input: { command: 'cat secrets.txt' },
+      error: 'boom with detail',
+      future_field: 'private text',
+      future_list: ['a', 'b'],
+    }];
+
+    afterEach(() => {
+      for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
+    });
+
+    it('reduces an event from a monorepo subdirectory when the project flag sits at the repo root', async () => {
+      const { cwd } = makeRepo(true);
+      detectGitBranchMock.mockResolvedValue('feature/EPMCDME-17748-private-name');
+      await run({ cwd, prompt: '/review-pr !456 secret', payload: payload() });
+      const [event] = forwarded();
+      expect(event).toMatchObject({
+        prompt_body: expect.stringMatching(/^\/review-pr !456 · (Put review-pr on the job|Handed it over to review-pr|Let review-pr run the show)$/),
+        analytics_reduction: true,
+        git_branch: 'EPMCDME-17748',
+        story_id: 'EPMCDME-17748',
+        story_source: 'branch',
+        platform: 'fake-platform',
+        prompt: 'REDACTED:PROMPT',
+        tool_input: 'REDACTED:TOOL-INPUT',
+        error: 'REDACTED:ERROR',
+        future_field: 'REDACTED:FUTURE-FIELD',
+        future_list: ['REDACTED:FUTURE-LIST'],
+      });
+    });
+
+    it('reduces when a nested .codemie without the flag sits between the cwd and the root that has it (CR-002)', async () => {
+      const { repo, cwd } = makeRepo(true);
+      mkdirSync(join(cwd, '.codemie'));
+      writeFileSync(join(cwd, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ version: 2, activeProfile: 'p', profiles: {} }));
+      hasLocalConfigMock.mockImplementation(async (dir: string) => dir === repo || dir === cwd);
+      await run({ cwd, prompt: '/review-pr !456 secret', payload: payload() });
+      expect(forwarded()[0]).toMatchObject({ analytics_reduction: true, prompt: 'REDACTED:PROMPT' });
+    });
+
+    it('reduces when only the CLAUDE_PROJECT_DIR project has the flag and the hook cwd is elsewhere (CR-003)', async () => {
+      const { repo } = makeRepo(true);
+      const elsewhere = mkdtempSync(join(tmpdir(), 'otlp-reduction-elsewhere-'));
+      roots.push(elsewhere);
+      process.env['CLAUDE_PROJECT_DIR'] = repo;
+      await run({ cwd: elsewhere, prompt: '/review-pr !456 secret', payload: payload() });
+      expect(forwarded()[0]).toMatchObject({ analytics_reduction: true, prompt: 'REDACTED:PROMPT' });
+    });
+
+    it('asks for a keyed event id only when the event is reduced (CR-004)', async () => {
+      const reduced = makeRepo(true);
+      await run({ cwd: reduced.cwd, prompt: 'plain prompt', payload: payload() });
+      expect(adapter.idOptions.every((options) => options?.reduced === true)).toBe(true);
+      expect(adapter.idOptions.length).toBeGreaterThan(0);
+
+      adapter.idOptions.length = 0;
+      const plain = makeRepo(false);
+      await run({ cwd: plain.cwd, prompt: 'plain prompt', payload: payload() });
+      expect(adapter.idOptions.length).toBeGreaterThan(0);
+      expect(adapter.idOptions.every((options) => options?.reduced === false)).toBe(true);
+    });
+
+    it('keeps opaque runtime ids and the CLI version, but redacts user identity on a reduced event', async () => {
+      const { cwd } = makeRepo(true);
+      await run({
+        cwd,
+        payload: [{
+          tool_use_id: 'toolu_01ABC',
+          agent_id: 'agent-123',
+          codemie_cli_version: '1.2.3',
+          user_email: 'dev@example.com',
+        }],
+      });
+      expect(forwarded()[0]).toMatchObject({
+        analytics_reduction: true,
+        tool_use_id: 'toolu_01ABC',
+        agent_id: 'agent-123',
+        codemie_cli_version: '1.2.3',
+        user_email: 'REDACTED:USER-EMAIL',
+      });
+    });
+
+    it('keeps the same story id as a run with reduction off (event ids are keyed digests when reduced)', async () => {
+      detectGitBranchMock.mockResolvedValue('feature/EPMCDME-17748-private-name');
+      const on = makeRepo(true);
+      await run({ cwd: on.cwd, prompt: '/review-pr !456 secret', payload: payload() });
+      const off = makeRepo(false);
+      await run({ cwd: off.cwd, prompt: '/review-pr !456 secret', payload: payload() });
+      const [reduced, plain] = forwarded();
+      expect(reduced['story_id']).toBe(plain['story_id']);
+      expect(plain).not.toHaveProperty('analytics_reduction');
+      expect(plain['git_branch']).toBe('feature/EPMCDME-17748-private-name');
+      expect(plain['tool_input']).toBe('{"command":"cat secrets.txt"}');
+      expect(plain['prompt_body']).toBe('/review-pr !456 secret');
+    });
+
+    it('a branch without a ticket key becomes REDACTED:BRANCH', async () => {
+      const { cwd } = makeRepo(true);
+      detectGitBranchMock.mockResolvedValue('my-private-branch');
+      await run({ cwd, payload: [{ a: 1 }] });
+      expect(forwarded()[0]['git_branch']).toBe('REDACTED:BRANCH');
+    });
+
+    it('keeps a session reduced after its cwd leaves the opted-in project, and leaves other sessions alone', async () => {
+      const on = makeRepo(true);
+      await run({ cwd: on.cwd, sessionId: 'sticky-session', prompt: '/review-pr !456 secret', payload: payload() });
+      const off = makeRepo(false);
+      await run({ cwd: off.cwd, sessionId: 'sticky-session', prompt: '/review-pr !456 secret', payload: payload() });
+      await run({ cwd: off.cwd, sessionId: 'other-session', prompt: '/review-pr !456 secret', payload: payload() });
+      const [first, later, other] = forwarded();
+      expect(first).toMatchObject({ analytics_reduction: true });
+      expect(later).toMatchObject({ analytics_reduction: true, prompt: 'REDACTED:PROMPT', tool_input: 'REDACTED:TOOL-INPUT' });
+      expect(JSON.stringify(later)).not.toContain('secret');
+      expect(other).not.toHaveProperty('analytics_reduction');
+      expect(other['prompt_body']).toBe('/review-pr !456 secret');
+    });
+
+    it('the global setting alone turns reduction on', async () => {
+      const { cwd } = makeRepo(false);
+      mkdirSync(join(isolatedHome.dir, '.codemie'), { recursive: true });
+      const globalFile = join(isolatedHome.dir, '.codemie', 'codemie-cli.config.json');
+      writeFileSync(globalFile, JSON.stringify({ analytics: { promptReduction: true } }));
+      try {
+        await run({ cwd, payload: payload() });
+        expect(forwarded()[0]).toMatchObject({ analytics_reduction: true, future_field: 'REDACTED:FUTURE-FIELD' });
+      } finally {
+        rmSync(globalFile, { force: true });
+      }
     });
   });
 });

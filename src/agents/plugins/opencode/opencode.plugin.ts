@@ -8,7 +8,7 @@ import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
 import { flagValue, hasFlagBeforeSeparator } from '../../core/flag-transform.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
 import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionInstaller.js';
-import { commandExists, wrapperOwnerFromEnv } from '../../../utils/processes.js';
+import { commandExists, uninstallGlobal, wrapperOwnerFromEnv } from '../../../utils/processes.js';
 import { OpenCodeSessionAdapter } from './opencode.session.js';
 import type { LocatedRun } from './opencode.run-session.js';
 import { getOpenCodeConfigDir, getOpenCodeDbPath, getOpenCodeDataDir } from './opencode.paths.js';
@@ -22,6 +22,16 @@ import { sendPathApiUrl } from '../../core/session/send-path.js';
 import { toBedrockModelId } from '../../../providers/plugins/bedrock/bedrock.utils.js';
 import { MAX_ENV_SIZE, writeConfigToTempFile } from '../../core/temp-config.js';
 import { ensureSessionFile } from '../../core/session/ensure-session.js';
+
+/**
+ * Supported OpenCode version
+ * Latest version tested and verified with CodeMie backend
+ *
+ * **UPDATE THIS WHEN BUMPING OPENCODE VERSION**
+ */
+const OPENCODE_SUPPORTED_VERSION = '2.4.4';
+
+const LEGACY_NPM_PACKAGE = 'opencode-ai';
 
 const OPENCODE_SUBCOMMANDS = ['run', 'chat', 'config', 'init', 'help', 'version'];
 
@@ -163,7 +173,8 @@ export const OpenCodePluginMetadata: AgentMetadata = {
   name: 'opencode',
   displayName: 'OpenCode CLI',
   description: 'OpenCode - open-source AI coding assistant',
-  npmPackage: 'opencode-ai',  // Official npm package (npm i -g opencode-ai)
+  npmPackage: '@opencode/cli',  // Official npm package; the old `opencode-ai` is frozen at 1.19.6
+  supportedVersion: OPENCODE_SUPPORTED_VERSION,  // Latest version tested with CodeMie backend
   cliCommand: process.env.CODEMIE_OPENCODE_BIN || 'opencode',
 
   sessionAnalyticsReport: true,
@@ -173,6 +184,8 @@ export const OpenCodePluginMetadata: AgentMetadata = {
     // This is handled by getSessionStoragePath() in opencode.paths.ts
   },
   ownedSubcommands: OPENCODE_SUBCOMMANDS,
+  // `run` executes one prompt and exits.
+  batchSubcommands: ['run'],
   envMapping: {
     baseUrl: [],
     apiKey: [],
@@ -588,6 +601,34 @@ export class OpenCodePlugin extends BaseAgentAdapter {
   }
 
   /**
+   * The legacy `opencode-ai` package ships the same `opencode` binary as `@opencode/cli`,
+   * so npm fails with EEXIST while it is still installed globally.
+   */
+  private async removeLegacyPackage(): Promise<void> {
+    try {
+      await uninstallGlobal(LEGACY_NPM_PACKAGE);
+    } catch (error) {
+      logger.debug(`[opencode-plugin] Could not remove legacy ${LEGACY_NPM_PACKAGE}`, { error });
+    }
+  }
+
+  /** OpenCode v2 prints `opencode v2.4.4`; v1 printed the bare `1.19.6`. */
+  async getVersion(): Promise<string | null> {
+    const output = await super.getVersion();
+    return output?.match(/\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?/)?.[0] ?? output;
+  }
+
+  async install(): Promise<void> {
+    await this.removeLegacyPackage();
+    return super.install();
+  }
+
+  async installVersion(version?: string): Promise<string | null> {
+    await this.removeLegacyPackage();
+    return super.installVersion(version);
+  }
+
+  /**
    * Check if OpenCode is installed
    * Overridden to provide custom install instructions (AC-1.2)
    *
@@ -608,7 +649,7 @@ export class OpenCodePlugin extends BaseAgentAdapter {
       // Actual user-facing message is handled by AgentCLI layer
       logger.debug('[opencode-plugin] OpenCode not installed. Install with:');
       logger.debug('[opencode-plugin]   codemie install opencode');
-      logger.debug('[opencode-plugin]   Or directly: npm i -g opencode-ai');
+      logger.debug('[opencode-plugin]   Or directly: npm i -g @opencode/cli');
     }
 
     return installed;
@@ -622,10 +663,10 @@ export class OpenCodePlugin extends BaseAgentAdapter {
     return this.sessionAdapter;
   }
 
-  /** The session the launch names: `--session <ses_>` / `--session=<ses_>`. */
+  /** The session the launch names: `--session <ses_>` / `-s <ses_>`. */
   extractNativeResumeId(args: string[]): string | undefined {
-    // Only `--session` is a native resume form here: `-s` is the wrapper's own `--silent` and never reaches opencode; `--resume <ses_>` is the wrapper's form and travels separately
-    return flagValue(args, ['--session']);
+    // `-s` reaches this helper only for `opencode`; for `opencode-acp` (inherits this helper) `-s` is the wrapper's silent flag and never arrives. `--resume <ses_>` is the wrapper's form and travels separately
+    return flagValue(args, ['--session', '-s']);
   }
 
   /** A `--continue` / `-c` launch continues the last session without naming it. */

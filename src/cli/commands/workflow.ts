@@ -251,7 +251,7 @@ Configuration Guide:
         console.log(chalk.yellow('⚠ Configuration needed:'));
         validation.warnings.forEach(warning => {
           // Highlight environment variables in the warning text
-          const highlightedWarning = warning.replaceAll(/[A-Z_]{3,}/, (match) => chalk.cyan(match));
+          const highlightedWarning = warning.replaceAll(/[A-Z_]{3,}/g, (match) => chalk.cyan(match));
           console.log('  ' + highlightedWarning);
         });
         console.log('');

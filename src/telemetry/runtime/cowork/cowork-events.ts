@@ -4,10 +4,19 @@
  * state in, wire events out; the state is updated in place so the next batch continues where this one ended.
  */
 
-import { boundedText, TEXT_FIELD_LIMITS, UNMASKED_FIELD_KEYS } from '@/agents/core/OtlpAgentAdapter.js';
+import path from 'node:path';
+import { realpathSync } from 'node:fs';
+import { boundedText, maskAndBoundFields, TEXT_FIELD_LIMITS } from '@/agents/core/otlp-field-limits.js';
+import { maskSecretsDeep } from '@/utils/security.js';
+import { reduceBranch, reducePrompt, reduceRecord } from '@/agents/core/analytics-reduction.js';
+import { HOOK_EVENT_KEEP_LIST } from '@/agents/core/hook-event-keep-list.js';
+import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
+import { findReductionScope, type ReductionScope } from '@/agents/core/event-fields/identity-fields.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
+import { stripInjectedContext } from '@/agents/plugins/claude-code-otlp/event-fields/prompt-fields.js';
 import { isCountedTranscriptLine, keepFirstByUuid } from '@/agents/plugins/claude/session/transcript-lines.js';
 import { buildClaudeEventId } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.event-id.js';
+import { claudeConfirmedNames } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.confirmed-names.js';
 import { resolveForkAgentFields, resolveToolContextFields } from '@/agents/plugins/claude-code-otlp/event-fields/tool-fields.js';
 import {
   collectEditLineStats,
@@ -16,7 +25,6 @@ import {
   type SignalLine,
   userLineText,
 } from '@/agents/plugins/claude-code-otlp/transcript/session-signals.js';
-import { maskSecretsDeep } from '@/utils/security.js';
 
 /** What the event builders remember about one session between batches; kept in the producer's cursor. */
 export interface CoworkEventState {
@@ -68,6 +76,8 @@ export interface CoworkEnvelope {
   clientVersion: string;
   /** The branch Git reports for the session's folder on the host; absent when the folder has none. */
   branch?: string;
+  /** The session's folder on the host; matched against the opted-in project list. Absent when unknown. */
+  workingDirectory?: string;
 }
 
 interface ContentBlock {
@@ -308,6 +318,48 @@ function subagentEvent(type: string, sessionId: string, subagent: CoworkSubagent
   };
 }
 
+function isWithinLexical(dir: string, root: string): boolean {
+  const rel = path.relative(path.resolve(root), path.resolve(dir));
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+function realOrSelf(p: string): string {
+  try {
+    return realpathSync(p);
+  } catch {
+    return p;
+  }
+}
+
+/**
+ * True when `dir` is `root` or inside it (separator boundary, so `/a/b-two` is not inside `/a/b`, and a child named
+ * `..cache` is inside). Compared as written and by real path, so a symlink or macOS `/var` vs `/private/var` still matches.
+ */
+function isWithin(dir: string, root: string): boolean {
+  return isWithinLexical(dir, root) || isWithinLexical(realOrSelf(dir), realOrSelf(root));
+}
+
+/**
+ * Whether a Cowork session's events are reduced (EPMCDME-17748): the global setting is on, or the session's working
+ * directory is an opted-in project or inside one. An unreadable setting or list reduces. Read per call, never cached.
+ * An envelope without a working directory follows the global setting alone.
+ */
+export async function resolveCoworkReduction(envelope: Pick<CoworkEnvelope, 'workingDirectory'>): Promise<boolean> {
+  const dir = envelope.workingDirectory;
+  let scope: ReductionScope = { configDirs: [], projectUnknown: false };
+  if (dir) {
+    try {
+      scope = await findReductionScope(dir);
+    } catch {
+      scope = { configDirs: [dir], projectUnknown: false };
+    }
+  }
+  if (await isReductionOn(scope)) return true;
+  const projects = await readOptedInProjects();
+  if (projects === 'unreadable') return true;
+  return Boolean(dir) && projects.some((root) => isWithin(dir as string, root));
+}
+
 /**
  * The wire form of one event, the producer's or the transcript orchestrator's: the envelope under the event's own
  * fields, every string masked with the hook path's rules, every field of `TEXT_FIELD_LIMITS` cut to its limit and
@@ -316,11 +368,19 @@ function subagentEvent(type: string, sessionId: string, subagent: CoworkSubagent
  * event's own fields as they arrived; `timestamp` falls back to `fallbackTimestamp` when the event has none. The
  * branch fields are the envelope's, written over the event's own: every transcript line's branch is `HEAD` inside
  * Cowork's VM. `git_branch` is the envelope's branch or `''`, `branch_counts` is dropped, and a summary's
- * `branch_dominant` is the envelope's branch, dropped without one.
+ * `branch_dominant` is the envelope's branch, dropped without one. With `reduced`, the event is stamped
+ * `analytics_reduction: true`, its id is computed first (`reduced` id rules), the branch is cut to its ticket keys
+ * and every field off `HOOK_EVENT_KEEP_LIST` is replaced, in the hook path's order.
  */
-export function stampCoworkEvent(event: WireEvent, envelope: CoworkEnvelope, fallbackTimestamp: string): WireEvent {
+export function stampCoworkEvent(
+  event: WireEvent,
+  envelope: CoworkEnvelope,
+  fallbackTimestamp: string,
+  opts: { reduced?: boolean } = {}
+): WireEvent {
+  const reduced = opts.reduced === true;
   const { event_id: ownId, ...own } = Object.fromEntries(Object.entries(event).filter(([, value]) => value !== undefined));
-  const masked = maskSecretsDeep({
+  const masked = maskAndBoundFields({
     session_id: envelope.sessionId,
     schema_version: 2,
     platform: 'claude-code',
@@ -332,20 +392,31 @@ export function stampCoworkEvent(event: WireEvent, envelope: CoworkEnvelope, fal
     ...(envelope.project && { codemie_project_name: envelope.project }),
     ...own,
     timestamp: own['timestamp'] || fallbackTimestamp,
-  }, UNMASKED_FIELD_KEYS) as WireEvent;
-  for (const [field, maxChars] of Object.entries(TEXT_FIELD_LIMITS)) {
-    if (Object.prototype.hasOwnProperty.call(masked, field)) masked[field] = boundedText(masked[field], maxChars);
-  }
+  }) as WireEvent;
   if (typeof masked['prompt_body'] === 'string') {
     masked['prompt_body'] = boundedText(masked['prompt_body'], TEXT_FIELD_LIMITS['prompt']);
   }
   const payload = Object.fromEntries(Object.keys(own).map((key) => [key, masked[key]]));
-  const id = typeof ownId === 'string' ? ownId : buildClaudeEventId(masked, payload, String(masked['timestamp']));
+  const id = typeof ownId === 'string' ? ownId : buildClaudeEventId(masked, payload, String(masked['timestamp']), { reduced });
   const branch = envelope.branch ? String(maskSecretsDeep(envelope.branch)) : '';
   delete masked['branch_counts'];
   delete masked['branch_dominant'];
   masked['git_branch'] = branch;
   if (branch && own['type'] === 'agent.session.summary') masked['branch_dominant'] = branch;
   masked['event_id'] = id;
-  return masked;
+  if (!reduced) return masked;
+  // The id above came from the unreduced payload; now the branch is cut and everything off the keep-list is replaced.
+  masked['analytics_reduction'] = true;
+  // The prompt is reduced from the raw text, before the length cut, like the hook path.
+  if (typeof own['prompt_body'] === 'string') {
+    // An empty prompt stays empty, as on the hook path: never the fixed phrase, which the backend would take as a prompt.
+    const typed = stripInjectedContext(own['prompt_body']);
+    masked['prompt_body'] = typed === ''
+      ? ''
+      : boundedText(maskAndBoundFields({ prompt: reducePrompt(typed, { commandName: '' }) })['prompt'], TEXT_FIELD_LIMITS['prompt']);
+  }
+  const reducedBranch = branch ? (reduceBranch(branch) ?? '') : '';
+  masked['git_branch'] = reducedBranch;
+  if (typeof masked['branch_dominant'] === 'string') masked['branch_dominant'] = reducedBranch;
+  return reduceRecord(masked, HOOK_EVENT_KEEP_LIST, claudeConfirmedNames(own['type'], event)) as WireEvent;
 }

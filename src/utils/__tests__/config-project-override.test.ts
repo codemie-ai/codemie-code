@@ -12,6 +12,7 @@ import type { MultiProviderConfig, CodeMieIntegrationInfo } from '../../env/type
 import * as paths from '../paths.js';
 import { PassThrough } from 'node:stream';
 import { logger } from '../logger.js';
+import { resetModelOriginRecords } from '../model-origin.js';
 
 // Test utilities
 const TEST_DIR = path.join(process.cwd(), 'tmp-test-config');
@@ -76,6 +77,114 @@ describe('ConfigLoader - Project-Level Configuration', () => {
       expect(config.activeProfile).toBe('default');
       expect(config.profiles).toBeDefined();
       expect(config.profiles.default).toBeDefined();
+    });
+
+    it('keeps the analytics setting a previous setup saved when it rewrites the project config', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(
+        LOCAL_CONFIG_PATH,
+        JSON.stringify({ version: 2, activeProfile: 'old', profiles: { old: {} }, analytics: { promptReduction: true } })
+      );
+
+      await ConfigLoader.initProjectConfig(workingDir, { profileName: 'new' });
+
+      const config = JSON.parse(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8'));
+      expect(config.activeProfile).toBe('new');
+      expect(config.analytics).toEqual({ promptReduction: true });
+    });
+
+    it('writes no analytics key when the project config had none', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'old', profiles: { old: {} } }));
+
+      await ConfigLoader.initProjectConfig(workingDir);
+
+      const config = JSON.parse(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8'));
+      expect(config.analytics).toBeUndefined();
+    });
+
+    it('does not overwrite an unreadable project config, and writes no setting of its own', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(LOCAL_CONFIG_PATH, '{ not json');
+
+      await expect(ConfigLoader.initProjectConfig(workingDir)).rejects.toThrow(/not valid JSON/);
+
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe('{ not json');
+    });
+
+    it('loads a project file that holds only the analytics setting, keeping it', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ analytics: { promptReduction: true } }));
+
+      const config = await ConfigLoader.loadLocalMultiProviderConfig(workingDir);
+
+      expect(config.profiles).toEqual({});
+      expect(config.analytics).toEqual({ promptReduction: true });
+      await expect(ConfigLoader.load(workingDir)).resolves.toBeDefined();
+    });
+
+    it('switches the profile in the global config when the project file holds only the analytics setting', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' }, h: { name: 'h', provider: 'openai' } } }));
+      const projectFile = JSON.stringify({ analytics: { promptReduction: true } });
+      await fs.writeFile(LOCAL_CONFIG_PATH, projectFile);
+
+      await ConfigLoader.switchProfile('h', workingDir);
+
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe(projectFile);
+      expect(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).activeProfile).toBe('h');
+    });
+
+    it('deletes a global profile when the project file holds only the analytics setting, leaving the file untouched', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' }, h: { name: 'h', provider: 'openai' } } }));
+      const projectFile = JSON.stringify({ version: 2, analytics: { promptReduction: true } });
+      await fs.writeFile(LOCAL_CONFIG_PATH, projectFile);
+
+      await ConfigLoader.deleteProfile('h', workingDir);
+
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe(projectFile);
+      expect(Object.keys(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).profiles)).toEqual(['g']);
+    });
+
+    it('does not count a project file that holds only the analytics setting as a profile store', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, analytics: { promptReduction: true } }));
+      expect(await ConfigLoader.hasLocalConfig(workingDir)).toBe(true);
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
+
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'p', profiles: { p: { name: 'p', provider: 'openai' } }, analytics: { promptReduction: true } }));
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(true);
+
+      await fs.rm(LOCAL_CONFIG_PATH);
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
+    });
+
+    it('treats the project reduction writer output as no profile store, and removing it leaves no project config', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      const { writeProjectReductionFlag, removeProjectReductionFlag } = await import('../analytics-reduction-setting.js');
+      await writeProjectReductionFlag(workingDir);
+      expect(await fs.readFile(LOCAL_CONFIG_PATH, 'utf-8')).toBe('{"version":2,"analytics":{"promptReduction":true}}');
+      expect(await ConfigLoader.hasLocalProfileStore(workingDir)).toBe(false);
+
+      await removeProjectReductionFlag(workingDir);
+      expect(await ConfigLoader.hasLocalConfig(workingDir)).toBe(false);
+    });
+
+    it('still refuses to delete a profile the project file does not hold when it has profiles of its own', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(GLOBAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'g', profiles: { g: { name: 'g', provider: 'openai' } } }));
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ version: 2, activeProfile: 'p', profiles: { p: { name: 'p', provider: 'openai' } } }));
+
+      await expect(ConfigLoader.deleteProfile('g', workingDir)).rejects.toThrow('Profile "g" not found in local config');
+      expect(Object.keys(JSON.parse(await fs.readFile(GLOBAL_CONFIG_PATH, 'utf-8')).profiles)).toEqual(['g']);
+    });
+
+    it('still rejects a project file with other unrecognised content', async () => {
+      const workingDir = path.join(TEST_DIR, 'project');
+      await fs.writeFile(LOCAL_CONFIG_PATH, JSON.stringify({ analytics: { promptReduction: true }, other: 1 }));
+
+      await expect(ConfigLoader.loadLocalMultiProviderConfig(workingDir)).rejects.toThrow('Unrecognized config format');
     });
 
     it('should apply codeMieProject override into workspace, not the profile', async () => {
@@ -832,5 +941,148 @@ describe('ConfigLoader - workspace resolution and project-only composition', () 
         expect((await ConfigLoader.resolveProfileIdentity(workingDir, 'g')).projectOrigin).toBe('none');
       });
     });
+  });
+});
+
+describe('ConfigLoader - CODEMIE_MODEL override resolution', () => {
+  const ORIGINAL_GLOBAL_CONFIG = (ConfigLoader as unknown as { GLOBAL_CONFIG: string }).GLOBAL_CONFIG;
+  const ORIGINAL_GLOBAL_CONFIG_DIR = (ConfigLoader as unknown as { GLOBAL_CONFIG_DIR: string }).GLOBAL_CONFIG_DIR;
+  const workingDir = path.join(TEST_DIR, 'project');
+  let envBefore: NodeJS.ProcessEnv;
+
+  async function writeConfig(
+    file: string,
+    activeProfile: string,
+    profiles: Record<string, Partial<MultiProviderConfig['profiles'][string]>>
+  ): Promise<void> {
+    const config = { version: 2, activeProfile, profiles };
+    await fs.writeFile(file, JSON.stringify(config, null, 2));
+  }
+
+  beforeEach(async () => {
+    envBefore = { ...process.env };
+    for (const key of Object.keys(process.env)) {
+      if (key.startsWith('CODEMIE_') && key !== 'CODEMIE_HOME') delete process.env[key];
+    }
+    resetModelOriginRecords();
+    await fs.mkdir(GLOBAL_CONFIG_DIR, { recursive: true });
+    await fs.mkdir(path.join(workingDir, '.codemie'), { recursive: true });
+    vi.spyOn(paths, 'getCodemieHome').mockReturnValue(GLOBAL_CONFIG_DIR);
+    vi.spyOn(paths, 'getCodemiePath').mockImplementation((subpath: string) => path.join(GLOBAL_CONFIG_DIR, subpath));
+    (ConfigLoader as unknown as { GLOBAL_CONFIG: string }).GLOBAL_CONFIG = GLOBAL_CONFIG_PATH;
+    (ConfigLoader as unknown as { GLOBAL_CONFIG_DIR: string }).GLOBAL_CONFIG_DIR = GLOBAL_CONFIG_DIR;
+    await writeConfig(GLOBAL_CONFIG_PATH, 'p', { p: { provider: 'openai', model: 'stored-model', apiKey: 'sk-test' } });
+  });
+
+  afterEach(async () => {
+    await logger.close();
+    await fs.rm(TEST_DIR, { recursive: true, force: true });
+    vi.restoreAllMocks();
+    (ConfigLoader as unknown as { GLOBAL_CONFIG: string }).GLOBAL_CONFIG = ORIGINAL_GLOBAL_CONFIG;
+    (ConfigLoader as unknown as { GLOBAL_CONFIG_DIR: string }).GLOBAL_CONFIG_DIR = ORIGINAL_GLOBAL_CONFIG_DIR;
+    for (const key of Object.keys(process.env)) if (!(key in envBefore)) delete process.env[key];
+    Object.assign(process.env, envBefore);
+    resetModelOriginRecords();
+  });
+
+  it('labels a .env model "dotenv" and reports the profile model it replaced', async () => {
+    await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_MODEL=dotenv-model\n');
+
+    const { sources } = await ConfigLoader.loadWithSources(workingDir);
+    expect(sources.model).toEqual({ value: 'dotenv-model', source: 'dotenv' });
+
+    const config = await ConfigLoader.load(workingDir);
+    expect(config.model).toBe('dotenv-model');
+    expect(ConfigLoader.modelResolutionOf(config)).toEqual({ envModelUsed: true, profileModel: 'stored-model' });
+  });
+
+  it('still labels "dotenv" on a second load in the same process', async () => {
+    await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_MODEL=dotenv-model\n');
+    await ConfigLoader.load(workingDir);
+    await ConfigLoader.load(workingDir);
+
+    expect((await ConfigLoader.loadWithSources(workingDir)).sources.model?.source).toBe('dotenv');
+  });
+
+  it('labels a shell model "env"', async () => {
+    process.env.CODEMIE_MODEL = 'shell-model';
+
+    expect((await ConfigLoader.loadWithSources(workingDir)).sources.model).toEqual({ value: 'shell-model', source: 'env' });
+    const config = await ConfigLoader.load(workingDir);
+    expect(ConfigLoader.modelResolutionOf(config)).toEqual({ envModelUsed: true, profileModel: 'stored-model' });
+  });
+
+  it('lets the shell win over .env', async () => {
+    process.env.CODEMIE_MODEL = 'shell-model';
+    await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_MODEL=dotenv-model\n');
+
+    expect((await ConfigLoader.loadWithSources(workingDir)).sources.model).toEqual({ value: 'shell-model', source: 'env' });
+  });
+
+  it('labels "env" once CODEMIE_MODEL was changed after .env was loaded', async () => {
+    await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_MODEL=dotenv-model\n');
+    await ConfigLoader.load(workingDir);
+    process.env.CODEMIE_MODEL = 'later-model';
+
+    expect((await ConfigLoader.loadWithSources(workingDir)).sources.model).toEqual({ value: 'later-model', source: 'env' });
+  });
+
+  it('labels every key .env supplies, and built-in defaults as "default"', async () => {
+    await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_TIMEOUT=111\n');
+
+    const { sources } = await ConfigLoader.loadWithSources(workingDir);
+    expect(sources.timeout).toEqual({ value: 111, source: 'dotenv' });
+    expect(sources.ignorePatterns?.source).toBe('default');
+  });
+
+  it('reads .env from envDir when it differs from the config dir', async () => {
+    const envDir = path.join(workingDir, 'sub');
+    await fs.mkdir(envDir, { recursive: true });
+    await fs.writeFile(path.join(envDir, '.env'), 'CODEMIE_MODEL=sub-model\n');
+
+    expect((await ConfigLoader.loadWithSources(workingDir, undefined, envDir)).sources.model).toEqual({
+      value: 'sub-model',
+      source: 'dotenv',
+    });
+  });
+
+  it('does not use the env model when a profile is selected explicitly', async () => {
+    process.env.CODEMIE_MODEL = 'shell-model';
+
+    const config = await ConfigLoader.load(workingDir, { name: 'p' });
+    expect(config.model).toBe('stored-model');
+    expect(ConfigLoader.modelResolutionOf(config)).toEqual({ envModelUsed: false, profileModel: 'stored-model' });
+  });
+
+  it('reports no env model when CODEMIE_MODEL is not set', async () => {
+    const config = await ConfigLoader.load(workingDir);
+    expect(ConfigLoader.modelResolutionOf(config)).toEqual({ envModelUsed: false, profileModel: 'stored-model' });
+  });
+
+  it('reports the field-merged profile model for a local profile laid over a global one of the same name', async () => {
+    await writeConfig(LOCAL_CONFIG_PATH, 'p', { p: { timeout: 5000 } as Partial<MultiProviderConfig['profiles'][string]> });
+    process.env.CODEMIE_MODEL = 'shell-model';
+
+    const config = await ConfigLoader.load(workingDir);
+    expect(config.timeout).toBe(5000);
+    expect(ConfigLoader.modelResolutionOf(config)).toEqual({ envModelUsed: true, profileModel: 'stored-model' });
+  });
+
+  it('has no resolution for a config object load() did not return', () => {
+    expect(ConfigLoader.modelResolutionOf({ name: 'x' } as never)).toBeUndefined();
+  });
+
+  it('prints a .env value with the "(.env)" label', async () => {
+    await fs.writeFile(path.join(workingDir, '.env'), 'CODEMIE_MODEL=dotenv-model\n');
+    const lines: string[] = [];
+    vi.spyOn(console, 'log').mockImplementation((...args: unknown[]) => {
+      lines.push(args.join(' '));
+    });
+
+    await ConfigLoader.showWithSources(workingDir);
+
+    // eslint-disable-next-line no-control-regex
+    const modelLine = lines.map((line) => line.replace(/\u001b\[[0-9;]*m/g, '')).find((line) => line.includes('model:'));
+    expect(modelLine).toContain('dotenv-model (.env)');
   });
 });

@@ -3,6 +3,9 @@
  */
 
 import type { SessionAdapter } from './session/BaseSessionAdapter.js';
+import type { ShadowVerdict } from '../../utils/path-shadow.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import type { PendingFields } from './evidence/owner-pending.js';
 
 /**
  * Post-install hint - simple text lines shown after installation
@@ -104,9 +107,10 @@ export interface ProviderLifecycleHooks {
 
   /**
    * Called to enrich CLI arguments (provider-specific)
-   * Can inject additional flags or modify existing ones
+   * Can inject additional flags or modify existing ones.
+   * `env` is the env the agent child is spawned with; only hooks that must hand the child a value derived from the args use it.
    */
-  enrichArgs?: (args: string[], config: AgentConfig) => string[];
+  enrichArgs?: (args: string[], config: AgentConfig, env?: NodeJS.ProcessEnv) => string[];
 
   /**
    * Called when agent session starts (provider-specific)
@@ -171,7 +175,7 @@ export interface AgentLifecycle {
    */
   beforeRun?: (this: any, env: NodeJS.ProcessEnv, config: AgentConfig) => Promise<NodeJS.ProcessEnv>;
   afterRun?: (this: any, exitCode: number, env: NodeJS.ProcessEnv) => Promise<void>;
-  enrichArgs?: (args: string[], config: AgentConfig) => string[];
+  enrichArgs?: (args: string[], config: AgentConfig, env?: NodeJS.ProcessEnv) => string[];
   onSessionStart?: (this: any, sessionId: string, env: NodeJS.ProcessEnv) => Promise<void>;
   onSessionEnd?: (this: any, exitCode: number, env: NodeJS.ProcessEnv) => Promise<void>;
 }
@@ -215,9 +219,24 @@ export interface AgentMetadata {
   displayName: string;             // 'Claude Code'
   description: string;
 
+  /**
+   * Set when CodeMie is retiring this agent: its launcher runs the `replacedBy`
+   * agent in its place and says so on stderr on every invocation.
+   */
+  deprecation?: {
+    replacedBy: string;            // Agent the launcher runs instead: 'agy'
+    removeOn: string;              // Removal date of the launcher (YYYY-MM-DD)
+  };
+
   // === Installation ===
   npmPackage: string | null;       // '@anthropic-ai/claude-code' or null for built-in
   cliCommand: string | null;       // 'claude' or null for built-in
+
+  /**
+   * Set to `false` for agents that do not install through the CodeMie-managed npm prefix
+   * (native installers, bundled binaries), so no PATH shadow check applies. Default: checked.
+   */
+  pathShadowCheck?: false;
 
   /**
    * Latest version tested with the CodeMie backend — a recommendation, not a
@@ -234,6 +253,13 @@ export interface AgentMetadata {
    * flags it. Default: only an exact match is supported.
    */
   acceptsSupportedMajor?: boolean;
+
+  /**
+   * Command the version notices and `codemie doctor` name to reach a supported version.
+   * Default: `codemie install <name> --supported`. An agent CodeMie cannot pin to a
+   * version names its own updater instead, and `codemie update <name>` names it too.
+   */
+  upgradeCommand?: string;
 
   /**
    * Oldest version that still works with CodeMie. Versions below this are
@@ -296,6 +322,12 @@ export interface AgentMetadata {
    * own subcommands (e.g. opencode's `init`).
    */
   ownedSubcommands?: string[];
+
+  /**
+   * The agent's own subcommands that run a task with nobody to answer (codex `exec`, opencode `run`). A launch with
+   * one counts as unattended, as `--task` does, so `codemie msgraph` refuses `--yes` writes in it.
+   */
+  batchSubcommands?: readonly string[];
 
   // === Runtime Behavior ===
   /** Declarative mapping for multiple CLI flags */
@@ -745,16 +777,132 @@ export enum AgentAdapterType {
   OTLP,
 }
 
+/**
+ * How a hook adapter collects: each step is handed the adapter's own check, and the policy decides whether and how it
+ * runs. Generic: it knows no adapter, no store and no mode.
+ */
+export interface CollectionPolicy {
+  /** The per-hook session gate, after the tracked check. */
+  admit(sessionId: string | undefined, gate: () => Promise<'continue' | 'stop' | 'retry-after-proxy-start'>): Promise<'continue' | 'stop' | 'retry-after-proxy-start'>;
+  /** The evidence inputs of a hook context; `undefined` stamps nothing. */
+  evidenceInputs<T>(build: () => Promise<T>): Promise<T | undefined>;
+  /** The sign-in check of an enforced event; `allowed` is the adapter's own "ok" answer. */
+  authorize<T>(check: () => Promise<T>, allowed: T): Promise<T>;
+  /** An untracked hook; `byFilter` is true when the developer's own filters left it out. */
+  onUntracked(sessionId: string | undefined, byFilter: boolean, stopMarker: () => Promise<void>): Promise<void>;
+  /** The block reason of an enforced event when the connector scope file is corrupt: what to do, in this mode's words. */
+  scopeCorruptReason(): string;
+  /**
+   * True when the mode tracks every session without asking the developer's filters (excluded folder, project scope,
+   * disabled analytics): a session-proxy session. Absent means false; the decision lives here, not at call sites.
+   */
+  alwaysTracked?(): boolean;
+  /**
+   * The project of every event of this collection, the working folder's config and the session pin not asked. Absent:
+   * the event's project is resolved as for any hook.
+   */
+  eventProject?(): string;
+  /**
+   * What an enforced event does when the analytics intake did not take its batch: `'block'` stops the prompt or the
+   * tool call, `'pass'` lets it go on with the event dropped. The mode's answer, chosen at the hook's entry with the
+   * policy. Absent means `'block'`.
+   */
+  onBatchNotTaken?(): 'block' | 'pass';
+}
+
 export interface OtlpAdapterDeps {
   /** `event` — the hook input's `hook_event_name` as the client sent it, when it has one. */
   ensureOtlpProxy: (agentName: string, event?: string) => Promise<void>;
-  /** Sends one hook invocation's events as a single batch; true only for a 2xx response. */
+  /** The collection policy this hook runs under. */
+  policy: CollectionPolicy;
+  /**
+   * Where this hook's analytics go, when the launch's own env names it (a session-proxy or do-not-send destination:
+   * built without reading anything). Absent or `null`, or `source: 'background'`: the background daemon, whose state
+   * each site reads as before. A session-proxy destination is read instead of daemon state. It carries no credentials.
+   */
+  destination?: AnalyticsDestination | null;
+  /**
+   * The background destination, resolved lazily: called at most once per hook, only after the adapter's tracked gate
+   * passed (its lookup reads daemon state and stored credentials, which an untracked project must not pay for).
+   */
+  resolveDestination?: () => Promise<AnalyticsDestination | null>;
+  /**
+   * Sends one hook invocation's events as a single batch; true only for a 2xx response. A batch the adapter holds in the
+   * owner-pending queue instead counts as accepted for the adapter's `finalize`, not for this function's result.
+   */
   forwardOtlpEventsToSpool: (
     events: Record<string, unknown>[],
     agentName: string,
     /** `evidenceV: 1` marks the spooled records as stamped (envelope only, never the event body). */
-    opts?: { evidenceV?: 1; evidenceLoss?: { sessionId: string; reason: string; events: number } }
+    opts?: {
+      evidenceV?: 1;
+      evidenceLoss?: { sessionId: string; reason: string; events: number };
+      /**
+       * Set to true when the daemon certainly did not take the batch: no daemon state, a refused connection (every address),
+       * or a 401 answered before any spool. A timeout, a reset or another status leaves it false: the batch may be spooled.
+       */
+      undelivered?: { value: boolean };
+      /** The hook's destination: a session-proxy one is posted to its intake, `none` is never sent. */
+      destination?: AnalyticsDestination | null;
+      /** A session-proxy batch the hook could not stamp: its session proxy holds it for the destination's owner. */
+      ownerPending?: { fields: PendingFields; cwd: string; project_at_cwd: string };
+    }
   ) => Promise<boolean>;
+}
+
+/** The command a provider-settings check runs for (see `AgentAdapter.checkProviderSettings`). */
+export type ProviderSettingsCheckFlow = 'launch' | 'install' | 'connect';
+
+/** The part of a CodeMie profile a provider-settings check reads. */
+export interface ProviderSettingsProfile {
+  provider?: string;
+}
+
+/**
+ * The client files a `proxy connect` run is about to configure. Only the selected targets are set; the
+ * CLI supplies the paths because only its connectors know where each client keeps its settings.
+ */
+export interface ProviderSettingsConnectTargets {
+  /** Claude Desktop: the applied config file, and its managed settings file (null where the platform has none). */
+  desktop?: { configFile: string; managedFile: string | null };
+  /** VS Code `settings.json` files (stable and Insiders) of the editions that exist. */
+  vscodeSettingsFiles?: string[];
+  /** Claude Code analytics is connected. */
+  claudeCodeOtlp?: boolean;
+}
+
+export interface ProviderSettingsCheckInput {
+  flow: ProviderSettingsCheckFlow;
+  /** False when no question may be asked: no TTY, `CODEMIE_NO_PROMPTS`, `--task`, `--silent`. */
+  canPrompt: boolean;
+  /** The active profile; `null`/absent when there is none. */
+  profile?: ProviderSettingsProfile | null;
+  /** Required for `connect`, ignored otherwise. */
+  connect?: ProviderSettingsConnectTargets;
+}
+
+/** What applying an agreed settings switch did. */
+export interface ProviderSettingsSwitchResult {
+  /** Backup folder of the switched files, or null when nothing needed switching. */
+  backupDir: string | null;
+}
+
+/**
+ * Outcome of a provider-settings check. `proceed.apply` performs the switch the user agreed to and does
+ * nothing when there was nothing to switch, so callers always call it once their own steps are ready.
+ * `stop.guidance` is ready to print; the caller decides how to exit.
+ */
+export type ProviderSettingsCheckOutcome =
+  | { kind: 'proceed'; apply(): Promise<ProviderSettingsSwitchResult> }
+  | { kind: 'stop'; guidance: string };
+
+/**
+ * Result of a verified uninstall. `removed` is whether the npm package was present;
+ * `foreign` lists PATH matches that belong to another install and were left alone.
+ */
+export interface UninstallOutcome {
+  removed: boolean;
+  foreign: string[];
 }
 
 /**
@@ -767,10 +915,18 @@ export interface AgentAdapter {
   description: string;
   readonly metadata: AgentMetadata;
   install(): Promise<void>;
-  uninstall(): Promise<void>;
+  uninstall(): Promise<UninstallOutcome | void>;
   isInstalled(): Promise<boolean>;
+  /** Whether another install of this agent shadows the CodeMie-managed one on PATH (win32 only). */
+  checkPathShadow?(opts?: { resolvePrefix?: boolean }): Promise<ShadowVerdict>;
   run(args: string[], env?: Record<string, string>, options?: { dryRun?: boolean }): Promise<void>;
   getVersion(): Promise<string | null>;
+  /**
+   * The upgrade command for this installation, when the agent resolves it itself (e.g. through its
+   * binary's path when the command is not on PATH). Default: `metadata.upgradeCommand` or
+   * `codemie install <name> --supported`; read it through `resolveAgentUpgradeCommand`.
+   */
+  getUpgradeCommand?(): Promise<string>;
   getMetricsConfig(): AgentMetricsConfig | undefined;
   readonly ownedSubcommands?: string[];
 
@@ -890,4 +1046,16 @@ export interface AgentAdapter {
    * @returns Installation method: 'npm', 'native', or 'unknown'
    */
   getInstallationMethod?(): Promise<'npm' | 'native' | 'unknown'>;
+
+  /**
+   * Check the agent's own settings for a cloud-provider selection that would send its traffic around the
+   * CodeMie gateway, and ask the user whether to switch it off (optional). Called before a launch, before
+   * an install, and before `proxy connect` configures the agent's clients. Changes nothing until
+   * `apply()` of a `proceed` outcome is called. For `launch` it may also adjust `process.env`, which the
+   * agent's child environment is built from.
+   *
+   * @param input - The flow, whether a question may be asked, the active profile and, for connect, the targets
+   * @returns `proceed` with the switch to apply, or `stop` with guidance to print
+   */
+  checkProviderSettings?(input: ProviderSettingsCheckInput): Promise<ProviderSettingsCheckOutcome>;
 }

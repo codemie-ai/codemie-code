@@ -190,3 +190,16 @@ export function formatCopilotAnalyticsStatus(status: CopilotAnalyticsStatus): Pr
     preferencesPath: status.preferencesPath,
   });
 }
+
+/**
+ * The background destination and what waits for it (`analyticsProjectFindings`) as status rows: each finding's message,
+ * its fix as the hint under it. Empty with no analytics connector connected. Never throws.
+ */
+export async function destinationRows(): Promise<ReportRow[]> {
+  // Loaded on use: the report reads the connector table (`analytics-connectors.ts`), which imports this module.
+  const { analyticsProjectFindings } = await import('./analytics-project-report.js');
+  return (await analyticsProjectFindings()).map(({ message, fix }) => ({
+    message,
+    ...(fix ? { hint: renderHint(fix) } : {}),
+  }));
+}

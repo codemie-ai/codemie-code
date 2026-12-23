@@ -110,6 +110,8 @@ $KnownCommands = @(
   'codemie-codex-acp',
   'codemie-gemini',
   'codemie-gemini-acp',
+  'codemie-agy',
+  'codemie-agy-acp',
   'codemie-opencode',
   'codemie-opencode-acp',
   'codemie-pi',

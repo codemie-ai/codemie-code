@@ -1,7 +1,12 @@
 import type { CopilotEvent, CopilotShutdownData } from '@/agents/plugins/copilot-cli/copilot-cli-event-types.js';
 import { extractCopilotToolActivity, type OpenToolCall } from '@/agents/plugins/copilot-cli/copilot-cli.tool-activity.js';
-import { extractSlashCommand } from '@/agents/plugins/copilot-cli/copilot-cli.constants.js';
+import { extractSlashCommand, isSubagentPrompt } from '@/agents/plugins/copilot-cli/copilot-cli.constants.js';
+import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
+import { copilotCliConfirmedNames } from './copilot-cli-otlp.confirmed-names.js';
 import { buildUsageRows, stableEventId, USAGE_REQUEST_EVENT_TYPE, type PendingMessage } from './copilot-cli-otlp.request-usage.js';
+import { buildUnhookedToolEvents } from './copilot-cli-otlp.unhooked-tools.js';
+import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
+import { attachFinalPassPriceMeta } from './copilot-cli-otlp.price-meta.js';
 
 export type { PendingMessage };
 
@@ -85,8 +90,12 @@ export function summarizeSlice(
   }
 
   const commands: string[] = [];
+  let userTurns = 0;
   for (const e of events) {
     if (e.type !== 'user.message') continue;
+    // A sub-agent's injected prompt is neither a user turn nor a user-typed command.
+    if (isSubagentPrompt(e.data)) continue;
+    userTurns++;
     const data = (e.data ?? {}) as { content?: string; transformedContent?: string };
     const command = extractSlashCommand(data.content, data.transformedContent);
     if (command) commands.push(command);
@@ -110,14 +119,7 @@ export function summarizeSlice(
       toolCalls,
       toolErrors,
       apiCalls: mainRequests.size,
-      // Mirrors `session.usage_record`'s own `initiator` check above: a sub-agent-dispatched
-      // prompt is not a main-session turn. Degrades safely if Copilot never sets it on
-      // `user.message` — then every message still counts, as before.
-      turns: events.filter((e) => {
-        if (e.type !== 'user.message') return false;
-        const data = (e.data ?? {}) as { initiator?: string };
-        return data.initiator !== 'sub-agent';
-      }).length,
+      turns: userTurns,
       models,
     },
     details: { tools, filesWritten: [...written], filesEdited: [...edited], linesAdded, linesRemoved, commands: [...commands] },
@@ -168,8 +170,12 @@ export function buildSessionSummaryEvent(input: {
   startedAt: string;
   endedAt: string;
   usagePartial: boolean;
+  /** Omitted (and the legacy id kept) when null or absent. */
+  priceMeta?: PriceMeta | null;
 }): Record<string, unknown> {
-  const { sessionId, phase, counters, details, startedAt, endedAt } = input;
+  const { sessionId, phase, counters, details, startedAt, endedAt, priceMeta } = input;
+  // A summary re-sent with a changed meta must be stored again, so the meta joins its id.
+  const idKey = priceMeta ? `${phase}:${endedAt}:${priceMetaDiscriminator(priceMeta)}` : `${phase}:${endedAt}`;
   const diff = startedAt && endedAt ? Date.parse(endedAt) - Date.parse(startedAt) : NaN;
   const ranked = Object.entries(counters.models).sort((a, b) => b[1] - a[1]).map(([model]) => model);
   const filesChanged = new Set([...details.filesWritten, ...details.filesEdited]);
@@ -177,7 +183,7 @@ export function buildSessionSummaryEvent(input: {
     type: SESSION_SUMMARY_EVENT_TYPE,
     session_id: sessionId,
     timestamp: endedAt || undefined,
-    event_id: stableEventId(SESSION_SUMMARY_EVENT_TYPE, sessionId, `${phase}:${endedAt}`),
+    event_id: stableEventId(SESSION_SUMMARY_EVENT_TYPE, sessionId, idKey),
     is_final: phase === 'final',
     started_at: startedAt,
     ended_at: endedAt || null,
@@ -198,6 +204,7 @@ export function buildSessionSummaryEvent(input: {
     files_written: details.filesWritten.length,
     files_edited: details.filesEdited.length,
     usage_partial: input.usagePartial,
+    ...(priceMeta ? { price_meta: priceMeta } : {}),
   };
 }
 
@@ -220,6 +227,17 @@ export interface DeferredUsageOptions {
    * real, later enrichment produces — so both would be stored and double-count.
    */
   withoutSummary?: boolean;
+  /**
+   * Reduce every built event (EPMCDME-17748). Defaults to the template's own `analytics_reduction: true`, the
+   * hook-time decision of the session.
+   */
+  reduced?: boolean;
+  /**
+   * The session state's `priceMetaModels`: the models the stop pass already sent `price_meta` for. When
+   * given, a model of the final slice outside it gets its rates (on its first row and on the final
+   * summary); nothing is attached when it is absent or every model is covered.
+   */
+  coveredModels?: readonly string[];
 }
 
 /**
@@ -232,7 +250,8 @@ export function buildDeferredUsageEvents(
   fallbackClientVersion = '',
   options: DeferredUsageOptions = {}
 ): Record<string, unknown>[] {
-  const { truncated = false, withoutSummary = false } = options;
+  const { truncated = false, withoutSummary = false, coveredModels } = options;
+  const reduced = options.reduced ?? template['analytics_reduction'] === true;
   const sessionId = String(template['session_id'] ?? '');
   const common: Record<string, unknown> = {};
   for (const key of TEMPLATE_FIELDS) {
@@ -241,11 +260,15 @@ export function buildDeferredUsageEvents(
   if (!common['client_version'] && fallbackClientVersion) common['client_version'] = fallbackClientVersion;
 
   const slice = summarizeSlice(sessionId, events, 'full', { isFinal: true });
+  const finalPriceMeta = coveredModels === undefined
+    ? null
+    : attachFinalPassPriceMeta(slice.rows, coveredModels, Object.keys(slice.counters.models));
   const start = events.find((e) => e.type === 'session.start')?.data as { startTime?: string } | undefined;
   const lastShutdown = [...events].reverse().find((e) => e.type === 'session.shutdown');
   const endedAt = lastShutdown?.timestamp ?? '';
   // A tail-only transcript would yield a final summary that understates the incremental totals, so omit it.
   const outgoing: Record<string, unknown>[] = [...slice.rows];
+  if (!truncated) outgoing.push(...buildUnhookedToolEvents(sessionId, events, { reduced }));
   if (!truncated && !withoutSummary) {
     outgoing.push(buildSessionSummaryEvent({
       sessionId,
@@ -255,8 +278,12 @@ export function buildDeferredUsageEvents(
       startedAt: start?.startTime ?? events[0]?.timestamp ?? endedAt,
       endedAt,
       usagePartial: slice.partial,
+      priceMeta: finalPriceMeta,
     }));
   }
 
-  return outgoing.map((event) => ({ ...common, ...event }));
+  const merged = outgoing.map((event) => ({ ...common, ...event }));
+  return reduced
+    ? merged.map((event) => reduceHookEvent({ ...event, analytics_reduction: true }, copilotCliConfirmedNames((event as Record<string, unknown>)['type'])))
+    : merged;
 }

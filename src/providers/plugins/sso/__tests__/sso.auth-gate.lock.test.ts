@@ -3,24 +3,38 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const getStoredCredentials = vi.fn();
+// The cookie login stored for a URL (the resolver's per-URL read); no JWT and no global-slot login.
+const getStoredCredentials = vi.hoisted(() => vi.fn());
 
-vi.mock('@/providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: vi.fn(function () {
-    return { getStoredCredentials };
-  }),
+vi.mock('@/utils/security.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/utils/security.js')>()),
+  CredentialStore: {
+    getInstance: () => ({
+      retrieveSSOCredentials: async (url?: string): Promise<unknown> =>
+        url === undefined ? null : ((await getStoredCredentials(url)) ?? null),
+      retrieveJWTCredentials: async (): Promise<unknown> => null,
+      clearSSOCredentials: vi.fn(),
+      clearJWTCredentials: vi.fn(),
+    }),
+  },
 }));
 vi.mock('@/utils/processes.js', () => ({
   spawnDetached: vi.fn(() => 4242),
   isProcessAlive: vi.fn(() => true),
 }));
+// The sign-in child script is built to dist/; from src/ it is missing, which would fail every spawn.
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, existsSync: vi.fn((path: string) => String(path).endsWith('sso-login.js') || actual.existsSync(path)) };
+});
 vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
 import { ensureCodeMieSsoAuth } from '../sso.auth-gate.js';
 import { markAnalyticsAuthInvalid, getAnalyticsAuthStatus } from '@/utils/analytics-auth-status.js';
-import { spawnDetached } from '@/utils/processes.js';
+import { isProcessAlive, spawnDetached } from '@/utils/processes.js';
+import { startDetachedSsoLogin } from '../sso.detached-login.js';
 
 const BASE_URL = 'https://codemie.example.com';
 const configured = { provider: 'ai-run-sso', ssoUrl: BASE_URL, syncApiUrl: BASE_URL };
@@ -31,6 +45,8 @@ describe('ensureCodeMieSsoAuth with the real sign-in lock', () => {
 
   beforeEach(() => {
     vi.clearAllMocks();
+    // clearAllMocks keeps implementations: restore the module mock's default, every sign-in process alive.
+    vi.mocked(isProcessAlive).mockImplementation(() => true);
     previousHome = process.env.CODEMIE_HOME;
     home = mkdtempSync(join(tmpdir(), 'codemie-auth-gate-lock-'));
     process.env.CODEMIE_HOME = home;
@@ -77,6 +93,26 @@ describe('ensureCodeMieSsoAuth with the real sign-in lock', () => {
 
     expect(result).toMatchObject({ ok: false, loginOutcome: 'in-progress' });
     expect(existsSync(join(home, 'analytics-auth-status.json'))).toBe(true);
+  });
+
+  it('starts a sign-in for a prompt while background sign-ins are backing off', async () => {
+    await markAnalyticsAuthInvalid('HTTP 401', BASE_URL);
+    // An unanswered attempt three minutes ago, its child gone: background callers wait 15 minutes.
+    writeFileSync(
+      join(home, 'sso-login.lock'),
+      JSON.stringify({ pid: 999_999, startedAt: Date.now() - 180_000, failedAt: Date.now() - 60_000, url: BASE_URL })
+    );
+    vi.mocked(isProcessAlive).mockImplementation((pid: number) => pid !== 999_999);
+    expect(await startDetachedSsoLogin(BASE_URL, 'background')).toBe('cooldown');
+
+    const result = await ensureCodeMieSsoAuth(configured);
+
+    expect(result).toMatchObject({ ok: false, loginOutcome: 'started' });
+    expect(spawnDetached).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the next test with every sign-in process alive again', () => {
+    expect(isProcessAlive(999_999)).toBe(true);
   });
 
   describe('a sign-in on another CodeMie URL', () => {

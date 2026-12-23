@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "task": "Attribute all OTLP analytics sessions to the proxy daemon profile's CodeMie project (frozen at first stamp, cold-start profile fallback, cwd/env fallback when absent), aligning consent default, folder-conflict check, the Cowork producer and proxy CLI status/warning lines.",
+  "generated": "2026-11-30T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: a new resolveAnalyticsProject source of truth in the hook-time agent core (identity-fields, evidence stamp, record-store marker, session-scope folder check, hook-credentials cold start, OtlpAgentAdapter), two adapters (claude-code-otlp, copilot-cli-otlp), daemon-side consumers (owner-pending replay, Cowork producer) and the proxy CLI surface (start/restart/connect, status, doctor, consent-project). Bumped to XXL because it affects multiple agents/workflows and core shared identity utilities." },
+    { "dimension": "technical_risk", "reason": "Data path exists (hooks already read proxy-daemon.json; local-only record field precedents session_folder/projectBinding), but the change reverses a documented decision (analytics vs model-traffic project separation) and must keep coupled invariants consistent: spool project binding/conflict, folder-change stop incl. owner-pending replay, frozen validated records under the 1024-char limit, pins, stale daemon state, unstamped adapters. Consent scope change adds a compliance-sensitive bump from M to L. Agrees with project L calibration example profile-provider-decoupling (risk L)." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 18-20 source files modified across src/agents/core (event-fields, evidence, hook-credentials), src/agents/plugins (two adapters), src/cli/commands/proxy (start, restart, connect-orchestrator, index, doctor, consent-project, otlp-cold-start), src/telemetry/runtime/cowork and the OTLP spool, plus docs (ARCHITECTURE-OTLP-PLUGIN.md, COMMANDS.md) and possibly new stamp/session-scope test files — 16+ modified maps to XXL." },
+    { "dimension": "affected_layers", "reason": "CLI/UI (proxy start/connect/restart warnings, status/doctor lines), Service (hook-time project resolution, consent), local Persistence (evidence record schema marker, daemon state reads, pins) and the daemon/infrastructure side (Cowork producer, owner-pending replay). No backend change." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple agents/workflows (all OtlpAgentAdapter hooks, Cowork producer, proxy CLI) and touches core shared identity utilities",
+    "Technical Risk bumped from M to L: consent (compliance-sensitive) scope now resolved from the proxy project"
+  ],
+  "split_recommendation": null
+}

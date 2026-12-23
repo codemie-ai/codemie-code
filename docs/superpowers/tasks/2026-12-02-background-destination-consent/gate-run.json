@@ -1,0 +1,152 @@
+{
+  "schema": 1,
+  "branch": "feat/analytics-proxy-approach",
+  "head": "d1146ea5cd6d7095501a168ba1bb0ccbbe3541d3",
+  "runner": "npm",
+  "started_at": "2026-12-02T16:46:47Z",
+  "completed_at": "2026-12-02T16:56:41Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1951,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3813,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4058,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9741,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 182801,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "Gate ran: 763 files / 14585 tests passed; 13 tests skipped by the suite's own conditions."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 87194,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "Gate ran: 61 files / 513 tests passed; vitest reported 4 test files and 39 tests skipped by the suite's own conditions."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 910,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skipped: exit 0 with \"No staged changes to scan\" - the script scans only the staged diff and nothing is staged (all work is committed). Docker daemon was reachable, so the guide's Skip-if did not apply. To scan locally, stage the changes or run gitleaks over the commit range; CI job secrets-detection runs the scan unconditionally and is still owed."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1403,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9512,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0,
+      "notes": "Guide hook table lists pre-commit as lint-staged -> typecheck -> validate:secrets, while this aggregate script is typecheck && lint; the union was run."
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 263136,
+      "command": "npm run ci",
+      "exit_code": 0,
+      "notes": "Gate ran all five stages; its cli stage reported 4 test files / 39 tests skipped by the suite's own conditions."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 862,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Self-skipped: \"lint-staged could not find any staged files.\" - nothing is staged (all work is committed). The same checks ran for real via the lint, unit and integration gates; to run it locally, stage the changed files."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx --no -- commitlint --edit \"$1\"",
+      "exit_code": null,
+      "notes": "Hook needs the commit message file path as $1, which exists only during a commit; the HEAD commit message was validated by the commitlint gate (npm run commitlint:last)."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-secrets-detection.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable GitHub workflow; cannot be run locally. Still owed: the local secrets gate self-skipped, so only CI settles this check (or run gitleaks over the commit range locally)."
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "exit_code": null,
+      "notes": "Needs a windows-latest runner; the same commands passed on darwin. Only CI settles this check (guide documents a CRLF local repro for Windows-only failures)."
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-commit-lint.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable workflow that lints the PR title; no PR exists in this context. Only CI settles this check."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows/.github/workflows/reusable-codeql.yml@main (language: actions)",
+      "exit_code": null,
+      "notes": "Remote reusable CodeQL workflow (language: actions); cannot be run locally. Only CI settles this check."
+    }
+  ],
+  "failures": {}
+}

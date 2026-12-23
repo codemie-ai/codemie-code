@@ -19,6 +19,7 @@ import {
   validateInstallOptions,
   writeSyncSettings
 } from '../config-store.js';
+import { isNameOnlySettings, storedTaskName, storedTaskNames, writeNameOnlySyncSettings } from '../settings-raw.js';
 import { validateTriggerUrl } from '../trigger-url.js';
 import { encodeWebhook } from '../webhook-encoding.js';
 
@@ -186,6 +187,18 @@ describe('hasAnyTarget', () => {
 });
 
 describe('validateInstallOptions', () => {
+  it('trims --task-name and stores it', () => {
+    expect(validateInstallOptions({ webhook: FAKE_URL, taskName: '  my-task  ' }).taskName).toBe('my-task');
+  });
+
+  it('omits taskName when --task-name is not given', () => {
+    expect(validateInstallOptions({ webhook: FAKE_URL })).not.toHaveProperty('taskName');
+  });
+
+  it.each(['', '   ', '../evil', 'a\\b', '.hidden'])('rejects an invalid --task-name %j', (taskName) => {
+    expect(() => validateInstallOptions({ webhook: FAKE_URL, taskName })).toThrow(SyncConfigError);
+  });
+
   it('decodes --webhook-b64 into the same webhookUrl --webhook would store', () => {
     const url = 'https://prod.example.invalid/workflows/x/triggers/manual/paths/invoke?api-version=1&sp=%2Ftriggers%2Fmanual%2Frun&sig=FAKESIG';
 
@@ -481,6 +494,36 @@ describe('sync settings file', () => {
     delete process.env.ANALYTICS_WEBHOOK_URL;
   });
 
+  describe('the name-only file a refused uninstall leaves', () => {
+    it('loads as null, keeps its names, and is told from a full file and from malformed JSON', async () => {
+      await writeNameOnlySyncSettings('team-sync', ['team-sync', 'other-sync'], settingsPath);
+      const raw = await readFile(settingsPath, 'utf-8');
+
+      await expect(loadSyncSettings(settingsPath)).resolves.toBeNull();
+      expect(JSON.parse(raw)).toEqual({ taskName: 'team-sync', taskNames: ['team-sync', 'other-sync'] });
+      if (process.platform !== 'win32') expect((await stat(settingsPath)).mode & 0o777).toBe(0o600);
+      expect(storedTaskName(raw)).toBe('team-sync');
+      expect(storedTaskNames(raw)).toEqual(['team-sync', 'other-sync']);
+      expect(isNameOnlySettings(raw)).toBe(true);
+      expect(isNameOnlySettings(JSON.stringify({ webhookUrl: FAKE_URL, taskName: 'team-sync' }))).toBe(false);
+      expect(isNameOnlySettings('{not valid json')).toBe(false);
+      expect(isNameOnlySettings(null)).toBe(false);
+    });
+
+    it('drops a taskNames entry the validator refuses and keeps the others', () => {
+      expect(storedTaskNames(JSON.stringify({ taskName: 'ok-sync', taskNames: ['../evil', 'ok-sync', 7, 'second'] }))).toEqual([
+        'ok-sync',
+        'second'
+      ]);
+    });
+
+    it('without taskNames: the taskName alone, none when it is refused', () => {
+      expect(storedTaskNames(JSON.stringify({ webhookUrl: FAKE_URL, taskName: 'team-sync' }))).toEqual(['team-sync']);
+      expect(storedTaskNames(JSON.stringify({ taskName: '../evil' }))).toEqual([]);
+      expect(storedTaskNames('{not valid json')).toEqual([]);
+    });
+  });
+
   describe('loadSyncSettings', () => {
     it('returns null when the file is missing', async () => {
       await expect(loadSyncSettings(settingsPath)).resolves.toBeNull();
@@ -495,6 +538,22 @@ describe('sync settings file', () => {
       process.env.ANALYTICS_WEBHOOK_URL = FAKE_URL;
       await expect(loadSyncSettings(settingsPath)).resolves.toBeNull();
     });
+
+    it('round-trips a valid stored taskName', async () => {
+      const settings = validateInstallOptions({ webhook: FAKE_URL, taskName: 'my-custom-task' });
+      await writeSyncSettings(settings, settingsPath);
+
+      await expect(loadSyncSettings(settingsPath)).resolves.toEqual(expect.objectContaining({ taskName: 'my-custom-task' }));
+    });
+
+    it.each(['../evil', 'a/b', '-lead', ' padded ', '', 'a'.repeat(101)])(
+      'fails closed on an invalid stored taskName %j',
+      async (taskName) => {
+        await writeFile(settingsPath, JSON.stringify({ webhookUrl: FAKE_URL, taskName }), 'utf-8');
+
+        await expect(loadSyncSettings(settingsPath)).rejects.toThrow(/invalid taskName/);
+      }
+    );
 
     it('round-trips a previously written settings file', async () => {
       const settings = validateInstallOptions({ webhook: FAKE_URL, lookbackDays: '14' });

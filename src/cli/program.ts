@@ -25,18 +25,22 @@ import { createSoundCommand } from './commands/sound.js';
 import { createSkillCommand } from './commands/skill.js';
 import { createSkillsCommand } from './commands/skills/index.js';
 import { createPluginCommand } from './commands/plugin.js';
+import { createOrcaPluginCommand } from './commands/orca-plugin.js';
 import { createOpencodeMetricsCommand } from './commands/opencode-metrics.js';
 import { createTestMetricsCommand } from './commands/test-metrics.js';
 import { createModelsCommand } from './commands/models.js';
 import { createAssistantsCommand } from './commands/assistants/index.js';
 import { createSdkCommand } from './commands/sdk/index.js';
+import { createMsgraphCommand } from './commands/msgraph/index.js';
 import { createMcpCommand } from './commands/mcp/index.js';
 import { createMcpProxyCommand } from './commands/mcp-proxy.js';
+import { createMcpAuthCommand } from './commands/mcp-auth.js';
 import { createProxyCommand } from './commands/proxy/index.js';
 import { createCodebaseCommand } from './commands/codebase/index.js';
 import { createDocsCommand } from './commands/docs.js';
 import { createTipsCommand } from './commands/tips.js';
 import { createWhatsnewCommand } from './commands/whatsnew.js';
+import { createCompletionCommand } from './commands/completion.js';
 import { applyRelatedHelp } from './related-commands.js';
 import { getDirname } from '../utils/paths.js';
 
@@ -45,7 +49,11 @@ import { getDirname } from '../utils/paths.js';
  * reading package.json, so it can be loaded from tests.
  */
 export function createProgram(): Command {
-  const program = new Command();
+  // Positional options on the root: a nested command's own option (e.g.
+  // `analytics sync install --include-external <policy>`) must not be consumed by an
+  // identically-named option on an ancestor. Root options (`--task`, `--version`) are only
+  // recognised before the subcommand name.
+  const program = new Command().enablePositionalOptions();
 
   // Read version from package.json
   let version = '1.0.0';
@@ -103,17 +111,21 @@ Profile selection:
   program.addCommand(createSkillCommand());
   program.addCommand(createSkillsCommand());
   program.addCommand(createPluginCommand());
+  program.addCommand(createOrcaPluginCommand());
   program.addCommand(createOpencodeMetricsCommand());
   program.addCommand(createTestMetricsCommand());
   program.addCommand(createModelsCommand());
   program.addCommand(createSdkCommand());
+  program.addCommand(createMsgraphCommand());
   program.addCommand(createMcpCommand());
   program.addCommand(createMcpProxyCommand());
+  program.addCommand(createMcpAuthCommand());
   program.addCommand(createProxyCommand());
   program.addCommand(createCodebaseCommand());
   program.addCommand(createDocsCommand());
   program.addCommand(createTipsCommand());
   program.addCommand(createWhatsnewCommand());
+  program.addCommand(createCompletionCommand());
 
   applyRelatedHelp(program);
 

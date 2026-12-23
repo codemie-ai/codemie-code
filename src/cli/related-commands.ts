@@ -1,5 +1,6 @@
 import type { Command } from 'commander';
 import { getInvocationContext } from '../utils/invocation-context.js';
+import { isHiddenCommand } from './hidden.js';
 
 export interface RelatedCommand {
   /** Full runnable command, e.g. `codemie proxy status`. */
@@ -61,6 +62,8 @@ export const RELATED: Record<string, RelatedEntry> = {
     // `all`: `--all` ran; what is left is the client list.
     next: { default: 'codemie proxy status', byOutcome: { all: 'codemie proxy clients' } },
   },
+  // No `next`: the command prints its own restart and Reconnect steps.
+  'proxy reset-mcp-auth': { related: [CONNECT, DISCONNECT, CLIENTS], next: {} },
   'proxy analytics': { related: [A_STATUS, A_ENABLE, A_DISABLE], next: {} },
   'proxy analytics status': { related: [A_ENABLE, A_DISABLE, SYNC_STATUS], next: {} },
   'proxy analytics enable': { related: [A_STATUS, A_DISABLE], next: { default: 'codemie proxy analytics status' } },
@@ -82,7 +85,11 @@ export const RELATED: Record<string, RelatedEntry> = {
     next: {},
   },
   'proxy analytics consent grant': {
-    related: [{ path: 'codemie proxy analytics consent revoke', purpose: 'Withdraw work-project authorization' }, { path: 'codemie proxy analytics consent list', purpose: 'List authorized folders' }, A_STATUS],
+    related: [{ path: 'codemie proxy analytics consent revoke', purpose: 'Withdraw work-project authorization' }, { path: 'codemie proxy analytics consent list', purpose: 'List authorized folders' }, { path: 'codemie proxy analytics resend', purpose: 'Send data held for lack of consent' }, A_STATUS],
+    next: {},
+  },
+  'proxy analytics resend': {
+    related: [{ path: 'codemie proxy analytics consent grant', purpose: 'Authorize a work project' }, { path: 'codemie proxy analytics consent list', purpose: 'List authorized folders' }, DOCTOR],
     next: {},
   },
   'proxy analytics consent revoke': {
@@ -97,11 +104,14 @@ export const RELATED: Record<string, RelatedEntry> = {
     related: [
       { path: 'codemie analytics sync', purpose: 'Manage analytics sync' },
       { path: 'codemie analytics otel', purpose: 'Analyze OTEL data' },
+      { path: 'codemie analytics view', purpose: 'Summaries, a session trace or HTML from an export file' },
       A_STATUS,
     ],
     next: {},
   },
   'analytics otel': { related: [{ path: 'codemie analytics', purpose: 'Show session analytics' }, SYNC_STATUS], next: {} },
+  'analytics view': { related: [{ path: 'codemie analytics --export <format>', purpose: 'Write the JSON export (--export json) that view reads' }], next: {} },
+  'analytics health': { related: [DOCTOR, SYNC_STATUS, A_STATUS], next: {} },
   'analytics sync': {
     related: [
       SYNC_STATUS,
@@ -117,10 +127,6 @@ export const RELATED: Record<string, RelatedEntry> = {
   'analytics sync uninstall': { related: [SYNC_STATUS, { path: 'codemie analytics sync install', purpose: 'Install the scheduled sync' }], next: {} },
 };
 
-function isHidden(cmd: Command): boolean {
-  return (cmd as unknown as { _hidden?: boolean })._hidden === true;
-}
-
 function render(entry: RelatedEntry): string {
   return `\nRelated commands:\n${entry.related.map((r) => `  ${r.path}  ${r.purpose}`).join('\n')}\n`;
 }
@@ -129,7 +135,7 @@ function render(entry: RelatedEntry): string {
 export function applyRelatedHelp(root: Command): void {
   const walk = (cmd: Command, prefix: string): void => {
     for (const sub of cmd.commands) {
-      if (isHidden(sub)) continue;
+      if (isHiddenCommand(sub)) continue;
       const path = prefix ? `${prefix} ${sub.name()}` : sub.name();
       const entry = RELATED[path];
       if (entry) sub.addHelpText('after', render(entry));

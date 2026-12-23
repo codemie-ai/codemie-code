@@ -1,0 +1,597 @@
+{
+  "schema": 1,
+  "ticket": "hosted-app-commands",
+  "generated": "2026-12-02T21:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 15,
+    "candidates": 18
+  },
+  "cases": [
+    {
+      "id": "hosted-app-commands_TC_001",
+      "title": "list and get show the catalog row, the etag, the versions and the full app link",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "B1",
+        "B2",
+        "C11"
+      ],
+      "preconditions": [
+        "CLI signed in to the local stack as the hosted-app test user",
+        "the test user owns an app with one rejected and one live version"
+      ],
+      "steps": [
+        {
+          "action": "run sdk hosted-apps list --scope mine --json",
+          "expected": "exit 0; each row has id, name, project, creator and the live version id"
+        },
+        {
+          "action": "run sdk hosted-apps get <app-id> --json",
+          "expected": "exit 0; the document carries the etag, every version with its validation and security state, and the link <ui>/apps/<app-id>/view"
+        },
+        {
+          "action": "run sdk hosted-apps get <app-id> --version <rejected-version-id>",
+          "expected": "exit 0; the version's validation report with the platform's rejection reason is shown"
+        },
+        {
+          "action": "run sdk hosted-apps get <app-id> (human output)",
+          "expected": "the full link <ui>/apps/<app-id>/view appears untruncated, so it can be copied and opened"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, JSON fields and a whole-link match in the human output (spec B1, B2, C11)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_002",
+      "title": "deploy a ZIP as a new private app with --activate prints the ids in order and makes it live",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C1",
+        "C4",
+        "C5",
+        "C7",
+        "C11",
+        "Verification: 17232 end-to-end check on the local stack (deploy ZIP with --activate, open in UI, download from UI and CLI, change, redeploy)"
+      ],
+      "preconditions": [
+        "CLI signed in as the hosted-app test user",
+        "a ZIP of a built site (index.html, assets) inside the working directory"
+      ],
+      "steps": [
+        {
+          "action": "run deploy <zip> --name --description --project <personal project> --activate --json",
+          "expected": "the app id line reaches stderr before the version id line; exit 0"
+        },
+        {
+          "action": "read the final JSON document",
+          "expected": "it carries the app id and the version id, an accepted outcome, the version live, and the link <ui>/apps/<app-id>/view"
+        },
+        {
+          "action": "run get <app-id> --json",
+          "expected": "the uploaded version is the live one and the app is private"
+        }
+      ],
+      "verification": {
+        "approach": "stderr line order, final JSON fields, read-back with get (spec C1, C4, C5, C7, C11)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_003",
+      "title": "download the live original, change it and deploy it as a new version that goes live only on activate",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "B3",
+        "C1",
+        "C7",
+        "Verification: 17232 end-to-end check on the local stack (deploy ZIP with --activate, open in UI, download from UI and CLI, change, redeploy)"
+      ],
+      "preconditions": [
+        "the app created by TC_002 with a live version"
+      ],
+      "steps": [
+        {
+          "action": "run download <app-id> --output <dir inside cwd>",
+          "expected": "exit 0; the saved file has the original's base name and the same bytes as the uploaded ZIP"
+        },
+        {
+          "action": "change index.html in the downloaded content, re-zip it, run deploy <new zip> --app <app-id> (no --activate)",
+          "expected": "exit 0; the new version is accepted, not live; the earlier version stays live; the activate command is printed"
+        },
+        {
+          "action": "run activate <app-id> <new-version-id>",
+          "expected": "exit 0; get shows the new version live; the link is printed"
+        },
+        {
+          "action": "run download <app-id> again",
+          "expected": "the saved ZIP holds the changed index.html"
+        }
+      ],
+      "verification": {
+        "approach": "byte compare of downloads, live version id from get --json before and after activate (spec B3, C1, C7)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_004",
+      "title": "deploy --dry-run checks and scans an HTML file, a folder and a page that loads a CDN, and uploads nothing",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C2",
+        "C3"
+      ],
+      "preconditions": [
+        "CLI signed in as the hosted-app test user",
+        "page.html, a site folder and a page loading a CDN script inside the working directory"
+      ],
+      "steps": [
+        {
+          "action": "run deploy page.html --dry-run --json",
+          "expected": "exit 0; JSON reports the input type and no external references; no app or version is created"
+        },
+        {
+          "action": "run deploy <cdn page folder> --dry-run and with --json",
+          "expected": "the human output warns about the CDN host; the JSON carries it as a field; exit 0"
+        },
+        {
+          "action": "run deploy <site folder> --dry-run --json",
+          "expected": "exit 0; the packed file count matches the folder; the app list is unchanged afterwards"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, JSON fields, list --scope mine count before and after (spec C2, C3)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_005",
+      "title": "deploy --version on an already rejected version reports the rejection with its reasons and no activation",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C5",
+        "C6"
+      ],
+      "preconditions": [
+        "an app whose version was rejected by the platform (unsupported file)"
+      ],
+      "steps": [
+        {
+          "action": "run deploy --app <app-id> --version <rejected-version-id> --site-root dist --entry index.html",
+          "expected": "exit 1; nothing is uploaded or configured; the output says the version is rejected and gives the platform's reasons"
+        },
+        {
+          "action": "read the rest of the output",
+          "expected": "no activation happens and no command to make the version live is suggested (only the timeout path prints activate commands)"
+        }
+      ],
+      "verification": {
+        "approach": "exit code and output text (spec C5 failed/rejected outcome, C6 continue without upload)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_006",
+      "title": "a version that awaits a site-root and entry choice lists the candidates and is configured with --version, for a subfolder, the top level (.) and a root with a trailing slash",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C6"
+      ],
+      "preconditions": [
+        "a folder with two candidate site roots a/ and b/, each holding an index.html, inside the working directory",
+        "a folder with no index.html, holding home.html at its top level and dist/page.html, inside the working directory (with a top-level index.html the platform takes the top level without asking)"
+      ],
+      "steps": [
+        {
+          "action": "run deploy <a-b folder> --name --description --project",
+          "expected": "exit 1; the detected site roots and entry pages are listed, with the --version --site-root --entry command"
+        },
+        {
+          "action": "run deploy --app <app-id> --version <version-id> --site-root a --entry index.html (entry inside the root, as the --entry help says)",
+          "expected": "no new upload; the version is configured and accepted; exit 0"
+        },
+        {
+          "action": "run deploy <top-level folder> --app <app-id>, then deploy --app <app-id> --version <vid> --site-root . --entry home.html",
+          "expected": "the first exits 1 listing the top level (.) and dist among the roots; the second configures the top level without a new upload; the version is accepted; exit 0"
+        },
+        {
+          "action": "run deploy <top-level folder> --app <app-id>, then deploy --app <app-id> --version <vid> --site-root dist/ --entry page.html",
+          "expected": "the trailing slash is accepted; the version is configured with root dist and entry dist/page.html and accepted; exit 0"
+        },
+        {
+          "action": "run deploy <a-b folder> --app <app-id> --site-root b --entry index.html (choice given with the upload)",
+          "expected": "the choice goes with the upload as hints, so the version does not wait for a choice and is accepted; exit 0"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, listed candidates, get --json shows each configured version accepted and none awaiting configuration (spec C6; plan UploadRequest siteRootHint/entryHint)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_007",
+      "title": "deploy refuses a new app without all three flags, a link input and a path outside the working directory, before any upload",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C1"
+      ],
+      "preconditions": [
+        "CLI signed in as the hosted-app test user"
+      ],
+      "steps": [
+        {
+          "action": "run deploy page.html --name x --description y (no --project)",
+          "expected": "exit 1; the missing --project is named; no app is created"
+        },
+        {
+          "action": "run deploy <symlink to page.html>",
+          "expected": "exit 1; the input is refused as a link"
+        },
+        {
+          "action": "run deploy ../<file outside cwd> --dry-run",
+          "expected": "exit 1; refused as outside the working directory"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, messages, list --scope mine count unchanged (spec C1)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_008",
+      "title": "dry-run success and missing-flag messages do not overclaim and match the number of missing flags",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "a folder whose root holds a README.md next to the built site"
+      ],
+      "steps": [
+        {
+          "action": "run deploy <site folder with README.md> --dry-run",
+          "expected": "the success line qualifies what passed as the local checks, or says the platform checks file types after the upload, rather than an unqualified 'passes the checks' for an input the platform later rejects"
+        },
+        {
+          "action": "run deploy page.html --name x --description y (only --project missing)",
+          "expected": "the refusal reads correctly for one missing flag: no plural pronoun such as 'them' for a single flag"
+        }
+      ],
+      "verification": {
+        "approach": "output wording, from the earlier manual pass findings E3 and E4; the spec, plan and ticket do not set this wording (rewritten once after the first failure)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_009",
+      "title": "download stays inside the working directory, never writes through an existing file without --force, and names a missing live version",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "B3",
+        "B4"
+      ],
+      "preconditions": [
+        "an app with a live version",
+        "an app with no live version"
+      ],
+      "steps": [
+        {
+          "action": "run download <app-id> --output ../outside.zip",
+          "expected": "exit 1; refused as outside the working directory; nothing written there"
+        },
+        {
+          "action": "run download <app-id> --output <existing file>",
+          "expected": "exit 1; refused; the existing file is unchanged"
+        },
+        {
+          "action": "run download <app-id> --output <existing file> --force",
+          "expected": "exit 0; the file now holds the download"
+        },
+        {
+          "action": "run download <app-id> --output <existing symlink to a file outside cwd> (no --force)",
+          "expected": "exit 1; refused as existing; the file outside cwd is unchanged"
+        },
+        {
+          "action": "run download <app-id> --output <existing symlink to a file outside cwd> --force",
+          "expected": "the link itself is replaced by the download (renamed over the target, B3); the file outside cwd is never written through"
+        },
+        {
+          "action": "run download <app-id> --output <link to a directory outside cwd>/x.zip --force",
+          "expected": "exit 1; refused as outside the working directory after links are followed; nothing written there"
+        },
+        {
+          "action": "run download <app without live version>",
+          "expected": "exit 1 with the no-live-version message"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, file hashes before and after (spec B3, B4)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_010",
+      "title": "folder entries the platform always rejects are refused and named before upload; inner links are named",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C1",
+        "C2"
+      ],
+      "preconditions": [
+        "folders holding a .env file, a .git/ folder, a .map file, and a symlink"
+      ],
+      "steps": [
+        {
+          "action": "run deploy <folder with .env, .git/config, app.js.map> --dry-run",
+          "expected": "exit 1; each of the three entries is named"
+        },
+        {
+          "action": "run deploy <folder with an inner symlink> --dry-run",
+          "expected": "the symlink is named and not followed"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes and named entries (spec C1, C2)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_011",
+      "title": "a signal during the wait or --timeout leaves the version and prints the next commands; a signal during the transfer cancels the version",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C5",
+        "C9"
+      ],
+      "preconditions": [
+        "an app owned by the test user",
+        "a folder with a multi-megabyte asset, so the transfer is still running when the signal lands"
+      ],
+      "steps": [
+        {
+          "action": "run deploy page.html --app <app-id> --timeout 1 --json",
+          "expected": "exit 1; the final JSON has both ids and a timeout status; the commands to check and activate the version are printed"
+        },
+        {
+          "action": "run deploy page.html --app <app-id>, send SIGINT after the version id is printed, during the wait",
+          "expected": "the command ends non-zero; the version is not canceled; the next commands are printed"
+        },
+        {
+          "action": "run deploy <large folder> --app <app-id> --json and send SIGINT as soon as the version id line reaches stderr, while the transfer runs (between start and complete)",
+          "expected": "the command ends non-zero and cancels that version: the final JSON says canceled, and get shows the version canceled with no open upload left (only when the cancel itself fails does it print cancel <app-id> <version-id>)"
+        },
+        {
+          "action": "run deploy <large folder> --app <app-id> --json, freeze the CLI (SIGSTOP) as soon as the version id line reaches stderr, hold it frozen 2 s, 10 s and 30 s (one run each), then send SIGINT and resume it (SIGCONT)",
+          "expected": "each run ends non-zero and cancels that version: the final JSON says canceled, get shows the version canceled and uploads lists no open upload for it"
+        },
+        {
+          "action": "run get <app-id> --json after validation finishes",
+          "expected": "both versions exist and are accepted, none canceled"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, final JSON, version states read back; the frozen-transfer step is repeated with three hold times (spec C5 timeout; C9 signal between start and complete cancels, signal during the wait leaves the version)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_012",
+      "title": "uploads lists every open upload on the caller's apps with its start time, cancels them, and refuses to cancel an accepted version",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C10"
+      ],
+      "preconditions": [
+        "an app with an accepted version",
+        "an open upload (a deploy held between start and complete) on an app of the test user"
+      ],
+      "steps": [
+        {
+          "action": "run uploads --json and uploads --app <app-id> --json while nothing is open",
+          "expected": "exit 0; an empty list"
+        },
+        {
+          "action": "hold a deploy between start and complete, then run uploads --app <app-id> --json",
+          "expected": "exit 0; the open upload is listed with its start time"
+        },
+        {
+          "action": "hold a deploy between start and complete, deploy a newer version to the same app to completion, then run uploads --json (no --app) and uploads --app <app-id> --json",
+          "expected": "both list the older open upload: it is an open upload on the caller's own app"
+        },
+        {
+          "action": "run uploads --cancel <open version-id>",
+          "expected": "exit 0; the upload is canceled and get shows the version canceled"
+        },
+        {
+          "action": "run cancel <app-id> <accepted-version-id>",
+          "expected": "exit 1 with a refusal message and no stack trace; the version stays accepted"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes, JSON shape and ids, version state read back (spec C10)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_013",
+      "title": "update with the etag from get, refusal of a stale etag, then delete",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "C8"
+      ],
+      "preconditions": [
+        "an app created by this run"
+      ],
+      "steps": [
+        {
+          "action": "run update <app-id> --name <new> (no --etag)",
+          "expected": "exit 0; get shows the new name"
+        },
+        {
+          "action": "run update <app-id> --description <text> --etag <etag from before the first update>",
+          "expected": "exit 1; nothing changes; the user is told to re-read the app with get"
+        },
+        {
+          "action": "run update <app-id> --description <text> --etag <current etag from get>",
+          "expected": "exit 0; get shows the new description"
+        },
+        {
+          "action": "run delete <app-id>, then get <app-id>",
+          "expected": "delete exits 0; get exits 1 with a not-found message"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes and read-back with get --json (spec C8)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_014",
+      "title": "html-report build --hosted passes a self-contained page and refuses one that loads from other sites",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "D2"
+      ],
+      "preconditions": [
+        "a self-contained report source and one that loads a script from another site, inside a scratch folder"
+      ],
+      "steps": [
+        {
+          "action": "run build.mjs <self-contained source> --out <built> --hosted",
+          "expected": "exit 0"
+        },
+        {
+          "action": "run build.mjs <source loading another site> --out <built> --hosted",
+          "expected": "non-zero exit with 'not ready for hosting'"
+        },
+        {
+          "action": "run build.mjs <source> --hosted --cdn",
+          "expected": "refused, non-zero exit"
+        },
+        {
+          "action": "run build.mjs <source loading another site> --out <built> (no --hosted)",
+          "expected": "exit 0, as before the change"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes and message text (spec D2)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "hosted-app-commands_TC_015",
+      "title": "existing sdk commands still work with the shared client changes",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "A1"
+      ],
+      "preconditions": [
+        "CLI signed in as the hosted-app test user"
+      ],
+      "steps": [
+        {
+          "action": "run sdk users me --json",
+          "expected": "exit 0; valid JSON for the signed-in user"
+        },
+        {
+          "action": "run sdk assistants list --json",
+          "expected": "exit 0; valid JSON list"
+        }
+      ],
+      "verification": {
+        "approach": "exit codes and JSON parse (spec A1, existing sdk commands still pass)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

@@ -7,17 +7,21 @@ import {
   extractBasicInfo,
   formatDuration,
   buildStatusLine,
+  isManagedSession,
   truncate,
   resolveBudget,
   isMainModule,
   ctxBar,
   lookupRate,
   computeSessionCost,
+  rateCardFromLiteLlm,
   isRoutingConfigured,
   lookupNominalLabel,
   normalizeModelId,
 } from '../statusline.js';
 import { priceTable, resolvePrice, canonicalizeModelId } from '@/utils/pricing.js';
+import { loadLiteLlmPrices } from '@/utils/litellm-prices.js';
+import { packLiteLlmRows, unpackLiteLlmRows } from '@/utils/litellm-rows.js';
 
 const YELLOW = '\x1b[0;33m';
 const GREEN = '\x1b[0;32m';
@@ -213,6 +217,24 @@ describe('truncate', () => {
   });
 });
 
+describe('isManagedSession', () => {
+  it('is true when CODEMIE_SESSION_ID is set', () => {
+    expect(isManagedSession({ CODEMIE_SESSION_ID: 'abc' })).toBe(true);
+  });
+
+  it('is false when CODEMIE_SESSION_ID is absent', () => {
+    expect(isManagedSession({})).toBe(false);
+  });
+
+  it('is false when CODEMIE_SESSION_ID is an empty string', () => {
+    expect(isManagedSession({ CODEMIE_SESSION_ID: '' })).toBe(false);
+  });
+
+  it('is false when CODEMIE_SESSION_ID is whitespace only', () => {
+    expect(isManagedSession({ CODEMIE_SESSION_ID: '   ' })).toBe(false);
+  });
+});
+
 describe('buildStatusLine', () => {
   const basic = {
     projectName: 'my-project', branch: 'main', model: 'Claude Sonnet 5',
@@ -237,6 +259,52 @@ describe('buildStatusLine', () => {
     const inner = plain.match(/^\[([^\]]*)\]/)![1];
     expect(Array.from(inner)).toHaveLength(20);
     expect(inner.endsWith('…')).toBe(true);
+    expect(plain).toContain('$1.5000');
+  });
+
+  it('prefixes [⏺ CodeMie] as the first segment for managed sessions', () => {
+    const line = buildStatusLine({ ...basic, managed: true });
+
+    // Verify visible output and segment ordering: the CodeMie badge leads, before the project.
+    expect(stripAnsi(line)).toMatch(/^\[⏺ CodeMie\] \| \[my-project\]/);
+
+    // Verify ANSI styling of the managed-session prefix: bold lavender brackets/label around a
+    // bold bright-green dot, each span closed with a reset so colors never bleed into later segments.
+    expect(line.startsWith(
+      '\x1b[1;38;2;177;185;249m[\x1b[0m\x1b[1;92m⏺\x1b[0m\x1b[1;38;2;177;185;249m CodeMie]\x1b[0m',
+    )).toBe(true);
+  });
+
+  it('omits the segment for plain sessions', () => {
+    // Both an absent flag and an explicit false must leave plain `claude` sessions untouched.
+    for (const args of [{ ...basic }, { ...basic, managed: false }]) {
+      const line = buildStatusLine(args);
+
+      // Verify no CodeMie branding leaks into the raw output (text or dot glyph).
+      expect(line).not.toContain('CodeMie');
+      expect(line).not.toContain('⏺');
+
+      // Verify the project segment stays first, as it was before the badge existed.
+      expect(stripAnsi(line)).toMatch(/^\[my-project\]/);
+    }
+  });
+
+  it('renders only the segment when nothing else is available', () => {
+    // Verify the badge stands alone, with no dangling " | " separator, when no other data exists.
+    expect(stripAnsi(buildStatusLine({ managed: true }))).toBe('[⏺ CodeMie]');
+  });
+
+  it('truncates a long project name in a managed session without confusing it with the segment', () => {
+    const plain = stripAnsi(buildStatusLine({ ...basic, managed: true, projectName: 'p'.repeat(27) }));
+    // Capture the project segment that follows the badge. The badge's own brackets must not be
+    // mistaken for the project's, which is why the pattern is anchored on the badge text.
+    const inner = plain.match(/^\[⏺ CodeMie\] \| \[([^\]]*)\]/)![1];
+
+    // Verify the 27-char name is capped at 20 code points and ends with an ellipsis.
+    expect(Array.from(inner)).toHaveLength(20);
+    expect(inner.endsWith('…')).toBe(true);
+
+    // Verify truncating the project does not drop later segments.
     expect(plain).toContain('$1.5000');
   });
 
@@ -550,6 +618,7 @@ describe('lookupRate', () => {
 // the rates compared are exactly the fields messageCost() reads.
 describe('lookupRate parity with resolvePrice', () => {
   const DEPLOYED = JSON.parse(JSON.stringify(priceTable()));
+  const RUNTIME_CARD = rateCardFromLiteLlm(loadLiteLlmPrices().rows);
   const ratesOf = (rate) => rate && {
     input: rate.input,
     output: rate.output,
@@ -585,6 +654,17 @@ describe('lookupRate parity with resolvePrice', () => {
     'gpt-4o-v1:0',
   ])('prices %s the same as resolvePrice()', (modelId) => {
     expect(ratesOf(lookupRate(DEPLOYED, modelId))).toEqual(ratesOf(resolvePrice(modelId)?.price ?? null));
+    // The card the statusline builds at run time from the same LiteLLM file prices it the same way.
+    expect(ratesOf(lookupRate(RUNTIME_CARD, modelId))).toEqual(ratesOf(resolvePrice(modelId)?.price ?? null));
+  });
+
+  it.each([
+    'bedrock/converse/us.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'bedrock/converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+    'converse/eu.anthropic.claude-haiku-4-5-20251001-v1:0',
+  ])('prices the regional Bedrock id %s at its regional row (1.1x global)', (modelId) => {
+    expect(lookupRate(RUNTIME_CARD, modelId)?.input).toBeCloseTo(1.1, 10);
+    expect(lookupRate(RUNTIME_CARD, 'claude-haiku-4-5')?.input).toBeCloseTo(1, 10);
   });
 });
 
@@ -676,6 +756,44 @@ describe('computeSessionCost', () => {
       }),
     };
     expect((await computeSessionCost(TRANSCRIPT, deps(files)))!.cost).toBeCloseTo(6, 10);
+  });
+
+  it('prices 1h writes at the 5m rate (not 1.6x) when the row has no 1h rate', async () => {
+    const files = {
+      [TRANSCRIPT]: row('msg_1', 'claude-no-1h', {
+        cache_creation_input_tokens: 1_000_000,
+        cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1_000_000 },
+      }),
+    };
+    const result = await computeSessionCost(TRANSCRIPT, {
+      ...deps(files),
+      readPrices: async () => ({ 'claude-no-1h': { input: 3, output: 15, cacheRead: 0.3, cacheCreation: 3.75 } }),
+    });
+    expect(result!.cost).toBeCloseTo(3.75, 10);
+  });
+
+  it('charges cache reads at the input rate when the row has no cache-read rate', async () => {
+    const files = { [TRANSCRIPT]: row('msg_1', 'claude-no-read', { cache_read_input_tokens: 1_000_000 }) };
+    const result = await computeSessionCost(TRANSCRIPT, {
+      ...deps(files),
+      readPrices: async () => ({ 'claude-no-read': { input: 3, output: 15, cacheCreation: 3.75 } }),
+    });
+    expect(result!.cost).toBeCloseTo(3, 10);
+  });
+
+  it('treats a row with no input rate as unpriced, not free', async () => {
+    const files = {
+      [TRANSCRIPT]: [
+        row('msg_1', 'claude-sonnet-5', { input_tokens: 1_000_000 }),
+        row('msg_2', 'claude-no-input', { output_tokens: 1_000_000 }),
+      ].join('\n'),
+    };
+    const result = await computeSessionCost(TRANSCRIPT, {
+      ...deps(files),
+      readPrices: async () => ({ ...PRICES, 'claude-no-input': { output: 15 } }),
+    });
+    expect(result!.exact).toBe(false);
+    expect(result!.cost).toBeCloseTo(3, 10);
   });
 
   it('falls back to the flat cache-creation field when the split is absent or zeroed', async () => {
@@ -785,5 +903,26 @@ describe('computeSessionCost', () => {
 
     expect(first!.cost).toBeCloseTo(3, 10);
     expect(second!.cost).toBeCloseTo(6, 10);
+  });
+});
+
+describe('rateCardFromLiteLlm', () => {
+  it('converts LiteLLM per-token rows to per-1M rates and merges CodeMie rows', () => {
+    const card = rateCardFromLiteLlm({
+      'claude-x': { input_cost_per_token: 3e-6, output_cost_per_token: 1.5e-5, cache_read_input_token_cost: 3e-7, mode: 'chat' },
+      'claude-embed': { input_cost_per_token: 1e-6, mode: 'embedding' },
+    });
+    expect(card['claude-x'].input).toBeCloseTo(3, 12);
+    expect(card['claude-x'].cacheCreation).toBeUndefined();
+    expect(card['claude-embed']).toBeUndefined();
+    expect(card['claude-smart-router'].output).toBeCloseTo(5, 12);
+  });
+
+  it('prices the packed fallback rows the same as the unpacked file', () => {
+    const rows = Object.fromEntries(
+      Object.entries(loadLiteLlmPrices().rows).filter(([key]) => /claude|anthropic/i.test(key)),
+    );
+    const fromPacked = rateCardFromLiteLlm(unpackLiteLlmRows(JSON.parse(JSON.stringify(packLiteLlmRows(rows)))));
+    expect(fromPacked).toEqual(rateCardFromLiteLlm(rows));
   });
 });

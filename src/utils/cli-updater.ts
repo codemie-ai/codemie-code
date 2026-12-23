@@ -15,17 +15,21 @@
 import fs from 'fs/promises';
 import path from 'path';
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
-import { getLatestVersion, installGlobal } from './processes.js';
+import { CliUpdateError } from './errors.js';
+import { getLatestVersion } from './processes.js';
+import { CLI_PACKAGE_NAME, installCliVersion } from './cli-install.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
 import { compareVersions, isValidSemanticVersion } from './version-utils.js';
 import { getCodemiePath } from './paths.js';
 import { parseBooleanEnv } from './env.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
 
-export const CLI_PACKAGE_NAME = '@codemieai/code';
+export { CLI_PACKAGE_NAME };
+
+export const CODEMIE_CONNECT_UPDATE_MESSAGE =
+  'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.';
 
 // Rate limiting: Check for updates at most once per interval (default: 24 hours)
 const UPDATE_CHECK_INTERVAL = parseInt(
@@ -36,8 +40,11 @@ const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
 const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 
 // A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Generous vs. the 60s update install timeout.
-const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
+// mid-update) and is reclaimed. Must stay longer than CLI_INSTALL_MAX_MS.
+export const UPDATE_LOCK_STALE_MS = 15 * 60 * 1000;
+
+// An update that takes longer than this is announced: the command that started it waits for it
+const PROGRESS_DELAY_MS = 3000;
 
 /**
  * Get the current CLI version from package.json
@@ -263,6 +270,7 @@ export async function promptForCliUpdate(result: CliUpdateCheckResult): Promise<
   console.log(chalk.yellow('└─────────────────────────────────────────────┘'));
   console.log();
 
+  const inquirer = (await import('inquirer')).default;
   const { shouldUpdate } = await inquirer.prompt<{ shouldUpdate: boolean }>([
     {
       type: 'confirm',
@@ -287,35 +295,39 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log(chalk.cyan(`📦 Updating CodeMie CLI to ${latestVersion}...`));
   }
 
+  // stderr, so the output of the waiting command stays clean
+  const progress = silent
+    ? setTimeout(
+        () => console.error(chalk.dim(`Updating CodeMie CLI to ${latestVersion}, your command runs right after...`)),
+        PROGRESS_DELAY_MS
+      )
+    : undefined;
   try {
-    // Use force: true to handle directory conflicts during global update
-    await installGlobal(CLI_PACKAGE_NAME, {
-      version: latestVersion,
-      force: true,
-      timeout: 60000 // 1 minute timeout for update
-    });
-
+    await installCliVersion(latestVersion);
   } catch (error) {
+    clearTimeout(progress);
     // Log error for debugging
-    logger.error('CLI update failed', {
-      targetVersion: latestVersion,
-      error: error instanceof Error ? error.message : String(error),
-      silent
-    });
+    logger.error(`CLI update to ${latestVersion} failed: ${error instanceof Error ? error.message : String(error)}`);
 
     // On error, show message even in silent mode
     console.log();
     console.error(chalk.red('✗ Failed to update CodeMie CLI'));
     console.log();
-    const [, prefix] = await getNpmPrefixArgs();
-    const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
-    console.log(chalk.yellow('  You can manually update with:'));
-    console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
+    if (error instanceof CliUpdateError) {
+      // The message says what to do. The npm command below would put the same release in place unchecked
+      console.log(chalk.yellow(`  ${error.message}`));
+    } else {
+      const [, prefix] = await getNpmPrefixArgs();
+      const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
+      console.log(chalk.yellow('  You can manually update with:'));
+      console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
+    }
     console.log();
     console.log(chalk.dim('  💡 To disable auto-update: export CODEMIE_AUTO_UPDATE=false'));
     console.log();
     throw error;
   }
+  clearTimeout(progress);
 
   await reportUpdateResult(latestVersion, silent);
 }
@@ -377,17 +389,22 @@ async function reportUpdateResult(latestVersion: string, silent: boolean): Promi
  * - File-based locking: Prevents concurrent updates from multiple CLI processes
  *
  * Non-blocking: Failures are logged but don't block CLI startup
+ *
+ * @returns true only when the silent branch installed a new version, or found a sibling
+ *   starter had already installed it; the caller (bin/codemie.js) must then relaunch,
+ *   because the modules it already loaded may no longer match the files on disk. Every
+ *   other outcome returns false.
  */
-export async function checkAndPromptForUpdate(): Promise<void> {
+export async function checkAndPromptForUpdate(): Promise<boolean> {
   // CodeMie Connect installs are updated by the Connect app, never by the CLI
   if (await isCodemieConnectInstall()) {
-    return;
+    return false;
   }
 
   try {
     // PERFORMANCE FIX: Rate limiting - only check once per interval (default: 24h)
     if (!(await shouldCheckForUpdate())) {
-      return;
+      return false;
     }
 
     const result = await checkForCliUpdate();
@@ -397,7 +414,7 @@ export async function checkAndPromptForUpdate(): Promise<void> {
 
     // No update available or check failed
     if (!result || !result.hasUpdate) {
-      return;
+      return false;
     }
 
     const autoUpdate = isAutoUpdateEnabled();
@@ -407,18 +424,29 @@ export async function checkAndPromptForUpdate(): Promise<void> {
       const hasLock = await acquireUpdateLock();
       if (!hasLock) {
         logger.debug('Another process is updating CLI, skipping');
-        return;
+        return false;
       }
 
       try {
+        // Another starter may have installed this version between our version check and
+        // the lock: package.json is read fresh, so a reinstall now would replace files under
+        // a sibling process that has already relaunched on them.
+        const installedVersion = await getCurrentCliVersion();
+        if (installedVersion && compareVersions(installedVersion, result.latestVersion) >= 0) {
+          logger.debug(`CLI already at ${installedVersion}, skipping auto-update`);
+          // The files changed under this process, so it must relaunch on them; the child's
+          // marker skips the update gate, so this cannot loop
+          return true;
+        }
+
         // Silent auto-update (default behavior)
         logger.debug(`Auto-updating CLI: ${result.currentVersion} → ${result.latestVersion}`);
         await updateCli(result.latestVersion, true);
-        // Don't exit - let CLI continue with updated version on next run
+        // The caller relaunches the command so it runs entirely on the updated files
+        return true;
       } finally {
         await releaseUpdateLock();
       }
-      return;
     }
 
     // Prompt mode (CODEMIE_AUTO_UPDATE=false)
@@ -430,7 +458,7 @@ export async function checkAndPromptForUpdate(): Promise<void> {
       console.log();
       console.log(chalk.dim('  💡 To enable auto-update: export CODEMIE_AUTO_UPDATE=true'));
       console.log();
-      return;
+      return false;
     }
 
     // CONCURRENCY FIX: Try to acquire lock before updating
@@ -439,7 +467,7 @@ export async function checkAndPromptForUpdate(): Promise<void> {
       console.log();
       console.log(chalk.yellow('⚠ Another process is updating CLI. Please wait and try again.'));
       console.log();
-      return;
+      return false;
     }
 
     try {
@@ -464,5 +492,6 @@ export async function checkAndPromptForUpdate(): Promise<void> {
 
     // Don't block CLI startup if update check/install fails
     logger.debug('CLI update check failed (non-blocking):', error);
+    return false;
   }
 }

@@ -11,7 +11,9 @@
  *
  * Scope: http/json only. Protobuf OTLP is byte-blind and unmasked by design, so it is not covered.
  */
+import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
+const backendPolicy = new BackendPolicy();
 import { execFileSync } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import type { IncomingMessage, ServerResponse } from 'node:http';
@@ -34,6 +36,7 @@ vi.mock('../../src/agents/core/hook-credentials.js', () => ({
 
 import { OtlpAgentAdapter, type ForwardDecision, type OtlpHookContext } from '../../src/agents/core/OtlpAgentAdapter.js';
 import { forwardOtlpEventsToSpool } from '../../src/agents/plugins/utils.js';
+import { toSSOAuth } from '../../src/providers/plugins/sso/auth/selection.js';
 import { OtlpPlugin } from '../../src/providers/plugins/sso/proxy/plugins/otlp.plugin.js';
 import { forwardSession } from '../../src/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.js';
 import { streamFile, type SpoolStream } from '../../src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
@@ -325,7 +328,7 @@ describe('analytics pipeline: secrets in JSON OTLP and hook events', () => {
     };
     await new TestHookAdapter().processOtlpEvent(
       JSON.stringify({ cwd: repo.path, payload: [hookEvent] }),
-      { ensureOtlpProxy: async () => {}, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy: async () => {}, forwardOtlpEventsToSpool }
     );
 
     // 2. JSON OTLP path for every signal, through the real ingest.
@@ -344,7 +347,11 @@ describe('analytics pipeline: secrets in JSON OTLP and hook events', () => {
     }
 
     // 4. Real forwarder drains the spool to the (recorded) backend.
-    await forwardSession(SESSION_ID, false, { cookies: { codemie_access_token: 'fake-token' }, apiUrl: BACKEND_URL });
+    await forwardSession(
+      SESSION_ID,
+      false,
+      toSSOAuth({ type: 'cookie', record: { cookies: { codemie_access_token: 'fake-token' }, apiUrl: BACKEND_URL } }, BACKEND_URL)
+    );
   });
 
   afterAll(() => {

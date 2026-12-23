@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "head": "7d1788a4d5b628c8dfff4ca0b36c7b1614670d69",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    {
+      "id": "obfuscation-bug_TC_001",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_001/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "real TTY prompt via expect: file exactly {\"version\":2,\"analytics\":{\"promptReduction\":true}}, message names 0.17.6, v0.17.8 rule classifies it partial"
+    },
+    {
+      "id": "obfuscation-bug_TC_002",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_002/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "fresh CODEMIE_HOME: migrations 001-012 ran, no 'Unrecognized config format' from profile list (exit 0) or doctor (exit 1: proxy not running); loadLocal ok, hasLocalProfileStore=false; file content still {version:2,analytics:{promptReduction:true}} with no codemieSkills/codemieAssistants (doctor re-indents it, content unchanged)"
+    },
+    {
+      "id": "obfuscation-bug_TC_003",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_003/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "unversioned analytics-only file became {\"version\":2,...} with version first"
+    },
+    {
+      "id": "obfuscation-bug_TC_004",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_004/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "Keep with global on added version 2 and printed the 0.17.6 note; global file unchanged"
+    },
+    {
+      "id": "obfuscation-bug_TC_005",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_005/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "Off deleted the project file and printed 'commit the deletion'"
+    },
+    {
+      "id": "obfuscation-bug_TC_006",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_006/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "Off kept version/activeProfile/profiles, removed analytics"
+    },
+    {
+      "id": "obfuscation-bug_TC_007",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_007/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "only analytics.promptReduction added; indentation and trailing newline kept"
+    },
+    {
+      "id": "obfuscation-bug_TC_008",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_008/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "global file {\"analytics\":{\"promptReduction\":true}}, no version, no project file"
+    },
+    {
+      "id": "obfuscation-bug_TC_009",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_009/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "version 1 kept, flag added"
+    },
+    {
+      "id": "obfuscation-bug_TC_010",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_010/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "no version added, workspace kept"
+    },
+    {
+      "id": "obfuscation-bug_TC_011",
+      "layer": "e2e_cli",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_011/output.txt"
+      ],
+      "screenshot": null,
+      "result": "passed",
+      "observed": "refused with 'not valid JSON', file bytes unchanged"
+    }
+  ]
+}

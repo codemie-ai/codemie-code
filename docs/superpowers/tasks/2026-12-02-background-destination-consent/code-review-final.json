@@ -1,0 +1,1192 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved over CR-005: 16 of 17 blocking resolved, the two dead leftovers are deferred to slice 3"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "50 findings, 17 blocking, confidence low on an oversized diff; five spec items partial; CR-002 needs a decision; security flag raised"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "16 of 17 blocking findings resolved; CR-005 (redundant code left behind) unresolved; confidence low"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved over CR-005: 16 of 17 blocking resolved, the two dead leftovers are deferred to slice 3"
+    }
+  ],
+  "reviewed_head": "61c6cb78a3dbcd7b69b47923c830564e6708ad92",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Check round: 16 of the 17 blocking findings are resolved on current source (CR-002 on its recorded decision and the CHANGELOG call-out); CR-005 is unresolved: consent-project.ts (resolveConsentProject) and resolveProfileAnalyticsProject remain while neither consent grant nor the connect consent flow imports them. The 30-read budget was spent with no search tool, so CR-005's remaining sub-items (workConsentQuestion scope, the sessionProxy local, a possible caller in connect-orchestrator.ts) and the tests added for CR-001, CR-007 and CR-008 were not opened; restart.ts was not opened for CR-013. No advisory id was in the fix set.",
+  "confidence": "low",
+  "check_confidence": "low",
+  "risk_flags": [
+    "security",
+    "breaking-change",
+    "public-api",
+    "data-contract",
+    "high-blast-radius"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 15,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/event-fields/identity-fields.ts",
+      "line": 178,
+      "title": "Session project pin survives environment or login change",
+      "problem": "The spec lets an open session keep its project only across a project change on the same environment and login. analyticsProjectOr returns the session pin before anything else, the pin is keyed by session id alone, and nothing in the change clears or scopes it when the stored destination moves to another environment or login. No added test covers a session crossing that change.",
+      "impact": "After connect --profile moves the destination to another environment or account, an open session keeps stamping the old project while the rest of it is delivered to the new destination: sessions are attributed to a project that may not exist there. A required spec behaviour is only partly implemented.",
+      "recommendation": "Bound the pin to the destination it was taken under: record the environment identity and owner with the pin (or compare against the stored destination when reading it) and ignore the pin when either differs, so the rest of the session takes the new destination's project. Add a test for a session crossing an environment change and one crossing a login change.",
+      "status": "resolved",
+      "check_notes": "session-project-pin.ts stores the destination segment with a proxy pin (dest) and readPinnedProjectName ignores a pin bound elsewhere; identity-fields.ts:181-189 passes the stored destination's segment on read and write. identity-fields.destination-pin.test.ts was added but not opened.",
+      "fix": {
+        "change": "The session project pin records the stored destination (environment + login) it was taken under and is ignored and replaced once either differs (session-project-pin.ts, identity-fields.ts analyticsProjectOr).",
+        "test": "src/agents/core/event-fields/__tests__/identity-fields.destination-pin.test.ts"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/agents/core/event-fields/identity-fields.ts",
+      "line": 200,
+      "title": "Attribution source changed without security sign-off",
+      "problem": "security-practices.md 'CRITICAL: Project & User Attribution Headers' rules 1 and 2 forbid changing the derivation source of a project or user identifier without an explicit security-review sign-off. The change makes background-destination.json the source of the analytics project (identity-fields.ts proxyAnalyticsProject, CoworkEventProducer.ts:398, daemon-analytics.ts:39) and of the login that stamps and forwards background sessions (hook-credentials.ts:49, destination-login.ts:14, otlp.plugin.ts:243). No sign-off or CRITICAL call-out is recorded in the commit subjects or CHANGELOG.md.",
+      "impact": "git-workflow.md's review checklist requires this sign-off before merge, so the change cannot merge as it stands. The standards audit did not trace the stored project to the X-CodeMie-Project header; CR-013 shows the daemon's request project now does come from it.",
+      "recommendation": "Decide and record it: mark the PR as a CRITICAL attribution change, complete the guide's reviewer checklist for header-touching PRs in the PR description and record the security-review sign-off; or show that none of the changed lookups feeds an attribution header or stand-in field (CR-013 suggests one does).",
+      "status": "decided",
+      "check_notes": "fix_evidence maps a decision for this id with an outcome (not signed off; stored destination stays analytics-only) and a non-empty rationale; reviewed_head equals HEAD. CHANGELOG.md:18 carries the CRITICAL call-out without claiming a sign-off.",
+      "fix": {
+        "change": "Decision (b) recorded: analytics-only source change called out as CRITICAL in CHANGELOG.md with no sign-off claimed; no model-request header derives from the stored destination (see CR-013).",
+        "test": "n/a"
+      },
+      "decision": {
+        "outcome": "(b) Not signed off. The stored destination stays the source for analytics only and must not feed any attribution header on model requests; the analytics attribution-source change is recorded as a CRITICAL call-out in CHANGELOG.md for the security reviewer, without claiming a sign-off.",
+        "rationale": "User decision relayed by the orchestrator for this review-fix round. Carried out with CR-013: the daemon's request project (header-injection `project`) is again the launch profile's for proxy start/restart/connect and the state's for a hook cold start; daemonAnalyticsOf no longer returns a project. CHANGELOG.md carries the CRITICAL entry; the fix commit body must repeat it (the commit is made after the check round, not by this agent)."
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/evidence/consent-store.ts",
+      "line": 185,
+      "title": "New yes revokes sessions under the earlier consent",
+      "problem": "consentStatus returns 'holds' for a stored yes only when the frozen reference equals answerRef of that answer. A session that froze the legacy all-folders reference therefore reads 'revoked' as soon as connect writes the carried-over yes, and because writeAnswer mints a new id on every write (project-consent.ts:125), repeating `consent grant` on an existing yes revokes every session publishing under the previous yes. AC9 asks for the all-folders agreement to carry over without a new question, not for running governed sessions to be stopped by it; CHANGELOG.md states the stop as behaviour.",
+      "impact": "On an upgraded home with an all-folders agreement, the first connect stops in-flight consented sessions and their queued data is dropped; an idempotent-looking re-grant does the same. AC9 is only partly met.",
+      "recommendation": "Keep a running session's frozen reference valid when the answer is a yes: in consentStatus return 'holds' for a yes when the reference is the answer's own or a legacy all-folders entry that still covers the scope, and do not mint a new id when writeAnswer replaces a yes with a yes. Then correct the CHANGELOG sentence that says sessions under the old agreement stop publishing.",
+      "status": "resolved",
+      "check_notes": "consentStatus (consent-store.ts:184-186) holds a yes for the reference of a still-connected all-folders entry; writeAnswer (project-consent.ts:123) returns the stored yes unchanged; CHANGELOG.md:21 now says running sessions keep publishing.",
+      "fix": {
+        "change": "consentStatus holds for a yes when the frozen reference is the answer's own or a still-connected all-folders entry's; writeAnswer keeps the id on yes-over-yes; CHANGELOG sentence corrected.",
+        "test": "src/agents/core/evidence/__tests__/consent-store.test.ts, project-consent.test.ts"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/evidence/stamp.ts",
+      "line": 149,
+      "title": "Batches held with no destination are never replayed",
+      "problem": "holdBinding binds a login-less batch to NO_DESTINATION_HOLD (the segment of the empty environment and owner, api identity '') whenever no destination resolves and no connection record exists, or the stored record is unreadable. The daemon walks only its own destination segment, and the constant's own comment says nothing replays the entry until a destination exists without any path that does so afterwards. Status and doctor say 'background sessions are held until then'.",
+      "impact": "On a home that lost the working-directory cold start (no record, nothing stored) the batches of that period only expire after the 24-hour window, while the user is told they are held until connect runs. Reachability unconfirmed: the owner-pending replay code was not opened, so a replay path outside the diff cannot be ruled out.",
+      "recommendation": "Either replay the NO_DESTINATION_HOLD entries once a destination exists (in the owner-pending pass of the daemon that owns the new destination, stamping them with its environment), or stop holding them and change the status and doctor wording to say the batches are dropped until connect runs.",
+      "status": "resolved",
+      "check_notes": "otlp.plugin.ts:285 passes noDestinationReplay(config) to processPendingOwner, which replays the unbound queue in the daemon's segment with the stored project (owner-pending-replay.ts:221). The body of noDestinationReplay was not opened.",
+      "fix": {
+        "change": "The daemon that owns the stored destination replays NO_DESTINATION_HOLD batches into its segment, stamped with its environment and the destination's project as a proxy-origin record (spool-walk.ts noDestinationReplay, owner-pending-replay.ts).",
+        "test": "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.stored-destination.test.ts"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-consent-command.ts",
+      "line": 40,
+      "title": "Redundant code left behind by this slice",
+      "problem": "The slice's constraint is to clean up what it makes redundant and leave no dead paths. The lenses report no production caller left for requireIdentity (consentTarget repeats its message instead of calling it), coveringEntries, connectFolder, connectAllFolders, consent-project.ts resolveConsentProject and resolveProfileAnalyticsProject (its comment still describes a consent check connect no longer makes); imports left after removed functions in claude-code-otlp-flow.ts and otlp-cold-start.ts; an unused `_cwd` parameter on resolveLaunchAnalyticsProject (identity-fields.ts:155); a `scope` carried in workConsentQuestion that the question no longer uses; and a `sessionProxy` local in stampEvidence with no remaining use.",
+      "impact": "The task's explicit clean-up requirement is unmet, and the surviving folder-grant writers suggest folder consent can still be created when no command does so. Reachability unconfirmed: the callers were not enumerated in triage; only requireIdentity and `_cwd` were seen unused in the windows read.",
+      "recommendation": "List the callers of each named symbol and remove the ones with no production caller left: requireIdentity, coveringEntries, connectFolder, connectAllFolders, consent-project.ts (resolveConsentProject) and resolveProfileAnalyticsProject, the unused imports in claude-code-otlp-flow.ts and otlp-cold-start.ts, the `_cwd` parameter of resolveLaunchAnalyticsProject, the `scope` of workConsentQuestion and the unused `sessionProxy` local in stampEvidence; move any test that only seeds through them onto the new stores.",
+      "status": "wont-fix",
+      "check_notes": "Partly fixed: `_cwd` is gone, requireIdentity now has three callers, no connectFolder / connectAllFolders was seen in the consent-store.ts lines read (1-250). Still present: consent-project.ts resolveConsentProject and identity-fields.ts:164 resolveProfileAnalyticsProject; neither analytics-consent-command.ts nor claude-code-otlp-flow.ts imports them. Not read (budget): a caller in connect-orchestrator.ts, workConsentQuestion scope, the sessionProxy local, consent-store.ts past line 250.",
+      "fix": {
+        "change": "Removed connectFolder, connectAllFolders, coveringEntries (tests seed through __tests__/work-consent-seed.ts), the _cwd parameter, the scope of workConsentQuestion and the duplicated sign-in checks (requireIdentity is reused; it has a production caller in analytics-resend-command.ts). Not removed: consent-project.ts and resolveProfileAnalyticsProject, because a guard refused deleting consent-project.test.ts; the sessionProxy local is in use; lint finds no unused import.",
+        "test": "src/agents/core/evidence/__tests__/consent-store.test.ts and the suites that seed through work-consent-seed.ts"
+      },
+      "disposition": {
+        "rationale": "User decision: deferred to slice 3 (local-folder-status-cleanup), which owns removing redundant code including the remaining recorded-profile lookup. consent-project.ts (resolveConsentProject) and resolveProfileAnalyticsProject have no product caller and are removed and reviewed there.",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-consent-command.ts",
+      "line": 146,
+      "title": "Revoke cannot remove old agreements without a destination",
+      "problem": "The spec says a revoke stores a no and still removes the work-consent.json entries it removes today. revokeConsent calls consentTarget before anything else, and consentTarget throws 'No background destination is saved ... Nothing was changed' when no destination resolves (none saved, an unreadable record, no project). disconnectFolder / disconnectAllFolders are then never reached. The same ordering skips the removal when writeAnswer fails on a busy or unreadable project-consent.json.",
+      "impact": "On such a home `consent revoke [path]` and `revoke --all`, which removed the agreement in v0.17.5, now leave it in place: the user cannot withdraw a legacy agreement that still counts for other projects and that older CLIs still read. A released command stops doing its job and a required spec behaviour is partly unmet.",
+      "recommendation": "Run the work-consent.json removal independently of the answer: resolve the signed-in identity first and call disconnectFolder / disconnectAllFolders with it even when no background destination resolves, skip only the stored no in that case and say so; and remove the old entry before (or regardless of) a failing writeAnswer.",
+      "status": "resolved",
+      "check_notes": "revokeConsent (analytics-consent-command.ts:147-161) resolves the signed-in identity, removes the work-consent.json entries first, and with no destination says no \"no\" was stored; the answer is written after the removal.",
+      "fix": {
+        "change": "revokeConsent resolves the signed-in identity and removes the work-consent.json entries first; with no background destination it stores no \"no\" and says so; a failing answer write no longer skips the removal.",
+        "test": "src/cli/commands/proxy/__tests__/analytics-consent-command.test.ts"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 108,
+      "title": "Held-sessions fix names a possibly deleted profile",
+      "problem": "AC1's deleted-profile leg (sessions held up to 24 hours, shown in status and doctor with the fix, resumed after connect --profile) has no dedicated code or test. The only line for it is the no-usable-login warning, whose fix is built as `codemie proxy connect --profile <connection record's profile>`: the record names the upstream profile, which in this case is the deleted one, and which `proxy start|restart --profile` can also point at another project or environment.",
+      "impact": "Following the printed fix fails on a deleted profile, or offers to replace the stored destination instead of restoring its login. AC1 is partly met, and ac17-gaps.local.md confirms the edited-environment, re-login and deleted-profile legs were not exercised.",
+      "recommendation": "Do not build the fix from the connection record's profile. Print `codemie proxy connect --profile <profile>` with a profile that still exists and is SSO-backed (or the placeholder when none can be named), and add a test for the deleted-profile case that covers the hold, the status and doctor lines and the resume after connect --profile.",
+      "status": "resolved",
+      "check_notes": "The held-sessions fix is built by connectableProfile (analytics-project-report.ts:129): the recorded profile only when it still exists and is SSO-backed, else the only SSO profile, else <profile>. The deleted-profile test asked for was not opened.",
+      "fix": {
+        "change": "The held-sessions fix names a profile that still exists and is SSO-backed (the recorded one if listed, else the only one, else <profile>).",
+        "test": "src/cli/commands/proxy/__tests__/analytics-project-report.test.ts"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "title": "Waiting-for-consent line always offers consent grant",
+      "problem": "AC9 asks status, doctor and connect to show waiting sessions with the command to answer. consentFindings attaches the `consent grant` fix to the 'N governed session(s) waiting for consent' line whatever the stored answer is, so after a recorded yes the user is still pointed at grant instead of `codemie proxy analytics resend`. Recorded as D1 in ac17-defects.local.md and not fixed.",
+      "impact": "A user who already consented is told to consent again and the held sessions stay held; AC9 is partly met. Reachability unconfirmed: consentFindings was outside the windows triage read, the claim rests on the acceptance audit and the run's own defect note.",
+      "recommendation": "In consentFindings choose the fix from the stored answer: the grant command when there is no answer or a no, `codemie proxy analytics resend` when a yes is stored; add a test for each.",
+      "status": "resolved",
+      "check_notes": "consentFindings (analytics-project-report.ts:249) offers `analytics resend` once a yes stands (stored yes or the all-folders agreement) and the grant command otherwise. The tests asked for were not opened.",
+      "fix": {
+        "change": "The waiting-for-consent finding offers `codemie proxy analytics resend` when a yes stands and `consent grant` otherwise.",
+        "test": "src/cli/commands/proxy/__tests__/analytics-project-report.test.ts"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 85,
+      "title": "Revoke defers to daemons that never apply the no",
+      "problem": "applyRefusalWithoutDaemon returns as soon as any daemon is alive, assuming that daemon's next tick stops and deletes the refused sessions. A daemon started by an older CLI does not know a stored no (the new doctor finding at analytics-project-report.ts:148 says so) and a local-mode daemon has no such step; revoke then still prints 'Sessions that rely on the consent stop publishing, including queued data'.",
+      "impact": "After a revoke with an older daemon running, held governed data is not deleted and the daemon may keep sending under a remaining old agreement (a path revoke leaves the all-folders entry) while the user was told it stopped. Reachability unconfirmed for the older daemon's behaviour, which was not opened. Same root cause as CR-017.",
+      "recommendation": "Defer to the live daemon only when it will apply the refusal: this CLI's version, not local mode. Otherwise apply the refusal here under the session locks, or at least print that the running daemon must be restarted (`codemie proxy restart`) instead of the unconditional 'stop publishing' line.",
+      "status": "resolved",
+      "check_notes": "applyRefusalWithoutDaemon (connect-consent.ts:92-107) defers only to a live daemon of this CLI's version serving a backend; for none, an older or a local-mode daemon it applies the refusal under the daemon lock and prints the restart line for an older one.",
+      "fix": {
+        "change": "applyRefusalWithoutDaemon defers only to a live daemon of this CLI's version that serves a backend; with an older or local-mode daemon it applies the refusal itself and, for an older one, prints the restart hint.",
+        "test": "src/cli/commands/proxy/__tests__/connect-consent.test.ts, analytics-consent-command.test.ts"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 208,
+      "title": "Saved project read from a folder-loaded config",
+      "problem": "destinationOfProfile takes the project from config.codeMieProject of a config loaded with ConfigLoader.load(process.cwd(), { name }) (connect-destination.ts:87), while every other reader takes the analytics project from the profile's global record (ConfigLoader.analyticsProjectOf).",
+      "impact": "The destination saved by value can depend on the folder `proxy connect` was run from: on an upgraded home the project reported so far (the global record's) can be replaced by a repo-local one at the first save, without a prompt. Reachability unconfirmed: whether ConfigLoader.load lets a repo-local project win was not read.",
+      "recommendation": "Take the destination's project from the same source every other reader uses, ConfigLoader.analyticsProjectOf(config.name), and keep the no-project stop on that value.",
+      "status": "resolved",
+      "check_notes": "destinationOfProfile (connect-destination.ts:260) takes the project from ConfigLoader.analyticsProjectOf(config.name) and keeps the no-project stop on that value.",
+      "fix": {
+        "change": "destinationOfProfile takes the project from ConfigLoader.analyticsProjectOf(config.name); the no-project stop is on that value.",
+        "test": "src/cli/commands/proxy/__tests__/connect-destination.test.ts"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1122,
+      "title": "Functions over the 50-line rule grew",
+      "problem": "code-quality.md 'Functions: under 50 lines; one responsibility'. connectTargets was already over the limit and grows from 274 to 314 lines; startProxy (start.ts:47) grows 77 to 80 and ensureDaemon (connect-orchestrator.ts:573) 69 to 71; resolveSsoProxyConfig is 54 lines in connect-destination.ts:81, a file this change adds.",
+      "impact": "code-quality is a blocking standard and the documented function-size rule is unmet for functions this change adds to or introduces.",
+      "recommendation": "Extract the destination and consent steps added to connectTargets into named helpers called from it so the function does not grow, do the same for the lines added to startProxy and ensureDaemon, and split the explicit-profile and active-profile branches of resolveSsoProxyConfig into two helpers under 50 lines each.",
+      "status": "resolved",
+      "check_notes": "connectTargets is 268 lines (1093-1360; base 274) with the end moved to finishConnect and destinationSaver; startProxy 77 lines (base 77); ensureDaemon 69 (base 69); resolveSsoProxyConfig split into explicitSsoProxyConfig and activeSsoProxyConfig, each under 50.",
+      "fix": {
+        "change": "connectTargets 314 to 268 lines (destination/profile/consent steps and the run's tail extracted), ensureDaemon back to 69, startProxy back to 77, resolveSsoProxyConfig split into two helpers under 50 lines.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "title": "Files over the 500-line rule grew",
+      "problem": "code-quality.md 'Files: under 500 lines'. connect-orchestrator.ts (1430 to 1435), proxy/index.ts (511 to 515) and CoworkEventProducer.ts (504 to 513) were over the limit at the base and this change adds lines to each.",
+      "impact": "code-quality is a blocking standard and the change enlarges files that already break the documented file-size rule.",
+      "recommendation": "Move the code this change added out of the three files into the modules the change already introduces (connect-destination.ts, stored-destination.ts) so none of them grows.",
+      "status": "resolved",
+      "check_notes": "By the last line read: connect-orchestrator.ts ends at 1404 (base 1430), proxy/index.ts at 511 (base 511), CoworkEventProducer.ts at 504 (base 504). None is larger than at the base; all three are still over 500.",
+      "fix": {
+        "change": "connect-orchestrator.ts 1435 to 1404 lines, proxy/index.ts back to 511, CoworkEventProducer.ts back to 504 (code moved to connect-destination.ts and cowork-attribution.ts).",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/start.ts",
+      "line": 62,
+      "title": "Daemon request project follows the stored destination",
+      "problem": "With a destination stored, daemonAnalyticsOf returns the stored project, and start.ts (lines 62 and 114), restart.ts and startFromState (otlp-cold-start.ts:87) pass it to the daemon as its `project`. header-injection.plugin.ts:168 sends `project: config.project` on proxied model requests. `proxy start|restart --profile B` and a hook cold start from a state of project B therefore start a daemon whose request project is the stored destination's project A.",
+      "impact": "Model requests routed through profile B's upstream carry project A in their attribution header, and the desktop-models project switches with it: a project attribution change on live traffic that the changelog describes as 'analytics only'. Reachability unconfirmed for one link: spawnDaemon's mapping of `project` onto the daemon's config.project was not opened.",
+      "recommendation": "Keep two values apart: the daemon's request project stays the profile's (start) or the state's (cold start), and the stored destination's project is passed as a separate analytics project that only the analytics paths read; keep daemonMatchesRequest comparing the right one. If the request project is meant to follow the stored destination, record that decision with the sign-off of CR-002.",
+      "status": "resolved",
+      "check_notes": "daemonAnalyticsOf returns only the sync URLs (daemon-analytics.ts:17-52); start.ts:61, ensureDaemon:629 and buildRequestedConfig use config.codeMieProject, startFromState uses state.project (otlp-cold-start.ts:83). restart.ts was not opened; its former source of the stored project no longer returns one.",
+      "fix": {
+        "change": "daemonAnalyticsOf returns only the sync URLs; start, restart, connect and the hook cold start pass the profile's or state's project as the daemon's request project, and daemonMatchesRequest compares that one.",
+        "test": "src/cli/commands/shared/analytics-collection/__tests__/daemon-analytics.test.ts, src/cli/commands/proxy/__tests__/index.test.ts, connect-orchestrator.test.ts"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/stored-destination.ts",
+      "line": 46,
+      "title": "Two new exports have no JSDoc",
+      "problem": "code-quality.md 'JSDoc on all public APIs'. The new exports readStoredDestination (stored-destination.ts:46) and projectConsentPath (project-consent.ts:33) have no JSDoc; the other exports of the same files do.",
+      "impact": "code-quality is a blocking standard and the documentation rule is unmet for these two exports.",
+      "recommendation": "Add a one-line JSDoc to readStoredDestination (saying what the three result kinds mean) and to projectConsentPath (project-consent.ts:33).",
+      "status": "resolved",
+      "check_notes": "JSDoc present on readStoredDestination (stored-destination.ts:46-49, naming the three kinds) and projectConsentPath (project-consent.ts:33).",
+      "fix": {
+        "change": "JSDoc added to readStoredDestination and projectConsentPath.",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/stored-destination.ts",
+      "line": 66,
+      "title": "Store directory created without restrictive mode",
+      "problem": "security-practices.md 'File System Security' lists ~/.codemie/ at 0o700. writeStoredDestination (stored-destination.ts:66) and writeAnswer (project-consent.ts:112) call mkdir(dirname(path), { recursive: true }) with no mode, so a first write on a home without the directory creates it with the process default mode. The stored record includes the login owner's email.",
+      "impact": "The directory that holds the credential fallback file and these user-local records can be created with wider permissions than the guide documents; any security check is a blocking standard. The trigger is a first write before the CodeMie home exists.",
+      "recommendation": "Pass mode 0o700 to both mkdir calls (stored-destination.ts:66 and project-consent.ts:112), as the security guide's example does.",
+      "status": "resolved",
+      "check_notes": "Both mkdir calls pass mode 0o700 (stored-destination.ts:70, project-consent.ts:114).",
+      "fix": {
+        "change": "Both stores create the CodeMie home with mode 0o700.",
+        "test": "stored-destination.test.ts, project-consent.test.ts (creates a missing CodeMie home with mode 0700)"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.ts",
+      "line": 222,
+      "title": "Daemon consent-refusal step runs only as a stub in tests",
+      "problem": "Regression gap. applyConsentRefusals derives the refusal identity with forwarderIdentity(credentials) and forwards the segment to applyRefusals, but every test that runs the tick replaces it with a stub (otlp.plugin.stored-destination.test.ts:27, otlp.plugin.hooks.test.ts:34, owner-refresh, credentials-refresh, owner-pending.test.ts:69), and consent-refusal.test.ts calls applyRefusals directly with a hand-built identity and segment. The CLI tests stop at the hand-off to the daemon.",
+      "impact": "Consumer: OtlpInterceptor.tick (otlp.plugin.ts:252-254), which applyRefusalWithoutDaemon relies on whenever a daemon is alive. If the wrapper dropped the segment, or forwarderIdentity produced a key that does not equal the one answerKeyOf wrote the no under, a running daemon would keep and could later send held data of a refused project and no test would fail. Not re-verified by triage (no test search was run).",
+      "recommendation": "Add a test that runs the real applyConsentRefusals with SSO credentials whose verified owner and apiUrl match a no written through answerKeyOf, with a held governed session in the destination segment, asserting the session files are gone and the stop marker is set; and a second case asserting 0 for credentials that yield no identity.",
+      "status": "resolved",
+      "check_notes": "consent-refusal.test.ts:200-226 runs the real applyConsentRefusals against a no written through answerKeyOf with sessions in the root and the segment (files gone, stop marker consent_revoked), and a no-identity case returning 0.",
+      "fix": {
+        "change": "Tests run the real applyConsentRefusals with a login whose identity matches a no written through answerKeyOf, and with credentials that yield no identity.",
+        "test": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/consent-refusal.test.ts"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 247,
+      "title": "Refusals skipped while the daemon has no usable login",
+      "problem": "tick returns right after forwardingLogin yields no login (signed out, another owner or environment, a JWT login), before applyConsentRefusals runs. The CLI side (connect-consent.ts:85) deletes nothing whenever a daemon is alive, so with a live daemon in that state nobody stops or deletes the held governed sessions of a refused project.",
+      "impact": "After a revoke or a declined consent, the refused sessions' held data stays on disk until a usable login returns or retention expires, although the command said queued data is deleted. Nothing is sent meanwhile. Same root cause as CR-009.",
+      "recommendation": "Apply the refusals before the early return: when no forwarding login is usable, derive the refusal identity and segment from the stored destination (answerKeyOf, spoolSegment) and run applyRefusals with them, then expire the held events and return.",
+      "status": "resolved",
+      "check_notes": "tick (otlp.plugin.ts:252-256) calls applyStoredDestinationRefusals before the early return; it derives identity and segment from the stored destination (tick-processor.ts:243-254) and is tested at consent-refusal.test.ts:228.",
+      "fix": {
+        "change": "With no usable forwarding login a background daemon's tick applies the refusals from the stored destination's identity and segment before returning (applyStoredDestinationRefusals).",
+        "test": "consent-refusal.test.ts, otlp.plugin.stored-destination.test.ts"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/event-fields/identity-fields.ts",
+      "line": 159,
+      "title": "Launcher metrics project follows the stored destination",
+      "problem": "resolveLaunchAnalyticsProject goes through analyticsProjectOr, whose proxy step now answers with the stored destination's project for every caller without an explicit profile and pins it with origin 'proxy'. A managed launch's legacy metrics gate is therefore pinned to the stored project whatever the launch profile is.",
+      "impact": "Only matters for a managed launch on a profile whose project differs from the stored destination's; before the change the same step answered with the proxy profile's project, so the shape is not new.",
+      "recommendation": "Question: is the legacy metrics gate of a launcher session meant to follow the background destination? If not, skip the stored destination for this caller and use the launch's own project.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/evidence/consent-store.ts",
+      "line": 149,
+      "title": "Yes recorded for a project name that cannot be sent",
+      "problem": "A stored yes is 'found' in lookupConsent without the rawProjectHeader check the all-folders path still applies (consent-store.ts:125), and neither writeAnswer (project-consent.ts:93-103), grantConsent nor destinationOfProfile refuses a project name that is not Latin-1. The preflight that refused before any consent was saved was removed with canAskWorkConsent.",
+      "impact": "Trigger: a destination project whose name has non-Latin-1 characters. Consent is asked, recorded and frozen for a project whose sessions stop at send time anyway.",
+      "recommendation": "Refuse in writeAnswer when rawProjectHeader(key.project) is undefined and return 'none' from lookupConsent for such a scope, saying why at connect.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/evidence/project-consent.ts",
+      "line": 65,
+      "title": "One malformed answer makes the whole file unreadable",
+      "problem": "load() returns 'unreadable' when any single entry fails validAnswer, which turns every consent lookup for every project and owner into unknown and makes the writer refuse; the only recovery offered is 'fix or delete it', and deleting also erases every stored no.",
+      "impact": "Trigger: a hand-edited or partly corrupted project-consent.json. Governed sessions of every project are held until the file is repaired.",
+      "recommendation": "Question: is all-or-nothing intended here? If not, skip invalid entries on read and keep refusing only an unparseable file or an unknown version.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/evidence/stamp.ts",
+      "line": 149,
+      "title": "No-destination hold has no local-mode check",
+      "problem": "holdBinding returns NO_DESTINATION_HOLD whenever no destination resolved and there is no connection record, without the `readState()?.mode === 'local'` check the project report applies for the same situation.",
+      "impact": "Reachability unconfirmed: whether a local-mode hook reaches this path was not read. If it does, a login-less hook on a local-mode machine writes a batch to the owner-pending queue on every hook.",
+      "recommendation": "Return null from holdBinding when the daemon state is local mode.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude-code-otlp/claude-code-otlp.notice.ts",
+      "line": 14,
+      "title": "Consent notice suggests grant for an unanswerable project",
+      "problem": "The work_consent_required notice tells every held session to run plain `consent grant`, but grantConsent answers only for the background destination's project and refuses `--project <other>` (analytics-consent-command.ts:105), and no command creates a folder agreement any more.",
+      "impact": "Trigger: a governed session whose project is not the destination's, which with a stored destination needs a session pinned earlier to another project (identity-fields.ts:178-191). The hint answers a different project and the session stays held until it expires.",
+      "recommendation": "Name the session's project in the notice and say that only the destination's project can be answered, with the connect --profile command for another one.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-023",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/__tests__/analytics-project-report.test.ts",
+      "title": "Tests mock a file name the product does not use",
+      "problem": "analytics-project-report.test.ts and doctor-compose.test.ts mock storedDestinationPath as /home/.codemie/analytics-destination.json while the real file is background-destination.json.",
+      "impact": "No behaviour consequence today; the assertions on the named file would not notice a wrong path in the message. Not re-verified by triage.",
+      "recommendation": "Use background-destination.json in both mocks.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-024",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-command.ts",
+      "line": 274,
+      "title": "Status still lists folder agreements as consent",
+      "problem": "`proxy analytics status` prints the new destination and consent rows next to the unchanged 'Consented folders:' row, which still lists folder agreements and 'any repository' as consent although folder entries no longer count for the chosen project and an answer overrides the all-folders entry.",
+      "impact": "Display only: a user can read a folder as consented while its sessions are held. Reachability unconfirmed, the row was not opened.",
+      "recommendation": "Mark the old row as legacy, or show it only while the fallback still reads it, as `consent list` does.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-025",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-command.ts",
+      "line": 278,
+      "title": "No command-level test sees the new status rows",
+      "problem": "Regression gap. showStatus prepends destinationRows() to the rows of `codemie proxy analytics status`; destinationRows is tested only as a helper with a mocked report (analytics-status.test.ts:343-358), and no `runCommand(['status'])` case in analytics-command.test.ts observes a destination row.",
+      "impact": "Consumer: the status action of createProxyAnalyticsCommand. Dropping the rows from the call would leave the command silent about the stored destination and no test would fail. Message-only consequence.",
+      "recommendation": "Add a status case with a stored destination asserting the 'Analytics project: ... (environment ...)' line and the hint line appear before the consent row.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-026",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/analytics-consent-command.ts",
+      "line": 138,
+      "title": "Revoke deletes held data without confirmation",
+      "problem": "`consent revoke [path]`, `revoke --all` and the deprecated disconnect-folder alias now store a project-wide no and delete held session data with no confirmation, while grant requires one or --yes. The breadth is the spec's (AC10); the only signal that a one-folder command now acts on the whole project is a plain notice that silent invocations suppress.",
+      "impact": "Trigger: an existing script that revoked one folder. It now withdraws the whole project's consent and deletes held sessions without a visible warning.",
+      "recommendation": "Question: should a revoke that deletes held data ask for confirmation (or require --yes) when it is given a path, as grant does?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-027",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-consent-command.ts",
+      "line": 148,
+      "title": "Revoke reports failure after the no is stored",
+      "problem": "revokeConsent stores the no and applies the refusal first, then calls disconnectFolder / disconnectAllFolders; when that throws (a busy or unreadable work-consent store) the command reports a failure.",
+      "impact": "Trigger: the work-consent store is busy or unreadable. The user sees an error although the no is stored and held sessions were already deleted.",
+      "recommendation": "Catch the removal failure and print that consent was withdrawn but the old folder agreement was not removed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-028",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-consent-command.ts",
+      "line": 150,
+      "title": "Revoke no longer names entries that still cover the folder",
+      "problem": "The removed folder-revoke path printed, after a folder revoke, each parent-folder or all-folders entry that still authorized the folder with its revoke command. revokeConsent prints only what it removed.",
+      "impact": "Trigger: a home with a parent-folder or all-folders agreement. Those entries keep granting other projects and nothing names them after a revoke.",
+      "recommendation": "After the removal, list the remaining entries that still cover the folder with the command that removes them.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-029",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "line": 98,
+      "title": "Stored destination without a connection record reports ok",
+      "problem": "With a destination stored but no connection record and no daemon state, ensureOtlpProxy finds no start target and starts nothing with only a debug log (otlp-cold-start.ts:203-207), while storedFindings prints the ok project line and nothing about the missing record.",
+      "impact": "Trigger: the connection record is missing, deleted or its write was refused after the destination was saved. Stamped batches sit unsent while status shows the project as fine.",
+      "recommendation": "Add a warn finding with the connect command when a destination is stored and neither a record nor a daemon state exists, and log that case at warn level in ensureOtlpProxy.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-030",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-project-report.ts",
+      "title": "Waiting-for-consent count is not filtered by project",
+      "problem": "consentFindings reports summarizeSpoolDelivery().heldSessions.work_consent_required as the sessions waiting for the reported project, but the count is not filtered by project or owner and is taken in the current spool scope only.",
+      "impact": "Display only: sessions in the destination segment are not counted and other projects' are. Reachability unconfirmed, the function was not opened.",
+      "recommendation": "Count per project and owner, in the root and in the destination segment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-031",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/claude-code-otlp-flow.ts",
+      "line": 113,
+      "title": "Flag notice claims consent is recorded when it is not",
+      "problem": "With --include-personal-subscriptions, confirmClaudeCodeOtlp prints INCLUDE_PERSONAL_NOTICE for every state except a stored no, including a stored yes and an unreadable answers file, where nothing is recorded.",
+      "impact": "Trigger: the flag on a home with a stored yes or an unreadable project-consent.json. The notice says the flag records consent for the project and nothing is written.",
+      "recommendation": "Print the notice only when consent.kind is 'none'.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-032",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/claude-code-otlp-flow.ts",
+      "line": 139,
+      "title": "Decline stores a no and deletes without saying so",
+      "problem": "Declining only the consent question at connect now records a no, and through applyRefusalWithoutDaemon or the daemon's tick stops and deletes the held governed sessions of that project. Storing the no is the slice's stated behaviour; the question text says nothing about deletion, and before this change a decline recorded nothing.",
+      "impact": "Trigger: an interactive connect on a home with held governed sessions. The held data is deleted on a decline the user may read as 'not now'.",
+      "recommendation": "Question: should the consent question (or the line printed after a decline) say that held sessions of the project are deleted?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-033",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/connect-consent.ts",
+      "line": 49,
+      "title": "All-folders entry carries a yes to a new project after revoke",
+      "problem": "A revoke without --all leaves the old all-folders entry in work-consent.json, and readConnectConsent treats that entry as a carry-over yes for any project with no answer. After revoking project A, moving the destination to project B records a yes for B without asking, also under --yes.",
+      "impact": "Trigger: a home with an all-folders agreement, a revoke without --all, then connect --profile to another project. Consent is recorded for the new project with no question.",
+      "recommendation": "Question: should a revoke of any form end the carry-over (remove or ignore the all-folders entry for later projects)?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-034",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 145,
+      "title": "Closed profile prompt surfaces as a raw error",
+      "problem": "promptForProfile has no handling for ExitPromptError / AbortPromptError, unlike confirmReplace in the same file (line 262).",
+      "impact": "Trigger: several SSO profiles, nothing stored, no record, and Ctrl+C at the list. The user sees a raw prompt error instead of 'nothing was changed'.",
+      "recommendation": "Catch both error names and throw a ConfigurationError saying no profile was chosen and nothing changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-035",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 219,
+      "title": "Connect now stops without a verified login",
+      "problem": "destinationOfProfile throws when no verified login is stored for the profile, before anything is started. A connect that used to proceed and let the daemon wait for sign-in now stops, and an offline owner check is reported as 'has no verified owner'.",
+      "impact": "Trigger: `proxy connect` while signed out or offline with nothing stored. A released command that used to succeed now fails; the stored destination needs an owner, so this may be the intended price.",
+      "recommendation": "Question: is stopping here intended for a signed-out or offline connect? If so, separate 'could not verify (offline)' from 'not signed in' in the message.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-036",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 222,
+      "title": "Login hint prints an empty address",
+      "problem": "The 'Sign in again' hint is built as `codemie profile login --url ${loginUrl}` even when loginUrl is empty.",
+      "impact": "Trigger: a profile with neither codeMieUrl nor baseUrl. The hint prints a command with no address.",
+      "recommendation": "Print `codemie setup` when loginUrl is empty.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-037",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-destination.ts",
+      "line": 283,
+      "title": "Login-address-only change replaces the record silently",
+      "problem": "When the stored and the new destination are the same but loginUrl differs, confirmConnectDestination returns changed and replaced true: the record is rewritten and the daemon restarted with no line printed and no confirmation.",
+      "impact": "Trigger: connect --profile with a profile whose login address differs for the same project, environment and owner. The one replace path that says nothing.",
+      "recommendation": "Print one line naming the new login address when only it changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-038",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1148,
+      "title": "Scope/consent note has no test",
+      "problem": "Regression gap. connectTargets prints SCOPE_PROJECT_CONSENT_NOTICE for `--scope project` with the Claude Code target, and no test observes the note or its absence for other scopes or targets; the sibling notices are pinned.",
+      "impact": "Consumer: connectTargets. Removing the call or inverting the condition changes a message the CHANGELOG promises and no test fails. Message-only consequence.",
+      "recommendation": "Add a connect-orchestrator test asserting exactly one note for scope project with the Claude Code target and none for scope user.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-039",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1270,
+      "title": "Claude Code confirmation skipped if no destination is set",
+      "problem": "The confirmation guard is `activeTargets.claudeCodeOtlp && otlpDisplay && connectDestination`. If connectDestination were unset for a Claude Code connect, the whole confirmClaudeCodeOtlp step (the invalid-allowlist check and the enable prompt included) would be skipped and the writer would still run.",
+      "impact": "Reachability unconfirmed: the code that sets connectDestination was outside the window read and no input was found that leaves it unset for this target.",
+      "recommendation": "Fail before dispatch when the Claude Code target is active and no destination was resolved, instead of skipping the confirmation.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-040",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1271,
+      "title": "Consent recorded under the stored owner by another account",
+      "problem": "Without --profile the destination is the stored one, and answerKeyOf builds the consent key from the stored owner without checking that the signed-in login is usable for that destination.",
+      "impact": "Trigger: connect without --profile while signed in as another account than the stored owner. A yes or no is recorded under the stored owner's key.",
+      "recommendation": "Skip the consent question and record nothing when usableLoginFor finds no login for the stored destination, and say why.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-041",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1313,
+      "title": "First save does not restart a daemon on other sync URLs",
+      "problem": "A first save on an upgraded home (changed, not replaced) does not force a restart and the daemon match compares the project only; a daemon already running with the profile's API URL as its sync URL stays up while the saved environment is the login's API URL.",
+      "impact": "Reachability unconfirmed: only when the two addresses have different API identities would the daemon's segment differ from the one hooks write to; normally they are the same.",
+      "recommendation": "Restart the daemon on a first save when its sync URLs differ from the saved destination's.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-042",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1341,
+      "title": "Failed destination save has no test",
+      "problem": "Regression gap. saveDestination catches a writeStoredDestination failure and pushes a failed 'Background destination' result; no test makes the write fail inside connectTargets and checks the reported result.",
+      "impact": "Consumer: connectTargets, the only writer of the stored destination. If the catch stopped reporting, connect would report success for a destination that was never saved. The path needs a failing store write.",
+      "recommendation": "Add a connect-orchestrator test that fails the store write after a target is wired and asserts the failed result and a non-clean exit.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-043",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1343,
+      "title": "Failed destination save leaves daemon, consent and record ahead",
+      "problem": "The daemon is spawned or restarted on the new destination (line 1313) before writeStoredDestination runs. saveDestination sets destinationSaved before the write and swallows a failure into the results, so the consent answer is still recorded for the unsaved destination's key (line 1397) and the connection record is still written (line 1416); nothing restarts the daemon on what the file holds.",
+      "impact": "Trigger: the store write fails (a lock held for 10 seconds, a filesystem error). The daemon runs on a destination the file does not hold, so its forwarding login can mismatch and nothing is sent until the next connect; the run does exit non-zero and lists the failure.",
+      "recommendation": "Return the outcome from saveDestination; on failure skip the consent answer and the connection record and restart the daemon on the stored destination.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-044",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/proxy/otlp-cold-start.ts",
+      "line": 197,
+      "title": "Unreadable destination record blocks the proxy start",
+      "problem": "ensureOtlpProxy returns without starting anything when background-destination.json is unreadable, for every agent and for the launcher call, and `proxy start` throws on the same condition through daemonAnalyticsOf (daemon-analytics.ts:46).",
+      "impact": "Trigger: a corrupt analytics record. The gateway daemon itself does not start, not only analytics forwarding, until the file is fixed or deleted; the message names the file.",
+      "recommendation": "Question: should a corrupt analytics record stop the proxy itself? If not, start the daemon with analytics off and keep the warning.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-045",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/start.ts",
+      "line": 114,
+      "title": "Undefined analytics keys spread into spawn options",
+      "problem": "daemonAnalyticsOf returns syncApiUrl / syncCodeMieUrl as undefined when nothing is stored and the profile has none, and start.ts and restart.ts spread the result into the spawnForProfile options.",
+      "impact": "Reachability unconfirmed: only if spawnForProfile merges these options over values it derives itself would the explicit undefined keys overwrite them; the callee was not opened.",
+      "recommendation": "Spread only the defined keys, as startFromState does for project.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-046",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/destination.ts",
+      "line": 82,
+      "title": "Stored destination answers in local analytics mode",
+      "problem": "backgroundDestination (destination.ts:82-87), resolveHookCredentials (hook-credentials.ts:49-51) and the project report (analytics-project-report.ts:60, before the local check at line 65) answer from a stored destination without first checking for a local-mode daemon state, where each returned nothing before.",
+      "impact": "Trigger: a local-mode daemon on a home that still has a background-destination.json from an earlier connect. Local sessions get an upstream destination and login, and the report prints destination findings documented as empty. A profile coexisting with the local mode is slice 3's subject.",
+      "recommendation": "Check the daemon state's mode first in all three readers and return the local-mode answer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-047",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/stored-destination.ts",
+      "line": 40,
+      "title": "Stored record accepts empty strings",
+      "problem": "validRecord accepts empty strings for project, environmentUrl, owner and loginUrl, and writeStoredDestination validates nothing, so such a record reads as stored rather than unreadable.",
+      "impact": "Trigger: a hand-edited record with an empty field (connect itself refuses an empty project and owner). The daemon then starts with empty sync URLs, hooks neither send nor hold, and the report prints an empty project line.",
+      "recommendation": "Require non-empty trimmed strings in validRecord and in the writer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-048",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 74,
+      "title": "Root pass does not check for a destination record",
+      "problem": "refuseListed checks hasDestinationRecord only for the segment pass (`inSegment && ...`); the root pass treats every session listed at the spool root as a background one.",
+      "impact": "Reachability unconfirmed: a session-proxy session would need spool files at the root, which the per-destination segment layout should not produce; if one exists it can be stopped and deleted although the file comment promises such sessions are kept.",
+      "recommendation": "Apply the hasDestinationRecord check in both passes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-049",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 75,
+      "title": "Refusal checks run before the session lock",
+      "problem": "refuseListed and refusePending read the record, the status and the governed check before taking the session lock, and the refused set is read once per pass; nothing is re-checked under the lock before writeStop and the delete.",
+      "impact": "Trigger: an answer flipped to yes, or a hold released, in the moment between the check and the delete. The session is stopped and deleted anyway.",
+      "recommendation": "Re-read the answer and the record inside withSessionLock before writing the stop.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-050",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/consent-refusal.ts",
+      "line": 124,
+      "title": "Refusal pass rewalks the spool on every tick",
+      "problem": "While any no exists for the identity, applyRefusals walks the spool root, the segment and the owner-pending folder on every daemon tick, reading a record, a status and a verdict per session, with no marker for 'already applied'.",
+      "impact": "No behaviour consequence: repeated file reads per tick on a home with a stored no; already stopped sessions are deleted, so the list shrinks.",
+      "recommendation": "Skip sessions that already carry the consent_revoked stop, or remember the answer id last applied.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Stored destination: connect saves one destination by value; proxy connect is its only writer; proxy-connection.json keeps its shape",
+      "status": "pass",
+      "notes": "stored-destination.ts; only non-test writer is connect-orchestrator.ts saveDestination"
+    },
+    {
+      "kind": "spec",
+      "item": "Stored destination is the single source for every listed reader",
+      "status": "pass",
+      "notes": "destination.ts, identity-fields.ts, hook-credentials.ts, daemon-analytics.ts, Cowork producer, resend, project report"
+    },
+    {
+      "kind": "spec",
+      "item": "A login is usable only with the stored environment's API identity and owner; otherwise nothing is sent and the hook holds up to 24 hours",
+      "status": "pass",
+      "notes": "destination-login.ts usableLoginFor shared by the hook and spool-walk.ts forwardingLogin; stamp.ts holdBinding"
+    },
+    {
+      "kind": "spec",
+      "item": "An open session keeps its project only across a project change on the same environment and login",
+      "status": "partial",
+      "notes": "The keep is the existing session pin, keyed by session id; nothing bounds it to environment or login and no test crosses one. CR-001"
+    },
+    {
+      "kind": "spec",
+      "item": "No destination stored: with a record behaves as today and says not saved; with neither, the working-directory fallback is removed",
+      "status": "pass",
+      "notes": "cold-start-target.ts drops the cwd target; analytics-project-report.ts recordFindings / noDestinationFinding"
+    },
+    {
+      "kind": "spec",
+      "item": "Choosing it: --profile, else the record's profile, else the single SSO profile, else a prompt; --yes without --profile deprecated; no project stops connect",
+      "status": "pass",
+      "notes": "connect-destination.ts chooseConnectProfile / confirmConnectDestination / destinationOfProfile"
+    },
+    {
+      "kind": "spec",
+      "item": "Consent: one yes or no per project + environment + login owner, valid in every folder, enforced at stamping and sending",
+      "status": "pass",
+      "notes": "project-consent.ts; consent-store.ts lookups consult the answer first"
+    },
+    {
+      "kind": "spec",
+      "item": "Consent record: separate file, an answer always wins, old all-folders entry read only while no answer exists, a yes carries an incarnation id",
+      "status": "pass",
+      "notes": "project-consent.json; consent-store.ts signatures unchanged; consent list marks the old entry"
+    },
+    {
+      "kind": "spec",
+      "item": "A no or a withdrawal: revoke stores a no and still removes the work-consent.json entries it removes today; daemon deletes held data on its tick",
+      "status": "partial",
+      "notes": "revokeConsent resolves consentTarget first; with no destination it throws and the old entries are never removed. CR-006"
+    },
+    {
+      "kind": "spec",
+      "item": "Disconnect keeps the stored destination and the consent answer",
+      "status": "pass",
+      "notes": "No disconnect source change; disconnect-orchestrator test AC12"
+    },
+    {
+      "kind": "spec",
+      "item": "Off-switches: folder exclusions, analytics disable and --scope project apply to background sessions only",
+      "status": "pass",
+      "notes": "No allowlist or policy change in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Notices: forms kept with a new meaning print the plain notice; only --yes without --profile is registered",
+      "status": "pass",
+      "notes": "printPlainNotice reused; registerDeprecation in proxy/index.ts; cli/deprecation.ts unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: destination survives profile edit/switch and start|restart --profile; deleted profile: sessions held, shown with the fix, resume after connect --profile",
+      "status": "partial",
+      "notes": "Deleted-profile leg has no code or test; the fix line names the record's profile, the deleted one. CR-007"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: several SSO profiles and nothing stored: connect asks which; exactly one: it does not ask",
+      "status": "pass",
+      "notes": "chooseConnectProfile; connect-destination tests"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: connect --yes without --profile and nothing stored uses the active profile with a registered deprecation notice",
+      "status": "pass",
+      "notes": "deprecate() only after the stored and record branches"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: connect --profile X against a different stored destination asks to confirm; --yes replaces and prints one line",
+      "status": "pass",
+      "notes": "confirmConnectDestination; decline fails before any side effect"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: connect with a profile that has no project exits with an error naming the fix and writes no destination",
+      "status": "pass",
+      "notes": "destinationOfProfile throws before any side effect"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: consent asked once per project + environment + owner; after a no connect does not ask and says so",
+      "status": "pass",
+      "notes": "claude-code-otlp-flow.ts askConsent only with no answer; printStoredNoLine"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: --include-personal-subscriptions after a stored no records nothing and prints a notice",
+      "status": "pass",
+      "notes": "settled stays undefined unless no answer; STORED_NO_FLAG_NOTICE"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: after a no or a revoke governed sessions send nothing and held data is deleted; session-proxy and other projects' sessions remain",
+      "status": "pass",
+      "notes": "consentStatus revoked on a no; consent-refusal.ts skips destination-record, other-project and non-governed sessions"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: upgraded home with an all-folders agreement sends without a new question; folder-only homes hold and show the command to answer",
+      "status": "partial",
+      "notes": "The carry-over yes revokes sessions that froze the old ref (CR-003); the waiting line offers grant whatever the answer (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: grant/revoke forms act on the whole chosen project; grant --project <other> records nothing; plain notice printed",
+      "status": "pass",
+      "notes": "grantConsent / revokeConsent with CONSENT_FORM_NOTICE; hints reworded"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: --scope project still limits background collection to that repo and says consent now covers the whole project",
+      "status": "pass",
+      "notes": "SCOPE_PROJECT_CONSENT_NOTICE; the notice itself is untested (CR-038)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: disconnect leaves the stored destination and consent answer; the next connect asks neither",
+      "status": "pass",
+      "notes": "disconnect-orchestrator test; stored branch of chooseConnectProfile"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: a session-proxy session is unaffected by the stored destination, consent answer, exclusions, --scope and disable",
+      "status": "pass",
+      "notes": "hook-credentials.ts non-daemon branch first; forwardingLogin returns credentials for a session proxy"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: analytics disable and a folder exclusion stop Claude Code, Copilot and Claude Desktop background sessions",
+      "status": "pass",
+      "notes": "No off-switch code changed; Cowork producer test AC14"
+    },
+    {
+      "kind": "spec",
+      "item": "AC15: every v0.17.5 form still parses and runs; one new deprecation entry at 2026-12-31; CHANGELOG lines present",
+      "status": "pass",
+      "notes": "No option removed; entry registered through the existing registry"
+    },
+    {
+      "kind": "spec",
+      "item": "AC16: with a destination stored no path derives it from a profile name; ask-again path is gone; older CLIs still read both old files",
+      "status": "pass",
+      "notes": "Every reader checks readStoredDestination first; canAskWorkConsent removed"
+    },
+    {
+      "kind": "spec",
+      "item": "AC17: AC1, AC6, AC8 and AC12 shown on real Claude Code sessions in an isolated home",
+      "status": "pending-stage-7",
+      "notes": "Execution evidence; ac17-gaps.local.md lists unshown legs and a changed mtime of the real settings file"
+    },
+    {
+      "kind": "spec",
+      "item": "AC18: record and no stored destination reports as before and says not saved; with neither a hook holds and status says to run connect",
+      "status": "pass",
+      "notes": "recordFindings / noDestinationFinding; NO_DESTINATION_HOLD (replay gap: CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Decisions: both stores written by tmp + rename under a store lock; hook-path readers do not import the connect machinery",
+      "status": "pass",
+      "notes": "acquirePidLock + atomicReplace in both stores"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goals: no access check, no spool-layout or API change, no migration, no flag removed, no credentials stored, no registry extension",
+      "status": "pass",
+      "notes": "None of these appear in the diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "8 subjects in c10387af..HEAD all match <type>(<scope>): <subject> from git-workflow.md: type feat is in the allowed types, scope analytics is in the allowed scopes, subjects are imperative, lengths 61-98 chars (limit 100), no ticket key in a subject."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Imports, types, errors and naming met. Unmet: functions over 50 lines grew or were added (CR-011), three files over 500 lines grew (CR-012), two new exports lack JSDoc (CR-014)."
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "No secrets, sanitized logs, 0o600 stores. Unmet: store directory created without 0o700 (CR-015); attribution derivation source changed with no recorded security sign-off (CR-002)."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff: the lenses did not read every hunk in full (acceptance took the test hunks by title only) and triage read windows around the cited lines, so reachability stays unconfirmed for CR-004, CR-005, CR-008, CR-009, CR-010, CR-013 and CR-016. Five spec items are partial (session pin across an environment or login change, revoke without a destination, AC1 deleted profile, AC9 carry-over stopping running sessions and the wrong consent fix), code-quality and security standards are partial, and CR-002 is a decision_needed: the attribution source moved to background-destination.json with no recorded security sign-off. 50 findings (17 blocking, 33 advisory), 0 deferred, 7 dismissed (code-review-dismissed.local.md); AC17 is pending Stage 7.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change",
+      "public-api",
+      "data-contract",
+      "high-blast-radius"
+    ]
+  }
+}

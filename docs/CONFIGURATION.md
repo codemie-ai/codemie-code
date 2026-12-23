@@ -71,7 +71,7 @@ codemie-code "analyze this code"
 
 # Override with specific profile for one command
 codemie-claude --profile work-litellm "review PR"
-codemie-gemini --profile personal-openai "generate tests"
+codemie-agy --profile work-litellm --task "generate tests"
 
 # Show profile details
 codemie profile show work-litellm
@@ -221,6 +221,8 @@ be used as the permanent corporate configuration.
 
 With either value, a hook process (`codemie hook`, `codemie sound`) performs no update check, runs pending migrations silently and shows no what's-new notice; the next interactive `codemie` run checks and updates.
 
+After a silent auto-update installs, the command you ran restarts once on the updated install and then runs as usual. The restart is automatic: stdin, stdout and exit codes pass through, and the update check is not repeated in the restarted process.
+
 - **Rate Limited**: Only checks once per interval (default: 24 hours)
   - First invocation: Checks npm registry (5s max timeout)
   - Subsequent invocations within interval: Instant (no network call)
@@ -308,12 +310,45 @@ Location: `~/.codemie/codemie-cli.config.json`
 }
 ```
 
+### Analytics privacy (prompt reduction)
+
+One optional key controls whether analytics sends prompts and project details. It lives in the same file as your profiles, in two places:
+
+| File | Scope |
+|---|---|
+| `~/.codemie/codemie-cli.config.json` | All projects |
+| `<project>/.codemie/codemie-cli.config.json` | This project only (can be committed to share it with the team) |
+
+```json
+{
+  "version": 2,
+  "analytics": { "promptReduction": true }
+}
+```
+
+- Reduction is on if **either** file has `true`; a project cannot switch it off while the global setting is on. `false`, a missing key or a missing file means off.
+- A linked git worktree also follows its main checkout's project setting (on if either is on), whether the worktree is nested in the main checkout or beside it. The main checkout's file is read in place, so it does not need to be committed for worktrees to pick it up. A nested config follows too (`main/pkg/.codemie` applies in `worktree/pkg`), and a main-checkout config that cannot be read counts as on. `codemie setup` in a worktree shows the main checkout's state next to its own, as it applies to the folder setup runs in. The main checkout is found from the repository files, without running git, for ordinary repositories; submodule worktrees are resolved through the submodule's `core.worktree`. A submodule checked out inside a worktree (`wt/sub`) follows the same submodule in the main checkout (`main/sub`), but a further worktree made from `wt/sub` follows only `wt/sub`. A bare repository has no main checkout, so its worktrees follow the setting of the folder that holds it (`project/.codemie` for a bare clone in `project/.git`, or in `project/.bare` with a `project/.git` file pointing at it). The main checkout may also be impossible to find: a repository file cannot be read, git is missing or too slow for a submodule, a `--separate-git-dir` repository records no `core.worktree`, or no folder points at the bare repository. Then the worktree's prompts are hidden when any project on this machine was turned on with `codemie setup` (fail closed), and `codemie setup` in the worktree warns about it.
+- A file that cannot be read counts as **on** (fail closed), with one warning in the log.
+- A project file may hold only `version` and this key (no profiles). `codemie setup` writes `{"version": 2, "analytics": {...}}` when the project has no config yet, and deletes the file when turning the project off would leave nothing but `version`. An analytics-only file without `version` (written by unreleased builds) is still read, and re-running `codemie setup` with reduction left on adds `version: 2` to it. It does not change which profile is used.
+- CLI 0.17.6 to 0.17.8 read the versioned project file; CLI 0.17.5 or earlier reject any project file without profiles. Teammates who share a committed file need 0.17.6 or later.
+- `codemie setup` writes the key for you ("Analytics privacy" step). Any code that rewrites a project config must carry the `analytics` block over.
+
+Two more files under `~/.codemie/` belong to this feature:
+
+| File | Purpose |
+|---|---|
+| `analytics-reduction-projects.json` | Absolute paths of the projects that opted in. The background proxy and Claude Desktop (Cowork) use it, because they cannot see a project's config. |
+| `analytics-event-key` | A random 32-byte key (mode 0600, created on first use) that keys the ids of reduced events, so they cannot be guessed from a prompt. Never logged or sent. |
+
+See [PROXY-AND-ANALYTICS.md](PROXY-AND-ANALYTICS.md#hide-prompts-in-analytics-prompt-reduction) for what reduction sends and hides.
+
 ## Model Compatibility
 
 AI/Run CodeMie CLI automatically validates model compatibility:
 
 - **Claude**: Both Claude and GPT models
-- **Gemini CLI**: Gemini models only (gemini-2.5-flash, gemini-2.5-pro, gemini-1.5-pro, etc.)
+- **Antigravity CLI**: Any model in the CodeMie catalog (Gemini, Claude, GPT)
+- **Gemini CLI** (deprecated, use Antigravity CLI): Gemini models only (gemini-2.5-flash, gemini-2.5-pro, gemini-1.5-pro, etc.)
 - **CodeMie Native**: All supported models
 
 When incompatible models are detected, AI/Run CodeMie CLI will:

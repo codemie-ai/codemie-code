@@ -10,12 +10,16 @@ import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js'
 import { printNext } from '../../related-commands.js';
 import { startProxy, type ProxyStartOptions } from './start.js';
 import { restartProxy } from './restart.js';
+import { backgroundCollection } from '../shared/analytics-collection/resolve.js';
 import { disconnectTargets } from './disconnect-orchestrator.js';
 import { disconnectAll } from './disconnect-all.js';
+import { resetMcpAuth, RESET_NEXT_STEPS } from './reset-mcp-auth-orchestrator.js';
 import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
+import { printLocalFindings, printLocalSections } from './doctor/destination-sections.js';
+import { analyticsProjectSections, printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
 import {
   ANALYTICS_AGGREGATES,
@@ -26,6 +30,7 @@ import {
   DEFAULT_DAEMON_PORT,
   printProxyError,
   connectTargets,
+  type ConnectTargets,
 } from './connect-orchestrator.js';
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
 import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
@@ -172,6 +177,7 @@ interface UnifiedConnectOptions extends AggregateOptions {
   claudeDesktop?: boolean;
   codexDesktop?: boolean;
   force?: boolean;
+  includePersonalSubscriptions?: boolean;
   insiders?: boolean;
   model?: string;
   omp?: boolean;
@@ -207,9 +213,25 @@ function aggregatesGiven(opts: AggregateOptions): AggregateId[] {
   return ANALYTICS_AGGREGATES.filter((aggregate) => opts[aggregate.option]).map((aggregate) => aggregate.id);
 }
 
+/** The connect targets the flags of a `proxy connect` ask for. */
+function connectTargetsOf(opts: UnifiedConnectOptions): ConnectTargets {
+  return {
+    claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
+    copilotChatOtlp: Boolean(opts.copilotChatOtlp),
+    copilotCliOtlp: Boolean(opts.copilotCliOtlp),
+    claudeDesktop: Boolean(opts.claudeDesktop),
+    vscode: Boolean(opts.vscode),
+    vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
+    codexDesktop: Boolean(opts.codexDesktop),
+    omp: Boolean(opts.omp),
+  };
+}
+
 export function createProxyCommand(): Command {
   const proxy = new Command('proxy');
-  proxy.description('Manage the CodeMie local gateway proxy daemon');
+  proxy
+    .description('Manage the CodeMie local gateway proxy daemon')
+    .addHelpText('after', `\nAfter 'reset-mcp-auth':\n${RESET_NEXT_STEPS}`);
 
   // ── proxy start ─────────────────────────────────────────────────────────────
   proxy
@@ -217,9 +239,12 @@ export function createProxyCommand(): Command {
     .description('Start the background proxy daemon')
     .option('--port <port>', `Fixed port to listen on (default: the port the clients were connected with, else ${DEFAULT_DAEMON_PORT})`)
     .option('--profile <name>', 'Profile whose credentials to use')
+    .option('--yes', 'Replace the local folder with the profile\'s project without asking')
     .action(async (opts: ProxyStartOptions) => {
       try {
-        await startProxy(opts);
+        const { daemon } = await backgroundCollection();
+        if (daemon && opts.profile === undefined) await daemon.start(opts);
+        else await startProxy(opts);
         printNext('proxy start');
       } catch (error) {
         printProxyError(error, 'Failed to start proxy');
@@ -249,9 +274,12 @@ export function createProxyCommand(): Command {
     .command('restart')
     .description('Restart the background proxy daemon, preserving its identity')
     .option('--profile <name>', 'Profile whose credentials to use (default: the running daemon\'s)')
-    .action(async (opts: { profile?: string }) => {
+    .option('--yes', 'Replace the local folder with the profile\'s project without asking')
+    .action(async (opts: { profile?: string; yes?: boolean }) => {
       try {
-        await restartProxy(opts);
+        const { daemon } = await backgroundCollection();
+        if (daemon && opts.profile === undefined) await daemon.restart();
+        else await restartProxy(opts);
         printNext('proxy restart');
       } catch (error) {
         printProxyError(error, 'Failed to restart proxy');
@@ -262,7 +290,7 @@ export function createProxyCommand(): Command {
   proxy
     .command('status')
     .description('Show proxy daemon status')
-    .option('--json', 'Emit status as JSON instead of formatted output')
+    .option('--json', 'Emit status as JSON instead of formatted output (for scripts, the stable contract is `codemie analytics health --json`, see docs/ANALYTICS-HEALTH.md)')
     .option('--show-key', 'Show the gateway key in full instead of masked')
     .addOption(deprecatedOption(STATUS_DEEP_DEPRECATION, '--deep', 'Also verify upstream/auth reachability (slower)'))
     .action(async (opts: StatusOptions) => {
@@ -275,6 +303,9 @@ export function createProxyCommand(): Command {
           console.log(JSON.stringify({ status: 'stopped' }, null, 2));
         } else {
           console.log('Status: stopped');
+          if (!(await printLocalFindings('  '))) {
+            printAnalyticsProjectSections(await analyticsProjectSections(), '  ');
+          }
         }
         printNext('proxy status', 'stopped', { json: opts.json });
         return;
@@ -313,9 +344,14 @@ export function createProxyCommand(): Command {
       console.log(`  Port:    ${state.port}`);
       console.log(`  API Key: ${key}`);
       console.log(`  Client keys: ${key}.<client> — written by codemie proxy connect`);
-      console.log(`  Profile: ${state.profile}`);
-      if (state.project) {
-        console.log(`  Project: ${state.project}`);
+      // The composition above already ran the findings: printed, not computed again. On a machine of the local folder
+      // its rows stand in place of the profile and project, which a local daemon has none of.
+      if (!(await printLocalSections(report.sections, '  '))) {
+        console.log(`  Profile: ${state.profile}`);
+        if (state.project) {
+          console.log(`  Project: ${state.project}`);
+        }
+        printAnalyticsProjectSections(report.sections, '  ');
       }
       console.log(`  Version: ${state.version ?? 'older CLI'}`);
       console.log(`  Uptime:  ${formatUptime(uptimeSec)}`);
@@ -329,9 +365,9 @@ export function createProxyCommand(): Command {
   connect.description('Configure clients to use the local CodeMie proxy');
 
   addAggregateOptions(connect, 'connectDescription')
-    .option('--claude-desktop', 'Configure the Claude Desktop app (writes MCP servers config)')
+    .option('--claude-desktop', 'Route Claude Desktop\'s model requests through the proxy and write its MCP servers config')
     .option('--vscode', 'Configure VS Code Copilot Chat models — BYOK (writes chatLanguageModels.json)')
-    .option('--vscode-claude-code', 'Configure the VS Code Claude Code extension (writes settings.json: ANTHROPIC_BASE_URL/token)')
+    .option('--vscode-claude-code', 'Route the VS Code Claude Code extension through the proxy (writes settings.json: ANTHROPIC_BASE_URL/token)')
     .option('--codex-desktop', 'Configure the Codex desktop app (writes ~/.codex/config.toml)')
     .option('--model <slug>', 'Pin a specific model for --codex-desktop (default: best available)')
     .option('--omp', 'Configure oh-my-pi with the live CodeMie model catalog (installs ~/.omp/agent/extensions/codemie-models.js)')
@@ -350,24 +386,19 @@ export function createProxyCommand(): Command {
     )
     .option(
       '--yes',
-      `Skip the confirmation prompts (required when non-interactive; applies to ${AGGREGATE_FLAGS.join(' / ')})`,
+      `Skip the confirmation prompts (required when non-interactive; applies to ${AGGREGATE_FLAGS.join(' / ')}); replaces the local folder with the project without asking`,
     )
     .addOption(deprecatedOption(CONNECT_SILENT_DEPRECATION, '--silent', 'Same as --yes'))
+    .option(
+      '--include-personal-subscriptions',
+      'With --claude-otlp: also send analytics from personal Claude subscriptions: one answer for the project of the background destination, valid in every folder (a stored "no" stands). Without it, an interactive connect asks once (not with --yes).',
+    )
     .action(async (opts: UnifiedConnectOptions) => {
       if (opts.force) deprecate(CONNECT_FORCE_DEPRECATION);
       if (opts.silent) deprecate(CONNECT_SILENT_DEPRECATION);
       deprecateConnectorFlags(connect, CONNECT_CONNECTOR_FLAGS);
       await connectTargets({
-        targets: {
-          claudeCodeOtlp: Boolean(opts.claudeCodeOtlp),
-          copilotChatOtlp: Boolean(opts.copilotChatOtlp),
-          copilotCliOtlp: Boolean(opts.copilotCliOtlp),
-          claudeDesktop: Boolean(opts.claudeDesktop),
-          vscode: Boolean(opts.vscode),
-          vscodeClaudeCode: Boolean(opts.vscodeClaudeCode),
-          codexDesktop: Boolean(opts.codexDesktop),
-          omp: Boolean(opts.omp),
-        },
+        targets: connectTargetsOf(opts),
         profile: opts.profile,
         insiders: Boolean(opts.insiders),
         // `--force` keeps both meanings during its deprecation period.
@@ -378,7 +409,13 @@ export function createProxyCommand(): Command {
         // Left undefined when omitted: the orchestrator coalesces it, and an aggregate's member then keeps its project list.
         scope: opts.scope,
         yes: Boolean(opts.yes || opts.silent),
+        includePersonalSubscriptions: Boolean(opts.includePersonalSubscriptions),
         aggregates: aggregatesGiven(opts),
+        // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.
+        explicitRoutes: {
+          claudeDesktop: connect.getOptionValueSource('claudeDesktop') === 'cli',
+          vscodeClaudeCode: connect.getOptionValueSource('vscodeClaudeCode') === 'cli',
+        },
       });
       printNext('proxy connect', connectOutcome(opts));
     });
@@ -391,7 +428,8 @@ export function createProxyCommand(): Command {
     .option('--insiders', 'Target VS Code Insiders (applies to --vscode / --vscode-claude-code)')
     .option('--codex-desktop', 'Remove the CodeMie block from ~/.codex/config.toml')
     .option('--omp', 'Remove the CodeMie model catalog extension from oh-my-pi')
-    .option('--all', 'Disconnect every connected client and analytics connector (see `codemie proxy clients`)');
+    .option('--all', 'Disconnect every connected client and analytics connector (see `codemie proxy clients`)')
+    .option('--yes', 'With --claude-otlp, remove the listed apps\' CodeMie proxy route without asking');
   addConnectorFlags(disconnect, DISCONNECT_CONNECTOR_FLAGS)
     .addOption(
       new Option(
@@ -412,6 +450,7 @@ export function createProxyCommand(): Command {
       all?: boolean;
       insiders?: boolean;
       scope?: 'user' | 'project';
+      yes?: boolean;
     }) => {
       deprecateConnectorFlags(disconnect, DISCONNECT_CONNECTOR_FLAGS);
       if (opts.all) {
@@ -436,6 +475,7 @@ export function createProxyCommand(): Command {
         scope: opts.scope,
         insiders: Boolean(opts.insiders),
         aggregates: aggregatesGiven(opts),
+        yes: Boolean(opts.yes),
       });
       printNext('proxy disconnect');
     });
@@ -443,6 +483,17 @@ export function createProxyCommand(): Command {
   // Removed aliases: hidden stubs that accept any options and fail naming the replacement.
   connect.addCommand(removedCommand(CONNECT_DESKTOP_REMOVAL, 'desktop'));
   connect.addCommand(removedCommand(CONNECT_VSCODE_REMOVAL, 'vscode'));
+
+  // Not part of `disconnect`: `--claude-otlp` expands to Claude Desktop, and an analytics disconnect must keep its sign-ins.
+  // The restart and Reconnect steps show in this command's own `--help` and, for AC9, at the end of `proxy --help`.
+  proxy
+    .command('reset-mcp-auth')
+    .description('Clear the saved MCP sign-ins of a client so they can be redone')
+    .option('--claude-desktop', 'Clear the saved MCP sign-ins from Claude Desktop (the custom3pMcpOAuth entry of its config.json)')
+    .addHelpText('after', `\n${RESET_NEXT_STEPS}`)
+    .action(async (opts: { claudeDesktop?: boolean }) => {
+      await resetMcpAuth({ claudeDesktop: Boolean(opts.claudeDesktop) });
+    });
 
   const inspect = new Command('inspect');
   inspect.description('Inspect proxy integrations and telemetry state');

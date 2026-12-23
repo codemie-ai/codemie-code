@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import { chmod, lstat, mkdtemp, mkdir, writeFile, readFile, realpath, rename, rm, symlink } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve, sep } from 'node:path';
 
 import {
   CODEMIE_COMMAND_MARKER,
@@ -16,6 +16,7 @@ import {
   CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS,
   HOOK_EVENTS,
   SETTINGS_BACKUP_SUFFIX,
+  isClaudeCodeOtlpOnProtobuf,
   writeClaudeCodeOtlpConfig,
   removeClaudeCodeOtlpConfig,
 } from '../claude-code-otlp.js';
@@ -57,9 +58,10 @@ vi.mock('@/utils/project-root.js', () => ({
   resolveProjectRoot: vi.fn(),
 }));
 
-vi.mock('@/utils/paths.js', () => ({
+vi.mock('@/utils/paths.js', async (importOriginal) => ({
   resolveHomeDir: vi.fn(),
   getCodemiePath: vi.fn(),
+  isSamePath: (await importOriginal<typeof import('@/utils/paths.js')>()).isSamePath,
 }));
 
 vi.mock('@/utils/logger.js', () => ({
@@ -860,6 +862,57 @@ describe('claude-code-otlp connector', () => {
 
         expect(await readRaw(settingsPath)).toBe(originalRaw);
         expect(existsSync(settingsPath + SETTINGS_BACKUP_SUFFIX)).toBe(false);
+      });
+    });
+
+    describe('a daemon on another port or with another gateway key', () => {
+      it.each([
+        ['an earlier port', { url: 'http://127.0.0.1:4001', gatewayKey: mockState.gatewayKey }],
+        ['an earlier gateway key', { url: mockState.url, gatewayKey: 'old-gateway-key' }],
+        ['an earlier port and key', { url: 'http://127.0.0.1:4001', gatewayKey: 'old-gateway-key' }],
+      ])('re-points codemie\'s own pair written for %s without --overwrite, and keeps it out of the backup', async (_label, earlier) => {
+        const settingsPath = join(homeDir, '.claude', 'settings.json');
+        await mkdir(join(homeDir, '.claude'), { recursive: true });
+        await writeFile(settingsPath, JSON.stringify({ theme: 'dark', env: buildExpectedEnv(earlier) }, null, 2));
+
+        const result = await writeClaudeCodeOtlpConfig();
+
+        const after = await readJson(settingsPath);
+        expect(after.env).toMatchObject(buildExpectedEnv(mockState));
+        const backup = await readJson(result.backupPath!);
+        expect(backup).toEqual({ theme: 'dark' });
+      });
+
+      it.each([
+        ['localhost', 'http://localhost:4001/v1/analytics/otlp'],
+        ['a remote collector', 'https://collector.example.com/v1/analytics/otlp'],
+      ])('still refuses a Bearer endpoint on %s without --overwrite and leaves the file unchanged', async (_label, endpoint) => {
+        const settingsPath = join(homeDir, '.claude', 'settings.json');
+        await mkdir(join(homeDir, '.claude'), { recursive: true });
+        const originalRaw = JSON.stringify(
+          { env: { OTEL_EXPORTER_OTLP_ENDPOINT: endpoint, OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer user-token' } },
+          null, 2
+        );
+        await writeFile(settingsPath, originalRaw);
+
+        await expect(writeClaudeCodeOtlpConfig()).rejects.toThrow(/--overwrite/);
+
+        expect(await readRaw(settingsPath)).toBe(originalRaw);
+        expect(existsSync(settingsPath + SETTINGS_BACKUP_SUFFIX)).toBe(false);
+      });
+
+      it('still refuses a local-daemon endpoint paired with a header that is not a Bearer token', async () => {
+        const settingsPath = join(homeDir, '.claude', 'settings.json');
+        await mkdir(join(homeDir, '.claude'), { recursive: true });
+        const originalRaw = JSON.stringify(
+          { env: { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4001/v1/analytics/otlp', OTEL_EXPORTER_OTLP_HEADERS: 'x-api-key=user-key' } },
+          null, 2
+        );
+        await writeFile(settingsPath, originalRaw);
+
+        await expect(writeClaudeCodeOtlpConfig()).rejects.toThrow(/--overwrite/);
+
+        expect(await readRaw(settingsPath)).toBe(originalRaw);
       });
     });
 
@@ -1755,6 +1808,174 @@ describe('claude-code-otlp connector', () => {
       await removeClaudeCodeOtlpConfig();
 
       expect(await readPreferencesBytes()).toBe(before);
+    });
+  });
+
+  describe('isClaudeCodeOtlpOnProtobuf (CR-015)', () => {
+    const settingsPath = (): string => join(homeDir, '.claude', 'settings.json');
+    const setProtocol = async (protocol: string): Promise<void> => {
+      const settings = await readJson(settingsPath());
+      settings.env.OTEL_EXPORTER_OTLP_PROTOCOL = protocol;
+      await writeFile(settingsPath(), JSON.stringify(settings, null, 2));
+    };
+
+    it('is false before any connection and for a connection that exports http/json', async () => {
+      expect(await isClaudeCodeOtlpOnProtobuf()).toBe(false);
+      await writeClaudeCodeOtlpConfig({ promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE });
+      expect(await isClaudeCodeOtlpOnProtobuf()).toBe(false);
+    });
+
+    it('is true for a CodeMie connection whose settings export http/protobuf', async () => {
+      await writeClaudeCodeOtlpConfig({ promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE });
+      await setProtocol('http/protobuf');
+      expect(await isClaudeCodeOtlpOnProtobuf()).toBe(true);
+    });
+
+    it('is false for http/protobuf that does not point at the CodeMie daemon (not ours to switch)', async () => {
+      await writeClaudeCodeOtlpConfig({ promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE });
+      await setProtocol('http/protobuf');
+      const settings = await readJson(settingsPath());
+      settings.env.OTEL_EXPORTER_OTLP_ENDPOINT = 'https://collector.example.com/v1';
+      await writeFile(settingsPath(), JSON.stringify(settings, null, 2));
+      expect(await isClaudeCodeOtlpOnProtobuf()).toBe(false);
+    });
+
+    it('is false when the settings file cannot be parsed', async () => {
+      await writeClaudeCodeOtlpConfig({ promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE });
+      await writeFile(settingsPath(), '{ not json');
+      expect(await isClaudeCodeOtlpOnProtobuf()).toBe(false);
+    });
+  });
+
+  describe('a local install: the runtime and the prompt status', () => {
+    // Built as the runtime builds a home, so the remove's `resolve` compares it on every platform.
+    const homeA = resolve('/homes/a/.codemie');
+    const homeB = resolve('/homes/b/.codemie');
+    const runtime = { node: '/opt/node/bin/node', env: { CODEMIE_HOME: homeA } };
+    const settingsPath = (): string => join(homeDir, '.claude', 'settings.json');
+    const commands = (settings: any): Array<{ command: string; shell?: string }> =>
+      Object.values(settings.hooks as Record<string, Array<{ hooks: Array<{ command: string; shell?: string }> }>>)
+        .flatMap((groups) => groups.flatMap((g) => g.hooks));
+
+    it('writes CODEMIE_HOME into the env beside the telemetry keys, the hooks the same bytes as without a runtime', async () => {
+      await writeClaudeCodeOtlpConfig();
+      const without = await readJson(settingsPath());
+      await rm(settingsPath());
+
+      await writeClaudeCodeOtlpConfig({ runtime });
+
+      const settings = await readJson(settingsPath());
+      expect(settings.env).toEqual({
+        ...buildExpectedEnv(mockState),
+        CODEMIE_HOME: homeA,
+        [CODEMIE_ANALYTICS_PROJECT_FILTER_ENV]: '[]',
+      });
+      expect(JSON.stringify(settings.hooks)).toBe(JSON.stringify(without.hooks));
+      for (const hook of commands(settings)) expect(hook.command).toBe('codemie hook --agent claude-code-otlp');
+    });
+
+    it('the same CODEMIE_HOME already there is no conflict and is written once', async () => {
+      await mkdir(join(homeDir, '.claude'), { recursive: true });
+      await writeFile(settingsPath(), JSON.stringify({ env: { CODEMIE_HOME: homeA } }));
+
+      await writeClaudeCodeOtlpConfig({ runtime });
+
+      const raw = await readRaw(settingsPath());
+      expect(raw.match(/"CODEMIE_HOME"/g)).toHaveLength(1);
+      expect(JSON.parse(raw).env.CODEMIE_HOME).toBe(homeA);
+    });
+
+    it('another CODEMIE_HOME refuses the write, naming the key and not its value, nothing written', async () => {
+      await mkdir(join(homeDir, '.claude'), { recursive: true });
+      const before = JSON.stringify({ env: { CODEMIE_HOME: homeB } });
+      await writeFile(settingsPath(), before);
+
+      const error = await writeClaudeCodeOtlpConfig({ runtime }).catch((e: unknown) => e);
+
+      expect(error).toBeInstanceOf(ConfigurationError);
+      expect((error as Error).message).toBe('Claude Code settings already set CODEMIE_HOME to another value');
+      expect(await readRaw(settingsPath())).toBe(before);
+      expect(existsSync(settingsPath() + SETTINGS_BACKUP_SUFFIX)).toBe(false);
+    });
+
+    it('the remove takes away the CODEMIE_HOME of this home and leaves another value alone', async () => {
+      vi.stubEnv('CODEMIE_HOME', homeA);
+      try {
+        await writeClaudeCodeOtlpConfig({ runtime });
+        await removeClaudeCodeOtlpConfig();
+        expect(existsSync(settingsPath())).toBe(false);
+
+        await writeClaudeCodeOtlpConfig({ runtime });
+        const settings = await readJson(settingsPath());
+        settings.env.CODEMIE_HOME = homeB;
+        await writeFile(settingsPath(), JSON.stringify(settings));
+        await removeClaudeCodeOtlpConfig();
+        expect(await readJson(settingsPath())).toEqual({ env: { CODEMIE_HOME: homeB } });
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('the remove takes away the CODEMIE_HOME of this home written with a trailing separator', async () => {
+      vi.stubEnv('CODEMIE_HOME', homeA);
+      try {
+        await writeClaudeCodeOtlpConfig({ runtime });
+        const settings = await readJson(settingsPath());
+        settings.env.CODEMIE_HOME = homeA + sep;
+        await writeFile(settingsPath(), JSON.stringify(settings));
+
+        await removeClaudeCodeOtlpConfig();
+
+        expect(existsSync(settingsPath())).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('the remove leaves a relative CODEMIE_HOME that resolves to this home from the working folder', async () => {
+      vi.stubEnv('CODEMIE_HOME', homeA);
+      const cwd = vi.spyOn(process, 'cwd').mockReturnValue(homeA);
+      try {
+        await writeClaudeCodeOtlpConfig({ runtime });
+        const settings = await readJson(settingsPath());
+        settings.env.CODEMIE_HOME = '.';
+        await writeFile(settingsPath(), JSON.stringify(settings));
+
+        await removeClaudeCodeOtlpConfig();
+
+        expect(existsSync(settingsPath())).toBe(true);
+        expect(await readJson(settingsPath())).toEqual({ env: { CODEMIE_HOME: '.' } });
+      } finally {
+        cwd.mockRestore();
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('on win32 the hook is the `& "…" hook …` form under PowerShell', async () => {
+      const platform = process.platform;
+      Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+      resolveCodemieBinaryMock.mockResolvedValueOnce('"C:/Program Files/codemie/codemie.cmd"');
+      try {
+        await writeClaudeCodeOtlpConfig({ runtime });
+      } finally {
+        Object.defineProperty(process, 'platform', { value: platform, configurable: true });
+      }
+
+      for (const hook of commands(await readJson(settingsPath()))) {
+        expect(hook).toMatchObject({
+          command: '& "C:/Program Files/codemie/codemie.cmd" hook --agent claude-code-otlp',
+          shell: 'powershell',
+        });
+      }
+    });
+
+    it('promptStatus null writes no statusMessage; the text writes the sign-in entry of today', async () => {
+      await writeClaudeCodeOtlpConfig({ runtime, promptStatus: null });
+      expect(commands(await readJson(settingsPath())).some((hook) => 'statusMessage' in hook)).toBe(false);
+
+      await writeClaudeCodeOtlpConfig({ promptStatus: CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE });
+      const settings = await readJson(settingsPath());
+      for (const event of HOOK_EVENTS) expect(settings.hooks[event]).toEqual([codemieHookGroup(event)]);
     });
   });
 

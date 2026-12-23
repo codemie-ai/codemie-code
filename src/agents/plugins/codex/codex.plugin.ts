@@ -50,7 +50,9 @@ import { sendPathApiUrl } from '../../core/session/send-path.js';
 import { commandExists, exec, wrapperOwnerFromEnv } from '../../../utils/processes.js';
 import { logger } from '../../../utils/logger.js';
 import { ConfigurationError } from '../../../utils/errors.js';
-import { CodexSessionAdapter } from './codex.session.js';
+import { CodexSessionAdapter, resolveParentRollout } from './codex.session.js';
+import { computeActiveDuration } from './codex.active-duration.js';
+import { SessionStore } from '../../core/session/SessionStore.js';
 import {
   assertExplicitCodexModelAllowed,
   isCodexCompatibleModelName,
@@ -71,7 +73,7 @@ import { mkdir } from 'fs/promises';
  *
  * **UPDATE THIS WHEN BUMPING CODEX VERSION**
  */
-const CODEX_SUPPORTED_VERSION = '0.154.0';
+const CODEX_SUPPORTED_VERSION = '0.175.0';
 
 /**
  * Minimum supported Codex CLI version — the only hard gate; below it the agent
@@ -82,7 +84,7 @@ const CODEX_SUPPORTED_VERSION = '0.154.0';
  *
  * **UPDATE THIS WHEN BUMPING CODEX VERSION**
  */
-const CODEX_MINIMUM_SUPPORTED_VERSION = '0.143.0';
+const CODEX_MINIMUM_SUPPORTED_VERSION = '0.154.0';
 
 /**
  * Build a hook config object from environment variables.
@@ -115,6 +117,8 @@ function buildHookConfig(env: NodeJS.ProcessEnv, sessionId: string): HookProcess
 
 export const CodexPluginMetadata: AgentMetadata = {
   name: 'codex',
+  // `codex exec` (alias `e`) runs one task and exits.
+  batchSubcommands: ['exec', 'e'],
   displayName: 'OpenAI Codex CLI',
   description: 'OpenAI Codex CLI - AI coding agent by OpenAI',
   npmPackage: '@openai/codex',
@@ -308,6 +312,9 @@ export const CodexPluginMetadata: AgentMetadata = {
           '--config', `model_providers.codemie.base_url="${config.baseUrl}"`,
           '--config', 'model_providers.codemie.env_key="CODEMIE_API_KEY"',
           '--config', 'model_providers.codemie.wire_api="responses"',
+          // Retry limits are per-provider fields in Codex; codex >= 0.175 rejects them at the top level.
+          '--config', 'model_providers.codemie.stream_max_retries=40',
+          '--config', 'model_providers.codemie.request_max_retries=40',
           ...(process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON
             ? ['--config', `model_catalog_json="${process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON}"`]
             : []),
@@ -316,12 +323,9 @@ export const CodexPluginMetadata: AgentMetadata = {
       }
 
       // 4. Inject session tuning flags (unconditional).
-      // --config uses TOML values: integers unquoted, strings double-quoted.
-      const maxOutputTokens = /gpt[-.]?6(?:[-.]|\b)|gpt[-.]?5[.-]6(?:[-.]|\b)/i.test(config?.model ?? '') ? 128000 : 16384;
+      // --config uses TOML values: strings double-quoted.
+      // Codex has no `max_output_tokens` setting, and codex >= 0.175 rejects unknown keys.
       enriched = [
-        '--config', 'stream_max_retries=40',
-        '--config', 'request_max_retries=40',
-        '--config', `max_output_tokens=${maxOutputTokens}`,
         '--config', 'model_verbosity="medium"',
         ...enriched,
       ];
@@ -352,7 +356,7 @@ export const CodexPluginMetadata: AgentMetadata = {
 
       // Stop the in-process incremental sync timer first so it doesn't race
       // the final flush below.
-      stopCodexIncrementalSync(sessionId);
+      await stopCodexIncrementalSync(sessionId);
 
       // 1. Process rollout file → MetricDelta JSONL (must run before SessionEnd sync)
       try {
@@ -389,6 +393,9 @@ export const CodexPluginMetadata: AgentMetadata = {
           } else {
             logger.warn(`[codex] Metrics processing had failures: ${result.failedProcessors.join(', ')}`);
           }
+
+          // The tick timer is stopped, so nothing can overwrite this; SessionEnd's accumulate leaves it alone
+          await storeActiveDuration(sessionId, rollout.filePath, startedAt);
         }
       } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
@@ -415,6 +422,32 @@ export const CodexPluginMetadata: AgentMetadata = {
     },
   },
 };
+
+/**
+ * Write the session's active time (sum of the parent rollout's turns) on its record. Assigned, not
+ * added; failures never block session end.
+ */
+async function storeActiveDuration(sessionId: string, pickedRollout: string, runStart: number): Promise<void> {
+  try {
+    const parentRollout = await resolveParentRollout(pickedRollout);
+    const value = await computeActiveDuration(parentRollout, runStart, Date.now());
+    if (value <= 0) {
+      return;
+    }
+    const store = new SessionStore();
+    const session = await store.loadSession(sessionId);
+    if (!session) {
+      logger.debug(`[codex] No session record for ${sessionId}; active duration not stored`);
+      return;
+    }
+    session.activeDurationMs = value;
+    await store.saveSession(session);
+    logger.debug(`[codex] Active duration ${value}ms stored for session ${sessionId}`);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    logger.warn(`[codex] Could not store active duration (non-blocking): ${msg}`);
+  }
+}
 
 function getExplicitModelArg(args: string[]): string | undefined {
   for (let i = 0; i < args.length; i++) {

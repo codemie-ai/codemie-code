@@ -1,0 +1,572 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round: approve, confidence high — the two blocking findings and the six advisory ones are resolved. Approved on the requester's standing word of 2026-12-04."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all on the requester's standing word of 2026-12-04: the two blocking findings and the six advisory ones are fixed in this round; the question CR-004 is accepted — a check that names no folder is an existing rule this change does not touch."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round: approve, confidence high — the two blocking findings and the six advisory ones are resolved. Approved on the requester's standing word of 2026-12-04."
+    }
+  ],
+  "reviewed_head": "00e05cf20e66b19ed7c7464a1b4943644224aed2",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the fix-up (66b31b41 to the working tree, uncommitted): both blocking findings are resolved on the current source - the four consent texts now state the all-repositories case as consent-store.ts:192-196 applies it (CR-001), and copilot-cli-otlp.plugin.ts ends at line 498 with the unknown branch unchanged (CR-002). The six fix-set advisories (CR-003, CR-005, CR-006, CR-007, CR-008, CR-009) are resolved by reading; CR-004 was outside the fix set and was not graded. No test, build or lint was run (Stage 7 owns execution), the fixer's log was not opened because every finding is kind code, and business_review/standards_review are carried from the final round unchanged, so their AC11 and code-quality rows still read partial.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/ARCHITECTURE-OTLP-PLUGIN.md",
+      "line": 303,
+      "title": "Consent texts omit the all-repositories exception",
+      "problem": "Spec AC11 (every comment and doc line under Texts states the rule as it now holds) is partially met. With no answer for the project and an all-repositories agreement stored for the same owner and environment that grants the project, the re-check holds a folder reference whatever project it names and in any folder (src/agents/core/evidence/consent-store.ts:194, spec AC12). Four edited texts state the no-answer rule without that case and say the opposite of the code for it: docs/ARCHITECTURE-OTLP-PLUGIN.md:303 (a session that leaves the folder of its folder consent while the project has no answer is folder_changed; a folder consent of another project while the project has no answer is unknown), docs/PROXY-AND-ANALYTICS.md:103 (own project: sends inside that folder, in any folder once the project has a yes; another project: sends nothing until the project is answered), CHANGELOG.md:26 (inside its folder for its own project, in any folder once the project has a yes) and the scopeViolation docstring at src/agents/core/evidence/session-scope.ts:41-42. Only consent-store.ts:172-178 and ARCHITECTURE-OTLP-PLUGIN.md:304 carry the case. ARCHITECTURE-OTLP-PLUGIN.md:303 also says no held batch is deleted until a check can tell the consent, while a batch the replay leaves queued still expires at the held retention (owner-pending-replay.ts:44-67; spec table 'What each path does with unknown').",
+      "impact": "A required spec criterion ships partially met. The user-facing consent rules and the changelog tell a user with an earlier all-repositories agreement and no project answer that a session outside its folder is stopped and that a session under another project's folder agreement sends nothing, while the CLI sends both. These texts describe when personal-subscription data leaves the machine, so the mismatch sits on the consent boundary itself. Confirmed by reading the four lines against consent-store.ts:189-196.",
+      "recommendation": "Add the case to each of the four texts, as the rule holds now and with no change history: with no answer, while an all-repositories agreement stored for the same owner and environment gives a new session of the project its consent, a session open under a folder agreement keeps sending whatever project that agreement names and in any folder. Lines to edit: docs/ARCHITECTURE-OTLP-PLUGIN.md:303, docs/PROXY-AND-ANALYTICS.md:103, CHANGELOG.md:26, and the scopeViolation docstring at src/agents/core/evidence/session-scope.ts:41-42. In ARCHITECTURE-OTLP-PLUGIN.md:303 scope the folder_changed sentence and the unknown clause to \"no answer and no such agreement\", and say that a batch the replay leaves queued still expires at the held retention. docs/COMMANDS.md:1998 is a one-clause summary that links to PROXY-AND-ANALYTICS.md and needs no edit.",
+      "status": "resolved",
+      "check_notes": "Read in the working tree against consent-store.ts:180-196. ARCHITECTURE-OTLP-PLUGIN.md:303 scopes folder_changed and the unknown clause to no answer and no granting all-folders entry, says a folder consent holds in any folder under a yes or beside such an entry whatever project it names, drops 'no held batch deleted' and says a queued batch still expires at the held retention with no stop (owner-pending-replay.ts:44-67). PROXY-AND-ANALYTICS.md:103, CHANGELOG.md:26 and the scopeViolation docstring (session-scope.ts:41-44) carry the same case. No change-history wording in the edited sentences. Three of the four paths and session-scope.ts are in changed_files.",
+      "fix": {
+        "change": "The all-repositories case is stated in docs/ARCHITECTURE-OTLP-PLUGIN.md:303 (folder_changed and unknown scoped to no answer and no granting all-folders entry; a queued batch still expires at the held retention), docs/PROXY-AND-ANALYTICS.md:103, CHANGELOG.md:26 and the scopeViolation docstring",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.plugin.ts",
+      "line": 129,
+      "title": "Copilot plugin file crosses the 500-line limit",
+      "problem": "The code-quality standard ('Code Structure Guidelines': 'Files: under 500 lines') is unmet for this file: it was 499 lines at the merge base and is 501 lines at the reviewed head, after this change added a JSDoc line to transitionGate (129) and the unknown-verdict return (168). The length at head was confirmed by reading the end of the file (last line 501).",
+      "impact": "Code quality is a blocking standard of this workflow and this change is what moves the file across the documented limit; the standards audit records the row as partial, which keeps the gate closed until the file is back under the limit. No behaviour is affected.",
+      "recommendation": "Bring the file to 499 lines or fewer without changing behaviour: fold the JSDoc sentence added at line 129 into the lines above it and remove one more line (for example shorten the transitionGate JSDoc at lines 126-130 by two lines, or move one helper out of the file). Keep the unknown branch at line 168 as it is: no marker, 'stop'.",
+      "status": "resolved",
+      "check_notes": "copilot-cli-otlp.plugin.ts in the working tree ends with the class's closing brace at line 498 (501 at the reviewed head; the fix-up removes three lines net: the transitionGate JSDoc 126-129 and the one-line ternary at 144). The unknown branch at line 165 still answers 'stop' with no marker and the ternary is the same expression. The folded lines are about 150 characters wide; the unchanged line 123 of the same file is wider. No lint was run.",
+      "fix": {
+        "change": "copilot-cli-otlp.plugin.ts is 498 lines: the transitionGate JSDoc is two text lines and the daemon-state ternary is one line; the unknown branch is unchanged",
+        "test": "src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.funding.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/evidence/__tests__/session-scope.test.ts",
+      "line": 36,
+      "title": "Scope test default reads the real consent store",
+      "problem": "The top-level beforeEach routes the mocked consentStatus to the real store for every test in the file, while CODEMIE_HOME is redirected only inside the real-store describe. A test of the first two describes that reaches the default would read the consent files of the home of whoever runs the suite.",
+      "impact": "No behaviour consequence today: every test read in the first two blocks (lines 41-80) either has no consent_ref or names the verdicts itself, and consentStatus only reads. Reachability unconfirmed: whether a global test setup already redirects CODEMIE_HOME was not checked. The trigger is a later edit that adds a consent_ref to one of those tests without a mocked verdict.",
+      "recommendation": "Make the default a fixed verdict or a rejection, and route the mock to the real store only in the describe that sets CODEMIE_HOME.",
+      "status": "resolved",
+      "check_notes": "session-scope.test.ts:36 - the top-level default now rejects ('no verdict named for this test'); the mock is routed to the real store only in the beforeEach of the real-store describe (line 112), after CODEMIE_HOME is redirected at line 109. The tests of the first two describes read (40-97) either carry no consent_ref or name their verdicts. Not run.",
+      "fix": {
+        "change": "The consentStatus mock rejects by default; only the real-store describe, which sets CODEMIE_HOME, routes it to the real store",
+        "test": "src/agents/core/evidence/__tests__/session-scope.test.ts"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/evidence/session-scope.ts",
+      "line": 52,
+      "title": "No-folder check stops before the consent read",
+      "problem": "scopeViolation returns folder_changed for a record with a consent_ref when facts.cwd is missing, before any consent read (line 52), and a new test pins that this stop is given with an unreadable store too. Under a stored yes, or beside an all-repositories agreement that grants the project, the frozen folder reference now holds in any folder (consent-store.ts:193-194), so 'coverage of the folder cannot be shown' decides nothing there, and the changed docs say a consent that cannot be told stops nothing.",
+      "impact": "Narrow trigger: a hook or a held owner-pending entry that carries no cwd. The Claude gate passes hookInput.cwd, typed string (claude-code-otlp.plugin.ts:306); the replay passes the optional entry.cwd (owner-pending-replay.ts:129). Such a session gets a permanent folder_changed stop although its consent holds in every folder or cannot be told. The line predates this change; the new rule is what makes it questionable.",
+      "recommendation": "Question: is folder_changed for a check with no folder intended also when a yes or an all-repositories agreement makes the folder irrelevant, or when the stores cannot be read? If not, ask consentStatus without a folder first, return its unknown as unknown, and stop only when the verdict depends on the folder.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/evidence/session-scope.ts",
+      "line": 53,
+      "title": "Two consent reads share no snapshot",
+      "problem": "scopeViolation asks consentStatus with the folder (line 53) and, when that is revoked, again without it (line 56); each call loads both stores anew. A yes or an all-repositories entry stored between the two reads gives revoked then holds, which is returned as folder_changed and persisted as a stop.",
+      "impact": "Narrow trigger: an answer stored within the two file reads of one hook, while the session is outside its consented folder with no answer. The stop written is the one the same hook would have written a moment earlier (spec AC9), so no outcome arises that a consistent read before the write would not give; the session ends stopped where a read after the write would have kept it.",
+      "recommendation": "When the read without a folder holds, read once more with the folder and stop only if it is still revoked; or decide both questions from one load of the two stores.",
+      "status": "resolved",
+      "check_notes": "session-scope.ts:59-63 - when the read without a folder holds, the folder is read once more; folder_changed only if that read is still revoked, unknown stays unknown, holds returns no violation. session-scope.test.ts:88-97 pins the three outcomes and the call shape of the last read. Not run.",
+      "fix": {
+        "change": "scopeViolation asks the folder once more when the read without a folder holds, and stops with folder_changed only if it is still revoked (unknown stays unknown, holds is no stop)",
+        "test": "src/agents/core/evidence/__tests__/session-scope.test.ts — 'asks the folder again when the read without a folder holds' (3 cases)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.funding.test.ts",
+      "line": 342,
+      "title": "Copilot untold-consent test has no positive control",
+      "problem": "The case asserts only absence (nothing spooled, no stop marker) for a hand-built record cast 'as never'. transitionGate has other exits that answer 'stop' with no marker (copilot-cli-otlp.plugin.ts:158, :161, :173), so the test passes the same way if the hook is refused before the consent is read.",
+      "impact": "A regression of the unknown branch at copilot-cli-otlp.plugin.ts:168 is caught only if the hook actually reaches that line. Reachability unconfirmed: whether this record reaches it was not established (the test was not run, by design of this stage).",
+      "recommendation": "Add a control to the same case, the way the owner-pending case does: after the assertions restore the consent store and assert that the same hook now spools, so the earlier empty result is shown to come from the consent.",
+      "status": "resolved",
+      "check_notes": "copilot-cli-otlp.funding.test.ts:354-362 - the case keeps the store's content, and after the absence assertions restores it and asserts the same hook spools one record, so the empty result is shown to come from the consent. Whether the repeated hook with the same toolCallId does spool is for the test run (Stage 7); it was not run here.",
+      "fix": {
+        "change": "The untold-consent case restores the consent store and asserts that the same hook then spools",
+        "test": "src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.funding.test.ts — 'spools nothing for the hook and writes no stop marker'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/analytics-consent-command.ts",
+      "line": 117,
+      "title": "Grant success line is not pinned by a test",
+      "problem": "The success line of 'codemie proxy analytics consent grant' lost its sentence 'Applies to sessions that start after this.' Regression gap: the grant cases assert the stored answer, the untouched store, 'Project: Proj-A' and the notices (analytics-consent-command.test.ts:115-122), not the success line, while the sibling line in connect-consent.ts is pinned by an exact-output assertion.",
+      "impact": "No behaviour consequence today. The removed sentence, untrue now for a session open under a stored folder agreement, can come back without a failing test. Consumer: the grant action at analytics-consent-command.ts:114-120. The spec's Tests section pins only the connect line.",
+      "recommendation": "In the grant '--yes' case assert that said(out) contains 'Consent recorded for project Proj-A.' and does not contain 'start after'.",
+      "status": "resolved",
+      "check_notes": "analytics-consent-command.test.ts:121-122 - the grant '--yes' case asserts 'Consent recorded for project Proj-A.' and the absence of 'start after'. The finding's own path (analytics-consent-command.ts) is not in changed_files and needed no edit: the finding is a test gap and the test file it names is in changed_files; that file is what was read. Not run.",
+      "fix": {
+        "change": "The grant --yes case pins 'Consent recorded for project Proj-A.' and the absence of 'start after'",
+        "test": "src/cli/commands/proxy/__tests__/analytics-consent-command.test.ts — grant '--yes records a yes ...'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/forwarder-contract.test.ts",
+      "line": 327,
+      "title": "Forwarder test shares one consent mock",
+      "problem": "The module mock now exposes one consentStatus double to every consumer on the forwarder path (line 81), where the removed consentHolds had its own. 'revoked consent stops the bound session' sets it to revoked for all of them and asserts writeStop with consent_revoked and no fetch, so it no longer shows that the send guard is the consumer that stops.",
+      "impact": "No consequence found: the assertion still fails if nothing stops the session, and evidence-send.ts:63-64 is the only consent_revoked write read on the send path. Reachability unconfirmed: whether another consumer on that path reads the mock could not be searched. The send guard has its own real-store cases in publication-wire.test.ts.",
+      "recommendation": "Leave as it is, or assert in that case that consentStatus was called with no folder argument, the send guard's call shape (evidence-send.ts:61).",
+      "status": "resolved",
+      "check_notes": "forwarder-contract.test.ts:333-335 - the revoked-consent case asserts consentStatus was called and that every call has exactly the frozen reference and a scope with project 'Proj A', no folder argument: the send guard's call shape. The mock is the one double of line 81. Not run.",
+      "fix": {
+        "change": "The revoked-consent case asserts that every consentStatus call on the forwarder path has the send guard's shape: the frozen reference and its scope, no folder",
+        "test": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/forwarder-contract.test.ts — 'revoked consent stops the bound session ...'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/owner-pending-replay.ts",
+      "line": 133,
+      "title": "No test at retention for a consent-deferred entry",
+      "problem": "An entry the replay leaves queued on unknown has no bound of its own: the retention sweep (lines 44-67) ends it and records the loss as owner_unresolved_expired. The new case in owner-pending-scope.test.ts asserts the entry is queued after one run and appended once the store is readable; it never reaches the retention boundary. Gap shape: other. Evidence: the sweep and the new return were read; the lens found retention tests only in spool-io.test.ts and tick-processor.test.ts.",
+      "impact": "Nothing misbehaves: the expiry and its reason are the outcome the spec accepts (table 'What each path does with unknown'; Compatibility and risks). The trigger is a wait longer than the held retention, 24 hours by default. A later change of what the retention sweep (the consumer) does with such an entry, a stop written or the entry kept without bound, would go unnoticed.",
+      "recommendation": "Add a case to owner-pending-scope.test.ts: keep the consent store unreadable, move the clock past heldRetentionMs, run the replay, and assert that the entry is gone, the loss is recorded under the existing reason and no stop marker exists.",
+      "status": "resolved",
+      "check_notes": "owner-pending-scope.test.ts:168-182 - with the store unreadable the replay runs once (entry queued), then with the clock past heldRetentionMs: entry gone, nothing appended, stampLoss reason owner_unresolved_expired with 1 event, no stop marker. processPendingOwner takes the clock as its second argument and sweeps with it (owner-pending-replay.ts:208-216). The finding's own path (owner-pending-replay.ts) is not in changed_files and needed no edit: the gap is a missing test, added in a file that is. Not run.",
+      "fix": {
+        "change": "A new case runs the replay past heldRetentionMs with the consent store still unreadable: the entry is gone, the loss is owner_unresolved_expired, no stop marker; the seeding is shared with the existing untold-consent case",
+        "test": "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/owner-pending-scope.test.ts — 'held content whose consent still cannot be told at the held retention expires as a named loss, with no stop'"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Re-check table: answer no, any reference -> revoked",
+      "status": "pass",
+      "notes": "consent-store.ts:185; store tests assert revoked after a no"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: answer yes, the yes's own reference -> holds",
+      "status": "pass",
+      "notes": "consent-store.ts:186, unchanged line; existing case"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: answer yes, an entry still stored for the same owner and environment (all-folders, or a folder entry of any project, in any folder) -> holds",
+      "status": "pass",
+      "notes": "consent-store.ts:189-193; test over proxy and non-proxy scopes, cwd in/out/undefined"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: answer yes, anything else or a removed entry -> revoked",
+      "status": "pass",
+      "notes": "consent-store.ts:190-191; tests: removed entry, foreign reference, other owner/environment, deleted store"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: no answer, an all-folders entry still stored -> holds",
+      "status": "pass",
+      "notes": "consent-store.ts:192"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: no answer, a folder entry of the session's own project (proxy profile's included), covering the folder when known -> holds",
+      "status": "pass",
+      "notes": "consent-store.ts:117-120, :195-196"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: no answer, a removed entry, or a folder outside the entry of the own project (no all-folders entry) -> revoked",
+      "status": "pass",
+      "notes": "consent-store.ts:191, :196"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: no answer, a folder entry of another project, no granting all-folders entry -> unknown, in any folder",
+      "status": "pass",
+      "notes": "consent-store.ts:195; tests for cwd in/out/undefined and a non-Latin-1 project"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: no answer, a folder entry of any project, in any folder, beside an all-folders entry that grants the project -> holds",
+      "status": "pass",
+      "notes": "consent-store.ts:194"
+    },
+    {
+      "kind": "spec",
+      "item": "Re-check table: unreadable answers file, store or folder -> unknown",
+      "status": "pass",
+      "notes": "consent-store.ts:184, :188, :197; no test case for an unreadable folder"
+    },
+    {
+      "kind": "spec",
+      "item": "lookupConsent unchanged: a folder entry never covers the proxy-profile project for a new session",
+      "status": "pass",
+      "notes": "consent-store.ts:150"
+    },
+    {
+      "kind": "spec",
+      "item": "unknown path: scopeViolation answers a third value when either consent read is unknown",
+      "status": "pass",
+      "notes": "session-scope.ts:33, :53-58; three cases"
+    },
+    {
+      "kind": "spec",
+      "item": "unknown path: Claude Code hook gate answers 'stop' with no marker, no notice, nothing spooled",
+      "status": "pass",
+      "notes": "claude-code-otlp.plugin.ts:286, :332"
+    },
+    {
+      "kind": "spec",
+      "item": "unknown path: Copilot CLI hook answers 'stop' with no marker",
+      "status": "pass",
+      "notes": "copilot-cli-otlp.plugin.ts:168; the test has no positive control (CR-006)"
+    },
+    {
+      "kind": "spec",
+      "item": "unknown path: owner-pending replay returns false; the batch stays queued, blocks later batches of its session, expires at the held retention",
+      "status": "pass",
+      "notes": "owner-pending-replay.ts:133, :190; the expiry itself is exercised by no test (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "unknown path: send guard answers false with no stop",
+      "status": "pass",
+      "notes": "evidence-send.ts:60-66"
+    },
+    {
+      "kind": "spec",
+      "item": "unknown path: legacy gate's transient withhold is unchanged",
+      "status": "pass",
+      "notes": "legacy-metrics-gate.ts:200-202 untouched"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach: no second matching predicate; the proxyProject condition moves from scopeMatches into the lookupConsent filter",
+      "status": "pass",
+      "notes": "consent-store.ts:117-120, :147-152"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach: no consumer is edited for the rule, only for what it does with unknown",
+      "status": "pass",
+      "notes": "consumer hunks add only the unknown branch"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach: scopeViolation and sendGuard read consentStatus; consentHolds is removed",
+      "status": "pass",
+      "notes": "session-scope.ts:53, evidence-send.ts:61; the acceptance lens reports no remaining reference"
+    },
+    {
+      "kind": "spec",
+      "item": "Approach: the wait under another project's folder consent is the store's existing unknown",
+      "status": "pass",
+      "notes": "consent-store.ts:180, :195"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: 0.17.5 session with a folder consent for its own project, project unanswered: activity inside the folder is sent, session not stopped",
+      "status": "pass",
+      "notes": "consent-store.ts:195-196; real-store cases for scopeViolation, sendGuard and the legacy gate"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: under a stored yes the session keeps sending whatever project the folder consent names, in any folder; a session stopped earlier stays stopped",
+      "status": "pass",
+      "notes": "consent-store.ts:193; isStopped precedes the consent read"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: a no for the session's project, or removal of the folder consent, stops the session",
+      "status": "pass",
+      "notes": "consent-store.ts:185, :191; consumers stop on revoked"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: session under another project's folder consent, project unanswered, no granting all-repositories agreement: sends nothing, not stopped",
+      "status": "pass",
+      "notes": "consent-store.ts:195; replaces the ticket's criterion 4 by the spec's decision"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a new session of the proxy profile's project gets consent only from the answer or an all-repositories agreement, never a folder consent",
+      "status": "pass",
+      "notes": "consent-store.ts:150"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: doctor and analytics status consent line says folder consents no longer cover the project for new sessions, which wait for consent",
+      "status": "pass",
+      "notes": "analytics-project-report.ts:321"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: a session already stopped before the fix stays stopped",
+      "status": "pass",
+      "notes": "no hunk clears a marker; evidence-send.ts:42, claude-code-otlp.plugin.ts:269, :326"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: AC1-AC4 and AC12 give the same verdict on every re-check path; the folder is checked only where the path knows one",
+      "status": "pass",
+      "notes": "all five paths read consentStatus"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: with no answer, a session that leaves the consented folder is stopped with folder_changed on the hook and replay paths",
+      "status": "pass",
+      "notes": "session-scope.ts:55-58"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: any unreadable input gives unknown, never holds; the re-check writes neither consent file",
+      "status": "pass",
+      "notes": "consent-store.ts:184, :188, :197"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: every comment and doc line under Texts states the rule as it now holds, with no change history",
+      "status": "partial",
+      "notes": "Four edited texts omit the AC12 all-repositories case and contradict consent-store.ts:194 for it (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: no answer and a granting all-repositories agreement: a folder reference holds whatever project it names, in any folder",
+      "status": "pass",
+      "notes": "consent-store.ts:191, :194"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: a consent that cannot be told stops no session on any path; nothing is sent meanwhile; the first check that can tell decides",
+      "status": "pass",
+      "notes": "unknown branches on all five paths; a check with no folder is still folder_changed before any consent read (CR-004)"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no new stop reason, no new notice, no changed notice text",
+      "status": "pass",
+      "notes": "'unknown' is added to ScopeVerdict, not to StopReason"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no hold reason, retention or backoff for an untold consent, no reason in doctor/status; skipped hook events are not kept",
+      "status": "pass",
+      "notes": "unknown branches return early with no write"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: the legacy gate's handling of unknown, consentToCheck and the legacy feed's send-time look-up are not changed",
+      "status": "pass",
+      "notes": "legacy-metrics-gate.ts: comment only"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: the folder-to-project comparison of a cwd-sourced session is not changed",
+      "status": "pass",
+      "notes": "session-scope.ts:49"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no write, migration or clean-up of either consent file; no resuming of stopped sessions",
+      "status": "pass",
+      "notes": "consentStatus only reads"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change of the CLI version, the backend, the wire, or tests/e2e/subscription-analytics/drive.mjs",
+      "status": "pass",
+      "notes": "absent from the diff per the acceptance lens"
+    },
+    {
+      "kind": "spec",
+      "item": "Decision: the [Unreleased] consent entry of CHANGELOG.md is amended, over a new Fixed entry",
+      "status": "pass",
+      "notes": "CHANGELOG.md:26 edited in place"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: only what the repository already uses",
+      "status": "pass",
+      "notes": "vitest, real files under a temporary CODEMIE_HOME, work-consent-seed.ts, writeAnswer"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: consent-store.test.ts covers every table row and the listed sequences; consentHolds assertions become consentStatus",
+      "status": "pass",
+      "notes": "the unreadable-folder part of the last row has no case"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: one real-store case each for scopeViolation, sendGuard and the legacy gate, failing under the old rule",
+      "status": "pass",
+      "notes": "session-scope.test.ts, publication-wire.test.ts, legacy-metrics-gate.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: one real-store case per consumer of an unreadable work-consent.json, each asserting no stop marker; one repeats for the AC4 wait",
+      "status": "pass",
+      "notes": "six consumers; the sendGuard file carries the repeat"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: the consentHolds mocks follow its removal",
+      "status": "pass",
+      "notes": "session-scope.test.ts; forwarder-contract.test.ts:81, :123, :329"
+    },
+    {
+      "kind": "spec",
+      "item": "Tests: the report line and the line printed at a yes are pinned",
+      "status": "pass",
+      "notes": "four test files updated; the grant command's own line is not pinned (CR-007)"
+    },
+    {
+      "kind": "spec",
+      "item": "Texts: consent-store.ts:53-58 and ARCHITECTURE-OTLP-PLUGIN.md:304 say the proxyProject flag decides the new-session lookup alone",
+      "status": "pass",
+      "notes": "consent-store.ts:58-59; ARCHITECTURE-OTLP-PLUGIN.md:304"
+    },
+    {
+      "kind": "spec",
+      "item": "Texts: the lines printed when a yes is stored no longer say it applies to new sessions only",
+      "status": "pass",
+      "notes": "connect-consent.ts:120, analytics-consent-command.ts:117"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "5 subjects in 2bb5ebbc..HEAD match '<type>(<scope>): <subject>'; allowed types and scopes, longest 77 chars. Only subjects were adjudicated; bodies and the PR title/body were not read."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Met on the added TypeScript lines. Unmet: 'Files: under 500 lines' - copilot-cli-otlp.plugin.ts goes from 499 lines at the merge base to 501 at HEAD (CR-002)."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No attribution header, stand-in field or injection path added or changed; every caller refuses to send or spool on unknown; no logger call, secret or new file access added."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran in full; spec AC11 is partially met (four edited texts state the no-answer rule without the all-repositories case the code applies, CR-001) and the change takes copilot-cli-otlp.plugin.ts from 499 to 501 lines against the documented 500-line limit (CR-002). 9 findings: 2 blocking, 7 advisory; nothing deferred; 17 dismissed, 14 of them behaviours the spec accepts by decision or non-goal, listed in code-review-dismissed.local.md. Confidence is medium, not high: both blocking findings were confirmed by reading the lines, but this stage had no call-site search, so two advisory test findings (CR-006, CR-008) and CR-003 carry reachability unconfirmed.",
+    "confidence": "medium",
+    "risk_flags": [
+      "security",
+      "a shared utility consumed by five call sites (both agent hooks, owner-pending replay, daemon send guard, legacy metrics gate)"
+    ]
+  }
+}

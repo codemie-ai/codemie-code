@@ -406,6 +406,64 @@ describe('hook.ts routeHookEvent + validateHookEvent contract', () => {
       expect(after.activeDurationMs).toBe(0);
     });
 
+    it('Stop with no session record → no sync and no active-duration accumulation', async () => {
+      const sessionId = `route-stop-norec-${process.pid}`;
+      const claudeId = 'claude-stop-norec';
+      createdSessions.add([sessionId, claudeId]);
+      cleanupSession(sessionId, claudeId);
+      const transcript = transcriptFile('stop-norec');
+      const processSession = vi.fn().mockResolvedValue({
+        success: true,
+        totalRecords: 0,
+        failedProcessors: [],
+        processors: {},
+      });
+      const mockAgent = { getSessionAdapter: () => ({ processSession }) };
+      vi.spyOn(AgentRegistry, 'getAgent').mockReturnValue(mockAgent as never);
+
+      const event = {
+        session_id: claudeId,
+        hook_event_name: 'Stop',
+        transcript_path: transcript,
+        permission_mode: 'default',
+        cwd: TMP,
+      } as BaseHookEvent;
+
+      await processEvent(event, { ...baseConfig, sessionId });
+
+      expect(processSession).not.toHaveBeenCalled();
+      expect(existsSync(getSessionPath(sessionId))).toBe(false);
+    });
+
+    it('SubagentStop with no session record → no sync', async () => {
+      const sessionId = `route-sub-norec-${process.pid}`;
+      const claudeId = 'claude-sub-norec';
+      createdSessions.add([sessionId, claudeId]);
+      cleanupSession(sessionId, claudeId);
+      const transcript = transcriptFile('sub-norec');
+      const processSession = vi.fn().mockResolvedValue({
+        success: true,
+        totalRecords: 0,
+        failedProcessors: [],
+        processors: {},
+      });
+      const mockAgent = { getSessionAdapter: () => ({ processSession }) };
+      vi.spyOn(AgentRegistry, 'getAgent').mockReturnValue(mockAgent as never);
+
+      const event = {
+        session_id: claudeId,
+        hook_event_name: 'SubagentStop',
+        transcript_path: transcript,
+        permission_mode: 'default',
+        cwd: TMP,
+      } as BaseHookEvent;
+
+      await processEvent(event, { ...baseConfig, sessionId });
+
+      expect(processSession).not.toHaveBeenCalled();
+      expect(existsSync(getSessionPath(sessionId))).toBe(false);
+    });
+
     it('unknown/unsupported event name is silently ignored (no throw, no session record written)', async () => {
       const sessionId = `route-unknown-${process.pid}`;
       const claudeId = 'claude-unknown-1';
@@ -617,6 +675,69 @@ describe('hook.ts routeHookEvent + validateHookEvent contract', () => {
       const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
       expect(saved).not.toHaveProperty('ownerPid');
       expect(saved).not.toHaveProperty('codemieUrl');
+    });
+  });
+
+  describe('agent payloads without the internal shape (Antigravity CLI camelCase)', () => {
+    const HOOK_ENV = ['CODEMIE_AGENT', 'CODEMIE_SESSION_ID', 'CODEMIE_PROVIDER', 'CODEMIE_WRAPPER_PID'];
+    let savedEnv: Record<string, string | undefined>;
+
+    beforeEach(() => {
+      savedEnv = Object.fromEntries(HOOK_ENV.map((key) => [key, process.env[key]]));
+    });
+
+    afterEach(() => {
+      for (const [key, value] of Object.entries(savedEnv)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    });
+
+    /** Runs `codemie hook` as an agy hook process of `sessionId` with the payload on stdin. */
+    async function runAgyHook(sessionId: string, payload: Record<string, unknown>): Promise<void> {
+      Object.assign(process.env, { CODEMIE_AGENT: 'agy', CODEMIE_SESSION_ID: sessionId, CODEMIE_PROVIDER: 'jwt' });
+      delete process.env.CODEMIE_WRAPPER_PID;
+      const stdin = Object.getOwnPropertyDescriptor(process, 'stdin');
+      Object.defineProperty(process, 'stdin', { value: Readable.from([JSON.stringify(payload)]), configurable: true });
+      try {
+        await createHookCommand().parseAsync([], { from: 'user' });
+      } finally {
+        if (stdin) Object.defineProperty(process, 'stdin', stdin);
+      }
+    }
+
+    function agyPayload(conversationId: string, hookEventName: string, rootConversationId = conversationId): Record<string, unknown> {
+      return { conversationId, rootConversationId, hookEventName, transcriptPath: transcriptFile(conversationId), cwd: TMP, workspacePaths: [TMP] };
+    }
+
+    it('a hook process maps an agy SessionStart payload before checking the required fields', async () => {
+      const sessionId = `agy-start-${process.pid}`;
+      const conversationId = 'agy-conversation-start';
+      createdSessions.add([sessionId, conversationId]);
+      cleanupSession(sessionId, conversationId);
+
+      await runAgyHook(sessionId, agyPayload(conversationId, 'SessionStart'));
+
+      expect(process.exitCode).toBe(0);
+      const saved = JSON.parse(readFileSync(getSessionPath(sessionId), 'utf-8'));
+      expect(saved.agentName).toBe('agy');
+      expect(saved.correlation.agentSessionId).toBe(conversationId);
+    });
+
+    it("a subagent's SessionStart and Stop leave the parent conversation's session record in place", async () => {
+      const sessionId = `agy-subagent-${process.pid}`;
+      const parentId = 'agy-conversation-parent';
+      const subagentId = 'agy-conversation-subagent';
+      createdSessions.add([sessionId, parentId]);
+      cleanupSession(sessionId, parentId);
+      await runAgyHook(sessionId, agyPayload(parentId, 'SessionStart'));
+      const parentRecord = readFileSync(getSessionPath(sessionId), 'utf-8');
+
+      await runAgyHook(sessionId, agyPayload(subagentId, 'SessionStart', parentId));
+      await runAgyHook(sessionId, agyPayload(subagentId, 'Stop', parentId));
+
+      expect(process.exitCode).toBe(0);
+      expect(readFileSync(getSessionPath(sessionId), 'utf-8')).toBe(parentRecord);
     });
   });
 });

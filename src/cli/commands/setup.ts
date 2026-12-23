@@ -17,6 +17,23 @@ import { AgentRegistry } from '../../agents/registry.js';
 import type { VersionCompatibilityResult } from '../../agents/core/types.js';
 import { createAssistantsSetupCommand } from './assistants/setup/index.js';
 import { createSkillsSetupCommand } from './skills/setup/index.js';
+import { basename, join, resolve as resolvePath } from 'path';
+import { ConfigurationError } from '../../utils/errors.js';
+import { getCodemiePath } from '../../utils/paths.js';
+import { resolveProjectRoot } from '../../utils/project-root.js';
+import { resolveMainCheckout } from '../../utils/git-main-checkout.js';
+import { findMainCheckoutConfigDirs } from '../../utils/main-checkout-config.js';
+import {
+  addOptedInProject,
+  addProjectConfigVersion,
+  readOptedInProjects,
+  readReductionFlag,
+  removeOptedInProject,
+  removeProjectReductionFlag,
+  writeGlobalReductionFlag,
+  writeProjectReductionFlag,
+} from '../../utils/analytics-reduction-setting.js';
+import { isClaudeCodeOtlpOnProtobuf } from './proxy/connectors/claude-code-otlp.js';
 
 /**
  * Global profile record for a setup result. A subscription profile whose owner
@@ -67,7 +84,8 @@ async function runSetupWizard(force?: boolean): Promise<void> {
 
   // Check if config already exists (both global and local)
   const hasGlobalConfig = await ConfigLoader.hasGlobalConfig();
-  const hasLocalConfig = await ConfigLoader.hasLocalConfig();
+  // A project file that holds only the analytics setting is not a profile store (EPMCDME-17748).
+  const hasLocalConfig = await ConfigLoader.hasLocalProfileStore();
   let profileName: string | null = null;
   let isUpdate = false;
   let storageLocation: 'global' | 'local' = 'global';
@@ -120,8 +138,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
         isUpdate = true;
         console.log(chalk.white(`\nUpdating profile: ${chalk.cyan(profileName)}\n`));
 
-        // For updates, use existing storage location (detect from current state)
-        storageLocation = hasLocalConfig ? 'local' : 'global';
+        storageLocation = await updateStorageLocation(process.cwd());
       } else {
         // Adding new profile - ask where to store it
         console.log(chalk.white('\nConfiguring new profile...\n'));
@@ -238,7 +255,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
  *
  * Uses ProviderSetupSteps from ProviderRegistry for clean, extensible setup
  */
-async function handlePluginSetup(
+export async function handlePluginSetup(
   providerName: string,
   setupSteps: any,
   profileName: string | null,
@@ -392,6 +409,9 @@ async function handlePluginSetup(
         console.log();
       }
 
+      // Analytics prompt reduction step (all providers)
+      await runAnalyticsReductionStep();
+
       // Check and install Claude if needed (only during first-time setup, not updates)
       if (!isUpdate && storageLocation === 'global') {
         await checkAndInstallClaude();
@@ -407,6 +427,324 @@ async function handlePluginSetup(
     const providerTemplate = ProviderRegistry.getProvider(providerName);
     displaySetupError(new Error(errorMessage), providerTemplate?.setupInstructions);
     throw error;
+  }
+}
+
+type ReductionChoice = 'off' | 'keep' | 'global' | 'project' | 'projectOnly';
+
+/** After turning global off: name the projects that keep their own setting, so nothing stays on unnoticed. */
+async function printProjectsStillOn(): Promise<void> {
+  const projects = await readOptedInProjects();
+  if (projects === 'unreadable') {
+    console.log(chalk.dim('  Projects turned on separately keep it on (the project list could not be read).'));
+    return;
+  }
+  const stillOn: string[] = [];
+  for (const dir of projects) {
+    if ((await readReductionFlag(join(dir, '.codemie', 'codemie-cli.config.json'))) !== 'off') {
+      stillOn.push(basename(dir));
+    }
+  }
+  if (stillOn.length > 0) {
+    console.log(chalk.dim(`  Still on for: ${stillOn.join(', ')}`));
+  }
+}
+
+/** Re-run `codemie proxy connect --claude-otlp` (same code path, JSON protocol) after reduction was turned on. */
+async function reconnectClaudeOtlp(): Promise<void> {
+  const { connectTargets } = await import('./proxy/connect-orchestrator.js');
+  const { ANALYTICS_AGGREGATES } = await import('./proxy/analytics-clients.js');
+  const aggregate = ANALYTICS_AGGREGATES.find((a) => a.id === 'claude-otlp');
+  const targets = Object.fromEntries((aggregate?.members ?? []).map((member) => [member, true]));
+  // A privacy step never asks which profile connect uses: the recorded profile is kept.
+  await connectTargets({ targets, aggregates: ['claude-otlp'], keepRecordedProfile: true });
+}
+
+/**
+ * Setup step: "Analytics prompt reduction". Writes only the flag (and, for a project, the home list entry);
+ * "off" with nothing on leaves every file untouched. Write failures are shown and setup continues.
+ */
+export async function runAnalyticsReductionStep(): Promise<void> {
+  printAnalyticsPrivacyIntro();
+  const ctx = await readReductionContext();
+  printCurrentReduction(ctx);
+
+  const reduction = await promptReductionChoice(ctx);
+  if (!reduction) {
+    return;
+  }
+
+  const progress: ReductionProgress = { flagWritten: false, flagTurnedOff: false, globalOffPending: false };
+  try {
+    if (!(await applyReductionChoice(reduction, ctx, progress))) {
+      return; // turned off: nothing more to offer
+    }
+  } catch (error) {
+    const message = error instanceof ConfigurationError || error instanceof Error ? error.message : String(error);
+    if (progress.globalOffPending) {
+      console.log(chalk.yellow(`Prompts are hidden for ${ctx.projectName}, but reduction could not be turned off for all projects, so it stays on for all of them: ${message}`));
+    } else if (progress.flagWritten) {
+      console.log(chalk.yellow(`Prompts are ${progress.flagTurnedOff ? 'no longer hidden' : 'hidden'} for ${ctx.projectName}, but the list of projects with this setting could not be updated: ${message}`));
+    } else {
+      console.log(chalk.red(`Could not save the analytics privacy setting: ${message}`));
+    }
+    return;
+  }
+
+  await offerProtobufReconnect();
+}
+
+interface ReductionContext {
+  projectDir: string;
+  projectName: string;
+  projectConfig: string;
+  globalOn: boolean;
+  projectState: Awaited<ReturnType<typeof readReductionFlag>>;
+  /** The project root resolves to a directory whose config file is the global one (e.g. running setup from home). */
+  projectIsGlobal: boolean;
+  /**
+   * Set when the project is a linked git worktree: the project setting of its main checkout, or of the folder that
+   * holds its bare repository, read in place. `label` names which of the two it is. As in the hook, a nested config
+   * counts too: `onDir` is the directory nearest to the current one whose config hides prompts, absent when none does.
+   */
+  mainCheckout?: { label: 'main checkout' | 'repository folder'; dir: string; onDir?: string };
+  /** Set when the project is a linked git worktree whose main checkout could not be found. */
+  mainCheckoutUnknown?: {
+    /** Hooks reduce here anyway, because some project on this machine opted in (or that list is unreadable). */
+    reduced: boolean;
+  };
+}
+
+/**
+ * Where "Update an existing profile" saves: the project config when it holds at least one profile, else the global
+ * config. A project file without profiles (only the analytics setting, or only registered assistants) never receives
+ * a global profile (EPMCDME-17748).
+ */
+export async function updateStorageLocation(workingDir: string): Promise<'local' | 'global'> {
+  if (!(await ConfigLoader.hasLocalProfileStore(workingDir))) return 'global';
+  const profiles = await ConfigLoader.listProfiles(workingDir);
+  return profiles.some((p) => p.source === 'local') ? 'local' : 'global';
+}
+
+interface ReductionProgress {
+  flagWritten: boolean;
+  flagTurnedOff: boolean;
+  /** The project flag and list entry are saved and only the global switch-off is pending ("On for this project only"). */
+  globalOffPending: boolean;
+}
+
+function printAnalyticsPrivacyIntro(): void {
+  console.log(chalk.cyan('\nAnalytics privacy'));
+  console.log(chalk.dim('Hide prompts and project details in the analytics CodeMie collects.'));
+  console.log(chalk.dim('  Sent:   commands (/commit), skill and agent names, ticket and MR numbers, metrics'));
+  console.log(chalk.dim('  Hidden: prompt text, file paths, tool input/output, branch names (ticket keys kept)'));
+  console.log(chalk.dim('  Note:   conversation history in CodeMie chat is not affected.'));
+}
+
+async function readReductionContext(): Promise<ReductionContext> {
+  const projectDir = resolveProjectRoot(process.cwd());
+  const projectConfig = join(projectDir, '.codemie', 'codemie-cli.config.json');
+  const globalConfig = getCodemiePath('codemie-cli.config.json');
+  const globalOn = (await readReductionFlag(globalConfig)) !== 'off';
+  const projectState = await readReductionFlag(projectConfig);
+  const main = await resolveMainCheckout(projectDir);
+  let mainCheckout: ReductionContext['mainCheckout'];
+  if (main.kind === 'checkout' || main.kind === 'bare') {
+    mainCheckout = { label: main.kind === 'bare' ? 'repository folder' : 'main checkout', dir: main.dir };
+    for (const dir of await findMainCheckoutConfigDirs(main, projectDir, process.cwd())) {
+      if ((await readReductionFlag(join(dir, '.codemie', 'codemie-cli.config.json'))) === 'off') continue;
+      mainCheckout.onDir = dir;
+      break;
+    }
+  }
+  const optedIn = main.kind === 'unknown' ? await readOptedInProjects() : [];
+  return {
+    projectDir,
+    projectName: basename(projectDir),
+    projectConfig,
+    globalOn,
+    projectState,
+    projectIsGlobal: resolvePath(projectConfig) === resolvePath(globalConfig),
+    ...(mainCheckout ? { mainCheckout } : {}),
+    ...(main.kind === 'unknown' ? { mainCheckoutUnknown: { reduced: optedIn === 'unreadable' || optedIn.length > 0 } } : {})
+  };
+}
+
+function printCurrentReduction(ctx: ReductionContext): void {
+  const mainOnDir = ctx.mainCheckout?.onDir;
+  const mainPart = ctx.mainCheckout
+    ? ` · ${ctx.mainCheckout.label} ${mainOnDir ? 'on' : 'off'}`
+    : ctx.mainCheckoutUnknown ? ' · main checkout not found' : '';
+  if (ctx.globalOn) {
+    // The project's own flag outlives a later global switch-off, so it is still noted when set.
+    const ownSetting = ctx.projectState === 'on'
+      ? ' · this project also has its own setting'
+      : ctx.projectState === 'unreadable' ? " · this project's setting could not be read" : '';
+    const projectPart = ctx.projectIsGlobal ? '' : `, including this one (${ctx.projectName})${ownSetting}`;
+    console.log(chalk.white(`\nCurrent: on for all projects${projectPart}${mainPart}`));
+  } else if (ctx.projectIsGlobal) {
+    console.log(chalk.white(`\nCurrent: global off${mainPart}`));
+  } else {
+    console.log(chalk.white(`\nCurrent: global off · this project (${ctx.projectName}) ${ctx.projectState === 'off' ? 'off' : 'on'}${mainPart}`));
+  }
+  if (ctx.mainCheckout && mainOnDir && ctx.projectState === 'off') {
+    // Setup edits only the config at a repository's root, so a nested one has to be changed by hand.
+    const howToTurnOff = mainOnDir === ctx.mainCheckout.dir
+      ? 'Run setup there to turn it off.'
+      : `To turn it off, remove "promptReduction" from ${join(mainOnDir, '.codemie', 'codemie-cli.config.json')}.`;
+    console.log(chalk.dim(`  Prompts are already hidden here through the ${ctx.mainCheckout.label} (${mainOnDir}); choosing Off here does not change that. ${howToTurnOff}`));
+  }
+  if (ctx.mainCheckoutUnknown && !ctx.globalOn && ctx.projectState === 'off') {
+    console.log(chalk.yellow('! This is a git worktree, but its main checkout could not be found, so its setting may not apply here.'));
+    console.log(chalk.yellow(ctx.mainCheckoutUnknown.reduced
+      ? '  Prompts are hidden here for now, because a project on this machine has them hidden. To be sure, turn it on here too.'
+      : '  To hide prompts in this worktree, turn it on here.'));
+  }
+  if (ctx.projectIsGlobal) {
+    console.log(chalk.dim('  This directory has no project setting of its own (its config is the global one).'));
+  }
+}
+
+function reductionChoices(ctx: ReductionContext): { choices: Array<{ name: string; value: ReductionChoice }>; defaultChoice: ReductionChoice } {
+  const projectOnly = { name: `On for this project only (${ctx.projectName})`, value: 'projectOnly' as const };
+  if (ctx.globalOn) {
+    return {
+      choices: [
+        { name: 'Keep on for all projects', value: 'keep' },
+        { name: 'Off', value: 'off' },
+        ...(ctx.projectIsGlobal ? [] : [projectOnly])
+      ],
+      defaultChoice: 'keep'
+    };
+  }
+  return {
+    choices: [
+      { name: 'Off', value: 'off' },
+      { name: 'On for all projects', value: 'global' },
+      ...(ctx.projectIsGlobal ? [] : [{ name: projectOnly.name, value: 'project' as const }])
+    ],
+    defaultChoice: ctx.projectState === 'off' || ctx.projectIsGlobal ? 'off' : 'project'
+  };
+}
+
+async function promptReductionChoice(ctx: ReductionContext): Promise<ReductionChoice | undefined> {
+  const { choices, defaultChoice } = reductionChoices(ctx);
+  try {
+    const { reduction } = await inquirer.prompt([
+      { type: 'list', name: 'reduction', message: 'Hide prompts in analytics?', choices, default: defaultChoice }
+    ]);
+    return reduction as ReductionChoice;
+  } catch (error) {
+    console.log(chalk.yellow(`Analytics privacy step skipped: ${error instanceof Error ? error.message : String(error)}`));
+    return undefined;
+  }
+}
+
+/** Writes the chosen setting. Resolves false for Off (nothing further to offer), true when reduction is on. */
+async function applyReductionChoice(reduction: ReductionChoice, ctx: ReductionContext, progress: ReductionProgress): Promise<boolean> {
+  if (reduction === 'keep') {
+    await versionProjectConfig(ctx);
+    return true;
+  }
+  if (reduction === 'off') {
+    await turnOffReduction(ctx, progress);
+    return false;
+  }
+  if (reduction === 'global') {
+    await writeGlobalReductionFlag(true);
+    console.log(chalk.green('✓ Prompts hidden in analytics for all projects'));
+    await versionProjectConfig(ctx);
+    return true;
+  }
+  // The project is written first: if that fails nothing has changed, instead of global being off with no project on.
+  await writeProjectReductionFlag(ctx.projectDir);
+  progress.flagWritten = true;
+  await addOptedInProject(ctx.projectDir);
+  if (reduction === 'projectOnly') {
+    progress.globalOffPending = true;
+    await writeGlobalReductionFlag(false);
+    progress.globalOffPending = false;
+    console.log(chalk.green('✓ Turned off for all projects'));
+  }
+  console.log(chalk.green(`✓ Prompts hidden in analytics for ${ctx.projectName}`));
+  console.log(chalk.dim('  Saved in .codemie/codemie-cli.config.json (commit it to apply for your team; teammates need CodeMie CLI 0.17.6 or later)'));
+  if (reduction === 'projectOnly') {
+    await printProjectsStillOn();
+  }
+  return true;
+}
+
+/** A project file that keeps reduction on gets `version: 2` when it lacks one, so released CLI 0.17.6+ can read it. */
+async function versionProjectConfig(ctx: ReductionContext): Promise<void> {
+  if (ctx.projectState !== 'on' || ctx.projectIsGlobal) return;
+  if (await addProjectConfigVersion(ctx.projectDir)) {
+    console.log(chalk.dim('  Added "version": 2 to .codemie/codemie-cli.config.json (commit it; teammates need CodeMie CLI 0.17.6 or later)'));
+  }
+}
+
+/** Why prompts of this worktree stay hidden with its own and the global setting off; `undefined` when they do not. */
+async function stillHiddenReason(ctx: ReductionContext): Promise<string | undefined> {
+  if (ctx.mainCheckout?.onDir) return `Prompts stay hidden through the ${ctx.mainCheckout.label}.`;
+  if (!ctx.mainCheckoutUnknown) return undefined;
+  // Read again: turning this project off has just taken it off the list.
+  const optedIn = await readOptedInProjects();
+  return optedIn === 'unreadable' || optedIn.length > 0
+    ? 'Prompts stay hidden while the main checkout cannot be found and another project has them hidden.'
+    : undefined;
+}
+
+async function turnOffReduction(ctx: ReductionContext, progress: ReductionProgress): Promise<void> {
+  if (ctx.globalOn) {
+    await writeGlobalReductionFlag(false);
+    console.log(chalk.green('✓ Turned off for all projects'));
+  }
+  if (ctx.projectState === 'on' && !ctx.projectIsGlobal) {
+    // The project config is often committed: the setting is removed, never set to false for the whole team.
+    const deleted = await removeProjectReductionFlag(ctx.projectDir);
+    progress.flagWritten = true;
+    progress.flagTurnedOff = true;
+    await removeOptedInProject(ctx.projectDir);
+    console.log(chalk.green(`✓ Turned off for ${ctx.projectName}`));
+    console.log(chalk.dim(deleted
+      ? '  Deleted .codemie/codemie-cli.config.json (commit the deletion)'
+      : '  Removed the setting from .codemie/codemie-cli.config.json'));
+  } else if (ctx.projectState === 'unreadable' && !ctx.projectIsGlobal) {
+    // An unreadable file is treated as on by every reader, so it is not "already off".
+    console.log(chalk.yellow(`! The project config (${ctx.projectConfig}) is not valid JSON, so prompts stay hidden.`));
+    console.log(chalk.yellow('  Fix or move the file, then run this step again to turn reduction off.'));
+  }
+  const stillHidden = await stillHiddenReason(ctx);
+  if (stillHidden) {
+    console.log(chalk.dim(stillHidden));
+  } else if (!ctx.globalOn && (ctx.projectState === 'off' || ctx.projectIsGlobal)) {
+    console.log(chalk.dim('Already off, nothing to change.'));
+  }
+  if (ctx.globalOn) {
+    await printProjectsStillOn();
+  }
+}
+
+async function offerProtobufReconnect(): Promise<void> {
+  if (!(await isClaudeCodeOtlpOnProtobuf())) {
+    return;
+  }
+  console.log(chalk.yellow("! Claude Code sends native analytics in a format CodeMie can't filter (http/protobuf),"));
+  console.log(chalk.yellow('  so those records are skipped while prompts are hidden.'));
+  let reconnect: boolean;
+  try {
+    ({ reconnect } = await inquirer.prompt([
+      { type: 'confirm', name: 'reconnect', message: 'Switch to http/json?', default: true }
+    ]));
+  } catch (error) {
+    console.log(chalk.yellow(`Reconnect skipped: ${error instanceof Error ? error.message : String(error)}`));
+    return;
+  }
+  if (reconnect) {
+    try {
+      await reconnectClaudeOtlp();
+    } catch (error) {
+      console.log(chalk.red(`Reconnect failed: ${error instanceof Error ? error.message : String(error)}`));
+    }
   }
 }
 

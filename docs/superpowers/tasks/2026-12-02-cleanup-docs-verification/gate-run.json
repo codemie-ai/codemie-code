@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "branch": "feat/analytics-proxy-approach",
+  "head": "487f0ab0786421aff0270a4aa1350f09d6fb6008",
+  "runner": "npm",
+  "started_at": "2026-12-03T08:33:26Z",
+  "completed_at": "2026-12-03T08:42:08Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1439,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3573,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4282,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7802,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 167753,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "772 files passed; 13 tests skipped by the suite itself."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 61913,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "60 files passed, 4 files / 39 tests skipped by the suite itself."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 838,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\" \u2014 the script scans staged changes only and the tree has nothing staged. CI job secrets-detection (reusable-secrets-detection.yml) scans unconditionally; to run locally, stage the changes or run Gitleaks over the branch range. Still owed to CI."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 367,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10265,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 262103,
+      "command": "npm run ci",
+      "exit_code": 0,
+      "notes": "Aggregate of license-check, lint, build, unit, cli; same skipped-test counts as the individual gates."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 558,
+      "command": "npx lint-staged",
+      "exit_code": 0,
+      "notes": "Self-skip: \"lint-staged could not find any staged files.\" Pre-commit hook check (eslint + vitest related on staged *.ts); runs only with staged files. Its eslint and typecheck parts are covered by the lint/typecheck gates."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml",
+      "exit_code": null,
+      "notes": "CI-only reusable workflow; not runnable locally. The local secrets gate self-skipped, so this check is settled only by CI."
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx vitest run --project unit && npx vitest run --project cli (windows-latest)",
+      "exit_code": null,
+      "notes": "Needs a Windows runner; unit and cli projects passed on darwin only."
+    },
+    {
+      "id": "ci-pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml",
+      "exit_code": null,
+      "notes": "Needs an open pull request; validates the PR title."
+    },
+    {
+      "id": "ci-codeql",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-codeql.yml",
+      "exit_code": null,
+      "notes": "CI-only CodeQL analysis; not runnable locally."
+    }
+  ],
+  "failures": {}
+}

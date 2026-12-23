@@ -14,9 +14,10 @@ import { posix as posixPath } from 'path';
 import { getCodemiePath } from '@/utils/paths.js';
 import { SyncConfigError } from '@/utils/errors.js';
 
-import { writePrivateJson, writePrivateText } from './private-file.js';
+import { writePrivateJson } from './private-file.js';
 import { decodeWebhook } from './webhook-encoding.js';
 import { redactSecrets } from './redact.js';
+import { validateSchedulerName } from './scheduler/generators.js';
 import type { GitSettings, IncludeExternalPolicy, InstallOptions, SyncSettings } from './types.js';
 
 export const DEFAULT_LOOKBACK_DAYS = 7;
@@ -29,7 +30,7 @@ export const DEFAULT_AT = '03:00';
 const DEFAULT_INCLUDE_EXTERNAL: IncludeExternalPolicy = 'never';
 
 const MIN_LOOKBACK_DAYS = 1;
-const MAX_LOOKBACK_DAYS = 30;
+export const MAX_LOOKBACK_DAYS = 30;
 
 const INCLUDE_EXTERNAL_VALUES: readonly IncludeExternalPolicy[] = ['windows', 'always', 'never'];
 const INTEGER_PATTERN = /^\d+$/;
@@ -295,6 +296,7 @@ export function validateInstallOptions(options: InstallOptions): SyncSettings {
   const at = validateAt(options.at);
   const includeExternal = validateIncludeExternal(options.includeExternal);
   const lookbackDays = validateLookbackDays(options.lookbackDays);
+  const taskName = options.taskName === undefined ? undefined : validateSchedulerName(options.taskName.trim());
 
   return {
     ...(webhookUrl !== undefined && { webhookUrl }),
@@ -302,7 +304,8 @@ export function validateInstallOptions(options: InstallOptions): SyncSettings {
     format,
     includeExternal,
     at,
-    ...(lookbackDays !== undefined && { lookbackDays })
+    ...(lookbackDays !== undefined && { lookbackDays }),
+    ...(taskName !== undefined && { taskName })
   };
 }
 
@@ -386,6 +389,15 @@ export async function loadSyncSettings(path: string = getSyncSettingsPath()): Pr
     settings.lookbackDays = stored.lookbackDays;
   }
 
+  if (stored.taskName !== undefined) {
+    try {
+      settings.taskName = validateSchedulerName(stored.taskName);
+    } catch (err) {
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new SyncConfigError(`Sync settings at ${path} has an invalid taskName: ${reason}`);
+    }
+  }
+
   return settings;
 }
 
@@ -397,27 +409,6 @@ export async function loadSyncSettings(path: string = getSyncSettingsPath()): Pr
  */
 export async function writeSyncSettings(settings: SyncSettings, path: string = getSyncSettingsPath()): Promise<void> {
   await writePrivateJson(path, settings);
-}
-
-/**
- * The settings file at `path` exactly as stored, or `null` when there is none. `install`
- * keeps it before overwriting, so a failed install can put back the previous file —
- * including a standalone collector's, whose shape `writeSyncSettings` would not reproduce.
- */
-export async function readSyncSettingsRaw(path: string = getSyncSettingsPath()): Promise<string | null> {
-  try {
-    return await readFile(path, 'utf-8');
-  } catch (err) {
-    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-      return null;
-    }
-    throw err;
-  }
-}
-
-/** Put back a settings file read by {@link readSyncSettingsRaw}, mode `0o600`. */
-export async function restoreSyncSettingsRaw(raw: string, path: string = getSyncSettingsPath()): Promise<void> {
-  await writePrivateText(path, raw);
 }
 
 /**

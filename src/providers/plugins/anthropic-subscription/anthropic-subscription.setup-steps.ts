@@ -4,7 +4,6 @@
  * Interactive setup flow for native Claude Code authentication.
  */
 
-import inquirer from 'inquirer';
 import type { ProviderCredentials, ProviderSetupSteps } from '../../core/types.js';
 import { ProviderRegistry } from '../../core/registry.js';
 import type { CodeMieConfigOptions } from '../../../env/types.js';
@@ -27,6 +26,7 @@ export const AnthropicSubscriptionSetupSteps: ProviderSetupSteps = {
   name: 'anthropic-subscription',
 
   async getCredentials(_isUpdate = false): Promise<ProviderCredentials> {
+    const inquirer = (await import('inquirer')).default;
     logger.info('Anthropic Subscription Setup');
     logger.info('This provider uses Claude Code native browser authentication.');
     logger.info('CodeMie will not store an Anthropic API key for this profile.');
@@ -75,9 +75,13 @@ export const AnthropicSubscriptionSetupSteps: ProviderSetupSteps = {
         throw new ConfigurationError(`CodeMie authentication failed: ${authResult.error || 'Unknown error'}`);
       }
 
+      if (!authResult.auth) {
+        throw new ConfigurationError('API URL or credentials not found in authentication result');
+      }
+
       logger.success('CodeMie authentication successful');
       logger.info('Fetching available projects...');
-      ({ project: codeMieProject, userEmail } = await selectCodeMieProject(authResult));
+      ({ project: codeMieProject, userEmail } = await selectCodeMieProject(authResult.auth));
       logger.success('Analytics sync enabled for CodeMie platform');
     }
 

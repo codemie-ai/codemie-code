@@ -7,6 +7,7 @@ vi.mock('../../../../utils/config.js', () => ({
   ConfigLoader: {
     listProfiles: vi.fn(),
     hasLocalConfig: vi.fn(),
+    hasLocalProfileStore: vi.fn(),
     resolveProfileIdentity: vi.fn(),
     getActiveProfileName: vi.fn(),
     load: vi.fn(),
@@ -122,6 +123,28 @@ describe('ProfileDisplay — resolved identity', () => {
       logSpy.mockRestore();
     }
   });
+
+  it('formatStatus() shows the effective model text when given, else the profile model', () => {
+    const modelLine = (identity: Parameters<typeof ProfileDisplay.formatStatus>[2]): string | undefined => {
+      const logSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+      try {
+        ProfileDisplay.formatStatus(
+          { name: 'personal', active: true, profile: { provider: 'ai-run-sso', model: 'Y' }, source: 'global' },
+          undefined,
+          identity
+        );
+        return logSpy.mock.calls.map(call => call.join(' ')).join('\n').split('\n').find(line => line.includes('Model'));
+      } finally {
+        logSpy.mockRestore();
+      }
+    };
+
+    expect(modelLine({ model: 'X (CODEMIE_MODEL from shell env overrides profile: Y)' })).toContain(
+      'X (CODEMIE_MODEL from shell env overrides profile: Y)'
+    );
+    expect(modelLine({})).toContain('Y');
+    expect(modelLine({})).not.toContain('overrides');
+  });
 });
 
 describe('listProfiles — per-profile resolved identity display (AC8)', () => {
@@ -138,6 +161,7 @@ describe('listProfiles — per-profile resolved identity display (AC8)', () => {
       { name: 'legacy', active: false, profile: { provider: 'ai-run-sso' }, source: 'global' },
     ]);
     (ConfigLoader.hasLocalConfig as ReturnType<typeof vi.fn>).mockResolvedValue(false);
+    (ConfigLoader.hasLocalProfileStore as ReturnType<typeof vi.fn>).mockResolvedValue(false);
     const byName: Record<string, unknown> = {
       'mtlx-amsd': { state: 'own', identity: { codeMieUrl: 'https://same', codeMieProject: 'mtlx-amsd' } },
       'mtlx-csd': { state: 'own', identity: { codeMieUrl: 'https://same', codeMieProject: 'mtlx-csd' } },

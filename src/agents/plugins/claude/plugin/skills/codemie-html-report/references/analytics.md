@@ -14,7 +14,8 @@ holds; this adds the contract its scripts depend on.
   never the calling skill's), as `node <codemie-html-report folder>/scripts/inject-data.mjs page.src.html
   <data-dir>`, where `<data-dir>` is the
   folder of JSON files codemie-analytics saved; then build it with `scripts/build.mjs`, so the
-  build and its checks see the finished page. A value that holds `</script>` cannot break out of
+  build and its checks see the finished page. For a page that goes to a hosted app, build it with `--hosted`
+  (never `--cdn`) and publish it as `codemie-sdk` `examples/hosted-apps.md` says. A value that holds `</script>` cannot break out of
   its script: the injection escapes it.
 - Text that a script writes at run time is invisible to the slop scan. Keep the title, headings,
   card titles and stat labels in the HTML; let scripts fill only the values.

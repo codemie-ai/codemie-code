@@ -25,11 +25,15 @@ import { exec } from '@/utils/exec.js';
 // the optional `keytar` native module, which esbuild cannot bundle at all (see that file's own
 // header comment); importing security.js here breaks the build outright.
 import { parseRoutingHeaders } from '@/utils/routing-headers.mjs';
-import { parseBackendModelName, applyBedrockRegionalPremium } from '@/utils/bedrock-pricing.mjs';
 import { deriveMachineEncryptionKey, decryptWithKey, deriveUrlStorageKey, deriveLegacyUrlStorageKey } from '@/utils/credential-crypto.js';
-// Model-id → rate-card-key resolution is the same module src/utils/pricing.ts's resolvePrice() uses,
-// so the live statusline cost and the analytics report cannot price one id differently.
-import { priceTableKey, resolvePriceKey } from '@/utils/price-resolution.js';
+// Cookie-vs-JWT selection is the SSO plugin's own pure module (keytar-free, so it bundles), shared
+// with every other request path instead of a statusline-local copy of the rules.
+import { selectRecord, toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
+import type { RecordCandidate } from '@/providers/plugins/sso/auth/selection.js';
+// Session cost (transcript pricing, the price file, the cost cache) lives in its own module; it is
+// bundled into the same artifact. Re-exported for the callers and tests that import it from here.
+import { computeSessionCost } from './statusline-cost.js';
+export { computeSessionCost, lookupRate, rateCardFromLiteLlm } from './statusline-cost.js';
 
 const HOME = process.env.CODEMIE_HOME || path.join(os.homedir(), '.codemie');
 const CACHE_FILE = path.join(HOME, 'budget-cache.json');
@@ -64,18 +68,28 @@ async function readStoredCredsFile(jwtPrefix, codeMieUrl) {
   return readCredsFile(path.join(CREDS_DIR, `${jwtPrefix}${deriveLegacyUrlStorageKey(codeMieUrl)}.enc`));
 }
 
+/**
+ * Auth headers for the budget request. Reads both credential files (no keychain here) and lets the
+ * SSO plugin's selection rules (`selectRecord`) pick between them, the same rules every other
+ * CodeMie request path uses. A record that is not an object of the expected shape is skipped, so
+ * a corrupt file never throws.
+ */
 export async function getAuthHeaders(codeMieUrl) {
-  const sso = await readStoredCredsFile('', codeMieUrl);
-  if (sso?.cookies) {
-    return { cookie: Object.entries(sso.cookies).map(([k, v]) => `${k}=${v}`).join(';') };
+  const [sso, jwt] = await Promise.all([
+    readStoredCredsFile('', codeMieUrl),
+    readStoredCredsFile('jwt-', codeMieUrl),
+  ]);
+
+  const candidates: RecordCandidate[] = [];
+  if (sso && typeof sso === 'object' && sso.cookies && typeof sso.cookies === 'object') {
+    candidates.push({ type: 'cookie', record: sso });
+  }
+  if (jwt && typeof jwt === 'object' && typeof jwt.token === 'string') {
+    candidates.push({ type: 'jwt', record: jwt });
   }
 
-  const jwt = await readStoredCredsFile('jwt-', codeMieUrl);
-  if (jwt?.token) {
-    return { authorization: `Bearer ${jwt.token}` };
-  }
-
-  return null;
+  const selected = selectRecord(candidates);
+  return selected ? toSSOAuth(selected, codeMieUrl).headers : null;
 }
 
 // --- Pure functions (unit-testable, no filesystem/network access) ---
@@ -336,244 +350,6 @@ export async function resolveActualModel(transcriptPath, { readTail = defaultRea
   return labels[candidate] ?? labels[normalized] ?? normalized;
 }
 
-// --- Session cost ---
-//
-// Claude Code's stdin JSON carries `cost.total_cost_usd`, priced against the model the session
-// was *started* with. Behind a router alias (`claude-smart-router`) that id has no rate card
-// upstream at all, so Claude Code falls back to a guess — measured $3.2558 against a real
-// $0.3959 on a mixed haiku/sonnet session, 8x over. Price the transcript ourselves instead,
-// attributing every message to whichever model actually answered it.
-//
-// Two things a naive sum gets wrong:
-//   1. Claude Code appends a transcript line per streaming update, so one assistant message can
-//      appear several times carrying identical usage. Dedupe by `message.id` or it multi-counts.
-//   2. Cache-creation tokens arrive either as a flat `cache_creation_input_tokens` or, when the
-//      upstream populates it, split into 5m/1h buckets that bill at different rates. Prefer the
-//      split when it is non-zero, since 1h writes cost more than the flat rate assumes.
-//
-// The rate card is inlined into the bundle at build time by scripts/bundle-statusline.mjs (the same
-// priceTable() the analytics report prices with), so there is no sibling file to go missing or stale.
-// Run unbundled (unit tests, ts sources) there is no embedded card and callers inject `readPrices`.
-
-// Replaced by esbuild `define` with the serialized rate card; absent outside the bundle.
-declare const __CODEMIE_PRICE_TABLE__: string | undefined;
-
-const COST_CACHE_FILE = path.join(HOME, 'statusline-cost-cache.json');
-const COST_CACHE_SCHEMA = 2; // bump when the cached shape changes, to discard pre-upgrade entries
-
-/**
- * Identity of the transcript set as it is on disk right now: path, size and mtime of each file.
- * Any append, truncation or new subagent file changes it, so a matching signature means the parsed
- * total cannot have changed — which is what makes the cached total safe to reuse.
- */
-async function sourceSignature(paths, stat) {
-  const parts: string[] = [];
-  for (const p of paths) {
-    try {
-      const { size, mtimeMs } = await stat(p);
-      parts.push(`${p}:${size}:${mtimeMs}`);
-    } catch {
-      parts.push(`${p}:absent`); // absence is itself part of the identity
-    }
-  }
-  return parts.join('|');
-}
-
-async function defaultReadPrices() {
-  if (typeof __CODEMIE_PRICE_TABLE__ === 'undefined') throw new Error('no embedded rate card');
-  return JSON.parse(__CODEMIE_PRICE_TABLE__);
-}
-
-// Both sides of the lookup must be folded the same way: the id through canonicalizeModelId(), the
-// table keys through priceTableKey() — exactly as buildPriceTable() folds them for the report —
-// otherwise a dotted key (`gemini-3.7-flash`, `glm-4.7`) can never match and prices at $0. The
-// deployed card is already built, so keys cannot collide there; a hand-made table whose keys fold
-// together with different rates is ambiguous, and that key is left unpriced rather than letting
-// whichever row came last win (buildPriceTable() throws instead — the statusline must never throw).
-// Built once per table object rather than per message.
-const NORMALIZED_TABLES = new WeakMap();
-
-function normalizedTable(table) {
-  const cached = NORMALIZED_TABLES.get(table);
-  if (cached) return cached;
-  const normalized = new Map();
-  const ambiguous = new Set();
-  for (const [rawKey, rate] of Object.entries(table)) {
-    if (rawKey.startsWith('_')) continue; // _meta and similar
-    const key = priceTableKey(rawKey);
-    if (normalized.has(key) && JSON.stringify(normalized.get(key)) !== JSON.stringify(rate)) ambiguous.add(key);
-    normalized.set(key, rate);
-  }
-  for (const key of ambiguous) normalized.delete(key);
-  NORMALIZED_TABLES.set(table, normalized);
-  return normalized;
-}
-
-/**
- * Resolves a rate from `table` for `modelId` through the shared resolvePriceKey() — the lookup
- * order src/utils/pricing.ts's resolvePrice() uses (exact, one snapshot suffix stripped, then a
- * version-first Claude id reordered) — then applies any Bedrock regional premium. Null when
- * unpriced; there is no family/tier fallback.
- */
-export function lookupRate(table, modelId) {
-  if (!table || !modelId) return null;
-  const rates = normalizedTable(table);
-  const hit = resolvePriceKey(modelId, (key) => rates.get(key));
-  return hit ? applyBedrockRegionalPremium(hit.value, modelId) : null;
-}
-
-function messageCost(rate, usage) {
-  // The embedded card is the built table, whose cache-write field is `cacheCreation`. Accept the raw
-  // `cacheWrite` spelling too, so a hand-made or raw pricing.json still prices cache writes
-  // instead of silently charging zero for them.
-  const cacheWriteRate = rate.cacheCreation ?? rate.cacheWrite ?? 0;
-  const split = usage.cache_creation;
-  const write5m = split?.ephemeral_5m_input_tokens ?? 0;
-  const write1h = split?.ephemeral_1h_input_tokens ?? 0;
-  const cacheWrite = write5m || write1h
-    ? write5m * cacheWriteRate + write1h * (rate.cacheWrite1h ?? cacheWriteRate)
-    : (usage.cache_creation_input_tokens ?? 0) * cacheWriteRate;
-  return (
-    (usage.input_tokens ?? 0) * (rate.input ?? 0) +
-    (usage.output_tokens ?? 0) * (rate.output ?? 0) +
-    (usage.cache_read_input_tokens ?? 0) * (rate.cacheRead ?? 0) +
-    cacheWrite
-  ) / 1_000_000;
-}
-
-/**
- * Sums the real spend for a session from its transcript. Returns `{ cost, exact }` — `exact` is
- * false when at least one message named a model the rate card has no entry for, so the caller can
- * mark the figure an estimate rather than presenting a silent undercount. Returns null when there
- * is nothing to price or the rate card is unavailable, leaving the caller on Claude Code's number.
- * Never throws: the statusline must keep rendering even mid-write.
- */
-export async function computeSessionCost(transcriptPath, {
-  readFile = fs.readFile,
-  readDir = fs.readdir,
-  writeFile = fs.writeFile,
-  stat = fs.stat,
-  readPrices = defaultReadPrices,
-} = {}) {
-  if (!transcriptPath) return null;
-
-  // Only a missing rate card leaves us unable to price at all — that is the one case that falls
-  // back to Claude Code's figure. An unreadable transcript does NOT: Claude Code writes the file
-  // lazily, so a session that has not made a billable call yet has no transcript on disk. Treating
-  // that as "cannot price" marked every fresh session `~$0.0000`, implying an estimate where the
-  // honest answer is simply zero.
-  let table;
-  try {
-    table = await readPrices();
-  } catch {
-    return null;
-  }
-
-  // Subagents bill against the session but are written to their own transcripts, in a sibling
-  // directory named for the session: <dir>/<sessionId>/subagents/agent-<id>.jsonl. They never
-  // appear in the main transcript — no `isSidechain` rows, nothing — so summing only the main
-  // file silently drops every dispatched agent. Measured on one session: $0.79 counted against
-  // $3.71 actually spent, 79% of it invisible.
-  const subagentDir = path.join(
-    path.dirname(transcriptPath),
-    path.basename(transcriptPath, '.jsonl'),
-    'subagents'
-  );
-  const sourcePaths = [transcriptPath];
-  try {
-    for (const name of await readDir(subagentDir)) {
-      if (name.endsWith('.jsonl')) sourcePaths.push(path.join(subagentDir, name));
-    }
-  } catch {
-    // No subagents dispatched in this session.
-  }
-
-  // Every render would otherwise re-read and re-JSON.parse the whole transcript plus each subagent
-  // file, growing without bound with session length — the render path trading the HTTP round trip
-  // this statusline dropped for unbounded disk I/O. Key a cached total on each source's size+mtime:
-  // a stat per file is cheap next to a full parse, and an unchanged session re-renders for free.
-  // Capping how much is read (or how many agent files) was the alternative, but any cap silently
-  // undercounts real spend, which is the bug this whole path exists to fix.
-  const signature = await sourceSignature(sourcePaths, stat);
-  try {
-    const cached = JSON.parse(await readFile(COST_CACHE_FILE, 'utf8'));
-    if (
-      cached.schema === COST_CACHE_SCHEMA &&
-      cached.signature === signature &&
-      typeof cached.cost === 'number' &&
-      typeof cached.exact === 'boolean'
-    ) {
-      return { cost: cached.cost, exact: cached.exact };
-    }
-  } catch {
-    // No cache, unreadable, or a stale schema — recompute below.
-  }
-
-  const sources: string[] = [];
-  for (const sourcePath of sourcePaths) {
-    try {
-      sources.push(await readFile(sourcePath, 'utf8'));
-    } catch {
-      // The main transcript may not exist yet, and one unreadable agent transcript must not lose
-      // the rest of the session's cost.
-    }
-  }
-
-  const byMessage = new Map();
-  let anon = 0;
-  for (const raw of sources) {
-    for (const line of raw.split('\n')) {
-      if (!line) continue;
-      let message;
-      try {
-        message = JSON.parse(line)?.message;
-      } catch {
-        continue; // a torn final line while Claude Code is mid-write
-      }
-      if (!message?.usage) continue;
-      const id = message.id ?? `anon:${anon++}`;
-      // Prefer the raw backend id (x-litellm-model-name, falling back to the routed/response
-      // model) over the CodeMie-cleaned routedModel: the clean name is what lookupRate wants for
-      // the base price, but pricing ALSO needs the region qualifier the clean name strips — see
-      // isBedrockRegionalPremium() below. canonicalizeModelId() inside lookupRate strips the same
-      // qualifier for the price lookup itself, so using the raw id here changes nothing about
-      // which rate is selected.
-      const routing = parseRoutingHeaders(message);
-      const model = parseBackendModelName(message) ?? routing?.routedModel ?? message.model ?? '';
-      byMessage.set(id, { model, usage: message.usage, classifierCost: routing?.classifierCostUSD ?? 0 });
-    }
-  }
-  // A readable transcript with no priced turns yet is a session that has genuinely spent nothing
-  // — report an exact zero. Returning null here would fall back to Claude Code's figure and mark
-  // a fresh session `~$0.0000`, implying an estimate where there is simply no spend.
-  let cost = 0;
-  let exact = true;
-  let pricedTurns = 0;
-  for (const { model, usage, classifierCost } of byMessage.values()) {
-    // The router's classifier hop is billed on top of the generation and reported per turn in a
-    // routing header; the analytics report adds it to the session total, so this must too. It counts
-    // even when the generation model has no rate card entry.
-    cost += classifierCost;
-    const rate = lookupRate(table, model);
-    if (!rate) { exact = false; continue; }
-    cost += messageCost(rate, usage);
-    pricedTurns++;
-  }
-
-  // Turns exist but none could be priced (every model is missing from the rate card): the sum is
-  // just the classifier hop or zero, and showing `~$0.0000` reads as "free". Hand the caller back
-  // to Claude Code's own figure, which main() marks as an estimate. Not cached — a rate card that
-  // gains the model later must be picked up on the next render.
-  if (pricedTurns === 0 && byMessage.size > 0) return null;
-
-  const result = { cost, exact };
-  try {
-    await writeFile(COST_CACHE_FILE, JSON.stringify({ schema: COST_CACHE_SCHEMA, signature, ...result }), 'utf8');
-  } catch {
-    // A cache we cannot write only costs us the next render's parse.
-  }
-  return result;
-}
 
 export function formatDuration(ms) {
   if (typeof ms !== 'number' || Number.isNaN(ms) || ms < 0) return null;
@@ -591,7 +367,9 @@ export function fmt(n) {
 const C = {
   reset:  '\x1b[0m',
   purple: '\x1b[38;2;177;185;249m',
+  boldPurple: '\x1b[1;38;2;177;185;249m',
   green:  '\x1b[0;32m',
+  brightGreen: '\x1b[1;92m',
   yellow: '\x1b[0;33m',
   red:    '\x1b[0;31m',
   cyan:   '\x1b[0;36m',
@@ -623,8 +401,16 @@ export function truncate(text, max) {
   return chars.length <= max ? text : `${chars.slice(0, max - 1).join('')}…`;
 }
 
-export function buildStatusLine({ projectName, branch, model, actualModel, ctxPct, tokIn, tokOut, cost, costExact, durationMs, budget = null as { pct: number; text: string } | null, budgetError = null as string | null }) {
+// A CodeMie-managed session is launched with CODEMIE_SESSION_ID (same discriminator as launchMode()
+// in src/agents/core/evidence/routing.ts). An empty or whitespace-only value counts as not managed.
+export function isManagedSession(env: NodeJS.ProcessEnv = process.env): boolean {
+  return Boolean(env.CODEMIE_SESSION_ID?.trim());
+}
+
+export function buildStatusLine({ projectName, branch, model, actualModel, ctxPct, tokIn, tokOut, cost, costExact, durationMs, budget = null as { pct: number; text: string } | null, budgetError = null as string | null, managed = false }) {
   const parts: string[] = [];
+
+  if (managed) parts.push(`${c(C.boldPurple, '[')}${c(C.brightGreen, '⏺')}${c(C.boldPurple, ' CodeMie]')}`);
 
   if (projectName) parts.push(c(C.purple, `[${truncate(projectName, MAX_PROJECT_CHARS)}]`));
   if (budget)            parts.push(c(budgetColor(budget.pct), budget.text));
@@ -725,14 +511,22 @@ export async function resolveBudget({
   // Fast path: fresh cache, skip the network. Discard any entry that isn't this schema version
   // (e.g. a pre-upgrade string-shaped value) or that was written for a different profile —
   // budgets are per-profile, and two sessions on different profiles share this one cache file.
+  //
+  // A failed lookup is cached too (`value: null` plus its `error`) and served for the same TTL.
+  // Caching only successes made every timeout, HTTP error or missing row fall through to a live
+  // request on the next render, and the statusline re-renders on every Claude Code event in
+  // every open session: against a slow API that is a stream of abandoned requests that each
+  // still run to completion on the server. Now a failing API is asked once per TTL per machine.
   try {
     const cache = JSON.parse(await readFile(CACHE_FILE, 'utf8'));
-    const validShape = cache.schema === CACHE_SCHEMA
+    const fresh = cache.schema === CACHE_SCHEMA
       && cache.profile === profileName
-      && typeof cache.value === 'object' && cache.value !== null
-      && typeof cache.value.text === 'string';
-    if (validShape && Date.now() - cache.ts < CACHE_TTL_MS) {
+      && Date.now() - cache.ts < CACHE_TTL_MS;
+    if (fresh && typeof cache.value === 'object' && cache.value !== null && typeof cache.value.text === 'string') {
       return { budget: cache.value, budgetError: null };
+    }
+    if (fresh && cache.value === null && (cache.error === null || typeof cache.error === 'string')) {
+      return { budget: null, budgetError: cache.error };
     }
   } catch {
     // No cache, unreadable, or a stale/mismatched schema — fall through to a live lookup below.
@@ -769,6 +563,21 @@ export async function resolveBudget({
     return { budget: null, budgetError: 'reauthenticate' };
   }
 
+  // Records the outcome of a live lookup. Best-effort: an unwritable cache must not hide a budget
+  // that did arrive - the next render simply asks again.
+  const remember = async (budget: { text: string; pct: number } | null, budgetError: string | null) => {
+    try {
+      await writeFile(
+        CACHE_FILE,
+        JSON.stringify({ schema: CACHE_SCHEMA, profile: profileName, ts: Date.now(), value: budget, error: budgetError }),
+        'utf8'
+      );
+    } catch {
+      // ignore
+    }
+    return { budget, budgetError };
+  };
+
   try {
     const res = await fetchImpl(`${baseUrl}/v1/analytics/budget_usage`, {
       headers: { 'Content-Type': 'application/json', 'X-CodeMie-Client': 'codemie-cli', ...headers },
@@ -784,15 +593,13 @@ export async function resolveBudget({
     // above, so skip the segment silently the way those do. Genuine failures — HTTP errors, auth
     // — still surface, because those are cases where a budget was expected and did not arrive.
     const contentType = res.headers?.get?.('content-type') ?? '';
-    if (!contentType.includes('json')) return { budget: null, budgetError: null };
+    if (!contentType.includes('json')) return await remember(null, null);
 
     const json = await res.json() as { data?: { rows?: unknown[] } };
     const row = matchBudgetRow(json?.data?.rows, userEmail);
     if (!row) throw new Error('budget row not found');
 
-    const budget = formatBudgetSegment(row);
-    await writeFile(CACHE_FILE, JSON.stringify({ schema: CACHE_SCHEMA, profile: profileName, ts: Date.now(), value: budget }), 'utf8');
-    return { budget, budgetError: null };
+    return await remember(formatBudgetSegment(row), null);
   } catch (e) {
     // Node collapses every transport failure into a bare "fetch failed" and hides the real
     // reason on `cause` — ECONNREFUSED, ENOTFOUND, a TLS error. On its own that message names
@@ -802,7 +609,7 @@ export async function resolveBudget({
       ? (e.cause as { code: unknown }).code
       : undefined;
     const message = e instanceof Error ? e.message : String(e);
-    return { budget: null, budgetError: code ? `budget: ${code}` : message };
+    return await remember(null, code ? `budget: ${code}` : message);
   }
 }
 
@@ -842,7 +649,7 @@ export async function main() {
   // unreachable API, no such endpoint) is not worth a permanent warning slot — the segment simply
   // disappears until a lookup succeeds.
   const budgetError = budgetResult.budgetError === 'reauthenticate' ? budgetResult.budgetError : null;
-  process.stdout.write(buildStatusLine({ ...basic, budget: budgetResult.budget, budgetError, branch, actualModel, cost, costExact }));
+  process.stdout.write(buildStatusLine({ ...basic, budget: budgetResult.budget, budgetError, branch, actualModel, cost, costExact, managed: isManagedSession() }));
 }
 
 // Compares decoded paths (not raw strings) so this correctly matches even when the

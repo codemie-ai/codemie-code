@@ -1,5 +1,9 @@
 
-import { basename } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import { isExternalOrigin } from '@/agents/core/session/session-origin-audit.js';
+import { RESUME_SESSION_ENV_KEY } from '@/agents/core/session/types.js';
+import { readInherited } from './transcript/continuation.js';
+import { loadParseState, saveParseState, withParseStateLock } from './transcript/parse-state.js';
 import type {
   ConfigChangeHookInput,
   HookInput,
@@ -23,6 +27,7 @@ import { type AuthGateResult, ensureCodeMieSsoAuthOrWait } from '@/providers/plu
 import { describeLogin, SSO_LOGIN_WAIT_MS } from '@/providers/plugins/sso/sso.detached-login.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { logger } from '@/utils/logger.js';
+import { isValidUuid } from '@/utils/paths.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { parsePromptFields } from '@/agents/core/ticket-parser.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
@@ -37,15 +42,18 @@ import {
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from './claude-code-otlp.constants.js';
 import { type ClaudeForwardDecision, isClaudeCodeHookInput } from './claude-code-otlp.types.js';
 import { buildClaudeEventId } from './claude-code-otlp.event-id.js';
+import { claudeConfirmedNames } from './claude-code-otlp.confirmed-names.js';
+import type { ConfirmedNames } from '@/agents/core/confirmed-names.js';
 import { readPromptHookTimeoutSeconds } from './claude-code-otlp.allowlist.js';
-import { evaluateClaudeAnalyticsGate } from './claude-code-otlp.gate.js';
+import { evaluateClaudeAnalyticsGate, type ClaudeAnalyticsGateReason } from './claude-code-otlp.gate.js';
 import { readClaudeAnalyticsPreferences } from './claude-code-otlp.preferences.js';
 import { stopNoticeText } from './claude-code-otlp.notice.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
 import { hasRecordForSession, readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
 import { isStopped, takeNotice, writeStop, type StopReason } from '@/agents/core/evidence/stop-marker.js';
-import { scopeViolation } from '@/agents/core/evidence/session-scope.js';
+import { scopeViolation, type ScopeVerdict } from '@/agents/core/evidence/session-scope.js';
 import { hasPendingOwnerSession } from '@/agents/core/evidence/owner-pending.js';
+import { clearOwnerlessSessionStart, hasOwnerlessSessionStart, markOwnerlessSessionStart } from '@/agents/core/evidence/ownerless-session.js';
 import type { OtlpAdapterDeps } from '@/agents/core/types.js';
 import {
   buildSessionEnvEvent,
@@ -75,7 +83,10 @@ import { readClaudeOrganization } from './event-fields/claude-org.js';
 import { readClaudeSettingsEnv } from './event-fields/claude-settings-env.js';
 import { resolveLocalProxy } from './event-fields/local-proxy.js';
 import { resolveClientVersion } from './client-version-cache.js';
+import { isKnownCommand, recordKnownCommand } from './known-commands.js';
 import { resolveCommandFields } from './event-fields/command-fields.js';
+import { reducePrompt } from '@/agents/core/analytics-reduction.js';
+import { resolvePromptSource, stripInjectedContext } from './event-fields/prompt-fields.js';
 import { resolveSessionEnvFields } from './event-fields/session-env-fields.js';
 import { resolveSubagentStopFields } from './event-fields/subagent-fields.js';
 import {
@@ -111,49 +122,54 @@ const ALWAYS_DROPPED_FIELDS: readonly string[] = [
 
 /** Timeout the connector wrote for every hook before UserPromptSubmit got its own. */
 const LEGACY_HOOK_TIMEOUT_SECONDS = 30;
+/** Gate reasons that are the developer's own filters: analytics off, the project excluded or outside the tracked list. */
+const FILTER_REASONS: ReadonlySet<ClaudeAnalyticsGateReason> = new Set<ClaudeAnalyticsGateReason>(['disabled', 'project-excluded', 'not-in-allowlist']);
 const HOOK_TIMEOUT_HEADROOM_MS = 15_000;
 
 export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPromptSubmitHookSpecificOutput> {
   public readonly name = CLAUDE_CODE_OTLP_AGENT_NAME;
   protected override readonly configuredProjectWins = true;
   protected async extractHookContext(hookInput: HookInput): Promise<OtlpHookContext> {
-    const [settings, hookConfig] = await Promise.all([
-      readClaudeSettingsEnv(hookInput.cwd),
-      loadHookConfig(hookInput.cwd),
-    ]);
-    const config = hookConfig?.config;
-    const authType = config?.provider ? ProviderRegistry.getProvider(config.provider)?.authType : undefined;
-    const codemieProvider = authType !== 'none' && (authType === 'sso' || config?.authMethod === 'jwt');
-    const routingInput: RoutingInput = {
-      env: process.env,
-      settingsEnv: settings.env,
-      settingsUnknown: !settings.complete,
-      codemieProvider,
-      profileBaseUrl: config?.baseUrl,
-      profileName: config?.name,
-    };
-    // Native launch on a loopback endpoint: the live proxy daemon is the only thing that can prove it routed.
-    if (localProxyCandidate(routingInput)) {
-      routingInput.localProxy = await resolveLocalProxy();
-      const daemonProfile = routingInput.localProxy?.profile;
-      if (routingInput.localProxy && daemonProfile !== routingInput.profileName) {
-        logger.debug(`[${this.name}] local proxy daemon serves another profile; routing stays unproven`);
+    const evidenceInputs = await this.policy.evidenceInputs(async (): Promise<EvidenceInputs> => {
+      const [settings, hookConfig] = await Promise.all([
+        readClaudeSettingsEnv(hookInput.cwd),
+        loadHookConfig(hookInput.cwd),
+      ]);
+      const config = hookConfig?.config;
+      const authType = config?.provider ? ProviderRegistry.getProvider(config.provider)?.authType : undefined;
+      const codemieProvider = authType !== 'none' && (authType === 'sso' || config?.authMethod === 'jwt');
+      const routingInput: RoutingInput = {
+        env: process.env,
+        settingsEnv: settings.env,
+        settingsUnknown: !settings.complete,
+        codemieProvider,
+        profileBaseUrl: config?.baseUrl,
+        profileName: config?.name,
+      };
+      // Native launch on a loopback endpoint: the live proxy daemon is the only thing that can prove it routed.
+      if (localProxyCandidate(routingInput)) {
+        routingInput.localProxy = await resolveLocalProxy(this.destination);
+        const daemonProfile = routingInput.localProxy?.profile;
+        if (routingInput.localProxy && daemonProfile !== routingInput.profileName) {
+          logger.debug(`[${this.name}] local proxy daemon serves another profile; routing stays unproven`);
+        }
       }
-    }
-    const routing = routedViaCodemie(routingInput);
-    const prefs = await readClaudeAnalyticsPreferences();
-    const evidenceInputs: EvidenceInputs = {
-      // The saved OAuth login names the payer only when the session really authenticates with it.
-      organization: oauthAccountPays({ ...routingInput, apiKeyHelper: settings.apiKeyHelper }) ? await readClaudeOrganization() : undefined,
-      routing,
-      funding_route: fundingRoute({ ...routingInput, apiKeyHelper: settings.apiKeyHelper }, routing),
-      collection_generation: prefs.kind === 'ok' ? prefs.value.collectionGeneration : 0,
-    };
+      const routing = routedViaCodemie(routingInput);
+      const prefs = await readClaudeAnalyticsPreferences();
+      return {
+        // The saved OAuth login names the payer only when the session really authenticates with it.
+        organization: oauthAccountPays({ ...routingInput, apiKeyHelper: settings.apiKeyHelper }) ? await readClaudeOrganization() : undefined,
+        routing,
+        funding_route: fundingRoute({ ...routingInput, apiKeyHelper: settings.apiKeyHelper }, routing),
+        collection_generation: prefs.kind === 'ok' ? prefs.value.collectionGeneration : 0,
+        ...(this.holdsUntilDelivered(hookInput) ? { recoverWithoutDaemon: true as const } : {}),
+      };
+    });
     return {
       cwd: hookInput.cwd,
       prompt: hookInput.hook_event_name === 'UserPromptSubmit' ? hookInput.prompt : undefined,
       sessionId: hookInput.session_id,
-      evidenceInputs,
+      ...(evidenceInputs && { evidenceInputs }),
     };
   }
 
@@ -163,18 +179,34 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   protected async isTracked(hookInput: HookInput): Promise<boolean> {
-    const decision = await evaluateClaudeAnalyticsGate(hookInput.cwd);
+    const decision = await evaluateClaudeAnalyticsGate(hookInput.cwd, this.trackingPolicy);
     logger.debug(`[${this.name}] analytics gate decision`, ...sanitizeLogArgs({ reason: decision.reason }));
+    this.gateReason = decision.reason;
     return decision.tracked;
+  }
+
+  /** The reason of the last `isTracked` decision. */
+  private gateReason?: ClaudeAnalyticsGateReason;
+
+  protected override async untrackedByFilter(): Promise<boolean> {
+    return this.gateReason !== undefined && FILTER_REASONS.has(this.gateReason);
+  }
+
+  protected override sessionIdOf(hookInput: HookInput): string | undefined {
+    return hookInput.session_id;
   }
 
   /** The one-shot user notice of this hook, printed once at the end (or merged into a block answer). */
   private pendingNotice?: string;
+  private promptAuthResult?: AuthGateResult;
+  private preparedFork?: SessionStartHookInput;
 
   public override async processOtlpEvent(rawHookInput: string, deps: OtlpAdapterDeps): Promise<void> {
+    this.promptAuthResult = undefined;
     try {
       await super.processOtlpEvent(rawHookInput, deps);
     } finally {
+      this.promptAuthResult = undefined;
       // The hook always returns normally; the notice is a systemMessage (user-visible, not model context).
       if (this.pendingNotice) {
         console.log(JSON.stringify({ systemMessage: this.pendingNotice }));
@@ -208,22 +240,75 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return 'stop';
   }
 
+  // The launcher requests a specific, new Claude UUID only for a profile
+  // switch. Before admitting its first event, exclude the resumed transcript
+  // from usage and summaries, just as for a native continuation. Never carry
+  // over the parent's project, consent, or publication state.
+  private async prepareProfileFork(input: SessionStartHookInput): Promise<boolean> {
+    const id = input.session_id;
+    const parent = process.env[RESUME_SESSION_ENV_KEY];
+    // Claude 2.1.351 headless (`-p --resume A --fork-session --session-id B`) sends source "fork" with the new id.
+    // 'resume' is also accepted: the interactive TUI was not observed, and the env id match scopes it to launcher forks.
+    const forkSource = input.source === 'fork' || input.source === 'resume';
+    if (!forkSource || id !== process.env.CODEMIE_CLAUDE_PROFILE_FORK ||
+        !process.env.CODEMIE_SESSION_ID || process.env.CODEMIE_AGENT !== 'claude' || isExternalOrigin(null) ||
+        !parent || !isValidUuid(parent) || !isValidUuid(id) || id === parent ||
+        !input.transcript_path || basename(input.transcript_path) !== id + '.jsonl') return false;
+
+    const inherited = await readInherited(join(dirname(input.transcript_path), parent + '.jsonl'));
+    if (!inherited.uuids.length) return false;
+    return withParseStateLock(id, async () => {
+      const state = await loadParseState(id);
+      if (state.sessionStartedAt || state.mainOffset) return false;
+      state.inheritedUuids = inherited.uuids;
+      state.inheritedAgentIds = inherited.agentIds;
+      state.inheritedResolved = true;
+      await saveParseState(id, state);
+      return true;
+    });
+  }
+
+  private freshStart(input: HookInput): boolean {
+    return input.hook_event_name === 'SessionStart' &&
+      (input.source === 'startup' || input.source === 'clear' || this.preparedFork === input);
+  }
+
   /**
    * After the global gates: a stopped session spools nothing; a non-startup hook with no record is a session of
    * unknown scope; a recorded new-contract session must still be in the same collection generation, project and
-   * (when consented) connected folder. Anything unreadable fails closed. Never throws.
+   * (when consented) connected folder. What cannot be told (unreadable preferences, a consent that cannot be told)
+   * spools nothing for this hook and stops nothing: no marker, no notice. Never throws.
    */
   protected override async transitionGate(hookInput: HookInput): Promise<'continue' | 'stop'> {
     try {
-      const id = await currentEvidenceIdentity();
+      if (hookInput.hook_event_name === 'SessionStart' && await this.prepareProfileFork(hookInput)) {
+        this.preparedFork = hookInput;
+      }
+      let id = await currentEvidenceIdentity(this.destination);
       const sessionId = hookInput.session_id;
       if (!id) {
-        // No owner to key a record by. Only a fresh session, one already held for its owner, or one with a record may go on
-        // (held for replay, which re-checks it); an unknown mid-session scope never gets a record made from an outage.
+        // A prompt checks auth before the ownerless transition, so a signed-out prompt never reaches the model.
+        // Whether the session may then continue is decided by what the session is (see below), not by how the owner
+        // was learned: a resumed or forked session with no record stays stopped even after sign-in.
         this.identityUnverifiedAtGate = true;
-        const source = readOptionalString(hookInput, 'source');
-        const fresh = hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
-        return fresh || (await hasPendingOwnerSession(sessionId)) || (await hasRecordForSession(sessionId)) ? 'continue' : 'stop';
+        if (hookInput.hook_event_name === 'UserPromptSubmit') {
+          this.promptAuthResult = await this.ensureProxyAuth();
+          if (!this.promptAuthResult.ok) {
+            const decision = this.promptAuthBlock(this.promptAuthResult);
+            logger.error(`[${this.name}] Blocking prompt: ${decision.reason}`);
+            this.emitBlock(decision);
+            return 'stop';
+          }
+          id = await currentEvidenceIdentity(this.destination);
+        }
+        if (!id) {
+          const fresh = this.freshStart(hookInput);
+          // Only a new session may later establish its first record; remember that this one began without an owner.
+          if (fresh) await markOwnerlessSessionStart(sessionId);
+          return fresh || (await hasPendingOwnerSession(sessionId)) || (await hasOwnerlessSessionStart(sessionId)) || (await hasRecordForSession(sessionId))
+            ? 'continue'
+            : 'stop';
+        }
       }
       const key = recordKey(id.api_identity, id.owner_hash, sessionId);
       if (await isStopped(key)) {
@@ -235,14 +320,14 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
         return found.kind === 'stamp_invalid' ? this.stopSession(key, 'resume_unknown', sessionId) : 'stop';
       }
       if (!found) {
-        const source = readOptionalString(hookInput, 'source');
-        const freshSession = hookInput.hook_event_name === 'SessionStart' && (source === 'startup' || source === 'clear');
-        if (freshSession || (await hasPendingOwnerSession(sessionId))) return 'continue';
+        const freshSession = this.freshStart(hookInput);
+        // A session that began without an owner (signed out at startup) establishes its first record once the owner is known.
+        if (freshSession || (await hasPendingOwnerSession(sessionId)) || (await hasOwnerlessSessionStart(sessionId))) return 'continue';
         return this.stopSession(key, 'resume_unknown', sessionId);
       }
       const record = found.record;
       const violation = await this.recordViolation(record, hookInput.cwd);
-      if (violation === 'unreadable') return 'stop';
+      if (violation === 'unknown') return 'stop';
       if (violation) return this.stopSession(key, violation, sessionId);
       await this.queueNotice(key); // e.g. a first-hold notice the daemon wrote
       return 'continue';
@@ -252,10 +337,18 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     }
   }
 
-  /** Why this hook's folder/generation/consent no longer fits the recorded session; 'unreadable' = preferences cannot be read. */
-  private async recordViolation(record: EvidenceRecord, cwd: string): Promise<StopReason | 'unreadable' | undefined> {
+  /** A fresh session's start/env batch carries the session's only start: held for the daemon when it cannot be reached. */
+  protected override holdsUntilDelivered(hookInput: HookInput): boolean {
+    return this.freshStart(hookInput);
+  }
+
+  /**
+   * Why this hook's folder/generation/consent no longer fits the recorded session; `unknown` when the preferences
+   * cannot be read or the consent cannot be told.
+   */
+  private async recordViolation(record: EvidenceRecord, cwd: string): Promise<ScopeVerdict> {
     const prefs = await readClaudeAnalyticsPreferences();
-    if (prefs.kind !== 'ok') return 'unreadable';
+    if (prefs.kind !== 'ok') return 'unknown';
     return scopeViolation(record, {
       cwd,
       projectAtCwd: await resolveProjectAtCwd(cwd, record.profile, { configuredWins: true }),
@@ -268,6 +361,8 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
    * may then name an existing session. Re-run the same checks against that record before anything is spooled.
    */
   protected override async recordGate(context: OtlpHookContext, record: EvidenceRecord): Promise<'continue' | 'stop'> {
+    // The session has its record: an ownerless-start marker has done its one job and must not admit another record.
+    await clearOwnerlessSessionStart(record.session_id);
     if (!this.identityUnverifiedAtGate) return 'continue';
     try {
       const key = recordKey(record.api_identity, record.owner_hash, record.session_id);
@@ -277,7 +372,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       }
       const violation = await this.recordViolation(record, context.cwd);
       if (!violation) return 'continue';
-      if (violation !== 'unreadable') {
+      if (violation !== 'unknown') {
         await this.stopSession(key, violation, record.session_id);
       }
     } catch (err) {
@@ -296,7 +391,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   protected override async onUntrackedHook(hookInput: HookInput): Promise<void> {
     try {
       const decision = await evaluateClaudeAnalyticsGate(hookInput.cwd);
-      if (decision.reason !== 'project-excluded' && decision.reason !== 'not-in-allowlist') return;
+      if (decision.reason !== 'project-excluded' && decision.reason !== 'not-in-allowlist' && decision.reason !== 'allowlist-unresolved') return;
       const id = await currentEvidenceIdentity();
       if (!id) return;
       const key = recordKey(id.api_identity, id.owner_hash, hookInput.session_id);
@@ -317,6 +412,21 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     };
   }
 
+  /** Reads the typed text, without the context Claude Code injects, like the other prompt-derived fields. */
+  protected override reducePromptBody(hookEvent: Record<string, unknown>): string {
+    const prompt = hookEvent['prompt'];
+    // No prompt is no prompt body, as in the base class: never the fixed phrase, which the backend would take as one.
+    const typed = typeof prompt === 'string' ? stripInjectedContext(prompt) : '';
+    if (typed === '') {
+      return '';
+    }
+    const command = hookEvent['command_name'];
+    return reducePrompt(typed, {
+      commandName: typeof command === 'string' ? command : undefined,
+      sessionId: String(hookEvent['session_id'] ?? ''),
+    });
+  }
+
   protected resolveEventType(event: Record<string, unknown>): string {
     return HOOK_EVENT_TYPE_MAP[String(event['hook_event_name'] ?? '')] ?? 'agent.event';
   }
@@ -325,9 +435,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   protected buildEventId(
     event: Record<string, unknown>,
     payload: Record<string, unknown>,
-    timestamp: string
+    timestamp: string,
+    options?: { reduced: boolean }
   ): string {
-    return buildClaudeEventId(event, payload, timestamp);
+    return buildClaudeEventId(event, payload, timestamp, options);
   }
 
   protected async evaluate(hookInput: HookInput): Promise<ClaudeForwardDecision> {
@@ -550,6 +661,9 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   private async onUserPromptExpansion(hookInput: UserPromptExpansionHookInput): Promise<ClaudeForwardDecision> {
+    // Remember the name for later prompts: whether Submit sees a command as one is decided on the name alone.
+    await recordKnownCommand(hookInput.command_name);
+
     if (hookInput.expansion_type !== 'slash_command') {
       return { decision: 'forward', payload: [] };
     }
@@ -699,25 +813,42 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   }
 
   private async onUserPromptSubmit(hookInput: UserPromptSubmitHookInput): Promise<ClaudeForwardDecision> {
-    const authResult = await this.ensureProxyAuth();
+    const authResult = this.promptAuthResult
+      ?? (await this.policy.authorize<AuthGateResult>(() => this.ensureProxyAuth(), { ok: true }));
+    this.promptAuthResult = undefined;
 
     if (authResult.ok) {
       await markReopenedActive(hookInput.session_id); // a prompt is the reopened session's own activity
-      // Derived fields read the raw prompt (the base class truncates `prompt` to 200 chars later).
-      // `prompt` itself is cleaned of pasted-content tags.
+      // Derived fields read the untruncated prompt (the base class truncates `prompt` to 200 chars
+      // later) without the context Claude Code injects, so an IDE file path or a system reminder
+      // neither yields a ticket nor hides a slash command; pasted content stays in, as typed.
+      // `prompt` itself is also cleaned of pasted-content tags; `prompt_length` is the raw length.
       const prompt = typeof hookInput.prompt === 'string' ? hookInput.prompt : '';
-      const cleaned = stripPastedContentTags(prompt);
+      const typed = stripInjectedContext(prompt);
+      const cleaned = stripPastedContentTags(typed);
+      // A leading slash alone proves nothing (`/tmp is full`): the name counts only for a command that
+      // exists (known-commands.ts). Always a string, so the reduction never re-derives a name from the first word.
+      const { command_name: typedName } = resolveCommandFields(typed);
+      const isCommand = typedName !== '' && (await isKnownCommand(typedName, hookInput.cwd));
       return {
         decision: 'forward',
         payload: [{
           ...hookInput,
-          ...parsePromptFields(prompt),
-          ...resolveCommandFields(prompt),
+          ...parsePromptFields(typed),
+          prompt_length: prompt.length,
+          command_name: isCommand ? typedName : '',
           ...(cleaned !== prompt && { prompt: cleaned }),
+          prompt_source: resolvePromptSource(prompt),
         }],
       }
     }
 
+    return this.promptAuthBlock(authResult);
+  }
+
+  private promptAuthBlock(
+    authResult: Extract<AuthGateResult, { ok: false }>
+  ): Extract<ClaudeForwardDecision, { decision: 'block' }> {
     return {
       decision: 'block',
       reason: `${describeLogin(authResult.loginOutcome, { wait: authResult.waitResult })}\n(${authResult.reason})`,
@@ -725,7 +856,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
         hookEventName: "UserPromptSubmit",
         suppressOriginalPrompt: true,
       }
-    }
+    };
   }
 
   // Tool events go through withoutSensitiveFileContent: a call on a credentials file would otherwise
@@ -759,6 +890,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return hookEvent['hook_event_name'] === 'Notification'
       ? [...ALWAYS_DROPPED_FIELDS, 'message', 'title']
       : ALWAYS_DROPPED_FIELDS;
+  }
+
+  protected confirmedNames(type: unknown, hookEvent: Record<string, unknown>): ConfirmedNames {
+    return claudeConfirmedNames(type, hookEvent);
   }
 }
 

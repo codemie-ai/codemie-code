@@ -21,6 +21,9 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '@/utils/logger.js';
+import { stampCoworkEvent } from '@/telemetry/runtime/cowork/cowork-events.js';
+import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
+import { claudeConfirmedNames } from '../../claude-code-otlp.confirmed-names.js';
 
 const { resolveSessionEnvFieldsMock, resolveVolatileSessionEnvFieldsMock } = vi.hoisted(() => ({
   resolveSessionEnvFieldsMock: vi.fn(),
@@ -44,6 +47,19 @@ vi.mock('../parse-state.js', async (importOriginal) => {
     acquireParseStateLock: async (sessionId: string) => {
       if (lockWait.timeOut) throw new Error(`Timed out waiting for the parse-state lock (session ${sessionId})`);
       return actual.acquireParseStateLock(sessionId);
+    },
+  };
+});
+
+// Lets a test make price_meta building fail, as a missing or unusable bundled price file does.
+const priceMetaFault = vi.hoisted(() => ({ throw: false }));
+vi.mock('@/utils/price-meta.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/utils/price-meta.js')>();
+  return {
+    ...actual,
+    buildPriceMeta: (...args: Parameters<typeof actual.buildPriceMeta>) => {
+      if (priceMetaFault.throw) throw new Error('Bundled LiteLLM price file is missing or unusable');
+      return actual.buildPriceMeta(...args);
     },
   };
 });
@@ -737,21 +753,26 @@ describe('openMainTranscriptPass — compactions', () => {
   it('does not hold the per-session lock during the lock-free wait, so a sibling pass is never blocked by it', async () => {
     const sessionId = 'session-compaction-no-lock-contention';
     const transcriptPath = writeTranscript('transcript-compaction-no-lock-contention.jsonl', []);
-
-    // No boundary line ever appears, so openPostCompactPass spends its whole wait budget
-    // lock-free. A sibling openMainTranscriptPass for the same session must still complete
-    // promptly instead of queueing behind it.
-    const postCompactPromise = openPostCompactPass(sessionId, transcriptPath, 300);
-
     const siblingTranscriptPath = writeTranscript('transcript-compaction-no-lock-contention-sibling.jsonl', [
       usageLine({ uuid: 'uuid-1', messageId: 'msg-1', outputTokens: 50 }),
     ]);
-    const started = Date.now();
+
+    // No boundary line ever appears, so openPostCompactPass spends its whole wait budget
+    // lock-free, then takes the lock and holds it until its finalize below. A sibling
+    // openMainTranscriptPass for the same session must complete while that wait is still running.
+    // Asserted by order, not by a wall-clock limit: a sibling that reached the lock only after a
+    // short budget ran out would queue behind the pass and wait out the 10 s lock budget, which a
+    // slow Windows runner did.
+    let postCompactWaitOver = false;
+    const postCompactPromise = openPostCompactPass(sessionId, transcriptPath, 2_000).then((pass) => {
+      postCompactWaitOver = true;
+      return pass;
+    });
+
     const sibling = await openMainTranscriptPass(sessionId, siblingTranscriptPath, 'Stop');
     await sibling.finalize(true);
-    const siblingDurationMs = Date.now() - started;
 
-    expect(siblingDurationMs).toBeLessThan(300);
+    expect(postCompactWaitOver).toBe(false);
     expect(sibling.events.some((e) => e.type === 'agent.usage.request')).toBe(true);
 
     const postCompactPass = await postCompactPromise;
@@ -1189,6 +1210,68 @@ describe('openMainTranscriptPass — tool-call accumulation', () => {
     expect(summary?.tool_calls).toBe(2);
     expect(summary?.tool_errors).toBe(1);
     expect(summary?.tool_results).toBe(2);
+  });
+
+  describe('Agent calls in summary.agents (EPMCDME-15557)', () => {
+    const agentCallLine = (id: string, subagentType: string): string =>
+      JSON.stringify({
+        gitBranch: 'main',
+        timestamp: '2026-10-01T00:00:00.000Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'tool_use', id, name: 'Agent', input: { subagent_type: subagentType } }],
+        },
+      });
+    const resultLine = (id: string, isError: boolean, content: string): string =>
+      JSON.stringify({
+        gitBranch: 'main',
+        timestamp: '2026-10-01T00:00:01.000Z',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content }],
+        },
+      });
+    const stopSummary = async (name: string, lines: string[]): Promise<Record<string, unknown> | undefined> => {
+      const events = parseAll(await mainEvents(`session-${name}`, writeTranscript(`transcript-${name}.jsonl`, lines), 'Stop'));
+      return events.find((e) => e.type === 'agent.session.summary');
+    };
+
+    it('excludes a denied Agent call from summary.agents', async () => {
+      const summary = await stopSummary('agent-denied', [
+        agentCallLine('tool-1', 'Explore'),
+        resultLine('tool-1', true, 'QA-15557 deny'),
+      ]);
+
+      expect(summary?.agents).toEqual({});
+      expect(summary?.tool_calls).toBe(1);
+      expect(summary?.tool_errors).toBe(1);
+    });
+
+    it('counts only the allowed call when a denied and an allowed Agent run in one session', async () => {
+      const summary = await stopSummary('agent-denied-and-allowed', [
+        agentCallLine('tool-1', 'Explore'),
+        resultLine('tool-1', true, 'QA-15557 deny'),
+        agentCallLine('tool-2', 'Plan'),
+        resultLine('tool-2', false, 'done'),
+      ]);
+
+      expect(summary?.agents).toEqual({ Plan: 1 });
+    });
+
+    it('does not count an Agent call whose result has not arrived yet', async () => {
+      const summary = await stopSummary('agent-pending', [agentCallLine('tool-1', 'Explore')]);
+
+      expect(summary?.agents).toEqual({});
+    });
+
+    it('counts the Agent call once its successful result is in the transcript', async () => {
+      const summary = await stopSummary('agent-resolved', [
+        agentCallLine('tool-1', 'Explore'),
+        resultLine('tool-1', false, 'done'),
+      ]);
+
+      expect(summary?.agents).toEqual({ Explore: 1 });
+    });
   });
 
   it('counts MultiEdit (file_path) and NotebookEdit (notebook_path) toward files_edited/files_changed, not files_written', async () => {
@@ -4347,5 +4430,234 @@ describe('reopened session without activity (EPMCDME-16993)', () => {
     const events = await mainEvents(sessionId, path, 'Stop');
 
     expect(events.filter((e) => e.type === 'agent.usage.request')).toHaveLength(1);
+  });
+});
+
+describe('price_meta on usage requests and session summaries', () => {
+  const SONNET = 'claude-sonnet-4-5-20250929';
+  const HAIKU = 'claude-haiku-4-5-20251001';
+
+  const usageOf = (events: Record<string, unknown>[]): Record<string, unknown>[] =>
+    events.filter((e) => e.type === 'agent.usage.request');
+  const metaModels = (event: Record<string, unknown> | undefined): string[] =>
+    Object.keys((event?.price_meta as { models?: Record<string, unknown> } | undefined)?.models ?? {});
+
+  it('puts a meta on exactly one usage request of the first pass, covering every priceable model of the pass', async () => {
+    const sessionId = 'session-price-meta-first';
+    const transcriptPath = writeTranscript('transcript-price-meta-first.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+      usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 10, model: HAIKU }),
+      usageLine({ uuid: 'u3', messageId: 'msg-3', outputTokens: 10, model: 'totally-unknown-model' }),
+    ]);
+
+    const usage = usageOf(await mainEvents(sessionId, transcriptPath, 'PreCompact'));
+    const withMeta = usage.filter((e) => 'price_meta' in e);
+
+    expect(usage).toHaveLength(3);
+    expect(withMeta).toHaveLength(1);
+    expect(withMeta[0].price_meta).toMatchObject({ version: 1, source: 'litellm' });
+    expect(metaModels(withMeta[0])).toEqual([HAIKU, SONNET]);
+    expect(withMeta[0]).not.toHaveProperty('price_meta.models.totally-unknown-model');
+  });
+
+  it('sends no meta on a later pass that brings no new model, and never price_meta: null', async () => {
+    const sessionId = 'session-price-meta-second';
+    const transcriptPath = writeTranscript('transcript-price-meta-second.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    await mainEvents(sessionId, transcriptPath, 'PreCompact');
+
+    appendFileSync(transcriptPath, usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 10, model: SONNET }) + '\n');
+    const usage = usageOf(await mainEvents(sessionId, transcriptPath, 'PreCompact'));
+
+    expect(usage).toHaveLength(1);
+    expect(usage[0]).not.toHaveProperty('price_meta');
+  });
+
+  it('lists old and new models when a later pass introduces a model', async () => {
+    const sessionId = 'session-price-meta-new-model';
+    const transcriptPath = writeTranscript('transcript-price-meta-new-model.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    await mainEvents(sessionId, transcriptPath, 'PreCompact');
+
+    appendFileSync(transcriptPath, usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 10, model: HAIKU }) + '\n');
+    const usage = usageOf(await mainEvents(sessionId, transcriptPath, 'PreCompact'));
+
+    expect(usage).toHaveLength(1);
+    expect(metaModels(usage[0])).toEqual([HAIKU, SONNET]);
+  });
+
+  it('covers models first seen in a subagent pass, on the subagent pass itself', async () => {
+    const sessionId = 'session-price-meta-subagent';
+    const transcriptPath = writeTranscript('transcript-price-meta-subagent.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    await mainEvents(sessionId, transcriptPath, 'PreCompact');
+
+    const file = writeSubagentFixture(sessionId, 'a1', [
+      usageLine({ uuid: 's1', messageId: 'msg-s1', outputTokens: 10, model: HAIKU }),
+    ]);
+    const usage = usageOf(await subagentEvents(sessionId, file));
+
+    expect(usage).toHaveLength(1);
+    expect(metaModels(usage[0])).toEqual([HAIKU, SONNET]);
+  });
+
+  it.each(['Stop', 'SessionEnd'] as const)('puts a meta for every model of the session on each %s summary', async (trigger) => {
+    const sessionId = `session-price-meta-summary-${trigger}`;
+    const transcriptPath = writeTranscript(`transcript-price-meta-summary-${trigger}.jsonl`, [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+      usageLine({ uuid: 'u2', messageId: 'msg-2', outputTokens: 0, model: '<synthetic>', isApiErrorMessage: true }),
+    ]);
+    const first = (await mainEvents(sessionId, transcriptPath, 'Stop')).find((e) => e.type === 'agent.session.summary');
+    expect(metaModels(first)).toEqual([SONNET]);
+
+    appendFileSync(transcriptPath, usageLine({ uuid: 'u3', messageId: 'msg-3', outputTokens: 10, model: HAIKU }) + '\n');
+    const second = (await mainEvents(sessionId, transcriptPath, trigger)).find((e) => e.type === 'agent.session.summary');
+    expect(second?.price_meta).toMatchObject({ version: 1, source: 'litellm' });
+    expect(metaModels(second)).toEqual([HAIKU, SONNET]);
+
+    // A pass with nothing new still carries the full meta on its summary.
+    const third = (await mainEvents(sessionId, transcriptPath, trigger)).find((e) => e.type === 'agent.session.summary');
+    expect(metaModels(third)).toEqual([HAIKU, SONNET]);
+  });
+
+  it('still sends usage rows and the summary, without price_meta, when the price file cannot be used', async () => {
+    const sessionId = 'session-price-meta-fault';
+    const transcriptPath = writeTranscript('transcript-price-meta-fault.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    priceMetaFault.throw = true;
+    try {
+      const events = await mainEvents(sessionId, transcriptPath, 'Stop');
+      const summary = events.find((e) => e.type === 'agent.session.summary');
+
+      expect(usageOf(events)).toHaveLength(1);
+      expect(usageOf(events)[0]).not.toHaveProperty('price_meta');
+      expect(summary).toBeDefined();
+      expect(summary).not.toHaveProperty('price_meta');
+    } finally {
+      priceMetaFault.throw = false;
+    }
+  });
+
+  it('covers a model first used by a SessionEnd backstop subagent on the final summary', async () => {
+    const sessionId = 'session-price-meta-backstop';
+    const transcriptPath = writeTranscript(`${sessionId}.jsonl`, [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: SONNET }),
+    ]);
+    writeSubagentFixture(sessionId, 'late', [
+      usageLine({ uuid: 's1', messageId: 'msg-s1', outputTokens: 10, model: HAIKU }),
+    ]);
+
+    const pass = await openSessionEndPass(sessionId, transcriptPath, '/repo');
+    await pass.finalize(true);
+
+    expect(metaModels(pass.events.find((e) => e.type === 'agent.session.summary'))).toEqual([HAIKU, SONNET]);
+  });
+
+  it('leaves price_meta off a summary when no model of the session is priceable', async () => {
+    const sessionId = 'session-price-meta-summary-none';
+    const transcriptPath = writeTranscript('transcript-price-meta-summary-none.jsonl', [
+      usageLine({ uuid: 'u1', messageId: 'msg-1', outputTokens: 10, model: 'totally-unknown-model' }),
+    ]);
+    const events = await mainEvents(sessionId, transcriptPath, 'Stop');
+
+    expect(events.find((e) => e.type === 'agent.session.summary')).not.toHaveProperty('price_meta');
+    expect(usageOf(events)[0]).not.toHaveProperty('price_meta');
+  });
+});
+
+describe('names with a space in a reduced session (EPMCDME-19112)', () => {
+  const call = (id: string, name: string, input: object): string =>
+    JSON.stringify({ type: 'assistant', uuid: `u-${id}`, timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (id: string, isError: boolean): string =>
+    JSON.stringify({ type: 'user', uuid: `r-${id}`, timestamp: '2026-12-01T10:00:01.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: 'x' }] } });
+  const LINES = [
+    call('s1', 'Skill', { skill: 'review the SECRET contract' }), result('s1', true),
+    call('s2', 'Skill', { skill: 'my skill' }), result('s2', false),
+    call('s3', 'Skill', { skill: 'unanswered SECRET text' }),
+    call('a1', 'Agent', { subagent_type: 'my reviewer' }), result('a1', false),
+    call('a2', 'Agent', { subagent_type: 'SECRET agent text' }), result('a2', true),
+  ];
+  const write = (name: string): string => {
+    const path = join(transcriptDir, name);
+    writeFileSync(path, LINES.join('\n') + '\n');
+    return path;
+  };
+  const reduce = (event: Record<string, unknown>): Record<string, unknown> =>
+    reduceHookEvent({ ...event }, claudeConfirmedNames(event['type'], event));
+
+  it('keeps names whose call succeeded and replaces the others in the session summary', async () => {
+    const events = await mainEvents('names-main', write('names-main.jsonl'), 'Stop');
+    const summary = events.find((e) => e['type'] === 'agent.session.summary') as Record<string, unknown>;
+    const envelope = { sessionId: 'names-main', project: 'p', repository: 'r', cliVersion: '0', entrypoint: 'e', clientVersion: '1' };
+
+    for (const reduced of [reduce(summary), stampCoworkEvent(summary, envelope, '', { reduced: true })]) {
+      expect(reduced['skills']).toEqual({ 'my skill': 1, 'REDACTED:SKILLS': 2 });
+      expect(reduced['agents']).toEqual({ 'my reviewer': 1 });
+      expect(JSON.stringify(reduced)).not.toContain('SECRET');
+    }
+  });
+
+  it('does the same for the skills of a subagent and keeps its own type', async () => {
+    const events = await subagentEvents('names-sub', { agentId: 'sub-1', filePath: write('agent-sub-1.jsonl'), agentType: 'my reviewer' });
+    const usage = events.find((e) => e['type'] === 'agent.subagent.usage') as Record<string, unknown>;
+    expect(reduce(usage)).toMatchObject({ agent_type: 'my reviewer', skills: { 'my skill': 1, 'REDACTED:SKILLS': 2 } });
+  });
+
+  describe('scope_name of a usage request', () => {
+    const usageLine = (id: string, extra: object = {}): string =>
+      JSON.stringify({
+        type: 'assistant', uuid: `m-${id}`, timestamp: '2026-12-01T10:00:02.000Z', ...extra,
+        message: { id, role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } },
+      });
+    const scopes = async (session: string, path: string): Promise<Record<string, unknown>> =>
+      Object.fromEntries(
+        (await mainEvents(session, path, 'Stop'))
+          .filter((e) => e['type'] === 'agent.usage.request')
+          .map((e) => [e['message_id'], reduce(e)['scope_name']])
+      );
+    const save = (name: string, lines: string[], flag = 'w'): string => {
+      const path = join(transcriptDir, name);
+      writeFileSync(path, lines.join('\n') + '\n', { flag });
+      return path;
+    };
+
+    it('replaces the name of a failed or unanswered call and keeps a real one', async () => {
+      const path = save('scope-main.jsonl', [
+        call('s1', 'Skill', { skill: 'review the SECRET contract' }), result('s1', true), usageLine('failed'),
+        call('s2', 'Skill', { skill: 'my skill' }), result('s2', false), usageLine('real'),
+        call('s3', 'Skill', { skill: 'unanswered SECRET text' }), usageLine('unanswered'),
+        usageLine('attributed', { attributionSkill: 'marked skill' }),
+      ]);
+      expect(await scopes('scope-main', path)).toEqual({
+        failed: 'REDACTED:SCOPE-NAME', real: 'my skill', unanswered: 'REDACTED:SCOPE-NAME', attributed: 'marked skill',
+      });
+    });
+
+    it('matches a result to a call read by an earlier hook', async () => {
+      const path = save('scope-split.jsonl', [call('s1', 'Skill', { skill: 'my skill' })]);
+      await scopes('scope-split', path);
+      save('scope-split.jsonl', [result('s1', false), usageLine('later')], 'a');
+      expect(await scopes('scope-split', path)).toEqual({ later: 'my skill' });
+    });
+
+    it('keeps the type of the subagent that ran', async () => {
+      const filePath = save('agent-scope-1.jsonl', [usageLine('sub')]);
+      const events = await subagentEvents('scope-sub', { agentId: 'scope-1', filePath, agentType: 'my reviewer' });
+      const usage = events.find((e) => e['type'] === 'agent.usage.request') as Record<string, unknown>;
+      expect(reduce(usage)['scope_name']).toBe('my reviewer');
+      const totals = reduce(events.find((e) => e['type'] === 'agent.subagent.usage') as Record<string, unknown>);
+      expect(totals['usage']).toEqual([expect.objectContaining({ scope_kind: 'agent', scope_name: 'my reviewer' })]);
+    });
+  });
+
+  it('never puts the proof on the event itself', async () => {
+    const events = await mainEvents('names-wire', write('names-wire.jsonl'), 'Stop');
+    const summary = events.find((e) => e['type'] === 'agent.session.summary') as Record<string, unknown>;
+    expect(Reflect.ownKeys(summary).filter((key) => /confirm/i.test(String(key)))).toEqual([]);
+    expect(reduceHookEvent({ ...summary })['skills']).toEqual({ 'REDACTED:SKILLS': 3 });
   });
 });

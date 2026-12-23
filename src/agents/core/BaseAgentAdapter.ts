@@ -1,6 +1,9 @@
-import { AgentMetadata, AgentAdapter, AgentConfig, MCPConfigSummary, ExtensionsScanSummary, VersionCompatibilityResult, AgentAdapterType } from './types.js';
+import { AgentMetadata, AgentAdapter, UninstallOutcome, AgentConfig, MCPConfigSummary, ExtensionsScanSummary, VersionCompatibilityResult, AgentAdapterType } from './types.js';
+import { resolveAgentUpgradeCommand } from './agent-aliases.js';
 import * as npm from '../../utils/processes.js';
-import { NpmError, createErrorContext } from '../../utils/errors.js';
+// Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
+import { VERSION_PROBE_OPTIONS } from '@/utils/exec.js';
+import { CodeMieError, NpmError, createErrorContext } from '../../utils/errors.js';
 import {
   exec,
   detectGitBranch,
@@ -13,7 +16,7 @@ import { compareVersions, parseSemanticVersion } from '../../utils/version-utils
 import { logger } from '../../utils/logger.js';
 import { spawn, type ChildProcess } from 'child_process';
 import { constants as osConstants } from 'os';
-import { randomUUID } from 'crypto';
+import { randomBytes, randomUUID } from 'crypto';
 import { CodeMieProxy } from '../../providers/plugins/sso/index.js';
 import type { ProxyConfig } from '../../providers/plugins/sso/index.js';
 import { ProviderRegistry } from '../../providers/index.js';
@@ -23,11 +26,15 @@ import { formatTipLine, getSessionTip } from '../../utils/tips.js';
 import { syncRegisteredSkills } from '../../cli/commands/skills/setup/sync.js';
 import { describeProjectBinding, parseProjectBinding, PROJECT_BINDING_ENV } from '../../utils/project-binding.js';
 import { renderProfileInfo } from '../../utils/profile.js';
+import { describeModel, MODEL_ENV_ORIGIN_ENV, parseModelEnvOrigin, PROFILE_MODEL_ENV } from '../../utils/model-origin.js';
 import chalk from 'chalk';
 import { existsSync } from 'fs';
-import { mkdir, writeFile } from 'fs/promises';
-import { join } from 'path';
-import { resolveHomeDir } from '../../utils/paths.js';
+import { access, mkdir, writeFile } from 'fs/promises';
+import { join, win32 as winPath } from 'path';
+import { resolveHomeDir, isSamePathResolved } from '../../utils/paths.js';
+import { classifyShadow, type ShadowVerdict } from '../../utils/path-shadow.js';
+import { getCodemieNpmPrefix, getCodemieOrGlobalNpmPrefix, getGlobalNpmPrefix, getNpmBinDir } from '../../utils/npm-prefix.js';
+import { classifyLeftovers, formatLeftoverHint } from '../../utils/uninstall-leftovers.js';
 import { getMCPConfigSummary as getMCPConfigSummaryUtil } from '../../utils/mcp-config.js';
 import { getExtensionsScanSummary } from '../../utils/extensions-scan.js';
 import {
@@ -58,6 +65,28 @@ import {
 } from './session/stale-session-reconciliation.js';
 import { noticeDeliveryAtExit } from './session/exit-notice.js';
 import { EXIT_NETWORK_BUDGET_MS, START_PASS_EXIT_BUDGET_MS, settleStartPass } from './session/start-pass.js';
+import { branchToSend } from './reduction-decision.js';
+
+const PATH_LOOKUP_TIMEOUT_MS = 5000;
+
+/** npm-config prefix lookup, shared per process so `codemie list` spawns npm at most once. */
+let npmConfigPrefixLookup: Promise<string | null> | undefined;
+
+function getNpmConfigPrefixOnce(): Promise<string | null> {
+  npmConfigPrefixLookup ??= getGlobalNpmPrefix().catch(() => null);
+  return npmConfigPrefixLookup;
+}
+
+/** Test hook: forget the memoized npm-config prefix. */
+export function resetNpmConfigPrefixCache(): void {
+  npmConfigPrefixLookup = undefined;
+}
+
+/** Directory part of a file path, accepting both `/` and `\` separators (mirrors the classifier). */
+function dirOfPath(file: string): string {
+  const i = Math.max(file.lastIndexOf('/'), file.lastIndexOf('\\'));
+  return i <= 0 ? file : file.slice(0, i);
+}
 
 /**
  * Base class for all agent adapters
@@ -67,6 +96,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   protected proxy: CodeMieProxy | null = null;
   /** The start pass over other sessions' records; awaited at exit within the budget */
   private startPass: ReconcilePass | null = null;
+  /** Memoized PATH lookup for `cliCommand`; shared by the shadow check and launch */
+  private pathMatches: Promise<string[] | null> | null = null;
   public readonly metadata: AgentMetadata;
   public readonly type = AgentAdapterType.BASE;
 
@@ -240,21 +271,45 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Uninstall agent via npm
+   * Uninstall agent via npm, then verify no package of the agent's command is left in the
+   * effective prefix. Foreign installs (other prefixes, package managers) are only reported.
    */
-  async uninstall(): Promise<void> {
+  async uninstall(): Promise<UninstallOutcome | void> {
     if (!this.metadata.npmPackage) {
       throw new Error(`${this.displayName} is built-in and cannot be uninstalled`);
     }
 
+    let removed: boolean;
     try {
-      await npm.uninstallGlobal(this.metadata.npmPackage);
+      ({ removed } = await npm.uninstallGlobal(this.metadata.npmPackage));
     } catch (error: unknown) {
       if (error instanceof NpmError) {
         throw new Error(`Failed to uninstall ${this.displayName}: ${error.message}`);
       }
       throw error;
     }
+
+    if (!this.metadata.cliCommand) {
+      return { removed, foreign: [] };
+    }
+
+    const prefix = await getCodemieOrGlobalNpmPrefix();
+    const report = await classifyLeftovers(this.metadata.cliCommand, { prefix });
+
+    if (report.leftBehind.length > 0) {
+      const globalPrefix = prefix === null || (await isSamePathResolved(prefix, (await getGlobalNpmPrefix()) ?? ''));
+      const paths = report.leftBehind.map(l => l.path).join(', ');
+      throw new CodeMieError(
+        `Failed to uninstall ${this.displayName}: still present: ${paths}. ${formatLeftoverHint(report, prefix, globalPrefix)}`
+      );
+    }
+    for (const path of report.foreign) {
+      logger.warn(`Another ${this.metadata.cliCommand} remains on PATH and was not removed: ${path}`);
+    }
+    if (report.unverified) {
+      logger.warn(`Could not verify removal of ${this.displayName}: PATH lookup gave no answer`);
+    }
+    return { removed, foreign: report.foreign };
   }
 
   /**
@@ -286,6 +341,105 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
+   * PATH matches for `cliCommand` in PATH order, memoized per adapter instance.
+   * `null` when the lookup failed or exceeded the 5000 ms deadline; `[]` when nothing matched.
+   */
+  getPathMatches(): Promise<string[] | null> {
+    const command = this.metadata.cliCommand;
+    if (!command) return Promise.resolve(null);
+    this.pathMatches ??= (async (): Promise<string[] | null> => {
+      let timer: NodeJS.Timeout | undefined;
+      const timeout = new Promise<'timeout'>((resolve) => {
+        timer = setTimeout(() => resolve('timeout'), PATH_LOOKUP_TIMEOUT_MS);
+      });
+      try {
+        const lookup = await Promise.race([npm.getCommandMatches(command, PATH_LOOKUP_TIMEOUT_MS), timeout]);
+        return lookup !== 'timeout' && lookup.status === 'answered' ? lookup.matches : null;
+      } catch {
+        return null;
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
+    return this.pathMatches;
+  }
+
+  /**
+   * Fallback when the derived prefix has no shim: CodeMie may run from another global prefix than
+   * the one `install` used. Only when the agent is nowhere on PATH, look at the npm-config prefix.
+   * Never throws; any failure yields `missing`.
+   */
+  private async probeNpmConfigPrefix(cliCommand: string, derivedPrefix: string): Promise<ShadowVerdict> {
+    const missing: ShadowVerdict = { status: 'missing' };
+    try {
+      const matches = await this.getPathMatches();
+      if (matches === null) return { status: 'unknown' };
+      if (matches.length > 0) return missing;
+
+      const npmPrefix = await getNpmConfigPrefixOnce();
+      if (!npmPrefix || npmPrefix === derivedPrefix) return missing;
+      const managedDir = getNpmBinDir(npmPrefix, 'win32');
+      const shimPath = winPath.join(managedDir, `${cliCommand}.cmd`);
+      await access(shimPath);
+      return { status: 'missing-on-path', managedDir, shimPath };
+    } catch {
+      return missing;
+    }
+  }
+
+  /**
+   * Whether another install of this agent shadows the CodeMie-managed one on PATH.
+   * Windows only; never throws. `unknown` when the agent opts out, the prefix is unresolved
+   * (npm is only spawned to find it when `resolvePrefix` is set) or the lookup failed.
+   */
+  async checkPathShadow(opts: { resolvePrefix?: boolean } = {}): Promise<ShadowVerdict> {
+    const unknown: ShadowVerdict = { status: 'unknown' };
+    const { cliCommand, npmPackage, pathShadowCheck } = this.metadata;
+    if (process.platform !== 'win32' || !cliCommand || !npmPackage || pathShadowCheck === false) {
+      return unknown;
+    }
+
+    try {
+      const prefix = getCodemieNpmPrefix() ?? (opts.resolvePrefix ? await getCodemieOrGlobalNpmPrefix() : null);
+      if (!prefix) return unknown;
+      const managedDir = getNpmBinDir(prefix, 'win32');
+
+      // Probe the managed shim first: without one the agent is 'missing' (barring the npm-config fallback).
+      const managedShimPath = winPath.join(managedDir, `${cliCommand}.cmd`);
+      try {
+        await access(managedShimPath);
+      } catch {
+        if (opts.resolvePrefix) return { status: 'missing' };
+        return this.probeNpmConfigPrefix(cliCommand, prefix);
+      }
+
+      const matches = await this.getPathMatches();
+      if (matches === null) return unknown;
+      // U+FFFD means where.exe output was not UTF-8 (OEM code page, non-ASCII profile): the folder
+      // cannot be compared reliably, so stay silent rather than warn about a healthy install.
+      if (matches.some((m) => m.includes('�'))) return unknown;
+
+      // The classifier compares synchronously; resolve directory equality up front.
+      const sameDir = new Map<string, boolean>();
+      for (const m of matches) {
+        const dir = dirOfPath(m);
+        if (!sameDir.has(dir)) sameDir.set(dir, await isSamePathResolved(dir, managedDir));
+      }
+      return classifyShadow({
+        matches,
+        managedDir,
+        managedShimPath,
+        samePath: (a, b) => b === managedDir && (sameDir.get(a) ?? false),
+      });
+    } catch (error) {
+      logger.debug(`[${this.displayName}] PATH shadow check failed`, {
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return unknown;
+    }
+  }
+
+  /**
    * Get agent version
    */
   async getVersion(): Promise<string | null> {
@@ -294,9 +448,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     }
 
     try {
-      const result = await exec(this.metadata.cliCommand, ['--version']);
+      const result = await exec(this.metadata.cliCommand, ['--version'], VERSION_PROBE_OPTIONS);
       return result.stdout.trim();
-    } catch {
+    } catch (error) {
+      logger.debug(`Version probe failed for ${this.metadata.cliCommand}: ${error instanceof Error ? error.message : String(error)}`);
       return null;
     }
   }
@@ -476,7 +631,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         console.error();
         console.error(chalk.yellow(`⚠  ${notice}`));
         console.error(chalk.white('   Continuing. To switch to the recommended version, run:'));
-        console.error(chalk.blueBright(`     codemie install ${this.name} --supported`));
+        console.error(chalk.blueBright(`     ${await resolveAgentUpgradeCommand(this)}`));
         console.error();
       }
 
@@ -518,9 +673,10 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
     const installedDisplay = compat.installedVersion ?? 'unknown';
     const minimumDisplay = compat.minimumSupportedVersion ?? 'unknown';
+    const upgradeCommand = await resolveAgentUpgradeCommand(this);
     const message =
       `${this.displayName} v${installedDisplay} is below the minimum supported version ` +
-      `v${minimumDisplay}. Run: codemie install ${this.name} --supported`;
+      `v${minimumDisplay}. Run: ${upgradeCommand}`;
 
     if (this.metadata.silentMode) {
       // In silent/ACP mode stdout is a JSON-RPC stream — never write prose to it.
@@ -544,7 +700,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     console.error();
     console.error(chalk.white('  This version is known to be incompatible with CodeMie.'));
     console.error(chalk.white('  Upgrade with:'));
-    console.error(chalk.blueBright(`     codemie install ${this.name} --supported`));
+    console.error(chalk.blueBright(`     ${upgradeCommand}`));
     console.error();
     process.exit(1);
   }
@@ -636,7 +792,14 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       const profileName = env.CODEMIE_PROFILE_NAME || 'default';
       const provider = env.CODEMIE_PROVIDER || 'unknown';
       const cliVersion = env.CODEMIE_CLI_VERSION || 'unknown';
-      const model = env.CODEMIE_MODEL || 'unknown';
+      // The origin describes the launcher's model; an agent that picked another one in setupProxy
+      // (Codex, Kimi catalog resolution) must not credit CODEMIE_MODEL for its own choice.
+      const launcherModelKept = env.CODEMIE_MODEL === envOverrides?.CODEMIE_MODEL;
+      const model = describeModel(
+        env.CODEMIE_MODEL || 'unknown',
+        launcherModelKept ? parseModelEnvOrigin(env[MODEL_ENV_ORIGIN_ENV]) : undefined,
+        env[PROFILE_MODEL_ENV] || undefined
+      );
       const codeMieUrl = env.CODEMIE_URL;
       // The launcher's binding and project; never re-resolved here (EPMCDME-15411).
       const project = describeProjectBinding(
@@ -702,7 +865,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // Lifecycle hook: enrichArgs (provider-aware)
     // Enrich args with agent-specific defaults (e.g., --profile, --model)
     // Must run AFTER beforeRun so env vars are available
-    let enrichedArgs = await executeEnrichArgs(this.metadata.lifecycle, this.metadata.name, args, this.extractConfig(env));
+    let enrichedArgs = await executeEnrichArgs(this.metadata.lifecycle, this.metadata.name, args, this.extractConfig(env), env);
 
     // Apply argument transformations using declarative flagMappings
     let transformedArgs: string[];
@@ -866,8 +1029,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       let commandPath = this.metadata.cliCommand;
 
       // Try to resolve full path via PATH first
-      const { getCommandPath } = await import('../../utils/processes.js');
-      const resolvedPath = await getCommandPath(this.metadata.cliCommand);
+      // Reuse the memoized PATH lookup (shared with the shadow check) so launch costs one lookup.
+      const memoizedMatches = await this.getPathMatches();
+      let resolvedPath: string | null = memoizedMatches?.[0] ?? null;
+      if (!resolvedPath) {
+        const { getCommandPath } = await import('../../utils/processes.js');
+        resolvedPath = await getCommandPath(this.metadata.cliCommand);
+      }
       if (resolvedPath) {
         commandPath = isWindows && /[ \t,;=()&|<>^%[\]{}]/.test(resolvedPath) ? `"${resolvedPath}"` : resolvedPath;
         logger.debug(`Resolved command path: ${resolvedPath}`);
@@ -1002,7 +1170,9 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
             this.renderSessionEnd();
 
-            if (code === 0) {
+            // Claude handles the launcher's intentional SIGTERM and exits with 128 + 15.
+            const switched = this.metadata.name === 'claude' && code === 143 && process.env.CODEMIE_CLAUDE_SWITCHING === '1';
+            if (code === 0 || switched) {
               resolve();
             } else {
               reject(new Error(`${this.displayName} exited with code ${code}`));
@@ -1125,7 +1295,27 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // Fixed proxy port (e.g., for stable MCP auth URLs across restarts)
     const port = env.CODEMIE_PROXY_PORT ? parseInt(env.CODEMIE_PROXY_PORT, 10) : undefined;
 
+    // An SSO launch's proxy takes that launch's analytics: a per-launch key guards its intake and the destination
+    // names where they go. Own fields, never `gatewayKey`: model routes stay open and the key reaches no log line.
+    // The owner is filled in by setupProxy(), which can wait for the stored login.
+    // SSO launch, stated by the provider's auth type: the provider authenticates by SSO and the launch's auth method
+    // is SSO or unset (an SSO provider's default). A JWT launch, or any other auth method on that provider, gets none.
+    const authMethod = env.CODEMIE_AUTH_METHOD?.trim();
+    const provider = env.CODEMIE_PROVIDER ? ProviderRegistry.getProvider(env.CODEMIE_PROVIDER) : undefined;
+    const isSsoLaunch = provider?.authType === 'sso' && (!authMethod || authMethod === 'sso');
+    const sessionAnalytics = !isSsoLaunch
+      ? {}
+      : {
+          analyticsKey: randomBytes(32).toString('hex'),
+          analyticsDestination: {
+            project: env.CODEMIE_PROJECT?.trim() ?? '',
+            environmentUrl: env.CODEMIE_SYNC_API_URL?.trim() ?? '',
+            owner: '',
+          },
+        };
+
     return {
+      ...sessionAnalytics,
       targetApiUrl,
       port,
       clientType: this.metadata.ssoConfig?.clientType || 'unknown',
@@ -1156,6 +1346,36 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
+   * The login of an SSO launch's analytics, from one lookup of the stored login the proxy forwards with (the sync
+   * environment's first, then the target's — the proxy's own order): its signed-in email (the owner) and its API base
+   * (the environment). Both empty when there is no login; the owner is empty when it names none. Never throws.
+   */
+  private async sessionAnalyticsLogin(
+    env: NodeJS.ProcessEnv,
+    targetApiUrl: string
+  ): Promise<{ owner: string; environmentUrl: string }> {
+    try {
+      const [{ resolveSSOAuthForUrl }, { withVerifiedOwner }, { resolveEmailFromCredentials }] = await Promise.all([
+        import('@/providers/plugins/sso/auth/index.js'),
+        import('@/providers/core/credential-owner.js'),
+        import('@/agents/core/identity-resolver.js'),
+      ]);
+      const credentials =
+        (env.CODEMIE_URL ? await resolveSSOAuthForUrl(env.CODEMIE_URL) : null) ??
+        (await resolveSSOAuthForUrl(targetApiUrl));
+      if (!credentials) return { owner: '', environmentUrl: '' };
+      return {
+        // The owner as every other caller reads it: the identity token's claim, else the backend's answer.
+        owner: resolveEmailFromCredentials(await withVerifiedOwner(credentials)).trim(),
+        environmentUrl: credentials.apiUrl?.trim() ?? '',
+      };
+    } catch (error) {
+      logger.debug(`[BaseAgentAdapter] session analytics login lookup failed: ${error instanceof Error ? error.name : 'error'}`);
+      return { owner: '', environmentUrl: '' };
+    }
+  }
+
+  /**
    * Centralized proxy setup
    * Works for ALL agents based on their metadata
    */
@@ -1168,6 +1388,23 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     try {
       // Build proxy configuration
       const config = this.buildProxyConfig(env);
+      // Model requests carry the branch in `X-CodeMie-Branch`: cut to its ticket keys when the launch folder is reduced.
+      config.branch = await branchToSend(config.branch, process.cwd());
+      if (config.analyticsDestination) {
+        // The environment of a launch is the analytics API base of the login the proxy forwards with: the sync API URL
+        // when the profile sets one, else that login's apiUrl (an ai-run-sso profile sets only CODEMIE_URL).
+        const login = await this.sessionAnalyticsLogin(env, config.targetApiUrl);
+        config.analyticsDestination.owner = login.owner;
+        config.analyticsDestination.environmentUrl ||= login.environmentUrl;
+        // A destination names an environment and an owner. Without either (no stored login, or one that names no
+        // owner) this launch carries no session-proxy destination at all: nothing is recorded under an empty owner
+        // that no signed-in proxy would ever match, and the connector / background path keeps the session as before.
+        if (!config.analyticsDestination.owner || !config.analyticsDestination.environmentUrl) {
+          logger.debug('[BaseAgentAdapter] no login for session analytics; the launch carries no session-proxy destination');
+          delete config.analyticsDestination;
+          delete config.analyticsKey;
+        }
+      }
 
       // Create and start the proxy
       this.proxy = new CodeMieProxy(config);
@@ -1184,6 +1421,32 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       // Update environment with proxy URL
       env.CODEMIE_BASE_URL = url;
       env.CODEMIE_API_KEY = 'proxy-handled';
+
+      // The single place a launch learns its session proxy's analytics intake (SSO launches only): the hook path and
+      // the agent-specific launchers read these, and add nothing but their own variables afterwards.
+      if (config.analyticsKey && config.analyticsDestination) {
+        // A JWT session's off marker inherited from the parent shell would win over this launch's own intake.
+        delete env.CODEMIE_SESSION_ANALYTICS_OFF;
+        env.CODEMIE_SESSION_ANALYTICS_URL = url;
+        env.CODEMIE_SESSION_ANALYTICS_KEY = config.analyticsKey;
+        env.CODEMIE_SESSION_ANALYTICS_OWNER = config.analyticsDestination.owner;
+        // The hook process records the same environment; CODEMIE_SYNC_API_URL stays as the profile set it (session sync
+        // reads it).
+        env.CODEMIE_SESSION_ANALYTICS_ENV_URL = config.analyticsDestination.environmentUrl;
+      } else if (env.CODEMIE_AUTH_METHOD === 'jwt') {
+        // A JWT launch has no CodeMie login to report analytics with: the marker stops every hook of this launch
+        // (the connector's included) from sending, and the user is told once. Session sync is untouched.
+        env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
+        // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
+        // (the ACP variants, whose streams are the protocol's).
+        if (!this.metadata.silentMode) {
+          process.stderr.write(
+            `${chalk.yellow(
+              'Analytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.'
+            )}\n`
+          );
+        }
+      }
     } catch (error) {
       const errorMessage = error instanceof Error ? error.message : String(error);
       throw new Error(`Proxy setup failed: ${errorMessage}`);

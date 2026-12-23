@@ -1,0 +1,10 @@
+{"schema":1,"branch":"EPMCDME-16961-remote-control","head":"532d949d11e70b7b501e6f3c3eb9468c381212ed","runner":"npm","started_at":"2026-12-02T00:00:00Z","completed_at":"2026-12-02T00:01:00Z","status":"PASSED","drift_detected":false,"gates":[
+{"id":"license-check","source":"guide","status":"PASS","duration_ms":4114,"command":"npm run license-check","exit_code":0},
+{"id":"lint","source":"guide","status":"PASS","duration_ms":19930,"command":"npm run lint","exit_code":0},
+{"id":"typecheck","source":"guide","status":"PASS","duration_ms":7375,"command":"npm run typecheck","exit_code":0},
+{"id":"build","source":"guide","status":"SKIPPED","command":"npm run build","notes":"Guide Skip if: pure docs edit; diff only touches README.md and docs/*.md"},
+{"id":"unit","source":"guide","status":"SKIPPED","command":"npx vitest run --project unit","notes":"Guide Skip if: doc-only change"},
+{"id":"integration","source":"guide","status":"SKIPPED","command":"npx vitest run --project cli","notes":"Doc-only change; no integration impact"},
+{"id":"commitlint","source":"hook","status":"PASS","duration_ms":1343,"command":"npm run commitlint:last","exit_code":0},
+{"id":"secrets","source":"hook","status":"SKIPPED","command":"npm run validate:secrets","notes":"Not run locally (needs Docker/Gitleaks); CI runs it unconditionally"}
+],"failures":{}}

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 12,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Five cooperating components of the otlp-spool subsystem changed: the hooks append path in spool-io (new no-project branch binding the reduction decision under the session lock), the shared bounded hold extracted as holdOrSettleReductionLocked, the SessionStatus schema and normalizer (new sticky reductionScanned field), the analytics-folder move (new folderReductionLocked decision gate that holds the move when undecided and reads the folder hook stamp), the hook-record decoder (analytics_reduction surfaced, top level or inside raw), and the Copilot usage enrichment producer reading the bound decision. One subsystem, but several shared spool primitives used by both the forwarder and the local-folder path." },
+    { "dimension": "technical_risk", "reason": "Base L: the closest precedent is the existing forwarder unbound hold (reductionFieldLocked, EPMCDME-17748), which was reused, but it did not cover the local-mode append path or the folder move, so the fix adds new lock-scoped decision logic, a persisted status field, and fail-closed handling of unreadable/undecodable folder hook files. The defect is a privacy leak (prompt-reduced native telemetry written raw), so the security/compliance red flag bumps it to XL. Error-path cases (unreadable folder file, undecodable line, hold expiry) are enumerated and covered by new assertions in existing test suites." },
+    { "dimension": "file_change_estimate", "reason": "12 files changed (471+/24-): 5 source files and 5 test files under src/providers/plugins/sso/proxy/plugins/ (otlp-spool and plugins/__tests__), plus 2 architecture docs. All appear to be modifications of existing files; the 11-15 band maps to XL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: security/compliance requirement (prompt-reduction privacy leak, fail-closed behavior required)."
+  ],
+  "split_recommendation": null
+}

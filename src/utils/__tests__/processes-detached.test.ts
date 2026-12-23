@@ -29,6 +29,16 @@ describe('spawnDetached', () => {
     expect(spawnMock.mock.calls[0][2].windowsHide).toBeUndefined();
   });
 
+  it('hands a stderr file descriptor to the child, its stdin and stdout ignored', () => {
+    spawnDetached('node', ['x.js'], { stdio: ['ignore', 'ignore', 7] });
+    expect(spawnMock.mock.calls[0][2].stdio).toEqual(['ignore', 'ignore', 7]);
+  });
+
+  it('ignores every stream by default', () => {
+    spawnDetached('node');
+    expect(spawnMock.mock.calls[0][2].stdio).toBe('ignore');
+  });
+
   it('returns -1 when the child has no pid', () => {
     spawnMock.mockReturnValue({ pid: undefined, unref: vi.fn(), on: vi.fn() });
     expect(spawnDetached('node')).toBe(-1);

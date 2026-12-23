@@ -1,0 +1,51 @@
+{
+  "schema": 1,
+  "task": "Slice 2 of 3: proxy connect asks which profile background sessions report to and stores its project and environment address by value, consent becomes per project with a stored refusal, exclusions/--scope/disable apply to background sessions only, and released flags whose meaning changes get deprecation notices.",
+  "generated": "2026-12-02T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 4, "label": "L" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Base L: the connect orchestrator (profile choice, daemon match/respawn), the connection record and daemon state, the background destination builder with the shared profile order, hook credentials and project resolution, the consent store with its connect-side writers and consent commands, and the deprecation registry. Bumped to XL because the consent store, the connection record and the profile order are shared utilities with wide fan-out (seven consent readers, 18 record readers, 27 destination references) and the change reaches Claude Code, Copilot and Claude Desktop background collection. Not XXL: single repo, no cross-service contract."
+    },
+    {
+      "dimension": "requirements_clarity",
+      "reason": "The four outcomes are stated, but several design decisions are open: where the stored destination lives so it survives a daemon stop; how per-project consent relates to the existing per-folder store and its all-folders entry; the on-disk form of a stored refusal; which released forms (--scope, --include-personal-subscriptions, consent grant path/--all/--project, connect and --yes without --profile) get a registry deprecation versus the plain notice slice 1 used; and whether adjacent proposal items (setup stops when the profile has no project or access, confirmation when changing the chosen project, disconnect keeping project and consent, Copilot on its own GitHub login) belong to this slice."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "Base L: no precedent for a destination persisted by value (the connection record deliberately holds no project or address), three sites derive the destination independently and must agree, and daemonMatchesRequest restarts the daemon on a project difference. Closest pattern is the all-folders consent entry with its sentinel for older builds; it covers a positive entry only, not a refusal. Mixed-version homes are a real hazard: one unknown consent entry shape makes the whole store unreadable for every reader, and an older CLI's record normalisation drops unknown fields. Bumped to XL because consent decides whether session data is sent at all (privacy/compliance), and a wrong match sends data the user refused. Also in play: 218 connect tests assert the behaviour being changed, and the deprecation registry's release gate is dated 29 days out."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "Roughly 13-16 source files modified across proxy commands, analytics-collection, agent core evidence/credentials/event-fields and the spool plugins, plus CHANGELOG and about 8-10 existing test files that assert the active-profile fallback and the consent question flow; 3-5 new files (profile prompt, stored-destination handling, tests). Multiple subsystems, few new files, so XL rather than XXL. The project L example (profile-provider-decoupling) reached XXL here only through its data-migration bump, which is not applied in this assessment."
+    },
+    {
+      "dimension": "affected_layers",
+      "reason": "CLI surface (connect prompt, consent commands, notices), service logic in agent core (consent matching, hook login, project resolution), on-disk persistence with shape changes to the connection record and consent store, and the proxy daemon's state and spool consent readers. Three to four layers including a persisted-format change; the analytics API contract is unchanged."
+    }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: touches core shared utilities (consent store, connection record, profile order) and affects several agents' background collection",
+    "Technical Risk bumped from L to XL: consent/compliance requirement — a stored refusal and per-project matching decide whether session data leaves the machine"
+  ],
+  "split_recommendation": null
+}

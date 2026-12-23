@@ -43,10 +43,27 @@ vi.mock('@/utils/exec.js', async (importOriginal) => {
   return { ...actual, exec: vi.fn(actual.exec) };
 });
 
-vi.mock('../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../../providers/core/codemie-auth-helpers.js')>()),
-  getStoredAnalyticsCredentials: vi.fn(async () => ({ credentials: { cookies: { session: 'abc' } } })),
-}));
+// The stored analytics login is a cookie record for the SSO URL.
+vi.mock('../../../providers/plugins/sso/auth/index.js', async (importOriginal) => {
+  const { toSSOAuth } = await import('../../../providers/plugins/sso/auth/selection.js');
+  return {
+    ...(await importOriginal<typeof import('../../../providers/plugins/sso/auth/index.js')>()),
+    resolveAnalyticsSSOAuth: vi.fn(async (ssoUrl: string) =>
+      toSSOAuth({ type: 'cookie', record: { cookies: { session: 'abc' }, apiUrl: ssoUrl } }, ssoUrl)),
+  };
+});
+
+// The analytics clients' retry backoff (1 s, 2 s, 5 s per failed send) is shortened to 1 ms: the deadline and
+// abort checks around each sleep stay real. A test that needs the real wait sets `realBackoff`.
+let realBackoff = false;
+vi.mock('../../../providers/plugins/sso/session/bounded-request.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../providers/plugins/sso/session/bounded-request.js')>();
+  return {
+    ...actual,
+    backoffWithin: vi.fn((ms: number, bounds: Parameters<typeof actual.backoffWithin>[1]) =>
+      actual.backoffWithin(realBackoff ? ms : Math.min(ms, 1), bounds)),
+  };
+});
 
 const { processEvent, createHookCommand } = await import('../hook.js');
 const { deliverSessionRecord } = await import('../hook/delivery.js');
@@ -234,6 +251,7 @@ function endMetricOkOthersHang(): { endMetricAt: number[]; abortedAt: number[]; 
 }
 
 beforeEach(() => {
+  realBackoff = false;
   for (const key of Object.keys(process.env)) {
     if (key.startsWith('CODEMIE_')) vi.stubEnv(key, undefined);
   }
@@ -964,7 +982,12 @@ describe('SessionEnd inside the agent hook process', () => {
     delete process.env.CODEMIE_WRAPPER_PID;
     const times = endMetricOkOthersHang();
 
-    await onFakeClock(() => runHook({ ...syntheticEnd(), endTimeFromActivity: undefined, reason: 'exit' }, session, { CODEMIE_SESSION_END_SYNC_BUDGET_MS: '700' }));
+    // The fake clock stands still until the sync's first request is in flight (bounded real wait): slow real I/O
+    // before it must not spend the 700 ms budget, or the sync is skipped and nothing is left to abort.
+    await onFakeClock(
+      () => runHook({ ...syntheticEnd(), endTimeFromActivity: undefined, reason: 'exit' }, session, { CODEMIE_SESSION_END_SYNC_BUDGET_MS: '700' }),
+      { while: () => times.othersStarted === 0, maxRealMs: 10_000 }
+    );
 
     expect(times.endMetricAt).toHaveLength(1);
     expect(times.abortedAt.length).toBeGreaterThan(0);
@@ -1434,6 +1457,7 @@ describe('SessionEnd inside the agent hook process', () => {
   }
 
   it('generation B\'s SessionEnd over generation A\'s live completed record left undelivered, the server down (503): A stays queued under a name the start pass lists, unmarked; the next healthy start delivers it', async () => {
+    realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
     const a = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
     const id = a.sessionId;
     writeRecord(a);
@@ -1590,6 +1614,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a SessionEnd that met a failing server is delivered by the next start: once, then nothing more', async () => {
+    realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
     const session = baseRecord();
     writeRecord(session);
     writeDeltas(session.sessionId, [{ timestamp: session.startTime + SECOND }]);
@@ -1687,8 +1712,9 @@ describe('SessionEnd inside the agent hook process', () => {
   it('a start with no stored credentials leaves an undelivered record in place: no request, no attempt, never renamed unsent', async () => {
     const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
     writeRecord(session);
-    const { getStoredAnalyticsCredentials } = await import('../../../providers/core/codemie-auth-helpers.js');
-    vi.mocked(getStoredAnalyticsCredentials).mockResolvedValue(null);
+    const { resolveAnalyticsSSOAuth } = await import('../../../providers/plugins/sso/auth/index.js');
+    const storedAuth = vi.mocked(resolveAnalyticsSSOAuth).getMockImplementation();
+    vi.mocked(resolveAnalyticsSSOAuth).mockResolvedValue(null);
     const nextStart = { CODEMIE_URL: HOST, CODEMIE_BASE_URL: API, CODEMIE_TARGET_API_URL: UPSTREAM, CODEMIE_PROFILE_NAME: 'work', CODEMIE_CLI_VERSION: '9.9.9' };
     const attempts: Array<number | string | undefined> = [];
     try {
@@ -1697,7 +1723,7 @@ describe('SessionEnd inside the agent hook process', () => {
         attempts.push(existsSync(join(sessionsDir, `${session.sessionId}.json`)) ? readRecord(session.sessionId).deliveryRealAttempts : 'renamed');
       }
     } finally {
-      vi.mocked(getStoredAnalyticsCredentials).mockImplementation(async () => ({ credentials: { cookies: { session: 'abc' } } }) as Awaited<ReturnType<typeof getStoredAnalyticsCredentials>>);
+      vi.mocked(resolveAnalyticsSSOAuth).mockImplementation(storedAuth!);
     }
 
     expect(attempts).toEqual([undefined, undefined, undefined, undefined]);
@@ -2015,6 +2041,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start whose requests are all answered 503 and whose 10 s deadline ends between two tries spends no attempt', async () => {
+    realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
     clearLogs();
     const session = endMetricAndConversationRecord();
     writeDeltas(session.sessionId, [{ timestamp: session.startTime + SECOND }]);
@@ -2736,7 +2763,15 @@ describe('SessionStart source=clear closes the previous generation', () => {
     writeRecord(session);
     const before = Date.now();
 
-    await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    // The close delivers within GENERATION_CLOSE_BUDGET_MS of wall-clock time; on a loaded CI runner the real send can
+    // outlast it, and an undelivered generation is queued under a fresh id instead of moved aside. Hold the clock still
+    // so this test sees the delivered case it is about; timers stay real, so the send itself still runs.
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      await processEvent({ ...clearStart(), source: 'resume' }, config(session));
+    } finally {
+      vi.useRealTimers();
+    }
 
     const movedPath = join(sessionsDir, `completed_${session.sessionId}-gen-resumed-over.json`);
     expect(existsSync(movedPath)).toBe(true);
@@ -3002,7 +3037,7 @@ describe('the own-record step at exit', () => {
         finishedAt = Date.now();
       });
       while (finishedAt === undefined && Date.now() - exitStart < 30 * SECOND) {
-        await vi.advanceTimersByTimeAsync(25);
+        await vi.advanceTimersByTimeAsync(5);
         await new Promise((resolve) => realSetTimeout(resolve, 1));
       }
       await step;
@@ -3361,20 +3396,22 @@ describe('one server id per run: the start metric\'s session_id', () => {
     const { processStartedAt } = await import('../../../utils/processes.js');
     writeFileSync(lockPath, JSON.stringify({ pid: process.pid, startedAt: processStartedAt() }));
     const controller = new AbortController();
+    const lockWrites = vi.mocked(writeFile).mock.calls;
+    let callsAtAbort = 0;
     respond = (metric) => {
-      if (metric.attributes.status === 'started') controller.abort();
+      if (metric.attributes.status === 'started') {
+        callsAtAbort = lockWrites.length;
+        controller.abort();
+      }
       return ok();
     };
     clearLogs();
 
-    let elapsedMs = Number.NaN;
-    await onFakeClock(async () => {
-      const startedAt = Date.now();
-      await processEvent(startEvent('codemie-start-id'), config(session, { abortSignal: controller.signal }));
-      elapsedMs = Date.now() - startedAt;
-    });
+    await onFakeClock(() => processEvent(startEvent('codemie-start-id'), config(session, { abortSignal: controller.signal })));
 
-    expect(elapsedMs).toBeLessThan(2 * SECOND);
+    expect(controller.signal.aborted).toBe(true);
+    // Any exclusive create here means the cancelled start-id step entered the lock attempt loop.
+    expect(lockWrites.slice(callsAtAbort).filter(([path]) => String(path) === lockPath)).toEqual([]);
     expect(readRecord(session.sessionId).startMetricSessionId).toBeUndefined();
     expect(vi.mocked(logger.warn).mock.calls.some(([line]) => String(line).includes(
       `start metric id of ${session.sessionId} not stored: record locked`

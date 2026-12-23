@@ -167,4 +167,47 @@ describe('GatewayKeyPlugin', () => {
       expect(ctx.metadata).toEqual({ gatewayKeyValidated: true, gatewayKeyClient: 'codex-desktop' });
     });
   });
+
+  describe('a session proxy carrying an analytics key', () => {
+    const ANALYTICS_KEY = 'test-analytics-key-session';
+
+    function sessionContext(gatewayKey?: string): PluginContext {
+      return {
+        config: {
+          targetApiUrl: 'https://upstream.example.com',
+          gatewayKey,
+          analyticsKey: ANALYTICS_KEY,
+          analyticsDestination: { project: 'p', environmentUrl: 'https://env.example.com', owner: 'o@example.com' },
+        },
+        logger,
+      };
+    }
+
+    it('model request without the analytics key is still served', async () => {
+      const interceptor = plugin.createInterceptor(sessionContext());
+      const ctx = makeProxyContext();
+      const { res } = makeMockRes();
+
+      const result = await interceptor.handleRequest!(ctx, {} as any, res, {} as any);
+
+      expect(result).toBe(false);
+      expect(res.end).not.toHaveBeenCalled();
+    });
+
+    it('analytics key is absent from every log call', async () => {
+      const spies = (['debug', 'info', 'warn', 'error'] as const).map((level) => vi.spyOn(logger, level));
+      try {
+        for (const gatewayKey of [undefined, 'test-gateway-key']) {
+          const interceptor = plugin.createInterceptor(sessionContext(gatewayKey));
+          const { res } = makeMockRes();
+          await interceptor.handleRequest!(makeProxyContext(`Bearer ${ANALYTICS_KEY}`), {} as any, res, {} as any);
+        }
+        const logged = spies.flatMap((spy) => spy.mock.calls).map((call) => JSON.stringify(call));
+        expect(logged.length).toBeGreaterThan(0);
+        expect(logged.filter((line) => line.includes(ANALYTICS_KEY))).toEqual([]);
+      } finally {
+        spies.forEach((spy) => spy.mockRestore());
+      }
+    });
+  });
 });

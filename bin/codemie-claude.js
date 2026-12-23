@@ -1,18 +1,34 @@
 #!/usr/bin/env node
 
-/**
- * Claude Code Agent Entry Point
- * Direct entry point for codemie-claude command
- */
+import { handleClaudeProfileSwitch } from './claude-profile-switch.js';
 
-import { AgentCLI } from '../dist/agents/core/AgentCLI.js';
-import { AgentRegistry } from '../dist/agents/registry.js';
+async function main() {
+  if (await handleClaudeProfileSwitch(process.argv[1], process.argv.slice(2))) return;
 
-const agent = AgentRegistry.getAgent('claude');
-if (!agent) {
-  console.error('✗ Claude agent not found in registry');
-  process.exit(1);
+  const { AgentCLI } = await import('../dist/agents/core/AgentCLI.js');
+  const { AgentRegistry } = await import('../dist/agents/registry.js');
+  const agent = AgentRegistry.getAgent('claude');
+  if (!agent) {
+    throw new Error('Claude agent not found in registry.');
+  }
+  await new AgentCLI(agent).run(process.argv);
 }
 
-const cli = new AgentCLI(agent);
-await cli.run(process.argv);
+try {
+  await main();
+} catch (error) {
+  // No process.exit: the log file is written asynchronously and must flush.
+  process.exitCode = 1;
+  try {
+    const { createErrorContext, formatErrorForUser } = await import('../dist/utils/errors.js');
+    const { logger } = await import('../dist/utils/logger.js');
+    const { sanitizeLogArgs } = await import('../dist/utils/security.js');
+    const context = createErrorContext(error);
+    // logger.error stringifies non-Error values, so an object would be logged as [object Object].
+    logger.error('Failed to launch codemie-claude', JSON.stringify(sanitizeLogArgs(context)[0]));
+    console.error(formatErrorForUser(context));
+  } catch {
+    // dist/ is unavailable, for example in an unbuilt checkout.
+    console.error(error instanceof Error ? error.message : String(error));
+  }
+}

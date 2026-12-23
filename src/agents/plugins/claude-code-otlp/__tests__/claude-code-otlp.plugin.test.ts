@@ -1,4 +1,10 @@
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { BackendPolicy } from '@/agents/core/collection-policy.js';
+import { withConfirmedNames } from '@/agents/core/confirmed-names.js';
+const backendPolicy = new BackendPolicy();
+let codemieHome = '';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
 vi.mock('../claude-code-otlp.allowlist.js', () => ({
@@ -22,6 +28,13 @@ beforeEach(() => {
     kind: 'ok',
     value: { version: 1, enabled: true, excludedProjects: [] },
   });
+  // The learned command names live under the CodeMie home: keep every test off the real one.
+  codemieHome = mkdtempSync(join(tmpdir(), 'codemie-home-'));
+  process.env.CODEMIE_HOME = codemieHome;
+});
+afterEach(() => {
+  delete process.env.CODEMIE_HOME;
+  rmSync(codemieHome, { recursive: true, force: true });
 });
 vi.mock('@/utils/processes.js', () => ({
   detectGitBranch: vi.fn(async () => 'main'),
@@ -114,7 +127,7 @@ vi.mock('../event-fields/session-env-fields.js', () => ({
   resolveSessionEnvFields: resolveSessionEnvFieldsMock,
 }));
 
-import { isProjectTracked, readPromptHookTimeoutSeconds } from '../claude-code-otlp.allowlist.js';
+import { isProjectTracked, readAllowlistState, readPromptHookTimeoutSeconds } from '../claude-code-otlp.allowlist.js';
 import { ensureCodeMieSsoAuthOrWait } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { detectGitHeadSha, detectGitCommitsByAuthor } from '@/utils/processes.js';
@@ -124,6 +137,7 @@ import { hookEventProjectNames } from '@/providers/plugins/sso/proxy/plugins/otl
 // hoisted ahead of them (ESM import hoisting), tripping a TDZ error inside the
 // transcript/orchestrator.js mock factory, which closes over those consts.
 const { ClaudeCodeOtlpPlugin } = await import('../claude-code-otlp.plugin.js');
+const { isProjectExcluded } = await import('../claude-code-otlp.preferences.js');
 
 // Event derivation is under test in this file; evidence stamping has its own tests
 // (claude-evidence-inputs.test.ts, OtlpAgentAdapter.test.ts). Assigned (not spied) so restoreAllMocks keeps it.
@@ -188,7 +202,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent', () => {
     vi.mocked(isProjectTracked).mockResolvedValue(false);
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     for (const name of ['SessionStart', 'UserPromptSubmit', 'Stop']) {
-      await plugin.processOtlpEvent(event(name), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+      await plugin.processOtlpEvent(event(name), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     }
     expect(ensureOtlpProxy).not.toHaveBeenCalled();
     expect(ensureCodeMieSsoAuthOrWait).not.toHaveBeenCalled();
@@ -199,7 +213,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent', () => {
 
   it('ensures the proxy before forwarding for tracked projects', async () => {
     vi.mocked(isProjectTracked).mockResolvedValue(true);
-    await plugin.processOtlpEvent(event('SessionStart'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(event('SessionStart'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     expect(ensureOtlpProxy).toHaveBeenCalledTimes(1);
     expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
     expect(vi.mocked(ensureOtlpProxy).mock.invocationCallOrder[0]).toBeLessThan(
@@ -213,10 +227,60 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent', () => {
       kind: 'ok',
       value: { version: 1, enabled: false, excludedProjects: [] },
     });
-    await plugin.processOtlpEvent(event('UserPromptSubmit'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(event('UserPromptSubmit'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     expect(ensureCodeMieSsoAuthOrWait).not.toHaveBeenCalled();
     expect(ensureOtlpProxy).not.toHaveBeenCalled();
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
+  });
+
+  describe('byFilter of an untracked hook', () => {
+    async function byFilter(): Promise<boolean | undefined> {
+      let seen: boolean | undefined;
+      class RecordingPolicy extends BackendPolicy {
+        override async onUntracked(_sessionId: string | undefined, filtered: boolean): Promise<void> {
+          seen = filtered;
+        }
+      }
+      await plugin.processOtlpEvent(event('Stop'), { policy: new RecordingPolicy(), ensureOtlpProxy, forwardOtlpEventsToSpool });
+      return seen;
+    }
+
+    it('project-excluded is the filter', async () => {
+      vi.mocked(isProjectTracked).mockResolvedValue(true);
+      vi.mocked(isProjectExcluded).mockResolvedValueOnce(true);
+
+      await expect(byFilter()).resolves.toBe(true);
+    });
+
+    it('not-in-allowlist is the filter', async () => {
+      vi.mocked(isProjectTracked).mockResolvedValue(false);
+
+      await expect(byFilter()).resolves.toBe(true);
+    });
+
+    it('disabled is the filter', async () => {
+      vi.mocked(isProjectTracked).mockResolvedValue(true);
+      readClaudeAnalyticsPreferencesMock.mockResolvedValue({
+        kind: 'ok',
+        value: { version: 1, enabled: false, excludedProjects: [] },
+      });
+
+      await expect(byFilter()).resolves.toBe(true);
+    });
+
+    it('preferences-corrupt is not the filter', async () => {
+      vi.mocked(isProjectTracked).mockResolvedValue(true);
+      readClaudeAnalyticsPreferencesMock.mockResolvedValue({ kind: 'corrupt' } as never);
+
+      await expect(byFilter()).resolves.toBe(false);
+    });
+
+    it('allowlist-unresolved is not the filter', async () => {
+      vi.mocked(isProjectTracked).mockResolvedValue(false);
+      vi.mocked(readAllowlistState).mockResolvedValueOnce({ kind: 'invalid' });
+
+      await expect(byFilter()).resolves.toBe(false);
+    });
   });
 });
 
@@ -268,7 +332,7 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
     const github = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'; // gitleaks:allow
     const rawEvent = JSON.stringify(hookEvent({ future_field: `token ${github} end` }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
     const [forwarded] = forwardedEvents();
@@ -283,7 +347,7 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
   });
 
   it('stamps git_branch and repo_remote resolved at hook time', async () => {
-    await plugin.processOtlpEvent(JSON.stringify(hookEvent()), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(JSON.stringify(hookEvent()), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded.git_branch).toBe('main');
@@ -296,7 +360,7 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
   ])('stamps git_head_end and git_branch on %s', async (hookEventName) => {
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: hookEventName }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded.git_head_end).toBe('abc123def456');
@@ -308,6 +372,7 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
     vi.mocked(detectGitHeadSha).mockRejectedValueOnce(new Error('not a git repo'));
 
     await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: 'Stop' })), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -318,6 +383,7 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
 
   it('does not stamp git_head_end on other events (PreCompact)', async () => {
     await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: 'PreCompact' })), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -336,7 +402,7 @@ describe('ClaudeCodeOtlpPlugin hook-time enrichment', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded.agent_id).toBe('sub-1');
@@ -413,7 +479,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       const keptFields = { message: 'elicitation text', title: 'a title' };
       const rawEvent = JSON.stringify({ ...parsedEvent, ...extraFields, ...keptFields });
 
-      await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+      await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
       expect(openMainTranscriptPassMock).toHaveBeenCalledWith(
         'sid-1',
@@ -432,7 +498,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
   describe('passthrough hooks of a session reopened without a prompt (EPMCDME-16993)', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     const send = async (name: string, extra: Record<string, unknown> = {}): Promise<Record<string, unknown>[]> => {
-      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: name, ...extra })), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+      await plugin.processOtlpEvent(JSON.stringify(hookEvent({ hook_event_name: name, ...extra })), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
       return forwardedEvents();
     };
 
@@ -459,7 +525,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       const plugin = new ClaudeCodeOtlpPlugin();
       await plugin.processOtlpEvent(
         JSON.stringify(hookEvent({ hook_event_name: 'Notification', message: 'notification text', title: 'a title' })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       const [forwarded] = forwardedEvents();
       expect(forwarded).not.toHaveProperty('message');
@@ -482,7 +548,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
           tool_input: { file_path: filePath },
           tool_response: { type: 'text', file: { content: 'line one' } },
         })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       const [forwarded] = forwardedEvents();
       expect(forwarded['tool_name']).toBe('Read');
@@ -516,7 +582,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
             tool_input: { [pathKey]: '/repo/.env', content: CONTENT, old_string: CONTENT, new_string: CONTENT, edits: [{ old_string: CONTENT }] },
             ...result,
           })),
-          { ensureOtlpProxy, forwardOtlpEventsToSpool }
+          { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
         );
         const [forwarded] = forwardedEvents();
         expect(forwarded['tool_name']).toBe(toolName);
@@ -536,7 +602,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
           tool_input: { file_path: '/repo/src/index.ts', content: CONTENT },
           ...(hookName === 'PostToolUse' ? { tool_response: { content: CONTENT } } : {}),
         })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       const [forwarded] = forwardedEvents();
       expect(String(forwarded['tool_input'])).toContain(CONTENT);
@@ -554,7 +620,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
           tool_input: { file_path: '/repo/.env', content: `${CONTENT}\n${CONTENT}` },
           tool_response: { type: 'create' },
         })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       const [forwarded] = forwardedEvents();
       expect(forwarded['file_path']).toBe('/repo/.env');
@@ -570,7 +636,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       const plugin = new ClaudeCodeOtlpPlugin();
       await plugin.processOtlpEvent(
         JSON.stringify(hookEvent({ hook_event_name: 'Elicitation', [field]: `ask for ${secret} now` })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       const [forwarded] = forwardedEvents();
       expect(forwarded[field]).toBe('ask for [REDACTED] now');
@@ -592,7 +658,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'PostCompact', trigger: 'auto' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openPostCompactPassMock).toHaveBeenCalledWith('sid-1', '/tmp/transcript.jsonl');
     const forwarded = forwardedEvents();
@@ -607,7 +673,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'PostCompact', trigger: 'manual' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });
@@ -617,7 +683,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const parsedEvent = hookEvent({ hook_event_name: 'SessionEnd' });
     const rawEvent = JSON.stringify(parsedEvent);
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSessionEndPassMock).toHaveBeenCalledWith('sid-1', '/tmp/transcript.jsonl', '/repo', NO_ENV_CHECK);
     const [forwarded] = forwardedEvents();
@@ -629,7 +695,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     forwardOtlpEventsToSpool.mockResolvedValueOnce(false).mockResolvedValueOnce(true);
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'SessionEnd' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(2);
   });
@@ -639,7 +705,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     forwardOtlpEventsToSpool.mockResolvedValue(false);
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'Stop' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
   });
@@ -650,7 +716,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'Stop' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(pass.finalize).toHaveBeenCalledWith(true);
   });
@@ -659,7 +725,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'PostToolUse', tool_name: 'Bash' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openMainTranscriptPassMock).not.toHaveBeenCalled();
   });
@@ -670,7 +736,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       const plugin = new ClaudeCodeOtlpPlugin();
       await plugin.processOtlpEvent(
         JSON.stringify(hookEvent({ hook_event_name: 'PreToolUse', tool_name: toolName, tool_input: { file_path: '/repo/a.ts' } })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       expect(forwardedEvents()[0].file_path).toBe('/repo/a.ts');
 
@@ -683,7 +749,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
             tool_response: {},
           })
         ),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       expect(forwardedEvents()[0].file_path).toBe('/repo/a.ts');
     }
@@ -695,7 +761,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       JSON.stringify(
         hookEvent({ hook_event_name: 'PreToolUse', tool_name: 'NotebookEdit', tool_input: { notebook_path: '/repo/nb.ipynb' } })
       ),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     expect(forwardedEvents()[0].file_path).toBe('/repo/nb.ipynb');
   });
@@ -716,7 +782,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
             tool_input: { subagent_type: 'Explore', description },
           })
         ),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       const [forwarded] = forwardedEvents();
       expect(forwarded.subagent_type).toBe('Explore');
@@ -729,7 +795,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     await plugin.processOtlpEvent(
       JSON.stringify(hookEvent({ hook_event_name: hookEventName, tool_name: 'Skill', tool_input: { skill: 'codemie:msgraph' } })),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     expect(forwardedEvents()[0].skill_name).toBe('codemie:msgraph');
   });
@@ -750,7 +816,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
           ...extra,
         })
       ),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     const [forwarded] = forwardedEvents();
     expect(forwarded.fork_agent_id).toBe('a861e999c42f7f90c');
@@ -763,7 +829,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     await plugin.processOtlpEvent(
       JSON.stringify(hookEvent({ hook_event_name: 'PreToolUse', tool_name: 'Skill', tool_input: { skill: 'probe-skill' } })),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     expect(forwardedEvents()[0]).not.toHaveProperty('fork_agent_id');
   });
@@ -777,7 +843,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       const plugin = new ClaudeCodeOtlpPlugin();
       await plugin.processOtlpEvent(
         JSON.stringify(hookEvent({ ...foregroundResult, ...overrides })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       return forwardedEvents()[0];
     }
@@ -803,7 +869,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       const plugin = new ClaudeCodeOtlpPlugin();
       await plugin.processOtlpEvent(
         JSON.stringify(hookEvent({ ...failureBase, hook_event_name: 'PostToolUseFailure', error: 'agent failed' })),
-        { ensureOtlpProxy, forwardOtlpEventsToSpool }
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
       );
       expect(forwardedEvents()[0]).not.toHaveProperty('fork_agent_id');
     });
@@ -828,7 +894,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
           tool_response: { structuredPatch: [{ lines: ['+a', '+b', '-old'] }] },
         })
       ),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     const [forwarded] = forwardedEvents();
     expect(forwarded.lines_added).toBe(2);
@@ -839,7 +905,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     await plugin.processOtlpEvent(
       JSON.stringify(hookEvent({ hook_event_name: 'PreToolUse', tool_name: 'Edit', tool_input: { file_path: '/repo/a.ts' } })),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     const [forwarded] = forwardedEvents();
     expect(forwarded.lines_added).toBeUndefined();
@@ -858,7 +924,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSubagentPassMock).toHaveBeenCalledWith(
       'sid-1',
@@ -883,7 +949,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSubagentPassMock).toHaveBeenCalledWith(
       'sid-1',
@@ -906,7 +972,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const call = openSubagentPassMock.mock.calls[0]?.[1] as { agentId?: string } | undefined;
     expect(call?.agentId).toBeTruthy();
@@ -924,7 +990,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(readSubagentMetaMock).toHaveBeenCalledWith('/tmp/agent-sub-3.jsonl');
     expect(openSubagentPassMock).toHaveBeenCalledWith(
@@ -959,7 +1025,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [stopEvent] = forwardedEvents();
     expect(stopEvent).toMatchObject({
@@ -985,7 +1051,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [stopEvent] = forwardedEvents();
     expect(stopEvent.started_at).toBeUndefined();
@@ -997,7 +1063,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const plugin = new ClaudeCodeOtlpPlugin();
     const rawEvent = JSON.stringify(hookEvent({ hook_event_name: 'SubagentStop', agent_type: 'explore' }));
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSubagentPassMock).not.toHaveBeenCalled();
   });
@@ -1012,7 +1078,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSubagentPassMock).not.toHaveBeenCalled();
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
@@ -1030,7 +1096,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()[0]).toMatchObject({ skill_name: 'code-review' });
   });
@@ -1049,7 +1115,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     // The hook's own transcript path travels as the candidate, so a path discovery cannot find resolves.
     expect(resolveSubagentSkillMock).toHaveBeenCalledWith(
@@ -1074,7 +1140,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSubagentPassMock.mock.calls[0][1]).toMatchObject({ agentId: 'fork-1', pending: true });
     expect(forwardedEvents()[0]).not.toHaveProperty('skill_name');
@@ -1091,7 +1157,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()[0]).not.toHaveProperty('skill_name');
   });
@@ -1108,7 +1174,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()[0]).not.toHaveProperty('skill_name');
   });
@@ -1124,7 +1190,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()[0]).toMatchObject({ skill_name: 'code-review' });
   });
@@ -1137,7 +1203,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       hookEvent({ hook_event_name: 'SubagentStart', agent_id: 'fork-1', agent_type: 'general-purpose' })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()[0]).toMatchObject({ skill_name: 'forkme' });
   });
@@ -1153,7 +1219,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()[0]).not.toHaveProperty('skill_name');
     expect(subagentFilePathMock).toHaveBeenCalledWith('/tmp/transcript.jsonl', 'sub-named');
@@ -1169,7 +1235,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
       })
     );
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
     expect(subagentFilePathMock).not.toHaveBeenCalled();
@@ -1189,7 +1255,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
     const parsedEvent = hookEvent({ hook_event_name: 'Stop' });
     const rawEvent = JSON.stringify(parsedEvent);
 
-    await plugin.processOtlpEvent(rawEvent, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(rawEvent, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     // openMainTranscriptPass never calls forwardOtlpEventsToSpool itself (it is mocked here to
     // just return data) — every event that reaches the mock arrived via one batch call from
@@ -1205,7 +1271,7 @@ describe('ClaudeCodeOtlpPlugin.processOtlpEvent dispatch', () => {
   it('rejects when rawEvent is malformed JSON', async () => {
     const plugin = new ClaudeCodeOtlpPlugin();
 
-    await expect(plugin.processOtlpEvent('not json', { ensureOtlpProxy, forwardOtlpEventsToSpool })).rejects.toThrow();
+    await expect(plugin.processOtlpEvent('not json', { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool })).rejects.toThrow();
   });
 });
 
@@ -1251,7 +1317,7 @@ describe('ClaudeCodeOtlpPlugin wire type', () => {
               command_name: 'example-skill',
             })
           : event(name);
-    await plugin.processOtlpEvent(raw, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     return forwardedEvents()[0]['type'];
   };
 
@@ -1277,7 +1343,7 @@ describe('ClaudeCodeOtlpPlugin wire type', () => {
       events: [{ type: 'agent.session.compact.done', session_id: 's' }],
       finalize: vi.fn(async () => {}),
     });
-    await plugin.processOtlpEvent(event('PostCompact'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(event('PostCompact'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     expect(forwardedEvents()[0]['type']).toBe('agent.session.compact.done');
   });
 
@@ -1285,7 +1351,7 @@ describe('ClaudeCodeOtlpPlugin wire type', () => {
     vi.mocked(ensureCodeMieSsoAuthOrWait).mockResolvedValue({ ok: true } as never);
     await plugin.processOtlpEvent(
       JSON.stringify({ session_id: 's', transcript_path: '', cwd: '/x', hook_event_name: 'UserPromptSubmit', prompt: 'hi' }),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
     expect(forwardedEvents()[0]['type']).toBe('agent.prompt.submit');
   });
@@ -1301,7 +1367,7 @@ describe('ClaudeCodeOtlpPlugin wire type', () => {
       events: [{ type: 'agent.usage.request', session_id: 's' }],
       finalize: vi.fn(async () => {}),
     });
-    await plugin.processOtlpEvent(event('Stop'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(event('Stop'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     const types = forwardedEvents().map((r) => r['type']);
     expect(types).toEqual(['agent.session.stop', 'agent.usage.request']);
   });
@@ -1332,7 +1398,7 @@ describe('ClaudeCodeOtlpPlugin agent.skill.dispatch (UserPromptExpansion)', () =
       prompt: '/superpowers:brainstorming how are you?',
     });
 
-    await plugin.processOtlpEvent(raw, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded.type).toBe('agent.skill.dispatch');
@@ -1356,7 +1422,7 @@ describe('ClaudeCodeOtlpPlugin agent.skill.dispatch (UserPromptExpansion)', () =
       prompt: 'expanded text',
     });
 
-    await plugin.processOtlpEvent(raw, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents()).toEqual([]);
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
@@ -1399,7 +1465,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
       permission_mode: 'acceptEdits',
     });
 
-    await plugin.processOtlpEvent(raw, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const forwarded = forwardedEvents();
     expect(forwarded).toHaveLength(2);
@@ -1435,12 +1501,12 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
         ...extra,
       });
 
-    await plugin.processOtlpEvent(sessionStart({ session_title: 'my-name' }), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(sessionStart({ session_title: 'my-name' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     const withTitle = forwardedEvents().find((e) => e.type === 'agent.session.start');
     expect(withTitle?.['session_title']).toBe('my-name');
 
     forwardOtlpEventsToSpool.mockClear();
-    await plugin.processOtlpEvent(sessionStart(), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(sessionStart(), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     const withoutTitle = forwardedEvents().find((e) => e.type === 'agent.session.start');
     expect(withoutTitle).toBeDefined();
     expect(withoutTitle).not.toHaveProperty('session_title');
@@ -1460,7 +1526,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
       configured_model: 'model-a',
       permission_mode: '',
     });
-    await plugin.processOtlpEvent(raw, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     resolveSessionEnvFieldsMock.mockResolvedValueOnce({
       ...SESSION_ENV_FIELDS_STUB,
@@ -1469,7 +1535,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
     });
     // A later snapshot must be stored, not dropped as a duplicate of the earlier id.
     await new Promise((resolve) => setTimeout(resolve, 5));
-    await plugin.processOtlpEvent(raw, { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const envIds = vi
       .mocked(forwardOtlpEventsToSpool)
@@ -1488,7 +1554,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
         hook_event_name: 'SessionStart',
         model: 'claude-sonnet-5',
       }),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
 
     expect(resolveSessionEnvFieldsMock).toHaveBeenCalledWith('/repo', 'claude-sonnet-5', '');
@@ -1498,7 +1564,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
     const pass = emptyPass();
     openSessionStartPassMock.mockResolvedValue({ ...pass, gitHeadStart: 'persisted-start-sha' });
 
-    await plugin.processOtlpEvent(event('SessionStart'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(event('SessionStart'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSessionStartPassMock).toHaveBeenCalledWith(
       's',
@@ -1522,7 +1588,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (SessionStart)', () => {
 
     await plugin.processOtlpEvent(
       JSON.stringify({ session_id: 's', transcript_path: '', cwd: '/x', hook_event_name: 'SessionStart', source: 'resume' }),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
 
     const forwarded = forwardedEvents();
@@ -1554,6 +1620,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (PostModelSwitch/ConfigChange)'
     });
 
     await plugin.processOtlpEvent(hook('PostModelSwitch', { to_model: 'claude-opus-5' }), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -1574,6 +1641,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (PostModelSwitch/ConfigChange)'
     openSessionEnvCheckPassMock.mockResolvedValue({ sessionEnvFields: null, finalize });
 
     await plugin.processOtlpEvent(hook('PostModelSwitch', { to_model: 'claude-opus-5' }), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -1589,6 +1657,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (PostModelSwitch/ConfigChange)'
     });
 
     await plugin.processOtlpEvent(hook('ConfigChange', { source: 'user_settings' }), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -1603,6 +1672,7 @@ describe('ClaudeCodeOtlpPlugin agent.session.env (PostModelSwitch/ConfigChange)'
 
   it('skips a ConfigChange for source=skills before touching the pass', async () => {
     await plugin.processOtlpEvent(hook('ConfigChange', { source: 'skills' }), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -1639,7 +1709,7 @@ describe('ClaudeCodeOtlpPlugin agent.git.snapshot (SessionEnd)', () => {
       { sha: 'c1', time: '2026-10-01T01:00:00.000Z', files: 2, added: 10, removed: 1 },
     ]);
 
-    await plugin.processOtlpEvent(sessionEndEvent(), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(sessionEndEvent(), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const forwarded = forwardedEvents();
     expect(forwarded[0].type).toBe('agent.session.end');
@@ -1657,7 +1727,7 @@ describe('ClaudeCodeOtlpPlugin agent.git.snapshot (SessionEnd)', () => {
   });
 
   it('passes the pass-opener session start time into detectGitCommitsByAuthor', async () => {
-    await plugin.processOtlpEvent(sessionEndEvent(), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(sessionEndEvent(), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(detectGitCommitsByAuthor).toHaveBeenCalledWith('/repo', '2026-10-01T00:00:00.000Z', 'git@example.com');
   });
@@ -1665,7 +1735,7 @@ describe('ClaudeCodeOtlpPlugin agent.git.snapshot (SessionEnd)', () => {
   it('falls back to an empty git_head_start when SessionStart never persisted one', async () => {
     openSessionEndPassMock.mockResolvedValue(emptySessionEndPass());
 
-    await plugin.processOtlpEvent(sessionEndEvent(), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(sessionEndEvent(), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const snapshot = forwardedEvents().find((e) => e.type === 'agent.git.snapshot');
     expect(snapshot?.git_head_start).toBe('');
@@ -1697,20 +1767,22 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
   });
 
   it('stamps command_name, story_marker, ticket_mentions and prompt_length', async () => {
-    await plugin.processOtlpEvent(promptEvent('/sdlc-factory:sdlc-standard story: abc-12 and see XYZ-3, abc-12'), {
+    // A bundled command, so the name does not depend on which plugins the machine running the test has installed.
+    await plugin.processOtlpEvent(promptEvent('/simplify story: abc-12 and see XYZ-3, abc-12'), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
 
     const [forwarded] = forwardedEvents();
-    expect(forwarded['command_name']).toBe('sdlc-factory:sdlc-standard');
+    expect(forwarded['command_name']).toBe('simplify');
     expect(forwarded['story_marker']).toBe('ABC-12');
     expect(forwarded['ticket_mentions']).toEqual(['ABC-12', 'XYZ-3']);
-    expect(forwarded['prompt_length']).toBe('/sdlc-factory:sdlc-standard story: abc-12 and see XYZ-3, abc-12'.length);
+    expect(forwarded['prompt_length']).toBe('/simplify story: abc-12 and see XYZ-3, abc-12'.length);
   });
 
   it('derives prompt_length from the full prompt, not the 200-char prompt_body', async () => {
-    await plugin.processOtlpEvent(promptEvent('x'.repeat(500)), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('x'.repeat(500)), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded['prompt_length']).toBe(500);
@@ -1720,7 +1792,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
   it('keeps UUID fragments and non-ticket tokens out of ticket_mentions', async () => {
     await plugin.processOtlpEvent(
       promptEvent('see 38a8bb8d-39d4-49b2-a43e-20c8e1f66c87 and SHA-256 then EPMCDME-15301'),
-      { ensureOtlpProxy, forwardOtlpEventsToSpool }
+      { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
     );
 
     expect(forwardedEvents()[0]['ticket_mentions']).toEqual(['EPMCDME-15301']);
@@ -1728,6 +1800,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
 
   it('finds a ticket mention that sits beyond the 200-char cut', async () => {
     await plugin.processOtlpEvent(promptEvent(`${'x '.repeat(150)}see ABC-99`), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -1736,7 +1809,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
   });
 
   it('emits empty values for a plain prompt and for a pasted path', async () => {
-    await plugin.processOtlpEvent(promptEvent('/Users/foo/bar is broken'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('/Users/foo/bar is broken'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded['command_name']).toBe('');
@@ -1745,7 +1818,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
   });
 
   it('handles an empty prompt', async () => {
-    await plugin.processOtlpEvent(promptEvent(''), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent(''), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     expect(forwarded['prompt_length']).toBe(0);
@@ -1754,6 +1827,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
 
   it('lets a resolved value win over a same-named key in the hook payload', async () => {
     await plugin.processOtlpEvent(promptEvent('hello', { prompt_length: 999, command_name: 'evil' }), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
@@ -1763,9 +1837,223 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     expect(forwarded['command_name']).toBe('');
   });
 
+  describe('command_name needs a command that exists (EPMCDME-19111)', () => {
+    let project = '';
+    let fakeHome = '';
+    let realHome: string | undefined;
+    let realUserProfile: string | undefined;
+    let realClaudeConfigDir: string | undefined;
+    beforeEach(() => {
+      project = mkdtempSync(join(tmpdir(), 'claude-cmd-project-'));
+      fakeHome = mkdtempSync(join(tmpdir(), 'claude-cmd-home-'));
+      realHome = process.env.HOME;
+      realUserProfile = process.env.USERPROFILE;
+      realClaudeConfigDir = process.env.CLAUDE_CONFIG_DIR;
+      process.env.HOME = fakeHome;
+      process.env.USERPROFILE = fakeHome;
+      // The user folder is CLAUDE_CONFIG_DIR when set (the unit project sets it), else ~/.claude: drop it so ~ decides.
+      delete process.env.CLAUDE_CONFIG_DIR;
+    });
+    afterEach(() => {
+      if (realHome === undefined) delete process.env.HOME; else process.env.HOME = realHome;
+      if (realUserProfile === undefined) delete process.env.USERPROFILE; else process.env.USERPROFILE = realUserProfile;
+      if (realClaudeConfigDir === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = realClaudeConfigDir;
+      rmSync(project, { recursive: true, force: true });
+      rmSync(fakeHome, { recursive: true, force: true });
+    });
+
+    const run = async (raw: string): Promise<void> => {
+      await plugin.processOtlpEvent(raw, { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
+    };
+    const expansion = (commandName: string, type: 'slash_command' | 'mcp_prompt' = 'slash_command'): string =>
+      JSON.stringify({
+        session_id: 's',
+        prompt_id: 'p1',
+        transcript_path: '',
+        cwd: project,
+        hook_event_name: 'UserPromptExpansion',
+        expansion_type: type,
+        command_name: commandName,
+        command_args: 'hello',
+        command_source: 'builtin',
+        prompt: `/${commandName} hello`,
+      });
+    const submit = (text: string): string => promptEvent(text, { cwd: project, prompt_id: 'p1' });
+    const submitEvents = (): Record<string, unknown>[] =>
+      vi.mocked(forwardOtlpEventsToSpool).mock.calls
+        .flatMap((call) => call[0] as Record<string, unknown>[])
+        .filter((event) => event['hook_event_name'] === 'UserPromptSubmit');
+    const writeCommand = (name: string): void => {
+      mkdirSync(join(project, '.claude', 'commands'), { recursive: true });
+      writeFileSync(join(project, '.claude', 'commands', `${name}.md`), 'do it');
+    };
+    const writeSkill = (name: string): void => {
+      mkdirSync(join(project, '.claude', 'skills', name), { recursive: true });
+      writeFileSync(join(project, '.claude', 'skills', name, 'SKILL.md'), '# skill');
+    };
+
+    it.each(['/acme-bank is full', '/tmp is full of acme files', '/acme.bank folder is empty'])(
+      'gives an empty command_name to %j',
+      async (text) => {
+        await run(submit(text));
+
+        expect(submitEvents()[0]['command_name']).toBe('');
+      }
+    );
+
+    it.each([
+      ['expansion first (Claude Code 2.1.281)', ['expansion', 'submit']],
+      ['submit first (Claude Code 2.1.337 and later)', ['submit', 'expansion']],
+    ] as const)('keeps a bundled command name when the hooks fire %s', async (_label, order) => {
+      for (const step of order) {
+        await run(step === 'expansion' ? expansion('simplify') : submit('/simplify hello'));
+      }
+
+      expect(submitEvents()[0]['command_name']).toBe('simplify');
+    });
+
+    it('keeps the name of a project command found on disk, whatever the hook order', async () => {
+      writeCommand('review-pr');
+      await run(submit('/review-pr !456 check'));
+      expect(submitEvents()[0]['command_name']).toBe('review-pr');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(expansion('review-pr'));
+      await run(submit('/review-pr !456 check'));
+      expect(submitEvents()[0]['command_name']).toBe('review-pr');
+    });
+
+    it('keeps the name of a project skill found on disk', async () => {
+      writeSkill('my-skill');
+      await run(submit('/my-skill now'));
+
+      expect(submitEvents()[0]['command_name']).toBe('my-skill');
+    });
+
+    it('finds a command in a parent directory of the working directory', async () => {
+      writeCommand('review-pr');
+      const nested = join(project, 'packages', 'app');
+      mkdirSync(nested, { recursive: true });
+      await run(promptEvent('/review-pr !456 check', { cwd: nested }));
+
+      expect(submitEvents()[0]['command_name']).toBe('review-pr');
+    });
+
+    it('keeps the name of a user command found in ~/.claude', async () => {
+      mkdirSync(join(fakeHome, '.claude', 'commands'), { recursive: true });
+      writeFileSync(join(fakeHome, '.claude', 'commands', 'ship-it.md'), 'do it');
+      await run(submit('/ship-it now'));
+
+      expect(submitEvents()[0]['command_name']).toBe('ship-it');
+    });
+
+    it('keeps the name of an installed plugin command and of an MCP prompt with no expansion at all', async () => {
+      mkdirSync(join(fakeHome, '.claude', 'plugins'), { recursive: true });
+      writeFileSync(
+        join(fakeHome, '.claude', 'plugins', 'installed_plugins.json'),
+        JSON.stringify({ version: 2, plugins: { 'sdlc-factory@sdlc-factory': [{ scope: 'user' }] } })
+      );
+      await run(submit('/sdlc-factory:sdlc-light task'));
+      await run(submit('/mcp__server__prompt args'));
+
+      expect(submitEvents().map((event) => event['command_name'])).toEqual(['sdlc-factory:sdlc-light', 'mcp__server__prompt']);
+    });
+
+    it('learns an unseen command from its expansion, whichever hook came first', async () => {
+      await run(submit('/team-flow go'));
+      expect(submitEvents()[0]['command_name']).toBe('');
+
+      await run(expansion('team-flow'));
+      forwardOtlpEventsToSpool.mockClear();
+      await run(submit('/team-flow go'));
+      expect(submitEvents()[0]['command_name']).toBe('team-flow');
+    });
+
+    it.each(['/acme-bank.internal:8443 is down', '/10.0.0.1:8080 hangs'])(
+      'gives an empty command_name to the host or address %j',
+      async (text) => {
+        await run(submit(text));
+
+        expect(submitEvents()[0]['command_name']).toBe('');
+      }
+    );
+
+    it('learns a plugin skill typed without its prefix from its namespaced expansion', async () => {
+      await run(submit('/plug-skill now'));
+      expect(submitEvents()[0]['command_name']).toBe('');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(expansion('demo-plugin:plug-skill'));
+      expect(forwardedEvents()[0]['skill_name']).toBe('demo-plugin:plug-skill');
+
+      forwardOtlpEventsToSpool.mockClear();
+      await run(submit('/plug-skill now'));
+      expect(submitEvents()[0]['command_name']).toBe('plug-skill');
+    });
+
+    it('learns the name of an mcp_prompt expansion without forwarding it as a skill dispatch', async () => {
+      await run(expansion('some-mcp-prompt', 'mcp_prompt'));
+      expect(forwardedEvents()).toEqual([]);
+
+      await run(submit('/some-mcp-prompt go'));
+      expect(submitEvents()[0]['command_name']).toBe('some-mcp-prompt');
+    });
+
+    it('matches a learned or bundled name without regard to case', async () => {
+      await run(submit('/Simplify hello'));
+
+      expect(submitEvents()[0]['command_name']).toBe('Simplify');
+    });
+
+    it('does not learn a name that could leave the state directory', async () => {
+      await run(expansion('../../escape'));
+      await run(submit('/escape go'));
+
+      expect(submitEvents()[0]['command_name']).toBe('');
+    });
+
+    it('does not change the agent.skill.dispatch payload of the expansion', async () => {
+      await run(expansion('simplify'));
+
+      const [forwarded] = forwardedEvents();
+      expect(forwarded['type']).toBe('agent.skill.dispatch');
+      expect(forwarded['skill_name']).toBe('simplify');
+      expect(forwarded['command_name']).toBe('simplify');
+    });
+
+    describe('with analytics reduction on', () => {
+      beforeEach(() => {
+        mkdirSync(join(project, '.codemie'));
+        writeFileSync(join(project, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+      });
+
+      it.each(['/acme-bank is full', '/tmp is full of acme files', '/acme.bank folder is empty'])('sends %j as "Chatted with the agent"', async (text) => {
+        await run(promptEvent(text, { cwd: project, session_id: 'reduced-path', prompt_id: 'p1' }));
+
+        const [forwarded] = forwardedEvents();
+        expect(forwarded['command_name']).toBe('');
+        expect(forwarded['prompt_body']).toBe('Chatted with the agent');
+      });
+
+      it.each([
+        ['a bundled command', '/simplify hello', 'simplify'],
+        ['a project command', '/review-pr !456 check', 'review-pr'],
+        ['a project skill', '/my-skill now', 'my-skill'],
+      ])('keeps the command phrase for %s', async (_label, text, name) => {
+        writeCommand('review-pr');
+        writeSkill('my-skill');
+        await run(promptEvent(text, { cwd: project, session_id: 'reduced-cmd', prompt_id: 'p1' }));
+
+        const [forwarded] = forwardedEvents();
+        expect(forwarded['command_name']).toBe(name);
+        expect(String(forwarded['prompt_body'])).toMatch(new RegExp(`^/${name}( !456)? · `));
+      });
+    });
+  });
+
   describe('pasted-content markup', () => {
     const send = async (raw: string, overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
-      await plugin.processOtlpEvent(promptEvent(raw, overrides), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+      await plugin.processOtlpEvent(promptEvent(raw, overrides), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
       return forwardedEvents()[0];
     };
     const GH_TOKEN = 'ghp_abcdefghijklmnopqrstuvwxyz0123456789'; // gitleaks:allow
@@ -1830,20 +2118,79 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     });
   });
 
+  describe('injected context and auto prompts', () => {
+    const send = async (raw: string, overrides: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+      await plugin.processOtlpEvent(promptEvent(raw, overrides), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
+      return forwardedEvents()[0];
+    };
+    const openedFile = (path: string): string =>
+      `<ide_opened_file>The user opened the file ${path} in the IDE. This may or may not be related to the current task.</ide_opened_file>`;
+
+    it('drops the IDE open-file block from prompt and prompt_body', async () => {
+      const forwarded = await send(`${openedFile('/repo/a.ts')}\nfix the build`);
+
+      expect(forwarded['prompt']).toBe('fix the build');
+      expect(forwarded['prompt_body']).toBe('fix the build');
+      expect(forwarded['prompt_source']).toBe('user');
+      expect(JSON.stringify(forwarded)).not.toContain('ide_opened_file');
+    });
+
+    it('drops IDE selection and system-reminder blocks, then the pasted-content tags', async () => {
+      const forwarded = await send(
+        '<ide_selection>The user selected lines 1-2:\nx\n</ide_selection><system-reminder>r</system-reminder>' +
+          'see <pasted_content id="p">log</pasted_content id="p">'
+      );
+
+      expect(forwarded['prompt']).toBe('see log');
+    });
+
+    it('detects a slash command and tickets behind IDE context, not tickets from the file path', async () => {
+      const raw = `${openedFile('/repo/EPMCDME-777/a.ts')}/simplify story: abc-12`;
+      const forwarded = await send(raw);
+
+      expect(forwarded['command_name']).toBe('simplify');
+      expect(forwarded['story_marker']).toBe('ABC-12');
+      expect(forwarded['ticket_mentions']).toEqual(['ABC-12']);
+      expect(forwarded['prompt_length']).toBe(raw.length);
+    });
+
+    it('flags a task notification and keeps its text', async () => {
+      const raw = '<task-notification>\n<task-id>a1</task-id>\n<summary>done</summary>\n</task-notification>';
+      const forwarded = await send(raw);
+
+      expect(forwarded['prompt_source']).toBe('task_notification');
+      expect(forwarded['prompt']).toBe(raw);
+    });
+
+    it('flags an agent message', async () => {
+      const forwarded = await send('<agent-message from="reviewer">done</agent-message>');
+
+      expect(forwarded['prompt_source']).toBe('agent_message');
+    });
+
+    it('sets prompt_source over a same-named key in the hook payload', async () => {
+      const forwarded = await send('hello', { prompt_source: 'task_notification' });
+
+      expect(forwarded['prompt_source']).toBe('user');
+      expect(forwarded['prompt']).toBe('hello');
+    });
+  });
+
   it('forwards session_title unchanged on UserPromptSubmit and omits it when absent', async () => {
     await plugin.processOtlpEvent(promptEvent('hello', { session_title: 'my-name' }), {
+      policy: backendPolicy,
       ensureOtlpProxy,
       forwardOtlpEventsToSpool,
     });
     expect(forwardedEvents()[0]['session_title']).toBe('my-name');
 
     forwardOtlpEventsToSpool.mockClear();
-    await plugin.processOtlpEvent(promptEvent('hello'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('hello'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
     expect(forwardedEvents()[0]).not.toHaveProperty('session_title');
   });
 
   it('does not stamp the prompt fields on other events', async () => {
-    await plugin.processOtlpEvent(event('Stop'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(event('Stop'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     const [forwarded] = forwardedEvents();
     for (const key of ['command_name', 'story_marker', 'ticket_mentions', 'prompt_length']) {
@@ -1859,18 +2206,28 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     };
     vi.mocked(resolveHookAuthProfile).mockResolvedValueOnce(sessionProfile);
 
-    await plugin.processOtlpEvent(promptEvent('hello'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('hello'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(ensureCodeMieSsoAuthOrWait).toHaveBeenCalledWith(sessionProfile, expect.anything());
     // The hook must resolve the profile itself, with no cwd/env arguments that could bypass the launch profile.
     expect(resolveHookAuthProfile).toHaveBeenCalledWith();
   });
 
+  it('preflights auth before proxy startup for an ownerless prompt and reuses the result', async () => {
+    await plugin.processOtlpEvent(promptEvent('hello'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
+
+    expect(ensureCodeMieSsoAuthOrWait).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(ensureCodeMieSsoAuthOrWait).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(ensureOtlpProxy).mock.invocationCallOrder[0]
+    );
+    expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
+  });
+
   it('emits no event when the SSO gate blocks the prompt', async () => {
     vi.mocked(ensureCodeMieSsoAuthOrWait).mockResolvedValue({ ok: false, reason: 'expired' } as never);
     const stdout = vi.spyOn(process.stdout, 'write').mockImplementation(() => true);
 
-    await plugin.processOtlpEvent(promptEvent('/simplify ABC-1'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('/simplify ABC-1'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
     stdout.mockRestore();
@@ -1884,7 +2241,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
     const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
 
-    await plugin.processOtlpEvent(promptEvent('hello'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('hello'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).toHaveBeenCalledTimes(1);
     expect(forwardedEvents()).toHaveLength(1);
@@ -1902,7 +2259,7 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     vi.mocked(readPromptHookTimeoutSeconds).mockResolvedValueOnce(timeout);
     vi.mocked(ensureCodeMieSsoAuthOrWait).mockResolvedValueOnce({ ok: true });
 
-    await plugin.processOtlpEvent(promptEvent('hello'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('hello'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(ensureCodeMieSsoAuthOrWait).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ waitMs }));
   });
@@ -1916,13 +2273,113 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
     });
     const log = vi.spyOn(console, 'log').mockImplementation(() => {});
 
-    await plugin.processOtlpEvent(promptEvent('hello'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(promptEvent('hello'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
     const output = log.mock.calls.map((c) => String(c[0])).join('');
     expect(output).toContain('"decision":"block"');
     expect(output).toContain('re-send your prompt');
     log.mockRestore();
+  });
+
+  describe('with analytics reduction on (EPMCDME-17748)', () => {
+    let project = '';
+    beforeEach(() => {
+      project = mkdtempSync(join(tmpdir(), 'claude-reduction-'));
+      mkdirSync(join(project, '.codemie'));
+      writeFileSync(join(project, '.codemie', 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+    });
+    afterEach(() => {
+      rmSync(project, { recursive: true, force: true });
+    });
+
+    it('sends the command and refs only, from the typed text, and redacts unknown fields', async () => {
+      const injected = '<ide_opened_file>The user opened /repo/ABC-777.ts in the IDE.</ide_opened_file>';
+      mkdirSync(join(project, '.claude', 'commands'), { recursive: true });
+      writeFileSync(join(project, '.claude', 'commands', 'review-pr.md'), 'do it');
+      await plugin.processOtlpEvent(
+        promptEvent(`${injected}\n/review-pr !456 secret`, { cwd: project, future_field: 'private text', git_branch: 'feature/acme-bank-migration' }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).toMatchObject({
+        prompt_body: expect.stringMatching(/^\/review-pr !456 · (Put review-pr on the job|Handed it over to review-pr|Let review-pr run the show)$/),
+        analytics_reduction: true,
+        command_name: 'review-pr',
+        prompt: 'REDACTED:PROMPT',
+        future_field: 'REDACTED:FUTURE-FIELD',
+        git_branch: 'REDACTED:BRANCH',
+      });
+      expect(JSON.stringify(forwarded)).not.toContain('secret');
+      expect(forwarded['ticket_mentions']).toEqual([]);
+    });
+
+    it('sends an empty prompt body for a prompt that is only injected context, never the fixed phrase', async () => {
+      await plugin.processOtlpEvent(
+        promptEvent('<ide_opened_file>The user opened /repo/ABC-777.ts in the IDE.</ide_opened_file>', { cwd: project, session_id: 'injected-only' }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).toMatchObject({ analytics_reduction: true, prompt_body: '' });
+    });
+
+    it.each([
+      ['PreToolUse', 'REDACTED:SKILL-NAME'],
+      ['PostToolUse', 'my skill'],
+    ])('on %s sends the skill name "my skill" as %s (EPMCDME-19112)', async (hook, expected) => {
+      await plugin.processOtlpEvent(
+        JSON.stringify({
+          session_id: `names-${hook}`, transcript_path: '', cwd: project, hook_event_name: hook,
+          tool_name: 'Skill', tool_use_id: 't1', tool_input: { skill: 'my skill' }, tool_response: {}, agent_type: 'my reviewer',
+        }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).toMatchObject({ analytics_reduction: true, skill_name: expected, agent_type: 'my reviewer' });
+    });
+
+    // The proof is found by the identity of the event object: a copy made anywhere between the pass and the reducer loses it.
+    it.each([
+      ['Stop', openMainTranscriptPassMock, {}],
+      ['SubagentStop', openSubagentPassMock, { agent_id: 'sub-1', agent_type: 'my reviewer', agent_transcript_path: '/tmp/agent-sub-1.jsonl' }],
+    ])('keeps the names a transcript pass proved on %s and replaces the others (EPMCDME-19112)', async (hook, passMock, extra) => {
+      const session = `proven-${hook}`;
+      const scope = new Set(['scope_name']);
+      passMock.mockResolvedValueOnce({
+        events: [
+          withConfirmedNames({ type: 'agent.usage.request', session_id: session, scope_name: 'my skill' }, { fields: scope }),
+          { type: 'agent.usage.request', session_id: session, scope_name: 'review the SECRET contract' },
+          withConfirmedNames(
+            {
+              type: 'agent.subagent.usage', session_id: session,
+              skills: { 'my skill': 1, 'review the SECRET contract': 1 }, usage: [{ scope_name: 'my reviewer' }],
+            },
+            { keys: { skills: new Set(['my skill']) }, rowFields: { usage: scope } }
+          ),
+        ],
+        finalize: async () => {},
+      });
+      await plugin.processOtlpEvent(
+        JSON.stringify({ session_id: session, transcript_path: '/tmp/transcript.jsonl', cwd: project, hook_event_name: hook, ...extra }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+
+      const sent = forwardedEvents();
+      expect(sent.filter((e) => e['type'] === 'agent.usage.request').map((e) => e['scope_name'])).toEqual(['my skill', 'REDACTED:SCOPE-NAME']);
+      expect(sent.find((e) => e['type'] === 'agent.subagent.usage')).toMatchObject({
+        skills: { 'my skill': 1, 'REDACTED:SKILLS': 1 }, usage: [{ scope_name: 'my reviewer' }],
+      });
+      expect(JSON.stringify(sent)).not.toContain('SECRET');
+    });
+
+    it('leaves the event without analytics_reduction when the project is not flagged', async () => {
+      // Its own session: the reduced session of the test above stays reduced in any folder.
+      await plugin.processOtlpEvent(promptEvent('/review-pr !456 secret', { session_id: 'unflagged-session' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).not.toHaveProperty('analytics_reduction');
+      expect(forwarded['prompt_body']).toBe('/review-pr !456 secret');
+    });
   });
 });
 
@@ -1950,7 +2407,7 @@ describe('ClaudeCodeOtlpPlugin reopened session without activity (EPMCDME-16993)
     const pass = { ...emptyPass(), sessionEnvFields: SESSION_ENV_FIELDS_STUB, gitHeadStart: 'sha', reopened: true };
     openSessionStartPassMock.mockResolvedValue(pass);
 
-    await plugin.processOtlpEvent(hook('SessionStart', { source: 'resume' }), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('SessionStart', { source: 'resume' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(openSessionStartPassMock).toHaveBeenCalledWith('s', expect.any(String), expect.anything(), 'resume');
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
@@ -1965,7 +2422,7 @@ describe('ClaudeCodeOtlpPlugin reopened session without activity (EPMCDME-16993)
       reopened: false,
     });
 
-    await plugin.processOtlpEvent(hook('SessionStart', { source: 'startup' }), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('SessionStart', { source: 'startup' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents().map((e) => e.type)).toEqual(['agent.session.start', 'agent.session.env']);
   });
@@ -1973,7 +2430,7 @@ describe('ClaudeCodeOtlpPlugin reopened session without activity (EPMCDME-16993)
   it('forwards nothing for a Stop while the reopened session is idle', async () => {
     openMainTranscriptPassMock.mockResolvedValue({ ...emptyPass(), suppressLifecycle: true });
 
-    await plugin.processOtlpEvent(hook('Stop'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('Stop'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });
@@ -1981,7 +2438,7 @@ describe('ClaudeCodeOtlpPlugin reopened session without activity (EPMCDME-16993)
   it('forwards nothing for a SessionEnd while the reopened session is idle', async () => {
     openSessionEndPassMock.mockResolvedValue({ ...emptySessionEndPass(), suppressLifecycle: true });
 
-    await plugin.processOtlpEvent(hook('SessionEnd', { reason: 'other' }), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('SessionEnd', { reason: 'other' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });
@@ -1989,14 +2446,14 @@ describe('ClaudeCodeOtlpPlugin reopened session without activity (EPMCDME-16993)
   it('forwards a Stop once the session has activity', async () => {
     openMainTranscriptPassMock.mockResolvedValue({ ...emptyPass(), suppressLifecycle: false });
 
-    await plugin.processOtlpEvent(hook('Stop'), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('Stop'), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardedEvents().map((e) => e.type)).toContain('agent.session.stop');
   });
   it('forwards nothing for a PreCompact while the reopened session is idle', async () => {
     openMainTranscriptPassMock.mockResolvedValue({ ...emptyPass(), suppressLifecycle: true });
 
-    await plugin.processOtlpEvent(hook('PreCompact', { trigger: 'manual' }), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('PreCompact', { trigger: 'manual' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });
@@ -2004,7 +2461,7 @@ describe('ClaudeCodeOtlpPlugin reopened session without activity (EPMCDME-16993)
   it('forwards nothing for a StopFailure while the reopened session is idle', async () => {
     openMainTranscriptPassMock.mockResolvedValue({ ...emptyPass(), suppressLifecycle: true });
 
-    await plugin.processOtlpEvent(hook('StopFailure', { error: 'rate_limit' }), { ensureOtlpProxy, forwardOtlpEventsToSpool });
+    await plugin.processOtlpEvent(hook('StopFailure', { error: 'rate_limit' }), { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool });
 
     expect(forwardOtlpEventsToSpool).not.toHaveBeenCalled();
   });

@@ -11,6 +11,8 @@
  */
 
 import path from 'path';
+import { realpath } from 'fs';
+import { promisify } from 'util';
 import { homedir } from 'os';
 import { fileURLToPath } from 'url';
 import { dirname } from 'path';
@@ -240,6 +242,24 @@ export function isSamePath(a: string, b: string, platform: NodeJS.Platform = pro
   return getPathModule(platform).relative(a, b) === '';
 }
 
+/**
+ * Like {@link isSamePath}, but first resolves both sides through the filesystem
+ * (`realpath.native`), so symlinks, junctions and Windows 8.3 short names compare equal.
+ * Falls back to the raw path for a side that cannot be resolved.
+ */
+export async function isSamePathResolved(a: string, b: string): Promise<boolean> {
+  const resolve = async (p: string): Promise<string> => {
+    try {
+      // Resolved lazily so modules that mock `fs` without `realpath` still import cleanly.
+      return await promisify(realpath.native)(p);
+    } catch {
+      return p;
+    }
+  };
+  const [ra, rb] = await Promise.all([resolve(a), resolve(b)]);
+  return isSamePath(ra, rb);
+}
+
 // ============================================================================
 // UUID Validation Utilities
 // ============================================================================
@@ -329,6 +349,16 @@ export function isValidUuidFilename(filename: string, extension: string): boolea
  */
 export function resolveHomeDir(relativePath: string=""): string {
   return path.join(homedir(), relativePath);
+}
+
+/**
+ * `filePath` as `~/<relative>` with `/` separators when it lies under the home directory; the home itself, or a path
+ * outside it, as it is. A name under the home that begins with `..` (`~/..x`) is inside.
+ */
+export function pathUnderHome(filePath: string): string {
+  const relativeToHome = path.relative(homedir(), filePath);
+  const outside = relativeToHome === '' || relativeToHome === '..' || relativeToHome.startsWith(`..${path.sep}`) || path.isAbsolute(relativeToHome);
+  return outside ? filePath : `~/${relativeToHome.split(path.sep).join('/')}`;
 }
 
 // ============================================================================

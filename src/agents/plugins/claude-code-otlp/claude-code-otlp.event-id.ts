@@ -1,4 +1,9 @@
 import { createHash } from 'node:crypto';
+import { keyedDigest } from '@/agents/core/analytics-event-key.js';
+import { canonicalJson } from '@/utils/canonical-json.js';
+import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
+
+export { resetEventKeyCache } from '@/agents/core/analytics-event-key.js';
 
 /**
  * Deterministic `event_id` templates for the Claude Code adapter.
@@ -16,7 +21,7 @@ import { createHash } from 'node:crypto';
  */
 type EventRecord = Record<string, unknown>;
 
-type EventIdTemplate = (payload: EventRecord) => string | null;
+type EventIdTemplate = (payload: EventRecord, reduced: boolean) => string | null;
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
 
@@ -25,37 +30,39 @@ function keyed(prefix: string, ...parts: string[]): string | null {
   return parts.every((part) => part.length > 0) ? [prefix, ...parts].join(':') : null;
 }
 
-/** Stable JSON with object keys sorted at every level, so equal content serialises equally. */
-function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) {
-    return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  }
-  if (value !== null && typeof value === 'object') {
-    const record = value as EventRecord;
-    const entries = Object.keys(record)
-      .sort()
-      .map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`);
-    return `{${entries.join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
+/**
+ * The content-addressed discriminator: SHA-256 (hex) of {@link canonicalJson}, or with `reduced` an
+ * HMAC-SHA256 under the local key, so a reduced event's id cannot confirm a guessed prompt.
+ */
+function contentKey(value: unknown, reduced = false): string {
+  const canonical = canonicalJson(value);
+  return reduced
+    ? keyedDigest(canonical)
+    : createHash('sha256').update(canonical).digest('hex');
 }
 
-/** SHA-256 (hex) of {@link canonicalJson} — the content-addressed discriminator. */
-function contentKey(value: unknown): string {
-  return createHash('sha256').update(canonicalJson(value)).digest('hex');
+/** The summary id's meta part: `[]` without a `price_meta` object, else its discriminator. */
+function priceMetaPart(value: unknown): string[] {
+  if (!value || typeof value !== 'object' || !('models' in value)) {
+    return [];
+  }
+  return [priceMetaDiscriminator(value as PriceMeta)];
 }
 
 const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
   'agent.git.snapshot': (payload) => keyed('git-snapshot', str(payload['git_head_end'])),
   // These two are cumulative: a later pass re-sends them with more tokens/usage, and the backend
   // must store the newer row (it groups by request id / takes the latest subagent row).
-  'agent.usage.request': (payload) => contentKey(payload),
-  'agent.subagent.usage': (payload) => contentKey(payload),
+  'agent.usage.request': (payload, reduced) => contentKey(payload, reduced),
+  'agent.subagent.usage': (payload, reduced) => contentKey(payload, reduced),
+  // A summary re-sent with a changed `price_meta` must be stored again, so its meta key joins the
+  // natural key; without a meta the id is unchanged.
   'agent.session.summary': (payload) =>
     keyed(
       'summary',
       payload['is_final'] === true ? 'final' : 'incremental',
-      str(payload['timestamp']) || str(payload['started_at'])
+      str(payload['timestamp']) || str(payload['started_at']),
+      ...priceMetaPart(payload['price_meta'])
     ),
   'agent.session.compact.done': (payload) => keyed('compact-done', str(payload['timestamp'])),
 };
@@ -69,9 +76,19 @@ const EVENT_ID_TEMPLATES: Record<string, EventIdTemplate> = {
 export function buildClaudeEventId(
   event: EventRecord,
   payload: EventRecord,
-  timestamp: string
+  timestamp: string,
+  options: { reduced: boolean } = { reduced: false }
 ): string {
   const type = str(event['type']);
-  const discriminator = EVENT_ID_TEMPLATES[type]?.(payload) ?? contentKey({ ...payload, timestamp });
+  const discriminator =
+    EVENT_ID_TEMPLATES[type]?.(payload, options.reduced) ?? contentKey({ ...payload, timestamp }, options.reduced);
   return `${type}:${str(event['session_id'])}:${discriminator}`;
+}
+
+/**
+ * The `event_id` of a safety-check usage row recorded by the proxy: one per upstream message, independent of time and
+ * content, so a row written again (a retry after a failed append) dedups instead of counting twice.
+ */
+export function buildClassifierEventId(sessionId: string, messageId: string): string {
+  return `agent.usage.request:${sessionId}:classifier:${messageId}`;
 }

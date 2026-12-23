@@ -14,35 +14,58 @@ import {
   type ConnectOptions,
   type RequestedDaemonConfig,
 } from '../connect-orchestrator.js';
+import { toSSOAuth } from '../../../../providers/plugins/sso/auth/selection.js';
+import type { SSOAuth } from '../../../../providers/plugins/sso/auth/types.js';
 
-vi.mock('../../../../utils/config.js', () => ({
+/** A resolved cookie login for the test profile host. */
+function storedCookieAuth(): SSOAuth {
+  return toSSOAuth({ type: 'cookie', record: { cookies: { session: 't' }, apiUrl: 'https://x.example.com/api' } }, 'https://x.example.com');
+}
+
+vi.mock('../../../../utils/config.js', () => {
+  const load = vi.fn();
+  return {
   ConfigLoader: {
-    load: vi.fn(),
+    load,
     listProfiles: vi.fn(),
     getActiveProfileName: vi.fn(),
-    loadLocalConfigProfile: vi.fn(),
-    loadGlobalConfigProfile: vi.fn(),
+    // No config holds a profile unless a test says otherwise: the profile a connect loads is recorded with no folder.
+    loadLocalConfigProfile: vi.fn(async () => ({})),
+    loadGlobalConfigProfile: vi.fn(async () => ({})),
     resolveProfileIdentity: vi.fn(),
+    // The profile's global analytics project: unless a test says otherwise, the project of the config `load` answers
+    // for that name (read from the mock's implementation, so no `load` call is recorded for it).
+    analyticsProjectOf: vi.fn(async (name?: string) => {
+      const config = await load.getMockImplementation()?.(process.cwd(), name ? { name } : undefined);
+      return (config as { codeMieProject?: string } | undefined)?.codeMieProject;
+    }),
   },
-}));
+  };
+});
 vi.mock('../../../../providers/index.js', () => ({
   ProviderRegistry: { getProvider: vi.fn() },
+}));
+// The account's projects the project access check fetches (the network boundary): an answer with no project lists.
+vi.mock('../../../../providers/core/codemie-auth-helpers.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../providers/core/codemie-auth-helpers.js')>()),
+  fetchCodeMieUserInfo: vi.fn(async () => ({})),
 }));
 vi.mock('../daemon-manager.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../daemon-manager.js')>();
   return {
     isDaemonAlive: actual.isDaemonAlive,
     isOlderDaemon: actual.isOlderDaemon,
+    lacksConsentProtocol: actual.lacksConsentProtocol,
     checkStatus: vi.fn(),
     readState: vi.fn(),
     writeState: vi.fn(),
-    spawnDaemon: vi.fn(),
     stopDaemon: vi.fn(),
     readConnectionRecord: vi.fn(),
     writeConnectionRecord: vi.fn(),
     clearLegacyClientIdentity: vi.fn(),
     hasLegacyClientIdentity: vi.fn(),
     seedConnectionRecord: vi.fn(),
+    spawnDaemon: vi.fn(),
   };
 });
 // The CLI's own version is read from its package.json: every test pins it.
@@ -68,6 +91,8 @@ vi.mock('../connectors/desktop.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/desktop.js')>()),
   writeDesktopConfig: vi.fn(),
   getDesktopBaseDir: vi.fn().mockReturnValue('/mock/desktop/base'),
+  getDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/applied.json'),
+  getCodeMieDesktopConfigPath: vi.fn(async () => '/mock/desktop/base/configLibrary/codemie.json'),
   mapCanonicalToDesktop: vi.fn().mockReturnValue([]),
   summarizeManagedOauthShapes: vi.fn().mockReturnValue({ oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 }),
   describeManagedSettingsOverride: vi.fn().mockReturnValue(null),
@@ -84,6 +109,7 @@ vi.mock('../connectors/omp.js', async (importOriginal) => ({
 vi.mock('../connectors/vscode-claude-code.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/vscode-claude-code.js')>()),
   writeVsCodeClaudeCodeConfig: vi.fn(),
+  getVsCodeClaudeCodeSettingsPath: vi.fn(() => '/mock/vscode/User/settings.json'),
 }));
 vi.mock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/claude-code-otlp.js')>()),
@@ -95,6 +121,11 @@ vi.mock('../connectors/claude-code-otlp.js', async (importOriginal) => ({
     envVars: 9,
     allowlist: ['/repo/project'],
   }),
+}));
+// What each Claude client is configured with today is decided by the detector; a test names the decision it needs.
+vi.mock('../claude-client-config-state.js', () => ({
+  decideVsCodeRoute: vi.fn(async () => 'route'),
+  decideDesktopRoute: vi.fn(async () => 'route'),
 }));
 vi.mock('../connectors/copilot-chat-otlp.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../connectors/copilot-chat-otlp.js')>()),
@@ -121,8 +152,18 @@ vi.mock('../connectors/managed-mcp-remote.js', () => ({
 vi.mock('../../../../providers/integration/setup-ui.js', () => ({
   displaySetupInstructions: vi.fn(),
 }));
-vi.mock('../../../../providers/plugins/sso/sso.auth.js', () => ({
-  CodeMieSSO: vi.fn(),
+// The SSO cookie record stored for each URL the resolver looks up; no JWT and no global record are stored.
+const storedCookies = vi.hoisted(() => vi.fn());
+vi.mock('../../../../utils/security.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../../utils/security.js')>()),
+  CredentialStore: {
+    getInstance: () => ({
+      retrieveSSOCredentials: async (url?: string) => (url === undefined ? null : storedCookies(url)),
+      retrieveJWTCredentials: async () => null,
+      clearSSOCredentials: async () => undefined,
+      clearJWTCredentials: async () => undefined,
+    }),
+  },
 }));
 vi.mock('../../../../cli/commands/skills/setup/sync.js', () => ({
   syncRegisteredSkills: vi.fn().mockResolvedValue(undefined),
@@ -143,6 +184,11 @@ vi.mock('../prompts/analytics-confirmation.js', async (importOriginal) => ({
   promptAnalyticsConfirmation: vi.fn().mockResolvedValue('enable'),
   promptScopeDropConfirmation: vi.fn().mockResolvedValue('confirm'),
 }));
+// The work consent a connect records has its own tests (connect-consent.test.ts); here only the calls are observed.
+vi.mock('../connect-consent.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../connect-consent.js')>()),
+  recordConnectConsent: vi.fn(async () => ({ label: 'Personal subscription analytics', ok: true })),
+}));
 // Each analytics connector's tracking scope, as its readScope reads it; every test starts in user scope.
 const scopeReads = vi.hoisted(() => ({
   values: {} as Record<string, Array<{ scope: 'user' | 'project'; paths: string[] } | { invalid: string }>>,
@@ -151,6 +197,8 @@ vi.mock('../analytics-connectors.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../analytics-connectors.js')>();
   return {
     ...actual,
+    // The analytics-project report needs a connected connector; nothing else in connect reads this
+    hasActiveAnalyticsConnector: vi.fn(async () => true),
     ANALYTICS_CONNECTORS: actual.ANALYTICS_CONNECTORS.map((entry) => ({
       ...entry,
       readScope: vi.fn(async () => {
@@ -163,6 +211,12 @@ vi.mock('../analytics-connectors.js', async (importOriginal) => {
 });
 vi.mock('@/utils/interactive.js', () => ({
   isNonInteractiveEnvironment: vi.fn().mockReturnValue(false),
+  canPromptForProject: vi.fn().mockReturnValue(true),
+}));
+// The Claude adapter's provider settings check has its own tests; here its gate finds no conflict and never reads real settings.
+vi.mock('@/agents/plugins/claude/cloud-provider-conflict/gate.js', () => ({
+  detectAndAsk: vi.fn(async () => ({ kind: 'proceed', token: { plan: null, deps: {} } })),
+  applyConsented: vi.fn(async () => ({ backupDir: null, files: [], changed: [] })),
 }));
 
 // A test that connects Claude Desktop leaves the shared mock as it found it: not connected.
@@ -177,8 +231,12 @@ afterEach(async () => {
  * removed — Windows does not remove a directory that holds an open log file.
  */
 const loggers = new Set<(typeof import('../../../../utils/logger.js'))['logger']>();
-async function closeLoggers(): Promise<void> {
+/** Records the current graph's logger: a nested afterEach calls it before its vi.resetModules, which runs before closeLoggers. */
+async function trackLogger(): Promise<void> {
   loggers.add((await import('../../../../utils/logger.js')).logger);
+}
+async function closeLoggers(): Promise<void> {
+  await trackLogger();
   await Promise.all([...loggers].map((instance) => instance.close()));
 }
 
@@ -189,6 +247,8 @@ beforeEach(async () => {
   for (const name of ['HOME', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'XDG_CONFIG_HOME']) {
     vi.stubEnv(name, clientHome);
   }
+  // The stored background destination a connect saves stays in the test's own home.
+  vi.stubEnv('CODEMIE_HOME', clientHome);
   vi.stubEnv('CODEX_HOME', join(clientHome, '.codex'));
   vi.stubEnv('PI_CODING_AGENT_DIR', join(clientHome, '.omp', 'agent'));
 });
@@ -203,7 +263,6 @@ afterEach(async () => {
 async function setupHappyMocks(configOverrides: Record<string, unknown> = {}): Promise<void> {
   const { ConfigLoader } = await import('../../../../utils/config.js');
   const { ProviderRegistry } = await import('../../../../providers/index.js');
-  const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
   vi.mocked(ConfigLoader.load).mockResolvedValue({
     name: 'p',
     provider: 'ai-run-sso',
@@ -216,10 +275,15 @@ async function setupHappyMocks(configOverrides: Record<string, unknown> = {}): P
     name: 'ai-run-sso',
     authType: 'sso',
   } as ReturnType<typeof ProviderRegistry.getProvider>);
-  vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-    return { getStoredCredentials: vi.fn().mockResolvedValue({ token: 't' }) };
-  } as unknown as typeof CodeMieSSO);
+  // One SSO-backed profile: a connect without --profile and nothing stored uses it without asking.
+  vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+    [{ name: 'p', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+  );
+  // A login with its environment and verified owner: the destination a connect saves is built from it.
+  storedCookies.mockResolvedValue(HAPPY_LOGIN);
 }
+
+const HAPPY_LOGIN = { cookies: { session: 'c' }, apiUrl: 'https://x.example.com/code-assistant-api', email: 'u@example.com' };
 
 /** A daemon state written by this CLI's version (`0.17.0`, see the cli-updater mock). */
 function daemonState(extra: Record<string, unknown> = {}): Record<string, unknown> {
@@ -230,6 +294,7 @@ function daemonState(extra: Record<string, unknown> = {}): Record<string, unknow
     profile: 'p',
     gatewayKey: 'gk',
     version: '0.17.0',
+    consentProtocol: 1,
     startedAt: new Date().toISOString(),
     ...extra,
   };
@@ -364,7 +429,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('bare connect: prints the target list, writes nothing, exits non-zero', async () => {
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     await connectTargets({ targets: {} });
@@ -387,9 +453,32 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     expect(process.exitCode).toBe(1);
   });
 
+  it('connect --scope project prints the session-analytics notice once; user scope prints none', async () => {
+    await setupHappyMocks();
+    const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+    vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel').mockResolvedValueOnce('cancel');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+    const copy = 'CodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.';
+    // One stderr line, never stdout (Behaviour 8, CR-019).
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const notices = (): unknown[] => stderr.mock.calls.filter((c: unknown[]) => String(c[0]).includes(copy));
+    try {
+      await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project' });
+      expect(notices()).toHaveLength(1);
+      expect(console_.log().mock.calls.filter((c: unknown[]) => String(c[0]).includes(copy))).toHaveLength(0);
+
+      stderr.mockClear();
+      await connectTargets({ targets: { claudeCodeOtlp: true }, scope: 'user' });
+      expect(notices()).toHaveLength(0);
+    } finally {
+      stderr.mockRestore();
+    }
+  });
+
   it('does not start the proxy when Claude Code analytics confirmation is declined', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
     const { resolveRepositoryName } = await import('@/utils/processes.js');
     vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
@@ -410,7 +499,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('shows the prompt without a project name when scope is omitted and a declined default writes nothing', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
     const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
     const { resolveRepositoryName } = await import('@/utils/processes.js');
@@ -431,7 +521,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('leaves an already running daemon running when the confirmation is declined', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
     const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
     vi.mocked(checkStatus).mockResolvedValue({
@@ -450,7 +541,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('--yes without a scope skips the prompt and writes the Global scope', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
     const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -471,7 +563,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('--scope project --yes skips the prompt and writes the Project scope', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
     const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
@@ -493,10 +586,10 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     it(`errors before anything starts or is written when non-interactive without --yes (scope: ${scope ?? 'omitted'})`, async () => {
       await setupHappyMocks();
       const { ConfigLoader } = await import('../../../../utils/config.js');
-      const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
       const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
-      const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
       const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
       vi.mocked(isNonInteractiveEnvironment).mockReturnValueOnce(true);
       const { connectTargets } = await import('../connect-orchestrator.js');
@@ -507,7 +600,7 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
       expect(console.error).toHaveBeenCalledWith(expect.stringContaining('--yes'));
       expect(ConfigLoader.load).not.toHaveBeenCalled();
-      expect(CodeMieSSO).not.toHaveBeenCalled();
+      expect(storedCookies).not.toHaveBeenCalled();
       expect(promptAnalyticsConfirmation).not.toHaveBeenCalled();
       expect(checkStatus).not.toHaveBeenCalled();
       expect(spawnDaemon).not.toHaveBeenCalled();
@@ -517,7 +610,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('--yes still stops on an invalid allowlist, naming --overwrite, unless --overwrite is passed', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
     const { readAllowlistState } = await import('@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js');
     // Two calls (one per connect attempt); Once-values never leak into later tests.
@@ -544,7 +638,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('--insiders with only --claude-desktop warns and continues', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue(
       daemonState({ telemetryMode: 'claude-desktop', syncCodeMieUrl: 'https://x.example.com' }) as Awaited<ReturnType<typeof spawnDaemon>>
@@ -559,7 +654,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it.each([4001, 62380])('reuses a healthy matching daemon on port %i (no stop, no spawn)', async (port) => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matchingDesktopState({ port, url: `http://127.0.0.1:${port}` }) as Awaited<ReturnType<typeof checkStatus>>['state'] });
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
@@ -573,7 +669,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('restarts when the running daemon does not match the request', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({
       running: true,
       state: daemonState({ profile: 'other', provider: 'ai-run-sso', targetUrl: 'https://x.example.com/api', project: 'proj', telemetryMode: 'claude-desktop' }) as Awaited<ReturnType<typeof checkStatus>>['state'],
@@ -597,7 +694,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('keeps the fallback port when connecting to a hook-respawned OTLP daemon', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: daemonState({
       port: 62380,
@@ -617,7 +715,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('restarts when the profile model changed against an otherwise-matching daemon', async () => {
     await setupHappyMocks({ model: 'gpt-5' });
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     // A healthy daemon that matches on every field EXCEPT the (now-changed) model.
     vi.mocked(checkStatus).mockResolvedValue({
@@ -638,7 +737,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('restartDaemon (the deprecated --force) restarts even a matching running daemon (skips health check)', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matchingDesktopState() as Awaited<ReturnType<typeof checkStatus>>['state'] });
     vi.mocked(spawnDaemon).mockResolvedValue(
@@ -660,7 +760,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('verbose cold start reports the spawned proxy url through the logger', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue(
       daemonState({ url: 'http://127.0.0.1:4777', telemetryMode: 'claude-desktop', syncCodeMieUrl: 'https://x.example.com' }) as Awaited<ReturnType<typeof spawnDaemon>>
@@ -678,7 +779,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('restarts when a matching daemon is unhealthy', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matchingDesktopState() as Awaited<ReturnType<typeof checkStatus>>['state'] });
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: false, level: 'deep', code: 'unauthorized', reason: 'expired' });
@@ -703,7 +805,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('reuses a live daemon whose state holds another client type and the same version', async () => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     vi.mocked(checkStatus).mockResolvedValue({
       running: true,
@@ -720,7 +823,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('reuses a daemon that wrote the same model into its state', async () => {
     await setupHappyMocks({ model: 'gpt-5' });
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     vi.mocked(checkStatus).mockResolvedValue({
       running: true,
@@ -747,7 +851,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
     ['a version, beside an unreadable own version', { version: '0.16.0' }, null, false],
   ] as const)('a matching healthy daemon with %s is replaced only when older', async (_label, versionField, ownVersion, replaced) => {
     await setupHappyMocks();
-    const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     const { getCurrentCliVersion } = await import('@/utils/cli-updater.js');
     vi.mocked(getCurrentCliVersion).mockResolvedValue(ownVersion);
@@ -777,7 +882,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('asks for the port recorded with the clients when no daemon runs', async () => {
     await setupHappyMocks();
-    const { checkStatus, readConnectionRecord, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', port: 52311 });
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue(matchingDesktopState({ port: 52311, url: 'http://127.0.0.1:52311' }) as Awaited<ReturnType<typeof spawnDaemon>>);
@@ -794,14 +900,15 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
   it('writes the targets for the port of a matching daemon on a fallback port and records that port', async () => {
     await setupHappyMocks();
-    const { checkStatus, readConnectionRecord, spawnDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { checkStatus, readConnectionRecord, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
     const onFallback = matchingDesktopState({ port: 60122, url: 'http://127.0.0.1:60122' });
     vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', port: 52311 });
     vi.mocked(checkStatus).mockResolvedValue({ running: true, state: onFallback as Awaited<ReturnType<typeof checkStatus>>['state'] });
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     try {
@@ -821,14 +928,16 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
       ssoConfig: { apiUrl: 'https://s' }, codeMieUrl: 'https://c',
     });
     const { ConfigLoader } = await import('../../../../utils/config.js');
-    const { checkStatus, readState, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readState, stopDaemon } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(readState).mockResolvedValue(null);
     vi.mocked(ConfigLoader.resolveProfileIdentity).mockResolvedValue(
       { state: 'own', profileName: 'p', shared: {}, identity: {} } as unknown as Awaited<ReturnType<typeof ConfigLoader.resolveProfileIdentity>>
     );
     const expected = {
       targetUrl: 'https://t', provider: 'ai-run-sso', profile: 'p', model: 'm1', port: 4001, project: 'A',
-      projectBinding: 'own', syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', writeRecord: false, recordPort: false,
+      // The sync API URL is the destination's environment: the API base of the profile's login (background-destination-consent).
+      projectBinding: 'own', syncApiUrl: HAPPY_LOGIN.apiUrl, syncCodeMieUrl: 'https://c', writeRecord: false, recordPort: false,
     };
     const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -859,7 +968,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
   describe('the daemon lock', () => {
     it('fails with the lock message and exit 1, stopping and spawning nothing, when the lock stays held past its budget', async () => {
       await setupHappyMocks();
-      const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+      const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       vi.mocked(checkStatus).mockResolvedValue({ running: true, state: daemonState({ profile: 'other' }) as Awaited<ReturnType<typeof checkStatus>>['state'] });
       const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -880,7 +990,8 @@ describe('connectTargets — no-write paths and daemon lifecycle', () => {
 
     it('a waiter that gets the lock reads the daemon the holder started and spawns none', async () => {
       await setupHappyMocks();
-      const { checkStatus, spawnDaemon, stopDaemon } = await import('../daemon-manager.js');
+      const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
       const { isOwnerAlive } = await import('@/utils/processes.js');
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
@@ -983,7 +1094,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
   /** No daemon runs; the one this run spawns is the one the state file names afterwards. */
   async function withFreshDaemon(): Promise<void> {
     await setupHappyMocks();
-    const { checkStatus, readState, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const spawned = daemonState({ syncCodeMieUrl: 'https://x.example.com' }) as Awaited<ReturnType<typeof spawnDaemon>>;
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue(spawned);
@@ -1126,7 +1238,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     const { stopDaemon } = await import('../daemon-manager.js');
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
     vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -1137,14 +1249,58 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     expect(console_.log()).not.toHaveBeenCalledWith(expect.stringContaining('Targets configured'));
   });
 
+  it('writes the Claude Desktop config the provider-settings gate inspected', async () => {
+    await withFreshDaemon();
+    const { writeDesktopConfig, getCodeMieDesktopConfigPath } = await import('../connectors/desktop.js');
+    vi.mocked(getCodeMieDesktopConfigPath).mockClear();
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    expect(getCodeMieDesktopConfigPath).toHaveBeenCalledTimes(1);
+    expect(vi.mocked(writeDesktopConfig).mock.calls[0][6]).toBe('/mock/desktop/base/configLibrary/codemie.json');
+  });
+
+  it('says when it switched Claude Desktop to the CodeMie configuration, before the restart line', async () => {
+    await withFreshDaemon();
+    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({
+      configPath: '/desktop/config.json', activated: true, switchedFrom: 'QA Other Gateway',
+    });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    const lines = vi.mocked(console_.log()).mock.calls.map((call) => String(call[0]));
+    const switched = lines.findIndex((line) => line.includes(
+      '  Switched Claude Desktop\'s active configuration from "QA Other Gateway" to "CodeMie Proxy".'
+    ));
+    const restart = lines.findIndex((line) => line.includes('Restart Claude Desktop to apply changes.'));
+    expect(switched).toBeGreaterThanOrEqual(0);
+    expect(switched).toBeLessThan(restart);
+  });
+
+  it('prints no switch line when the CodeMie configuration was already active', async () => {
+    await withFreshDaemon();
+    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeDesktop: true } });
+
+    expect(console_.log()).not.toHaveBeenCalledWith(expect.stringContaining('Switched Claude Desktop'));
+  });
+
   it('logs the named key it wrote into the Desktop config, not the shared one', async () => {
     await withFreshDaemon();
-    const { readState, spawnDaemon } = await import('../daemon-manager.js');
+    const { readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const spawned = daemonState({ syncCodeMieUrl: 'https://x.example.com', gatewayKey: 'codemie-proxy' }) as Awaited<ReturnType<typeof spawnDaemon>>;
     vi.mocked(spawnDaemon).mockResolvedValue(spawned);
     vi.mocked(readState).mockResolvedValue(spawned);
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
     const { logger } = await import('../../../../utils/logger.js');
     const info = vi.spyOn(logger, 'info').mockImplementation(() => {});
     const { connectTargets } = await import('../connect-orchestrator.js');
@@ -1251,27 +1407,107 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
   describe('proxy-connection record', () => {
     it('connect against a running matching daemon records the connection (profile + port)', async () => {
       await setupHappyMocks();
-      const { checkStatus, spawnDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       const { checkProxyHealth } = await import('../health-check.js');
       const { writeDesktopConfig } = await import('../connectors/desktop.js');
       const matching = matchingDesktopState();
       vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
       vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
-      vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
       const { connectTargets } = await import('../connect-orchestrator.js');
 
       await connectTargets({ targets: { claudeDesktop: true } });
 
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(writeConnectionRecord).toHaveBeenCalledTimes(1);
-      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, profileDir: null });
+    });
+
+    it.each([
+      ['the working folder\'s config', 'local', process.cwd()],
+      ['the global config', 'global', null],
+    ] as const)('a connect with a profile of %s records the profileDir of a %s profile', async (_label, scope, profileDir) => {
+      await setupHappyMocks();
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const found = { name: 'p' } as Awaited<ReturnType<typeof ConfigLoader.loadLocalConfigProfile>>;
+      if (scope === 'local') vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async (dir) => (dir === process.cwd() ? found : {}));
+      else vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue(found);
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      try {
+        await connectTargets({ targets: { claudeDesktop: true } });
+      } finally {
+        // The mocks keep their implementations across this file's tests: back to no config holding a profile.
+        vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async () => ({}));
+        vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockImplementation(async () => ({}));
+      }
+
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, profileDir });
+    });
+
+    it.each([
+      ['no profileDir, the working folder\'s config holds it: the record gets the working folder', undefined, process.cwd(), { profileDir: process.cwd() }],
+      ['the profileDir of another folder that holds it, the working folder does not: the record keeps its folder', join(tmpdir(), 'repo-p'), join(tmpdir(), 'repo-p'), {}],
+    ] as const)('a plain connect on the record\'s profile with %s', async (_label, recordedDir, holder, option) => {
+      await setupHappyMocks();
+      const { ConfigLoader } = await import('../../../../utils/config.js');
+      const { checkStatus, readConnectionRecord, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '', ...(recordedDir ? { profileDir: recordedDir } : {}) });
+      vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async (dir) => (dir === holder ? { name: 'p' } : {}));
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      try {
+        await connectTargets({ targets: { claudeDesktop: true } });
+      } finally {
+        vi.mocked(readConnectionRecord).mockReset();
+        vi.mocked(ConfigLoader.loadLocalConfigProfile).mockImplementation(async () => ({}));
+      }
+
+      expect(writeConnectionRecord).toHaveBeenCalledWith(matching, 'p', { port: 4001, ...option });
+      if (!('profileDir' in option)) expect(vi.mocked(writeConnectionRecord).mock.calls[0][2]).not.toHaveProperty('profileDir');
+    });
+
+    it('a connect that wired something prints the destination it saved, whatever the profile says (AC1)', async () => {
+      await setupHappyMocks();
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      const { writeDesktopConfig } = await import('../connectors/desktop.js');
+      const matching = matchingDesktopState();
+      vi.mocked(checkStatus).mockResolvedValue({ running: true, state: matching as Awaited<ReturnType<typeof checkStatus>>['state'] });
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+      const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      // eslint-disable-next-line no-control-regex -- strips chalk colours
+      const printed = (): string[] => log.mock.calls.map((call) => String(call[0]).replace(/\u001b\[[0-9;]*m/g, ''));
+
+      await connectTargets({ targets: { claudeDesktop: true } });
+      // The stored destination by value: the project connect saved for the profile
+      expect(printed()).toContain('Analytics project: proj (environment https://x.example.com/code-assistant-api)');
+      expect(printed().some((line) => line.includes('Analytics project: P'))).toBe(false);
+      log.mockRestore();
     });
 
     it('a fresh spawn defers the write to after wiring (spawnDaemon told not to write)', async () => {
       await withFreshDaemon();
-      const { spawnDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
+      const { writeConnectionRecord } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       const { writeDesktopConfig } = await import('../connectors/desktop.js');
-      vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
       const { connectTargets } = await import('../connect-orchestrator.js');
 
       await connectTargets({ targets: { claudeDesktop: true } });
@@ -1281,7 +1517,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(writeConnectionRecord).toHaveBeenCalledWith(
         expect.objectContaining({ gatewayKey: 'gk' }),
         'p',
-        { port: 4001 }
+        { port: 4001, profileDir: null }
       );
     });
 
@@ -1298,7 +1534,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(process.exitCode).toBe(1);
       expect(writeConnectionRecord).toHaveBeenCalledTimes(1);
-      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001, profileDir: null });
     });
 
     it('all targets fail (daemon started this run, rolled back) writes no record', async () => {
@@ -1336,7 +1572,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await withFreshDaemon();
       const { stopDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
       const { writeDesktopConfig } = await import('../connectors/desktop.js');
-      vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
       vi.mocked(writeConnectionRecord).mockResolvedValue(false);
       const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -1379,7 +1615,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
   it('prints only the success line after the proxy starts', async () => {
     await setupHappyMocks({ name: 'preview' });
-    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(spawnDaemon).mockResolvedValue(
@@ -1425,7 +1662,8 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       promptArgs: Record<string, unknown>;
     }> {
       await setupHappyMocks(configOverrides);
-      const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
       vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
       vi.mocked(spawnDaemon).mockResolvedValue(
@@ -1479,6 +1717,277 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       const { promptArgs } = await connectAndCapture({ name: undefined });
 
       expect(promptArgs.profile).toBe('default');
+    });
+  });
+
+  describe('--include-personal-subscriptions and the consent question (per project)', () => {
+    const NOT_REPORTED = '  Analytics from personal Claude subscriptions are not reported for this project — run: codemie proxy analytics consent grant';
+    /** The destination a connect on profile `p` saves, and the answer key it owns. */
+    const destination = { project: 'proj', environmentUrl: HAPPY_LOGIN.apiUrl, owner: HAPPY_LOGIN.email };
+
+    const printedLines = (): string[] => console_.log().mock.calls.map(([message]) => stripAnsi(String(message)));
+    const notices = (): string => stderrSpy.mock.calls.map(([m]) => stripAnsi(String(m))).join('');
+    async function run(opts: ConnectOptions): Promise<void> {
+      await withFreshDaemon();
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets(opts);
+    }
+    const answerKey = async () => (await import('@/agents/core/evidence/project-consent.js')).answerKeyOf(destination);
+    const storeAnswer = async (answer: 'yes' | 'no'): Promise<void> => {
+      const { writeAnswer } = await import('@/agents/core/evidence/project-consent.js');
+      await writeAnswer(await answerKey(), answer);
+    };
+    const mocks = async () => ({
+      record: vi.mocked((await import('../connect-consent.js')).recordConnectConsent),
+      prompt: vi.mocked((await import('../prompts/analytics-confirmation.js')).promptAnalyticsConfirmation),
+      write: vi.mocked((await import('../connectors/claude-code-otlp.js')).writeClaudeCodeOtlpConfig),
+    });
+
+    let stderrSpy: ReturnType<typeof vi.spyOn>;
+    beforeEach(() => {
+      stderrSpy = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    });
+    afterEach(() => {
+      stderrSpy.mockRestore();
+    });
+
+    it.each([undefined, 'user', 'project'] as const)('flag with --yes (scope %s) records a yes for the destination once, after the writer, with no prompt', async (scope) => {
+      await run({ targets: { claudeCodeOtlp: true }, yes: true, includePersonalSubscriptions: true, scope });
+      const { record, prompt, write } = await mocks();
+
+      expect(prompt).not.toHaveBeenCalled();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+      expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
+      expect(printedLines()).not.toContain(NOT_REPORTED);
+    });
+
+    it('without the flag, --yes asks nothing and records nothing', async () => {
+      await run({ targets: { claudeCodeOtlp: true }, yes: true });
+      const { record, prompt } = await mocks();
+
+      expect(prompt).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['user', undefined],
+      ['project', 'project'],
+    ] as const)('interactive, no answer stored (%s scope): the consent question is put', async (scope, given) => {
+      await run({ targets: { claudeCodeOtlp: true }, scope: given });
+      const { prompt } = await mocks();
+
+      expect(prompt.mock.calls[0][0]).toEqual(expect.objectContaining({ workConsentQuestion: true }));
+    });
+
+    it('Confirm on the question records a yes', async () => {
+      await withFreshDaemon();
+      const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+      vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('enable-with-consent');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+
+      const { record } = await mocks();
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+    });
+
+    it.each([undefined, 'project'] as const)('Decline on the question (scope %s) records a no after the configured line', async (scope) => {
+      await run({ targets: { claudeCodeOtlp: true }, scope });
+      const { record, write } = await mocks();
+
+      expect(record).toHaveBeenCalledTimes(1);
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(write.mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
+    });
+
+    /**
+     * A daemon of an older CLI without the consent protocol marker runs (`extra`: more of its state): connect replaces
+     * it before the targets are written.
+     */
+    async function withOlderDaemon(extra: Record<string, unknown> = {}): Promise<void> {
+      await withFreshDaemon();
+      const { checkStatus, stopDaemon } = await import('../daemon-manager.js');
+      vi.mocked(stopDaemon).mockResolvedValue(true);
+      vi.mocked(checkStatus).mockResolvedValue({
+        running: true,
+        state: daemonState({ syncCodeMieUrl: 'https://x.example.com', version: '0.0.0', consentProtocol: undefined, ...extra }) as Awaited<ReturnType<typeof checkStatus>>['state'],
+      });
+    }
+
+    it('Decline with a daemon of an earlier version at the current consent protocol: it enforces the no, so it is stopped gracefully', async () => {
+      await withOlderDaemon({ consentProtocol: 1 });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(stopDaemon).toHaveBeenCalledWith();
+      expect(stopDaemon).not.toHaveBeenCalledWith({ graceful: false });
+    });
+
+    it('Decline with a daemon that cannot enforce the no running: it is killed, not sent SIGTERM, before the no is recorded', async () => {
+      await withOlderDaemon();
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'no');
+      expect(stopDaemon).toHaveBeenCalledWith({ graceful: false });
+      expect(vi.mocked(stopDaemon).mock.invocationCallOrder[0]).toBeLessThan(record.mock.invocationCallOrder[0]);
+    });
+
+    it('Decline with a daemon that cannot enforce the no and survives the kill: nothing is started and no no is recorded', async () => {
+      await withOlderDaemon();
+      const { stopDaemon, spawnDaemon } = await import('../daemon-manager.js');
+      vi.mocked(stopDaemon).mockResolvedValueOnce(false);
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } }).catch(() => undefined);
+      const { record } = await mocks();
+
+      expect(stopDaemon).toHaveBeenCalledWith({ graceful: false });
+      expect(spawnDaemon).not.toHaveBeenCalled();
+      expect(record).not.toHaveBeenCalled();
+      expect(printedLines()).not.toContain(NOT_REPORTED);
+    });
+
+    it('a stored no with a daemon that cannot enforce it running: it is killed, not sent SIGTERM', async () => {
+      await storeAnswer('no');
+      await withOlderDaemon();
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+
+      expect(stopDaemon).toHaveBeenCalledWith({ graceful: false });
+    });
+
+    it('Confirm with a daemon of an older CLI running: it is replaced with a graceful stop', async () => {
+      await withOlderDaemon();
+      const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+      vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('enable-with-consent');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+      const { stopDaemon } = await import('../daemon-manager.js');
+      const { record } = await mocks();
+
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+      expect(stopDaemon).toHaveBeenCalledWith();
+    });
+
+    it('a stored no: an interactive connect does not ask, wires the hooks and prints the not-reported line with grant (AC6)', async () => {
+      await storeAnswer('no');
+      await run({ targets: { claudeCodeOtlp: true } });
+      const { record, prompt, write } = await mocks();
+
+      expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(record).not.toHaveBeenCalled();
+      const lines = printedLines();
+      const configured = lines.findIndex((line) => line.includes('Claude Code Analytics configured successfully'));
+      expect(configured).toBeGreaterThan(-1);
+      expect(lines.indexOf(NOT_REPORTED)).toBeGreaterThan(configured);
+    });
+
+    it.each([false, true])('a stored no stands against the flag (--yes %s): nothing recorded, the notice names the no and grant (AC7)', async (yes) => {
+      await storeAnswer('no');
+      await run({ targets: { claudeCodeOtlp: true }, yes, includePersonalSubscriptions: true });
+      const { record, write } = await mocks();
+
+      expect(write).toHaveBeenCalledTimes(1);
+      expect(record).not.toHaveBeenCalled();
+      expect(notices()).toContain('"no"');
+      expect(notices()).toContain('codemie proxy analytics consent grant');
+    });
+
+    it('a stored yes: no question, nothing recorded, no not-reported line', async () => {
+      await storeAnswer('yes');
+      await run({ targets: { claudeCodeOtlp: true } });
+      const { record, prompt } = await mocks();
+
+      expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(record).not.toHaveBeenCalled();
+      expect(printedLines()).not.toContain(NOT_REPORTED);
+    });
+
+    it.each([false, true])('an old all-folders agreement and no answer: a yes is written without asking (--yes %s)', async (yes) => {
+      const { connectAllFolders } = await import('@/agents/core/evidence/__tests__/work-consent-seed.js');
+      const { owner_hash, api_identity } = await answerKey();
+      await connectAllFolders({ owner_hash, api_identity });
+      await run({ targets: { claudeCodeOtlp: true }, yes });
+      const { record, prompt } = await mocks();
+
+      if (!yes) expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+    });
+
+    it('a declined main question records nothing', async () => {
+      await withFreshDaemon();
+      const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+      vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      await connectTargets({ targets: { claudeCodeOtlp: true } });
+
+      const { record, write } = await mocks();
+      expect(record).not.toHaveBeenCalled();
+      expect(write).not.toHaveBeenCalled();
+      expect(printedLines()).toContain('Claude Code analytics was not enabled.');
+    });
+
+    it('with the flag and no --yes the question is not asked and a yes is recorded', async () => {
+      await run({ targets: { claudeCodeOtlp: true }, includePersonalSubscriptions: true });
+      const { record, prompt } = await mocks();
+
+      expect(prompt.mock.calls[0][0]).not.toHaveProperty('workConsentQuestion');
+      expect(record).toHaveBeenCalledWith(await answerKey(), 'yes');
+    });
+
+    it('--scope project prints the plain notice that consent covers the whole project (AC11)', async () => {
+      await run({ targets: { claudeCodeOtlp: true }, yes: true, profile: 'p', scope: 'project' });
+      expect(notices()).toContain('whole project');
+      expect(notices()).not.toContain('Deprecated');
+    });
+
+    it('a failed Claude Code writer records nothing', async () => {
+      await withFreshDaemon();
+      const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
+      vi.mocked(writeClaudeCodeOtlpConfig).mockRejectedValueOnce(new Error('settings are read-only'));
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      await connectTargets({ targets: { claudeCodeOtlp: true }, yes: true, includePersonalSubscriptions: true });
+
+      const { record } = await mocks();
+      expect(record).not.toHaveBeenCalled();
+      expect(process.exitCode).toBe(1);
+    });
+
+    it('a failed consent write makes the connect exit 1 and is listed as a failed target', async () => {
+      await withFreshDaemon();
+      const { recordConnectConsent } = await import('../connect-consent.js');
+      vi.mocked(recordConnectConsent).mockResolvedValueOnce({ label: 'Personal subscription analytics', ok: false, error: 'store busy' });
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      await connectTargets({ targets: { claudeCodeOtlp: true }, yes: true, includePersonalSubscriptions: true });
+
+      expect(process.exitCode).toBe(1);
+      expect(printedLines()).toContain('✗ Personal subscription analytics — store busy');
+    });
+
+    it('--copilot-otlp alone with the flag prints the note and records nothing', async () => {
+      await run({ targets: { copilotChatOtlp: true, copilotCliOtlp: true }, yes: true, includePersonalSubscriptions: true });
+      const { record } = await mocks();
+
+      expect(printedLines()).toContain('Note: --include-personal-subscriptions has no effect without --claude-otlp.');
+      expect(record).not.toHaveBeenCalled();
+    });
+
+    it('the flag with --claude-otlp prints no such note', async () => {
+      await run({ targets: { claudeCodeOtlp: true }, yes: true, includePersonalSubscriptions: true });
+
+      expect(printedLines().some((line) => line.includes('has no effect without --claude-otlp'))).toBe(false);
     });
   });
 
@@ -1536,6 +2045,45 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(lines).toEqual(['Using profile: p']);
     });
 
+    describe('a recorded profile kept over another SSO-backed active profile', () => {
+      async function withStaleRecord(): Promise<void> {
+        const { ConfigLoader } = await import('../../../../utils/config.js');
+        const { readConnectionRecord } = await import('../daemon-manager.js');
+        vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('act');
+        vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '' });
+      }
+      afterEach(async () => {
+        const { ConfigLoader } = await import('../../../../utils/config.js');
+        const { readConnectionRecord } = await import('../daemon-manager.js');
+        vi.mocked(ConfigLoader.getActiveProfileName).mockReset();
+        vi.mocked(readConnectionRecord).mockReset();
+      });
+
+      const HINT = '(from the existing proxy connection; the active profile is "act". To use it: codemie proxy connect --profile act)';
+
+      it('names the source and the active profile without --verbose', async () => {
+        await withStaleRecord();
+        const lines = await profileLinesFor({ targets: { claudeCodeOtlp: true }, yes: true });
+
+        expect(lines).toEqual([`Using profile: p ${HINT}`]);
+      });
+
+      it('keeps the (source: ...) suffix before the hint with --verbose', async () => {
+        await withStaleRecord();
+        const lines = await profileLinesFor({ targets: { claudeCodeOtlp: true }, yes: true, verbose: true });
+
+        expect(lines).toEqual([`Using profile: p (source: proxy connection) ${HINT}`]);
+      });
+
+      it('keepRecordedProfile (the setup reconnect) asks nothing and hands the hint to the analytics confirmation header', async () => {
+        await withStaleRecord();
+        await profileLinesFor({ targets: { claudeCodeOtlp: true }, keepRecordedProfile: true });
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+
+        expect(vi.mocked(promptAnalyticsConfirmation).mock.calls[0][0]).toEqual(expect.objectContaining({ profile: 'p', profileHint: HINT }));
+      });
+    });
+
     it('is omitted for a combined run that shows the confirmation prompt', async () => {
       const lines = await profileLinesFor({ targets: { vscode: true, claudeCodeOtlp: true } });
 
@@ -1582,7 +2130,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
       const { writeCopilotChatOtlpConfig } = await import('../connectors/copilot-chat-otlp.js');
       const { writeCopilotCliOtlpConfig } = await import('../connectors/copilot-cli-otlp.js');
-      vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+      vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
       vi.mocked(writeVsCodeClaudeCodeConfig).mockResolvedValue({ written: true, path: '/vscode/settings.json' });
       return { writeDesktopConfig, writeVsCodeClaudeCodeConfig, writeClaudeCodeOtlpConfig, writeCopilotChatOtlpConfig, writeCopilotCliOtlpConfig };
     }
@@ -1606,7 +2154,11 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(vi.mocked(w.writeDesktopConfig).mock.calls[0].slice(0, 2)).toEqual(['http://127.0.0.1:4001', 'gk']);
       expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalledWith('http://127.0.0.1:4001', 'gk', false);
-      expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalledWith({ overwrite: false, keepProjectList: true });
+      expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalledWith({
+        overwrite: false,
+        keepProjectList: true,
+        promptStatus: 'Checking CodeMie sign-in. If a browser sign-in opened, finish it and your prompt will continue automatically',
+      });
       expect(process.exitCode).toBe(0);
     });
 
@@ -1623,10 +2175,11 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
 
       expect(printed()).toContain(
-        'VS Code Claude Code extension: skipped — VS Code not installed; re-run `codemie proxy connect --claude-otlp` after installing');
+        '  VS Code Claude Code extension: VS Code is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
+        'To use the CodeMie proxy instead, install VS Code and run `codemie proxy connect --claude-otlp`.');
       expect(printed().some((line) => line.startsWith('✗ VS Code Claude Code extension'))).toBe(false);
       expect(printed().some((line) => line.includes('Could not configure the VS Code Claude Code extension'))).toBe(false);
-      expect(printed().some((line) => line.startsWith('VS Code Claude Code extension: configured'))).toBe(false);
+      expect(printed().some((line) => line.startsWith('✓ VS Code Claude Code extension'))).toBe(false);
       expect(w.writeDesktopConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
       expect(writeConnectionRecord).toHaveBeenCalled();
@@ -1644,9 +2197,359 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
 
       expect(printed()).toContain(
-        'VS Code Claude Code extension: skipped — VS Code Insiders not installed; ' +
-        're-run `codemie proxy connect --claude-otlp --insiders` after installing');
+        '  VS Code Claude Code extension: VS Code Insiders is not installed, so its sessions aren\'t included in CodeMie analytics. ' +
+        'To use the CodeMie proxy instead, install VS Code Insiders and run `codemie proxy connect --claude-otlp --insiders`.');
       expect(process.exitCode).toBe(0);
+    });
+
+    describe('no VS Code, with the real route decision', () => {
+      // The decision is the real one (the module is mocked for the rest of the file), so the user's login does not matter.
+      async function useRealVsCodeDecision(): Promise<void> {
+        const state = await import('../claude-client-config-state.js');
+        const actual = await vi.importActual<typeof import('../claude-client-config-state.js')>('../claude-client-config-state.js');
+        vi.mocked(state.decideVsCodeRoute).mockImplementation(actual.decideVsCodeRoute);
+        vi.mocked(state.decideDesktopRoute).mockResolvedValue('route');
+      }
+
+      it.each([
+        [false, 'VS Code', 'codemie proxy connect --claude-otlp'],
+        [true, 'VS Code Insiders', 'codemie proxy connect --claude-otlp --insiders'],
+      ] as const)('insiders %s: the extension is no route target, the confirmation does not name it, the warning follows', async (insiders, host, rerun) => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'claude');
+        const w = await writers();
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        await useRealVsCodeDecision();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders });
+
+        expect(vi.mocked(promptAnalyticsConfirmation).mock.calls[0][0].routedClients).toEqual(['Claude Desktop']);
+        expect(printed()).toContain(
+          `  VS Code Claude Code extension: ${host} is not installed, so its sessions aren't included in CodeMie analytics. ` +
+          `To use the CodeMie proxy instead, install ${host} and run \`${rerun}\`.`);
+        expect(printed().some((line) => line.startsWith('✓ VS Code Claude Code extension'))).toBe(false);
+        expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+        expect(w.writeDesktopConfig).toHaveBeenCalled();
+        expect(process.exitCode).toBe(0);
+      });
+
+      it('declining the confirmation does not report the missing extension as "not routed"', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'claude');
+        await writers();
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+        await useRealVsCodeDecision();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+        expect(printed()).toContain('Claude Desktop: not routed through the proxy.');
+        expect(printed().some((line) => line.includes('VS Code Claude Code extension: not routed'))).toBe(false);
+        expect(printed().some((line) => line.includes('Claude Desktop and VS Code Claude Code extension'))).toBe(false);
+      });
+
+      it('--vscode-claude-code itself still fails with VS Code missing (no decision consulted)', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'claude');
+        const w = await writers();
+        const { ClientNotInstalledError } = await import('@/utils/errors.js');
+        vi.mocked(w.writeVsCodeClaudeCodeConfig).mockRejectedValue(new ClientNotInstalledError('not found'));
+        await useRealVsCodeDecision();
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: { vscodeClaudeCode: true } });
+
+        expect(printed().some((line) => line.includes('Could not configure the VS Code Claude Code extension'))).toBe(true);
+        expect(process.exitCode).toBe(1);
+      });
+    });
+
+    describe('the route decision of --claude-otlp', () => {
+      const EXTENSION_SKIP =
+        '✓ VS Code Claude Code extension configured (uses your Claude login; model routing unchanged)';
+      const BILLING = '  Its model requests now go through the gateway, not your Claude login.';
+      const DESKTOP_PERSONAL_ROUTE_SKIP =
+        '  Claude Desktop: still using your personal subscription, so its sessions aren\'t included in CodeMie analytics. ' +
+        'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+      const DESKTOP_OTHER_GATEWAY_ROUTE_SKIP =
+        '  Claude Desktop: using another gateway, so its sessions aren\'t included in CodeMie analytics. ' +
+        'To use the CodeMie proxy instead, run `codemie proxy connect --claude-desktop` and restart Claude Desktop.';
+
+      async function decisions(vscode: 'route' | 'refresh' | 'skip' | 'skip-other-gateway', desktop: 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p') {
+        const state = await import('../claude-client-config-state.js');
+        vi.mocked(state.decideVsCodeRoute).mockResolvedValue(vscode);
+        vi.mocked(state.decideDesktopRoute).mockResolvedValue(desktop);
+        return state;
+      }
+
+      it('extension skip: no write, the analytics-on line, and no billing line', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('skip', 'route');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+        expect(printed()).toContain(EXTENSION_SKIP);
+        expect(printed().filter((line) => line === BILLING)).toHaveLength(1); // Desktop's only
+        expect(printed().some((line) => line.startsWith('Claude Desktop: configured (not installed'))).toBe(false);
+        expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
+        expect(process.exitCode).toBe(0);
+      });
+
+      it('extension skip: the switch command follows the skip line, after the analytics header of --yes', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        await decisions('skip', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        const lines = printed();
+        const skip = lines.indexOf(EXTENSION_SKIP);
+        expect(lines[skip + 1]).toBe('  To route it through the proxy: codemie proxy connect --vscode-claude-code');
+        const header = lines.findIndex((line) => line.startsWith('CodeMie URL:'));
+        expect(header).toBeGreaterThanOrEqual(0);
+        expect(header).toBeLessThan(skip);
+      });
+
+      it('extension on another gateway or key: not written, its own skip line with the switch command', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('skip-other-gateway', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+        const lines = printed();
+        const skip = lines.indexOf(
+          '✓ VS Code Claude Code extension configured (uses another gateway or key; model routing unchanged)');
+        expect(skip).toBeGreaterThanOrEqual(0);
+        expect(lines[skip + 1]).toBe('  To route it through the proxy: codemie proxy connect --vscode-claude-code');
+        expect(lines).not.toContain(EXTENSION_SKIP);
+      });
+
+      it('extension route: written, and the billing line follows the configured line', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('route', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalledWith('http://127.0.0.1:4001', 'gk', false);
+        const lines = printed();
+        const configured = lines.findIndex((line) => line.startsWith('✓ VS Code Claude Code extension configured'));
+        expect(configured).toBeGreaterThanOrEqual(0);
+        expect(lines[configured + 1]).toBe(BILLING);
+        expect(lines).not.toContain(EXTENSION_SKIP);
+      });
+
+      it('extension refresh: written, with the way back to the Claude login', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('refresh', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
+        const lines = printed();
+        const configured = lines.findIndex((line) => line.startsWith('✓ VS Code Claude Code extension configured'));
+        expect(configured).toBeGreaterThanOrEqual(0);
+        expect(lines[configured + 1]).toBe(BILLING);
+        expect(lines[configured + 2]).toBe('  Reload VS Code to apply changes.');
+        expect(lines[configured + 3]).toBe('  To use your Claude login instead: codemie proxy disconnect --vscode-claude-code');
+      });
+
+      it('extension refresh under --insiders: the way back names --insiders', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        await decisions('refresh', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
+
+        expect(printed()).toContain(
+          '  To use your Claude login instead: codemie proxy disconnect --vscode-claude-code --insiders');
+      });
+
+      it('extension refresh whose write fails: no way-back hint is printed', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        vi.mocked(w.writeVsCodeClaudeCodeConfig).mockRejectedValue(new Error('disk full'));
+        await decisions('refresh', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(printed().some((line) => line.includes('To use your Claude login instead'))).toBe(false);
+        expect(process.exitCode).toBe(1);
+      });
+
+      it('extension skip under --insiders: the switch command names --insiders', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        await decisions('skip', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], insiders: true, yes: true });
+
+        expect(printed()).toContain('  To route it through the proxy: codemie proxy connect --vscode-claude-code --insiders');
+      });
+
+      it('Desktop route: written, with the billing line after its configured line', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('skip', 'route');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeDesktopConfig).toHaveBeenCalled();
+        const lines = printed();
+        expect(lines[lines.indexOf('✓ Claude Desktop configured') + 1]).toBe(BILLING);
+      });
+
+      it('Desktop refresh: written, with the way back', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('skip', 'refresh');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeDesktopConfig).toHaveBeenCalled();
+        expect(printed()).toContain('  To use your Claude login instead: codemie proxy disconnect --claude-desktop');
+      });
+
+      it.each([
+        ['skip-1p', DESKTOP_PERSONAL_ROUTE_SKIP],
+        ['skip-other-gateway', DESKTOP_OTHER_GATEWAY_ROUTE_SKIP],
+      ] as const)('Desktop %s: not written, skip line with the switch command, no billing line', async (decision, warning) => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('skip', decision);
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeDesktopConfig).not.toHaveBeenCalled();
+        expect(printed()).toContain(warning);
+        expect(printed().some((line) => line.includes('Its model requests now'))).toBe(false);
+      });
+
+      it('a skipped Desktop under a profile with no CodeMie URL is not a failure', async () => {
+        await withFreshDaemon();
+        await setupHappyMocks({ codeMieUrl: undefined });
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('skip', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(w.writeDesktopConfig).not.toHaveBeenCalled();
+        expect(printed().some((line) => line.includes('Selected profile is missing CodeMie URL'))).toBe(false);
+        expect(process.exitCode).toBe(0);
+      });
+
+      it('explicit --vscode-claude-code and --claude-desktop: no decision consulted, both routed, two billing lines', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        const state = await decisions('skip', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({
+          targets: CLAUDE,
+          aggregates: ['claude-otlp'],
+          explicitRoutes: { claudeDesktop: true, vscodeClaudeCode: true },
+          yes: true,
+        });
+
+        expect(state.decideVsCodeRoute).not.toHaveBeenCalled();
+        expect(state.decideDesktopRoute).not.toHaveBeenCalled();
+        expect(w.writeDesktopConfig).toHaveBeenCalled();
+        expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
+        expect(printed().filter((line) => line === BILLING)).toHaveLength(2);
+      });
+
+      it('the vendor flags alone route and print the billing line without any decision', async () => {
+        await withFreshDaemon();
+        const w = await writers();
+        const state = await decisions('skip', 'skip-1p');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: { vscodeClaudeCode: true } });
+
+        expect(state.decideVsCodeRoute).not.toHaveBeenCalled();
+        expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
+        expect(printed()).toContain(BILLING);
+      });
+
+      it('a client that is not installed or whose write failed gets no billing line', async () => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        const w = await writers();
+        await decisions('route', 'route');
+        const { ClientNotInstalledError } = await import('@/utils/errors.js');
+        vi.mocked(w.writeVsCodeClaudeCodeConfig).mockRejectedValue(new ClientNotInstalledError('not found'));
+        vi.mocked(w.writeDesktopConfig).mockRejectedValue(new Error('disk full'));
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true });
+
+        expect(printed().some((line) => line.includes('Its model requests now'))).toBe(false);
+      });
+
+      it.each([
+        ['route', 'skip-1p', ['VS Code Claude Code extension']],
+        ['skip', 'route', ['Claude Desktop']],
+        ['refresh', 'route', ['VS Code Claude Code extension', 'Claude Desktop']],
+        ['skip', 'skip-other-gateway', []],
+      ] as const)('the confirmation of vscode=%s desktop=%s names %j', async (vscode, desktop, expected) => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        await decisions(vscode, desktop);
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+        expect(promptAnalyticsConfirmation).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(promptAnalyticsConfirmation).mock.calls[0][0].routedClients).toEqual(expected);
+      });
+
+      it('--claude-code-otlp alone prints nothing about billing and consults no decision', async () => {
+        await withFreshDaemon();
+        const w = await writers();
+        const state = await decisions('route', 'route');
+        const { connectTargets } = await import('../connect-orchestrator.js');
+
+        await connectTargets({ targets: { claudeCodeOtlp: true }, yes: true });
+
+        expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
+        expect(state.decideVsCodeRoute).not.toHaveBeenCalled();
+        expect(state.decideDesktopRoute).not.toHaveBeenCalled();
+        expect(printed().some((line) => line.includes('Its model requests now'))).toBe(false);
+      });
     });
 
     it('--vscode-claude-code by its own flag with no VS Code: still a failure, exit 1', async () => {
@@ -1674,7 +2577,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
 
       expect(w.writeCopilotChatOtlpConfig).toHaveBeenCalled();
       expect(w.writeCopilotCliOtlpConfig).toHaveBeenCalled();
-      expect(printed()).toContain('Copilot CLI: configured (not installed yet — takes effect once installed)');
+      expect(printed()).toContain('  Copilot CLI: configured (not installed yet — takes effect once installed)');
       expect(printed().some((line) => line.startsWith('Copilot Chat: configured (not installed'))).toBe(false);
       expect(process.exitCode).toBe(0);
     });
@@ -1696,7 +2599,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
         expect(writer, name).toHaveBeenCalled();
       }
       for (const label of ['Claude Desktop', 'VS Code Claude Code extension', 'Claude Code']) {
-        expect(printed()).toContain(`${label}: configured (not installed yet — takes effect once installed)`);
+        expect(printed()).toContain(`  ${label}: configured (not installed yet — takes effect once installed)`);
       }
       expect(process.exitCode).toBe(0);
     });
@@ -1715,7 +2618,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(1);
       expect(w.writeDesktopConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
-      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001 });
+      expect(writeConnectionRecord).toHaveBeenCalledWith(expect.anything(), 'p', { port: 4001, profileDir: null });
     });
 
     it('no terminal and no --yes with Claude Code found: refused before the daemon, naming --claude-otlp', async () => {
@@ -1748,7 +2651,25 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(spawnDaemon).not.toHaveBeenCalled();
     });
 
-    it('the confirmation declined: the analytics writer not called, Desktop and the extension written', async () => {
+    it('the confirmation declined: nothing the aggregate set is written, and the run ends', async () => {
+      await withFreshDaemon();
+      await onMachine('desktop', 'vscode', 'claude');
+      const w = await writers();
+      const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+      vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+
+      expect(w.writeClaudeCodeOtlpConfig).not.toHaveBeenCalled();
+      expect(w.writeDesktopConfig).not.toHaveBeenCalled();
+      expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+      expect(spawnDaemon).not.toHaveBeenCalled();
+      expect(printed()).toContain('Claude Desktop and VS Code Claude Code extension: not routed through the proxy.');
+    });
+
+    it('the confirmation declined, a client typed by its own flag: only that client is routed', async () => {
       await withFreshDaemon();
       await onMachine('desktop', 'vscode', 'claude');
       const w = await writers();
@@ -1756,11 +2677,52 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
       const { connectTargets } = await import('../connect-orchestrator.js');
 
-      await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'] });
+      await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], explicitRoutes: { claudeDesktop: true } });
 
       expect(w.writeClaudeCodeOtlpConfig).not.toHaveBeenCalled();
+      expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
       expect(w.writeDesktopConfig).toHaveBeenCalled();
-      expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
+      expect(printed()).toContain('VS Code Claude Code extension: not routed through the proxy.');
+    });
+
+    describe('the --claude-otlp app-routing deprecation notice', () => {
+      const run = async (options: Partial<ConnectOptions>): Promise<string> => {
+        await withFreshDaemon();
+        await onMachine('desktop', 'vscode', 'claude');
+        await writers();
+        const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+        const { connectTargets } = await import('../connect-orchestrator.js');
+        try {
+          await connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true, ...options });
+          return stderr.mock.calls.map(([m]) => stripAnsi(String(m))).join('');
+        } finally {
+          stderr.mockRestore();
+        }
+      };
+
+      it('routing Desktop and the extension prints one Deprecated line naming both flags', async () => {
+        const err = await run({});
+
+        const lines = err.split('\n').filter((l) => l.startsWith('Deprecated:') && l.includes('--claude-otlp routing'));
+        expect(lines).toHaveLength(1);
+        expect(lines[0]).toContain('--claude-desktop');
+        expect(lines[0]).toContain('--vscode-claude-code');
+      });
+
+      it('both apps typed by their own flags: no notice', async () => {
+        const err = await run({ explicitRoutes: { claudeDesktop: true, vscodeClaudeCode: true } });
+
+        expect(err).not.toContain('--claude-otlp routing');
+      });
+
+      it('the analytics confirmation declined: no app is routed, no notice', async () => {
+        const { promptAnalyticsConfirmation } = await import('../prompts/analytics-confirmation.js');
+        vi.mocked(promptAnalyticsConfirmation).mockResolvedValueOnce('cancel');
+
+        const err = await run({ yes: false });
+
+        expect(err).not.toContain('--claude-otlp routing');
+      });
     });
 
     it('--copilot-otlp with no scope keeps the lists; with scope user it resets them', async () => {
@@ -1880,7 +2842,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(w.writeDesktopConfig).not.toHaveBeenCalled();
       expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).toHaveBeenCalled();
-      expect(printed()).toContain('Claude Code: configured (not installed yet — takes effect once installed)');
+      expect(printed()).toContain('  Claude Code: configured (not installed yet — takes effect once installed)');
       expect(printed().some((line) => line.startsWith('Claude Desktop: configured'))).toBe(false);
       expect(process.exitCode).toBe(1);
     });
@@ -1963,12 +2925,9 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     it('--claude-otlp --yes, no CodeMie URL, the SSO check fails: the Desktop line, then the SSO error', async () => {
       await withFreshDaemon();
       await setupHappyMocks({ codeMieUrl: undefined });
+      storedCookies.mockResolvedValue(null);
       await onMachine('desktop', 'claude');
       await writers();
-      const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-      vi.mocked(CodeMieSSO).mockImplementation(function MockCodeMieSSO() {
-        return { getStoredCredentials: vi.fn().mockResolvedValue(null) };
-      } as unknown as typeof CodeMieSSO);
       const { connectTargets } = await import('../connect-orchestrator.js');
 
       await expect(connectTargets({ targets: CLAUDE, aggregates: ['claude-otlp'], yes: true }))
@@ -1979,7 +2938,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(failure).toBeGreaterThan(-1);
       const errors = vi.mocked(console.error).mock;
       const ssoError = errors.calls.findIndex(([message]) =>
-        stripAnsi(String(message)).startsWith("✗ No SSO credentials found for profile 'p'."));
+        stripAnsi(String(message)).startsWith("✗ No active CodeMie session for profile 'p'."));
       expect(ssoError).toBeGreaterThan(-1);
       expect(logs.invocationCallOrder[failure]).toBeLessThan(errors.invocationCallOrder[ssoError]);
     });
@@ -2024,7 +2983,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       for (const flag of ['--claude-desktop', '--vscode-claude-code', '--claude-code-otlp']) expect(remedy).not.toContain(flag);
     });
 
-    it('--claude-otlp, no CodeMie URL, the confirmation declined: the Desktop line, exit code 1, the extension alone written', async () => {
+    it('--claude-otlp, no CodeMie URL, the confirmation declined: the Desktop line, exit code 1, nothing written', async () => {
       await withFreshDaemon();
       await setupHappyMocks({ codeMieUrl: undefined });
       await onMachine('desktop', 'claude');
@@ -2039,7 +2998,7 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
       expect(process.exitCode).toBe(1);
       expect(w.writeDesktopConfig).not.toHaveBeenCalled();
       expect(w.writeClaudeCodeOtlpConfig).not.toHaveBeenCalled();
-      expect(w.writeVsCodeClaudeCodeConfig).toHaveBeenCalled();
+      expect(w.writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
     });
 
     it('--claude-otlp, the CodeMie hooks in place and no application found: the writers run again', async () => {
@@ -2200,17 +3159,18 @@ describe('connectTargets — the other clients moved off the shared key', () => 
     console_ = spyConsole();
     await setupHappyMocks();
     const daemon = await import('../daemon-manager.js');
+    const spawner = await import('../daemon-manager.js');
     const actual = await vi.importActual<typeof import('../daemon-manager.js')>('../daemon-manager.js');
-    const spawned = daemonState({ syncCodeMieUrl: 'https://x.example.com' }) as Awaited<ReturnType<typeof daemon.spawnDaemon>>;
+    const spawned = daemonState({ syncCodeMieUrl: 'https://x.example.com' }) as Awaited<ReturnType<typeof spawner.spawnDaemon>>;
     vi.mocked(daemon.checkStatus).mockResolvedValue({ running: false, state: null });
-    vi.mocked(daemon.spawnDaemon).mockResolvedValue(spawned);
+    vi.mocked(spawner.spawnDaemon).mockResolvedValue(spawned);
     vi.mocked(daemon.readState).mockResolvedValue(spawned);
     vi.mocked(daemon.writeConnectionRecord).mockResolvedValue(true);
     vi.mocked(daemon.readConnectionRecord).mockImplementation(() => actual.readConnectionRecord(recordPath()));
     vi.mocked(daemon.clearLegacyClientIdentity).mockImplementation(() => actual.clearLegacyClientIdentity(recordPath()));
     vi.mocked(daemon.hasLegacyClientIdentity).mockImplementation(() => actual.hasLegacyClientIdentity(recordPath()));
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
     const { writeOmpExtension } = await import('../connectors/omp.js');
     vi.mocked(writeOmpExtension).mockResolvedValue({ path: '/omp/codemie-models.js', changed: true });
     // The Codex connect lists its models through the proxy.
@@ -2307,7 +3267,7 @@ describe('connectTargets — the other clients moved off the shared key', () => 
     expect(printed().some((line) => line.includes('Codex desktop'))).toBe(false);
   });
 
-  it('moves a Codex config that is a symbolic link through the link, and a second connect leaves it', async () => {
+  it.skipIf(process.platform === 'win32')('moves a Codex config that is a symbolic link through the link, and a second connect leaves it', async () => {
     const target = join(clientHome, 'dotfiles-config.toml');
     await writeAt(target, codexConfig('Bearer gk'));
     await mkdir(dirname(codexConfigPath()), { recursive: true });
@@ -2605,9 +3565,10 @@ describe('ensureOtlpProxy', () => {
     vi.clearAllMocks();
     loggerSpies = [];
     lookup.mockReset();
-    lookup.mockResolvedValue({ token: 't' });
-    vi.doMock('../../../../providers/core/codemie-auth-helpers.js', () => ({
-      getStoredPlatformCredentials: lookup,
+    lookup.mockResolvedValue(storedCookieAuth());
+    vi.doMock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+      resolveSSOAuth: lookup,
     }));
     consoleSpies = (['log', 'info', 'warn', 'error'] as const).map((method) =>
       vi.spyOn(console, method).mockImplementation(() => {})
@@ -2617,10 +3578,11 @@ describe('ensureOtlpProxy', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const spy of [...consoleSpies, ...loggerSpies]) spy.mockRestore();
     exitSpy.mockRestore();
-    vi.doUnmock('../../../../providers/core/codemie-auth-helpers.js');
+    vi.doUnmock('../../../../providers/plugins/sso/auth/index.js');
+    await trackLogger();
     vi.resetModules();
   });
 
@@ -2634,6 +3596,7 @@ describe('ensureOtlpProxy', () => {
   ) {
     const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
     const daemon = await import('../daemon-manager.js');
+    const spawner = await import('../daemon-manager.js');
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { logger } = await import('../../../../utils/logger.js');
 
@@ -2643,8 +3606,8 @@ describe('ensureOtlpProxy', () => {
       record as Awaited<ReturnType<typeof daemon.readConnectionRecord>>
     );
     vi.mocked(daemon.checkStatus).mockResolvedValue({ running: false, state: null });
-    vi.mocked(daemon.spawnDaemon).mockResolvedValue(
-      daemonState() as Awaited<ReturnType<typeof daemon.spawnDaemon>>
+    vi.mocked(spawner.spawnDaemon).mockResolvedValue(
+      daemonState() as Awaited<ReturnType<typeof spawner.spawnDaemon>>
     );
     vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue(local);
     vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue(global);
@@ -2654,7 +3617,7 @@ describe('ensureOtlpProxy', () => {
     const success = vi.spyOn(logger, 'success').mockImplementation(() => {});
     loggerSpies.push(warn, status, success);
 
-    return { ensureOtlpProxy, daemon, ConfigLoader, warn, status, success };
+    return { ensureOtlpProxy, daemon, spawner, ConfigLoader, warn, status, success };
   }
 
   const warnings = (warn: ReturnType<typeof vi.spyOn>): string[] =>
@@ -2696,7 +3659,7 @@ describe('ensureOtlpProxy', () => {
 
     await s.ensureOtlpProxy(AGENT);
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ profile: 'p' }));
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ profile: 'p' }));
     expect(await readFile(codexPath, 'utf-8')).toBe(codex);
     expect(await readFile(join(desktopLib, 'cfg.json'), 'utf-8')).toBe(desktopEntry);
     expect(await readFile(recordPath, 'utf-8')).toBe(JSON.stringify(legacy));
@@ -2705,62 +3668,19 @@ describe('ensureOtlpProxy', () => {
   });
 
   describe('with no recorded connection and no live daemon', () => {
-    it('falls back to the working directory profile with no identity, creating the record', async () => {
+    it('starts nothing and reads no config: the working directory profile is not a fallback', async () => {
       const s = await arrange(null, undefined, undefined, { name: 'work' });
       vi.mocked(s.ConfigLoader.getActiveProfileName).mockResolvedValue('work');
 
       await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-      expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'work' });
-      expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
-      const [spawned] = vi.mocked(s.daemon.spawnDaemon).mock.calls[0];
-      expect(spawned).toMatchObject({ profile: 'work', project: 'proj' });
-      expect(spawned).not.toHaveProperty('clientType');
-      expect(spawned.writeRecord).not.toBe(false);
-      expect(warnings(s.warn)).toEqual([
-        expect.stringContaining('no recorded proxy connection; starting on the working directory\'s profile (profile: work)'),
-      ]);
-      expectNoConsoleNoExit();
-    });
-
-    it('loads the default config when the working directory has no active profile', async () => {
-      const s = await arrange(null);
-      vi.mocked(s.ConfigLoader.getActiveProfileName).mockResolvedValue(undefined);
-
-      await s.ensureOtlpProxy(AGENT);
-
-      expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), undefined);
-      expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
-    });
-
-    it('still starts, with a warning naming the profile, when SSO credentials are missing', async () => {
-      const s = await arrange(null, undefined, undefined, { name: 'work' });
-      lookup.mockResolvedValue(null);
-
-      await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
-
-      expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
-      expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ profile: 'work' }));
-      expect(warnings(s.warn)).toEqual([
-        expect.stringContaining("No SSO credentials found for profile 'work'"),
-        expect.stringContaining('no recorded proxy connection'),
-      ]);
-      expect(warnings(s.warn)[0]).toContain('no SSO credentials (profile: work)');
-      expect(warnings(s.warn)[0]).toContain('holds the port until you sign in');
-      expectNoConsoleNoExit();
-    });
-
-    it('returns silently without spawning when baseUrl is blank', async () => {
-      const s = await arrange(null, undefined, undefined, { baseUrl: '   ' });
-
-      await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
-
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.ConfigLoader.load).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(s.warn).not.toHaveBeenCalled();
       expectNoConsoleNoExit();
     });
 
-    it('treats a malformed record as a missing one', async () => {
+    it('treats a malformed record as a missing one: nothing starts', async () => {
       const { readConnectionRecord } = await vi.importActual<typeof import('../daemon-manager.js')>('../daemon-manager.js');
       const file = join(tmpdir(), `codemie-malformed-record-${process.pid}.json`);
       await writeFile(file, '{"version":1,"profile":""}', 'utf-8');
@@ -2773,8 +3693,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
-      expect(warnings(s.warn)[0]).toContain('no recorded proxy connection');
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     });
   });
 
@@ -2783,7 +3702,7 @@ describe('ensureOtlpProxy', () => {
 
     await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(warnings(s.warn)).toEqual([expect.stringContaining('(profile: p): profile not found')]);
     expect(s.ConfigLoader.load).not.toHaveBeenCalled();
   });
@@ -2793,7 +3712,7 @@ describe('ensureOtlpProxy', () => {
 
     await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(warnings(s.warn)).toEqual([expect.stringContaining('(profile: p): profile not found')]);
   });
 
@@ -2802,7 +3721,7 @@ describe('ensureOtlpProxy', () => {
 
     await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(warnings(s.warn)).toEqual([expect.stringContaining('profile: p, local')]);
     expect(warnings(s.warn)[0]).toContain('other');
   });
@@ -2813,7 +3732,7 @@ describe('ensureOtlpProxy', () => {
 
       await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(warnings(s.warn)).toEqual([expect.stringContaining('(profile: p, local): no baseUrl configured')]);
       expectNoConsoleNoExit();
     });
@@ -2825,9 +3744,9 @@ describe('ensureOtlpProxy', () => {
 
     await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ profile: 'p' }));
-    expect(warnings(s.warn)).toEqual([expect.stringContaining("No SSO credentials found for profile 'p'")]);
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ profile: 'p' }));
+    expect(warnings(s.warn)).toEqual([expect.stringContaining("No active CodeMie session for profile 'p'")]);
     expect(warnings(s.warn)[0]).toContain('no SSO credentials (profile: p, local scope)');
     expect(warnings(s.warn)[0]).toContain('holds the port until you sign in');
     expectNoConsoleNoExit();
@@ -2839,7 +3758,7 @@ describe('ensureOtlpProxy', () => {
 
     await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
     expect(warnings(s.warn)).toEqual([expect.stringContaining('Failed to verify credentials: keychain locked')]);
     expectNoConsoleNoExit();
   });
@@ -2851,12 +3770,12 @@ describe('ensureOtlpProxy', () => {
 
     expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'p' });
     expect(s.ConfigLoader.getActiveProfileName).not.toHaveBeenCalled();
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({
       profile: 'p',
       targetUrl: 'https://x.example.com/api',
     }));
-    expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('clientType');
+    expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('clientType');
     // A hook's stdout is the agent's protocol channel: status lines go through the logger.
     expect(s.status).toHaveBeenCalledWith('Starting proxy (profile: p)...');
     expect(s.success).toHaveBeenCalledWith('Proxy started');
@@ -2869,7 +3788,7 @@ describe('ensureOtlpProxy', () => {
 
     await s.ensureOtlpProxy(AGENT);
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ project: 'proj' }));
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ project: 'proj' }));
   });
 
   it('logs the scope the profile was loaded from on a successful cold start', async () => {
@@ -2880,7 +3799,7 @@ describe('ensureOtlpProxy', () => {
     await s.ensureOtlpProxy(AGENT);
 
     expect(info).toHaveBeenCalledWith('[ensureOtlpProxy] cold start (profile: p, global scope)');
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
   });
 
   it.each([
@@ -2892,7 +3811,7 @@ describe('ensureOtlpProxy', () => {
 
     await s.ensureOtlpProxy(AGENT);
 
-    const [spawned] = vi.mocked(s.daemon.spawnDaemon).mock.calls[0];
+    const [spawned] = vi.mocked(s.spawner.spawnDaemon).mock.calls[0];
     expect(spawned.profile).toBe('p');
     expect(spawned).not.toHaveProperty('clientType');
     expect(spawned).not.toHaveProperty('telemetryMode');
@@ -2936,12 +3855,12 @@ describe('ensureOtlpProxy', () => {
     await expect(s.ensureOtlpProxy(AGENT)).rejects.toThrow('broken config');
 
     expect(warnings(s.warn)).toEqual([expect.stringContaining('(profile: p)')]);
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
   });
 
   it('warns with the profile and rethrows when the spawn fails', async () => {
     const s = await arrange();
-    vi.mocked(s.daemon.spawnDaemon).mockRejectedValue(new Error('daemon did not start'));
+    vi.mocked(s.spawner.spawnDaemon).mockRejectedValue(new Error('daemon did not start'));
 
     await expect(s.ensureOtlpProxy(AGENT)).rejects.toThrow('daemon did not start');
 
@@ -2957,7 +3876,7 @@ describe('ensureOtlpProxy', () => {
 
     expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(alive);
     expect(s.daemon.readConnectionRecord).not.toHaveBeenCalled();
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(s.warn).not.toHaveBeenCalled();
   });
 
@@ -2977,13 +3896,13 @@ describe('ensureOtlpProxy', () => {
     // The first read is lock-free; the second runs while this process holds the daemon lock.
     expect(lockAtRead).toEqual([null, expect.objectContaining({ pid: process.pid })]);
     expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(cameUp);
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
   });
 
   it('reuses the daemon a start that timed out left behind, once a later start finds it alive and matching', async () => {
     const s = await arrange();
-    vi.mocked(s.daemon.spawnDaemon).mockRejectedValueOnce(new Error('Daemon failed to start within 5 seconds'));
+    vi.mocked(s.spawner.spawnDaemon).mockRejectedValueOnce(new Error('Daemon failed to start within 5 seconds'));
     await expect(s.ensureOtlpProxy(AGENT)).rejects.toThrow('Daemon failed to start within 5 seconds');
 
     // The child wrote its state after the ready wait: the next start's status read under the lock finds it.
@@ -2991,7 +3910,7 @@ describe('ensureOtlpProxy', () => {
     vi.mocked(s.daemon.checkStatus).mockResolvedValue({ running: true, state: late });
     await s.ensureOtlpProxy(AGENT);
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledTimes(1);
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
     expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(late);
   });
@@ -3010,7 +3929,7 @@ describe('ensureOtlpProxy', () => {
     await s.ensureOtlpProxy(AGENT);
 
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
   });
 
   it('adopts a daemon an older install\'s hook started after the lock was taken, through ensureDaemon', async () => {
@@ -3021,7 +3940,7 @@ describe('ensureOtlpProxy', () => {
     await s.ensureOtlpProxy(AGENT);
 
     expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(cameUp);
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
   });
 
@@ -3043,7 +3962,7 @@ describe('ensureOtlpProxy', () => {
 
     expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(live);
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
   });
 
   describe('a start from the daemon\'s own state', () => {
@@ -3078,20 +3997,20 @@ describe('ensureOtlpProxy', () => {
     async function arrangeState(state: Record<string, unknown>, record: Record<string, unknown> | null = { version: 1, profile: 'p', updatedAt: '' }) {
       const s = await arrange(record, { name: 'p' }, {}, { codeMieProject: 'C', model: 'm-dir' });
       vi.mocked(s.daemon.readState).mockResolvedValue(daemonState(state) as Awaited<ReturnType<typeof s.daemon.readState>>);
-      vi.mocked(s.daemon.spawnDaemon).mockResolvedValue(daemonState({ port: 52400, url: 'http://127.0.0.1:52400' }) as Awaited<ReturnType<typeof s.daemon.spawnDaemon>>);
+      vi.mocked(s.spawner.spawnDaemon).mockResolvedValue(daemonState({ port: 52400, url: 'http://127.0.0.1:52400' }) as Awaited<ReturnType<typeof s.spawner.spawnDaemon>>);
       return s;
     }
 
     it.each([
       ['a live daemon of an older CLI', {}],
-      ['a daemon that is no longer alive', { pid: 9999999, version: '0.17.0' }],
+      ['a daemon that is no longer alive', { pid: 9999999, version: '0.17.0', consentProtocol: 1 }],
     ])('brings back %s with every value of its state on the recorded port, never the directory\'s project', async (_label, extra) => {
       const s = await arrangeState({ ...OLDER, ...extra }, { version: 1, profile: 'p', updatedAt: '', port: 52400 });
       const { refreshClaudeCodeOtlpEndpoint } = await import('../connectors/claude-code-otlp-endpoint.js');
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toEqual({ ...FROM_STATE, port: 52400 });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toEqual({ ...FROM_STATE, port: 52400 });
       expect(s.ConfigLoader.load).not.toHaveBeenCalled();
       expect(s.daemon.writeConnectionRecord).not.toHaveBeenCalled();
       expect(refreshClaudeCodeOtlpEndpoint).toHaveBeenCalledWith(expect.objectContaining({ port: 52400 }));
@@ -3106,7 +4025,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toEqual({ ...FROM_STATE, port: 52311 });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toEqual({ ...FROM_STATE, port: 52311 });
       expect(s.ConfigLoader.load).not.toHaveBeenCalled();
     });
 
@@ -3118,12 +4037,12 @@ describe('ensureOtlpProxy', () => {
       const order = (fn: unknown) => vi.mocked(fn as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
       expect(s.daemon.writeState).toHaveBeenCalledWith(expect.objectContaining(OLDER));
       expect(order(s.daemon.stopDaemon)).toBeLessThan(order(s.daemon.writeState));
-      expect(order(s.daemon.writeState)).toBeLessThan(order(s.daemon.spawnDaemon));
+      expect(order(s.daemon.writeState)).toBeLessThan(order(s.spawner.spawnDaemon));
     });
 
     it('a replacement whose spawn fails throws, its written-back state left for the next hook', async () => {
       const s = await arrangeState(OLDER);
-      vi.mocked(s.daemon.spawnDaemon).mockRejectedValue(new Error('Daemon failed to start within 5 seconds'));
+      vi.mocked(s.spawner.spawnDaemon).mockRejectedValue(new Error('Daemon failed to start within 5 seconds'));
 
       await expect(s.ensureOtlpProxy(AGENT)).rejects.toThrow('Daemon failed to start within 5 seconds');
 
@@ -3136,7 +4055,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      const [spawned] = vi.mocked(s.daemon.spawnDaemon).mock.calls[0];
+      const [spawned] = vi.mocked(s.spawner.spawnDaemon).mock.calls[0];
       expect(spawned).toMatchObject({ port: 52311, writeRecord: false });
       expect(spawned).not.toHaveProperty('recordPort');
     });
@@ -3146,7 +4065,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('project');
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).not.toHaveProperty('project');
     });
 
     it.each([
@@ -3159,7 +4078,7 @@ describe('ensureOtlpProxy', () => {
       await s.ensureOtlpProxy(AGENT);
 
       expect(s.ConfigLoader.loadGlobalConfigProfile).toHaveBeenCalledWith('p');
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0].model).toBe(model);
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0].model).toBe(model);
     });
 
     it('a state with a version and no model takes the model of the global profile of the state\'s name', async () => {
@@ -3168,7 +4087,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT);
 
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0].model).toBe('m1');
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0].model).toBe('m1');
     });
 
     /** The state of a live older daemon that names no upstream. */
@@ -3188,7 +4107,6 @@ describe('ensureOtlpProxy', () => {
 
     it.each([
       ['on the recorded profile', { version: 1, profile: 'p', updatedAt: '' }],
-      ['on the working directory\'s profile with no record', null],
     ])('a live older daemon whose state names no upstream is stopped, then replaced by today\'s cold start %s', async (_label, record) => {
       const s = await arrangeLiveNoUpstream(record);
 
@@ -3196,9 +4114,9 @@ describe('ensureOtlpProxy', () => {
 
       const order = (fn: unknown) => vi.mocked(fn as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
       expect(s.daemon.stopDaemon).toHaveBeenCalledTimes(1);
-      expect(order(s.daemon.stopDaemon)).toBeLessThan(order(s.daemon.spawnDaemon));
+      expect(order(s.daemon.stopDaemon)).toBeLessThan(order(s.spawner.spawnDaemon));
       expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), record ? { name: 'p' } : undefined);
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({
         profile: 'p', targetUrl: 'https://x.example.com/api', project: 'C', model: 'm-dir', port: 52311,
       });
       expect(s.daemon.seedConnectionRecord).not.toHaveBeenCalledWith(expect.objectContaining({ version: '0.16.0' }));
@@ -3211,17 +4129,17 @@ describe('ensureOtlpProxy', () => {
       await s.ensureOtlpProxy(AGENT);
 
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     });
 
-    it('keeps: a live older daemon whose state names no upstream, no record and a blank baseUrl — nothing stopped or spawned', async () => {
+    it('keeps: a live older daemon whose state names no upstream and no record — nothing stopped or spawned', async () => {
       const s = await arrangeLiveNoUpstream(null);
       vi.mocked(s.ConfigLoader.load).mockResolvedValue({ name: 'p', baseUrl: '' } as Awaited<ReturnType<typeof s.ConfigLoader.load>>);
 
       await s.ensureOtlpProxy(AGENT);
 
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     });
 
     it.each(['UserPromptSubmit', 'PostCompact'])(
@@ -3233,7 +4151,7 @@ describe('ensureOtlpProxy', () => {
 
         expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(expect.objectContaining(NO_UPSTREAM));
         expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-        expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+        expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       }
     );
 
@@ -3244,7 +4162,7 @@ describe('ensureOtlpProxy', () => {
 
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
       expect(s.ConfigLoader.load).toHaveBeenCalledWith(process.cwd(), { name: 'p' });
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({
         profile: 'p', targetUrl: 'https://x.example.com/api', project: 'C', model: 'm-dir',
       });
     });
@@ -3261,7 +4179,7 @@ describe('ensureOtlpProxy', () => {
       await s.ensureOtlpProxy(agent, event);
 
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(expect.objectContaining(UNVERSIONED));
     });
 
@@ -3276,7 +4194,7 @@ describe('ensureOtlpProxy', () => {
       await s.ensureOtlpProxy(agent, event);
 
       expect(s.daemon.stopDaemon).toHaveBeenCalledTimes(1);
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'B', gatewayKey: 'k' });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'B', gatewayKey: 'k' });
     });
 
     it('claude-code-otlp on UserPromptSubmit with no live daemon starts one', async () => {
@@ -3284,7 +4202,7 @@ describe('ensureOtlpProxy', () => {
 
       await s.ensureOtlpProxy(AGENT, 'UserPromptSubmit');
 
-      expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'B', gatewayKey: 'k' });
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ project: 'B', gatewayKey: 'k' });
     });
 
     it('throws the lock error and stops or spawns nothing when the lock stays held past its budget', async () => {
@@ -3301,13 +4219,12 @@ describe('ensureOtlpProxy', () => {
       });
 
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     });
   });
 
   it.each([
     ['with a record', { version: 1, profile: 'p', updatedAt: '' }],
-    ['with none', null],
   ])('a cold start %s spawns the loaded config\'s values', async (_label, record) => {
     const s = await arrange(record, { name: 'p' }, {}, {
       name: 'p', codeMieProject: 'A', model: 'm1', baseUrl: 'https://t', provider: 'ai-run-sso',
@@ -3324,7 +4241,7 @@ describe('ensureOtlpProxy', () => {
       vi.mocked(s.ConfigLoader.resolveProfileIdentity).mockReset();
     }
 
-    expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toEqual({
+    expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toEqual({
       targetUrl: 'https://t', provider: 'ai-run-sso', profile: 'p', model: 'm1', port: 4001, project: 'A',
       projectBinding: 'own', syncApiUrl: 'https://s', syncCodeMieUrl: 'https://c', writeRecord: true, recordPort: true,
     });
@@ -3348,11 +4265,11 @@ describe('ensureOtlpProxy', () => {
     vi.mocked(readConfiguredOtlpPort).mockImplementationOnce(actual.readConfiguredOtlpPort);
     vi.mocked(refreshClaudeCodeOtlpEndpoint).mockImplementationOnce(actual.refreshClaudeCodeOtlpEndpoint);
     const respawned = daemonState({ port: 60005, url: 'http://127.0.0.1:60005' });
-    vi.mocked(s.daemon.spawnDaemon).mockResolvedValue(respawned as Awaited<ReturnType<typeof s.daemon.spawnDaemon>>);
+    vi.mocked(s.spawner.spawnDaemon).mockResolvedValue(respawned as Awaited<ReturnType<typeof s.spawner.spawnDaemon>>);
 
     try {
       await s.ensureOtlpProxy(AGENT);
-      expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 62380 }));
+      expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 62380 }));
       const saved = JSON.parse(await readFile(settingsPath, 'utf-8'));
       expect(saved.env.OTEL_EXPORTER_OTLP_ENDPOINT).toBe(`${respawned.url}/v1/analytics/otlp`);
       expect(saved.env.OTEL_EXPORTER_OTLP_HEADERS).toBe(`Authorization=Bearer ${respawned.gatewayKey}`);
@@ -3367,20 +4284,11 @@ describe('ensureOtlpProxy', () => {
 
     vi.mocked(s.daemon.readState).mockResolvedValue(daemonState({ pid: 999999, port: 62380 }) as Awaited<ReturnType<typeof s.daemon.readState>>);
     await s.ensureOtlpProxy(AGENT);
-    expect(s.daemon.spawnDaemon).toHaveBeenLastCalledWith(expect.objectContaining({ port: 62380 }));
+    expect(s.spawner.spawnDaemon).toHaveBeenLastCalledWith(expect.objectContaining({ port: 62380 }));
 
     vi.mocked(s.daemon.readState).mockResolvedValue(null);
     await s.ensureOtlpProxy(AGENT);
-    expect(s.daemon.spawnDaemon).toHaveBeenLastCalledWith(expect.objectContaining({ port: 4001 }));
-  });
-
-  it('applies the same port rules when there is no recorded connection', async () => {
-    const s = await arrange(null);
-    vi.mocked(s.daemon.readState).mockResolvedValue(daemonState({ pid: 999999, port: 62380 }) as Awaited<ReturnType<typeof s.daemon.readState>>);
-
-    await s.ensureOtlpProxy(AGENT);
-
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 62380 }));
+    expect(s.spawner.spawnDaemon).toHaveBeenLastCalledWith(expect.objectContaining({ port: 4001 }));
   });
 
   it('re-points the settings at an already-running daemon without spawning', async () => {
@@ -3391,7 +4299,7 @@ describe('ensureOtlpProxy', () => {
 
     await s.ensureOtlpProxy(AGENT);
 
-    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
     expect(refreshClaudeCodeOtlpEndpoint).toHaveBeenCalledWith(running);
     expect(s.daemon.seedConnectionRecord).toHaveBeenCalledWith(running);
   });
@@ -3399,7 +4307,8 @@ describe('ensureOtlpProxy', () => {
   // The start-time check is POSIX (`ps etime`); on Windows the daemon is judged by its pid alone, covered in daemon-manager.test.ts
   it.skipIf(process.platform === 'win32')('starts the proxy when the state names a pid that now belongs to another process', async () => {
     const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
-    const { readState, spawnDaemon, checkStatus } = await import('../daemon-manager.js');
+    const { readState, checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { isOwnerAlive } = await import('@/utils/processes.js');
     vi.mocked(readState).mockResolvedValue(daemonState() as Awaited<ReturnType<typeof readState>>);
     // Persistent, not Once: the cold start re-checks for a daemon after resolving the profile
@@ -3424,7 +4333,8 @@ describe('ensureOtlpProxy', () => {
 
   it('starts nothing while the state\'s daemon runs', async () => {
     const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
-    const { readState, spawnDaemon } = await import('../daemon-manager.js');
+    const { readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const { processStartedAt } = await import('@/utils/processes.js');
     vi.mocked(readState).mockResolvedValue(
       daemonState({ startedAt: new Date(processStartedAt()).toISOString() }) as Awaited<ReturnType<typeof readState>>
@@ -3439,7 +4349,8 @@ describe('ensureOtlpProxy', () => {
   // The start-time check is POSIX (`ps etime`); on Windows the daemon is judged by its pid alone, covered in daemon-manager.test.ts
   it.skipIf(process.platform === 'win32')('starts nothing for an old-format state written 10 minutes after its daemon started', async () => {
     const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
-    const { readState, spawnDaemon } = await import('../daemon-manager.js');
+    const { readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     const processes = await import('@/utils/processes.js');
     const exec = await import('@/utils/exec.js');
     const actual = await vi.importActual<typeof import('@/utils/processes.js')>('@/utils/processes.js');
@@ -3465,6 +4376,89 @@ describe('ensureOtlpProxy', () => {
 
     expect(spawnDaemon).not.toHaveBeenCalled();
   });
+
+  describe('the stored background destination drives the daemon\'s sync URLs, never its request project (background-destination-consent)', () => {
+    /** Destination X, saved by an earlier connect; the profile the daemon runs on (Y) names another project and environment. */
+    const STORED = {
+      project: 'X-proj',
+      environmentUrl: 'https://x-env.example.com/code-assistant-api',
+      owner: 'x@example.com',
+      loginUrl: 'https://x-env.example.com',
+    };
+    const FROM_X = {
+      syncApiUrl: 'https://x-env.example.com/code-assistant-api',
+      syncCodeMieUrl: 'https://x-env.example.com',
+    };
+
+    beforeEach(() => {
+      vi.stubEnv('CODEMIE_HOME', clientHome);
+    });
+
+    async function storeX(): Promise<void> {
+      const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeStoredDestination(STORED);
+    }
+
+    it('ensureDaemon for profile Y spawns with X\'s sync API URL and sync CodeMie URL and the profile\'s own project', async () => {
+      await storeX();
+      const s = await arrange();
+      const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
+      const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
+
+      await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false);
+
+      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', project: 'proj', ...FROM_X });
+    });
+
+    it('does not restart a daemon running with the profile\'s own project, whatever project is stored', async () => {
+      await storeX();
+      const s = await arrange();
+      const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
+      const { checkProxyHealth } = await import('../health-check.js');
+      vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true } as Awaited<ReturnType<typeof checkProxyHealth>>);
+      const running = matchingDesktopState({ project: 'proj', ...FROM_X });
+      vi.mocked(s.daemon.checkStatus).mockResolvedValue({ running: true, state: running as never });
+      const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
+      expect(config.codeMieProject).toBe('proj');
+
+      await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false);
+
+      expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
+    });
+
+    it('a hook cold start on the recorded profile spawns with X\'s values', async () => {
+      await storeX();
+      const s = await arrange();
+
+      await s.ensureOtlpProxy(AGENT);
+
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', project: 'proj', ...FROM_X });
+    });
+
+    it('a start from a dead daemon\'s state takes X\'s sync URLs and keeps the state\'s project', async () => {
+      await storeX();
+      const s = await arrange();
+      vi.mocked(s.daemon.readState).mockResolvedValue(daemonState({
+        pid: 9999999, targetUrl: 'https://t2', provider: 'x', project: 'B', syncApiUrl: 'https://s2', syncCodeMieUrl: 'https://c2',
+      }) as Awaited<ReturnType<typeof s.daemon.readState>>);
+
+      await s.ensureOtlpProxy(AGENT);
+
+      expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ targetUrl: 'https://t2', project: 'B', ...FROM_X });
+    });
+
+    it('an unreadable stored destination: the hook cold start starts nothing and does not throw', async () => {
+      await writeFile(join(clientHome, 'background-destination.json'), '{broken');
+      const s = await arrange();
+
+      await expect(s.ensureOtlpProxy(AGENT)).resolves.toBeUndefined();
+
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
+      expectNoConsoleNoExit();
+    });
+  });
 });
 
 describe('runCodexDesktop', () => {
@@ -3472,7 +4466,11 @@ describe('runCodexDesktop', () => {
   // describes, and vi.doMock only affects modules imported after the registry is
   // clear. Without this the first case silently runs the real connector.
   beforeEach(() => { vi.resetModules(); });
-  afterEach(() => { vi.doUnmock('../connectors/codex-desktop.js'); vi.resetModules(); });
+  afterEach(async () => {
+    vi.doUnmock('../connectors/codex-desktop.js');
+    await trackLogger();
+    vi.resetModules();
+  });
 
   const codexDesktopMock = (overrides: Record<string, unknown> = {}) => ({
     findCodexDesktopApp: vi.fn().mockReturnValue('/Applications/ChatGPT.app'),
@@ -3573,7 +4571,8 @@ describe('targets that once needed another identity, over one daemon', () => {
 
   async function arrangeFresh(): Promise<void> {
     await setupHappyMocks();
-    const { checkStatus, readState, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(readState).mockResolvedValue(null);
     vi.mocked(spawnDaemon).mockResolvedValue(daemonState() as Awaited<ReturnType<typeof spawnDaemon>>);
@@ -3672,7 +4671,7 @@ describe('targets that once needed another identity, over one daemon', () => {
       writeCodexDesktopConfig: vi.fn().mockResolvedValue(undefined),
     }));
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
     const { connectTargets } = await import('../connect-orchestrator.js');
 
     try {
@@ -3730,8 +4729,9 @@ describe('assertSsoCredentials', () => {
   beforeEach(() => {
     vi.resetModules();
     lookup.mockReset();
-    vi.doMock('../../../../providers/core/codemie-auth-helpers.js', () => ({
-      getStoredPlatformCredentials: lookup,
+    vi.doMock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+      resolveSSOAuth: lookup,
     }));
     consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     exitSpy = vi.spyOn(process, 'exit').mockImplementation((code?: string | number | null | undefined) => {
@@ -3739,10 +4739,11 @@ describe('assertSsoCredentials', () => {
     });
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     consoleErrorSpy.mockRestore();
     exitSpy.mockRestore();
-    vi.doUnmock('../../../../providers/core/codemie-auth-helpers.js');
+    vi.doUnmock('../../../../providers/plugins/sso/auth/index.js');
+    await trackLogger();
     vi.resetModules();
   });
 
@@ -3750,12 +4751,14 @@ describe('assertSsoCredentials', () => {
     lookup.mockResolvedValue(null);
     const { assertSsoCredentials } = await import('../connect-orchestrator.js');
     const { ConfigurationError } = await import('../../../../utils/errors.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValueOnce('other');
 
     const thrown = await assertSsoCredentials(BASE_URL, 'p', 'https://x.example.com').catch((e: unknown) => e);
 
     expect(thrown).toBeInstanceOf(ConfigurationError);
     expect((thrown as Error).message).toBe(
-      "No SSO credentials found for profile 'p'.\n  Sign in first — run: codemie profile login --url https://x.example.com"
+      "No active CodeMie session for profile 'p'.\n  Sign in first — run: codemie profile login --url https://x.example.com"
     );
     expect(lookup).toHaveBeenCalledTimes(1);
     expect(lookup).toHaveBeenCalledWith({
@@ -3765,6 +4768,45 @@ describe('assertSsoCredentials', () => {
     });
     expect(consoleErrorSpy).not.toHaveBeenCalled();
     expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('prints the bare login command when the profile is the active one', async () => {
+    lookup.mockResolvedValue(null);
+    const { assertSsoCredentials } = await import('../connect-orchestrator.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValueOnce('p');
+
+    const thrown = await assertSsoCredentials(BASE_URL, 'p', 'https://x.example.com').catch((e: unknown) => e);
+
+    expect((thrown as Error).message).toBe(
+      "No active CodeMie session for profile 'p'.\n  Sign in first — run: codemie profile login"
+    );
+  });
+
+  it('keeps --url for a profile that is not the active one', async () => {
+    lookup.mockResolvedValue(null);
+    const { assertSsoCredentials } = await import('../connect-orchestrator.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValueOnce('other');
+
+    const thrown = await assertSsoCredentials(BASE_URL, 'p', 'https://x.example.com').catch((e: unknown) => e);
+
+    expect((thrown as Error).message).toBe(
+      "No active CodeMie session for profile 'p'.\n  Sign in first — run: codemie profile login --url https://x.example.com"
+    );
+  });
+
+  it('falls back to --url when the active profile cannot be resolved', async () => {
+    lookup.mockResolvedValue(null);
+    const { assertSsoCredentials } = await import('../connect-orchestrator.js');
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.getActiveProfileName).mockRejectedValueOnce(new Error('config unreadable'));
+
+    const thrown = await assertSsoCredentials(BASE_URL, 'p').catch((e: unknown) => e);
+
+    expect((thrown as Error).message).toBe(
+      "No active CodeMie session for profile 'p'.\n  Sign in first — run: codemie profile login --url https://x.example.com"
+    );
   });
 
   it('throws Failed to verify credentials when the lookup throws, without double-wrapping', async () => {
@@ -3781,7 +4823,17 @@ describe('assertSsoCredentials', () => {
   });
 
   it('resolves silently when credentials are stored', async () => {
-    lookup.mockResolvedValue({ cookies: {} });
+    lookup.mockResolvedValue(storedCookieAuth());
+    const { assertSsoCredentials } = await import('../connect-orchestrator.js');
+
+    await expect(assertSsoCredentials(BASE_URL, 'p')).resolves.toBeUndefined();
+
+    expect(consoleErrorSpy).not.toHaveBeenCalled();
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('counts a stored JWT (a reverse proxy stripped the cookies) as logged in', async () => {
+    lookup.mockResolvedValue(toSSOAuth({ type: 'jwt', record: { token: 'jwt', apiUrl: BASE_URL } }, BASE_URL));
     const { assertSsoCredentials } = await import('../connect-orchestrator.js');
 
     await expect(assertSsoCredentials(BASE_URL, 'p')).resolves.toBeUndefined();
@@ -3812,6 +4864,7 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
   async function arrange(gatewayPort: number, running: Record<string, unknown> | null) {
     await setupHappyMocks();
     const daemon = await import('../daemon-manager.js');
+    const spawner = await import('../daemon-manager.js');
     const { checkProxyHealth } = await import('../health-check.js');
     const { readDesktopGateway } = await import('../connectors/desktop.js');
     vi.mocked(readDesktopGateway).mockResolvedValue({ port: gatewayPort });
@@ -3821,8 +4874,12 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
     );
     vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true, level: 'deep', code: 'ok' });
     vi.mocked(daemon.writeConnectionRecord).mockResolvedValue(true);
+    vi.mocked(daemon.readConnectionRecord).mockResolvedValue(null);
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({});
+    vi.mocked(ConfigLoader.loadGlobalConfigProfile).mockResolvedValue({});
     const { connectTargets } = await import('../connect-orchestrator.js');
-    return { daemon, connectTargets };
+    return { daemon, spawner, connectTargets };
   }
 
   it.each(['claude-desktop', 'claude-code-otlp', 'codex-desktop'])(
@@ -3833,23 +4890,23 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
 
       await s.connectTargets({ targets: { claudeCodeOtlp: true }, yes: true });
 
-      expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+      expect(s.spawner.spawnDaemon).not.toHaveBeenCalled();
       expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-      expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'p', { port: 4001 });
+      expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(running, 'p', { port: 4001, profileDir: null });
     }
   );
 
   it('a connect naming Claude Desktop spawns with no identity on the port Desktop is configured with', async () => {
     const s = await arrange(4005, null);
     const { writeDesktopConfig } = await import('../connectors/desktop.js');
-    vi.mocked(writeDesktopConfig).mockResolvedValue('/desktop/config.json');
-    vi.mocked(s.daemon.spawnDaemon).mockResolvedValue(
-      matchingDesktopState({ port: 4005, url: 'http://127.0.0.1:4005' }) as Awaited<ReturnType<typeof s.daemon.spawnDaemon>>
+    vi.mocked(writeDesktopConfig).mockResolvedValue({ configPath: '/desktop/config.json', activated: false });
+    vi.mocked(s.spawner.spawnDaemon).mockResolvedValue(
+      matchingDesktopState({ port: 4005, url: 'http://127.0.0.1:4005' }) as Awaited<ReturnType<typeof s.spawner.spawnDaemon>>
     );
 
     await s.connectTargets({ targets: { claudeDesktop: true } });
 
-    const [spawned] = vi.mocked(s.daemon.spawnDaemon).mock.calls[0];
+    const [spawned] = vi.mocked(s.spawner.spawnDaemon).mock.calls[0];
     expect(spawned.port).toBe(4005);
     expect(spawned).not.toHaveProperty('clientType');
     expect(spawned).not.toHaveProperty('telemetryMode');
@@ -3858,13 +4915,13 @@ describe('connect while Claude Desktop is connected: no identity is passed', () 
   it('keeps a spawn that came up off the asked port and records the port it runs on', async () => {
     const s = await arrange(4005, null);
     const spawnedState = matchingDesktopState({ port: 62000, url: 'http://127.0.0.1:62000' });
-    vi.mocked(s.daemon.spawnDaemon).mockResolvedValue(spawnedState as Awaited<ReturnType<typeof s.daemon.spawnDaemon>>);
+    vi.mocked(s.spawner.spawnDaemon).mockResolvedValue(spawnedState as Awaited<ReturnType<typeof s.spawner.spawnDaemon>>);
 
-    await expect(s.connectTargets({ targets: { claudeCodeOtlp: true }, yes: true })).resolves.toBeUndefined();
+    await expect(s.connectTargets({ targets: { claudeCodeOtlp: true }, yes: true })).resolves.toEqual({ wired: true, targets: new Set(['claudeCodeOtlp']) });
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
-    expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(spawnedState, 'p', { port: 62000 });
+    expect(s.daemon.writeConnectionRecord).toHaveBeenCalledWith(spawnedState, 'p', { port: 62000, profileDir: null });
   });
 });
 
@@ -3874,8 +4931,9 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
-    vi.doMock('../../../../providers/core/codemie-auth-helpers.js', () => ({
-      getStoredPlatformCredentials: vi.fn().mockResolvedValue({ token: 't' }),
+    vi.doMock('../../../../providers/plugins/sso/auth/index.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../../../../providers/plugins/sso/auth/index.js')>()),
+      resolveSSOAuth: vi.fn().mockResolvedValue(storedCookieAuth()),
     }));
     outputSpies = [
       vi.spyOn(process.stdout, 'write').mockImplementation(() => true),
@@ -3884,15 +4942,17 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
     ];
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     for (const spy of outputSpies) spy.mockRestore();
-    vi.doUnmock('../../../../providers/core/codemie-auth-helpers.js');
+    vi.doUnmock('../../../../providers/plugins/sso/auth/index.js');
+    await trackLogger();
     vi.resetModules();
   });
 
   async function arrange(record: Record<string, unknown> | null, gatewayPort: number | null, spawnedPort: number) {
     const { ensureOtlpProxy } = await import('../otlp-cold-start.js');
     const daemon = await import('../daemon-manager.js');
+    const spawner = await import('../daemon-manager.js');
     const { ConfigLoader } = await import('../../../../utils/config.js');
     const { readDesktopGateway } = await import('../connectors/desktop.js');
     const { logger } = await import('../../../../utils/logger.js');
@@ -3901,15 +4961,15 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
     vi.mocked(daemon.readState).mockResolvedValue(null);
     vi.mocked(daemon.readConnectionRecord).mockResolvedValue(record as Awaited<ReturnType<typeof daemon.readConnectionRecord>>);
     vi.mocked(daemon.checkStatus).mockResolvedValue({ running: false, state: null });
-    vi.mocked(daemon.spawnDaemon).mockResolvedValue(
-      daemonState({ port: spawnedPort, url: `http://127.0.0.1:${spawnedPort}` }) as Awaited<ReturnType<typeof daemon.spawnDaemon>>
+    vi.mocked(spawner.spawnDaemon).mockResolvedValue(
+      daemonState({ port: spawnedPort, url: `http://127.0.0.1:${spawnedPort}` }) as Awaited<ReturnType<typeof spawner.spawnDaemon>>
     );
     vi.mocked(ConfigLoader.loadLocalConfigProfile).mockResolvedValue({ name: 'p' });
     vi.mocked(ConfigLoader.getActiveProfileName).mockResolvedValue('p');
     for (const method of ['warn', 'info', 'status', 'success'] as const) {
       outputSpies.push(vi.spyOn(logger, method).mockImplementation(() => {}));
     }
-    return { ensureOtlpProxy, daemon };
+    return { ensureOtlpProxy, daemon, spawner };
   }
 
   function expectNoIdentity(spawned: Record<string, unknown>): void {
@@ -3919,13 +4979,12 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
 
   it.each([
     ['a claude-code-otlp record', { version: 1, profile: 'p', clientType: 'claude-code-otlp', updatedAt: '' }],
-    ['no record', null],
   ])('spawns with %s on Desktop\'s gateway port, writing nothing to the console', async (_label, record) => {
     const s = await arrange(record, 4005, 4005);
 
     await s.ensureOtlpProxy('claude');
 
-    const [spawned] = vi.mocked(s.daemon.spawnDaemon).mock.calls[0];
+    const [spawned] = vi.mocked(s.spawner.spawnDaemon).mock.calls[0];
     expect(spawned.port).toBe(4005);
     expectNoIdentity(spawned as unknown as Record<string, unknown>);
     for (const spy of outputSpies.slice(0, 6)) expect(spy).not.toHaveBeenCalled();
@@ -3937,7 +4996,7 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
 
     await expect(s.ensureOtlpProxy('claude-code-otlp')).resolves.toBeUndefined();
 
-    expect(s.daemon.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
+    expect(s.spawner.spawnDaemon).toHaveBeenCalledWith(expect.objectContaining({ port: 4005 }));
     expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
     expect(refreshClaudeCodeOtlpEndpoint).toHaveBeenCalledWith(
       expect.objectContaining({ port: 62000, url: 'http://127.0.0.1:62000' })
@@ -3950,7 +5009,7 @@ describe('ensureOtlpProxy while Claude Desktop is connected: no identity is pass
 
     await s.ensureOtlpProxy('claude-code-otlp');
 
-    const [spawned] = vi.mocked(s.daemon.spawnDaemon).mock.calls[0];
+    const [spawned] = vi.mocked(s.spawner.spawnDaemon).mock.calls[0];
     expect(spawned.port).toBe(4001);
     expectNoIdentity(spawned as unknown as Record<string, unknown>);
   });
@@ -3966,7 +5025,8 @@ describe('connectTargets — scope confirmation pre-flight (D7, D18)', () => {
     console_ = spyConsole();
     scopeReads.values = {};
     await setupHappyMocks();
-    const { checkStatus, readState, spawnDaemon } = await import('../daemon-manager.js');
+    const { checkStatus, readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
     vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
     vi.mocked(readState).mockResolvedValue(null);
     vi.mocked(spawnDaemon).mockResolvedValue(daemonState() as Awaited<ReturnType<typeof spawnDaemon>>);
@@ -4065,8 +5125,8 @@ describe('connectTargets — scope confirmation pre-flight (D7, D18)', () => {
       const write = await writerFor(c.id);
       const { isNonInteractiveEnvironment } = await import('@/utils/interactive.js');
       vi.mocked(isNonInteractiveEnvironment).mockReturnValue(true);
-      const { CodeMieSSO } = await import('../../../../providers/plugins/sso/sso.auth.js');
-      const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+      const { checkStatus } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
       const { promptScopeDropConfirmation } = await import('../prompts/analytics-confirmation.js');
       const { connectTargets } = await import('../connect-orchestrator.js');
 
@@ -4078,7 +5138,7 @@ describe('connectTargets — scope confirmation pre-flight (D7, D18)', () => {
 
       expect(process.exitCode).toBe(1);
       expect(console.error).toHaveBeenCalledWith(expect.stringContaining('--yes'));
-      expect(CodeMieSSO).not.toHaveBeenCalled();
+      expect(storedCookies).not.toHaveBeenCalled();
       expect(checkStatus).not.toHaveBeenCalled();
       expect(spawnDaemon).not.toHaveBeenCalled();
       expect(promptScopeDropConfirmation).not.toHaveBeenCalled();
@@ -4158,5 +5218,249 @@ describe('connectTargets — scope confirmation pre-flight (D7, D18)', () => {
     expect(cli).not.toHaveBeenCalled();
     expect(chat).toHaveBeenCalledWith({ scope: 'user' });
     expect(process.exitCode).toBe(0);
+  });
+});
+
+describe('connectTargets — the stored background destination (background-destination-consent)', () => {
+  let console_: ReturnType<typeof spyConsole>;
+  /** Destination X, saved by an earlier connect; profile `p` (project `proj`, login on x.example.com) is destination Y. */
+  const X = {
+    project: 'X-proj',
+    environmentUrl: 'https://x-env.example.com/code-assistant-api',
+    owner: 'x@example.com',
+    loginUrl: 'https://x-env.example.com',
+  };
+  const Y = { project: 'proj', environmentUrl: HAPPY_LOGIN.apiUrl, owner: HAPPY_LOGIN.email, loginUrl: 'https://x.example.com' };
+  const destinationFile = (): string => join(clientHome, 'background-destination.json');
+
+  beforeEach(() => {
+    vi.resetModules();
+    vi.clearAllMocks();
+    process.exitCode = 0;
+    console_ = spyConsole();
+  });
+
+  afterEach(() => {
+    console_.restore();
+    process.exitCode = 0;
+    vi.doUnmock('inquirer');
+  });
+
+  async function vscodeWrites(): Promise<void> {
+    const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
+    vi.mocked(writeVsCodeClaudeCodeConfig).mockResolvedValue({ written: true, path: '/vscode/settings.json' });
+  }
+
+  async function storeX(): Promise<string> {
+    const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeStoredDestination(X);
+    return readFile(destinationFile(), 'utf-8');
+  }
+
+  async function storedNow(): Promise<unknown> {
+    const { readStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const read = await readStoredDestination();
+    return read.kind === 'stored' ? { ...read.value, savedAt: undefined } : read;
+  }
+
+  /** A healthy daemon of this CLI running with Y's profile and project: only a forced restart replaces it. */
+  async function runningOnProfile(): Promise<void> {
+    const { checkStatus, readState } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { checkProxyHealth } = await import('../health-check.js');
+    const running = matchingDesktopState({ syncApiUrl: X.environmentUrl, syncCodeMieUrl: X.loginUrl });
+    vi.mocked(checkStatus).mockResolvedValue({ running: true, state: running as never });
+    vi.mocked(checkProxyHealth).mockResolvedValue({ healthy: true } as Awaited<ReturnType<typeof checkProxyHealth>>);
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    vi.mocked(readState).mockResolvedValue(running as never);
+  }
+
+  it('X stored, a confirmed change to Y (--yes): the daemon restarts and spawns with Y\'s values, Y is saved', async () => {
+    await storeX();
+    await setupHappyMocks();
+    await runningOnProfile();
+    const { stopDaemon } = await import('../daemon-manager.js');
+    await vscodeWrites();
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscodeClaudeCode: true }, profile: 'p', yes: true });
+
+    expect(stopDaemon).toHaveBeenCalled();
+    expect(vi.mocked(spawnDaemon).mock.calls[0][0]).toMatchObject({
+      project: 'proj', syncApiUrl: Y.environmentUrl, syncCodeMieUrl: Y.loginUrl,
+    });
+    expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+    expect(console_.log().mock.calls.map(([m]) => stripAnsi(String(m))))
+      .toContainEqual(expect.stringMatching(/^Background destination replaced: project X-proj .* → project proj .*held up to 24 hours, then dropped\.$/));
+  });
+
+  it('a change declined at the confirmation leaves destination, daemon and settings untouched', async () => {
+    const before = await storeX();
+    await setupHappyMocks();
+    vi.doMock('inquirer', () => ({ default: { prompt: vi.fn(async () => ({ confirm: false })) } }));
+    const { checkStatus, stopDaemon, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscodeClaudeCode: true }, profile: 'p' });
+
+    expect(checkStatus).not.toHaveBeenCalled();
+    expect(stopDaemon).not.toHaveBeenCalled();
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+    expect(writeConnectionRecord).not.toHaveBeenCalled();
+    expect(await readFile(destinationFile(), 'utf-8')).toBe(before);
+  });
+
+  describe('on a home whose record is the local folder, an application alone (--codex-desktop)', () => {
+    const codexConfig = (): string => join(clientHome, '.codex', 'config.toml');
+    /** The record's bytes when the Codex connect lists its models: after the replacement, before the saver. */
+    let recordAtTarget: string | null;
+
+    async function arrange(answer: boolean): Promise<{ question: ReturnType<typeof vi.fn> }> {
+      const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeLocalFolderDestination();
+      await setupHappyMocks();
+      const question = vi.fn(async () => ({ answer }));
+      vi.doMock('inquirer', () => ({ default: { prompt: question } }));
+      const { checkStatus, readState } = await import('../daemon-manager.js');
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const spawned = daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>;
+      vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+      vi.mocked(spawnDaemon).mockResolvedValue(spawned);
+      vi.mocked(readState).mockResolvedValue(spawned);
+      recordAtTarget = null;
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        recordAtTarget = await readFile(destinationFile(), 'utf-8');
+        return new Response(JSON.stringify([{ deployment_name: 'gpt-5.4', base_name: 'gpt-5.4', label: 'GPT 5.4', enabled: true }]));
+      }));
+      return { question };
+    }
+
+    afterEach(() => {
+      vi.unstubAllGlobals();
+    });
+
+    it('the replacement question; yes → the project record written and the daemon started inside the replacement, the saver writes nothing more', async () => {
+      const { question } = await arrange(true);
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      // The ChatGPT app is not installed here: `--overwrite` writes the Codex config anyway.
+      await connectTargets({ targets: { codexDesktop: true }, overwrite: true });
+
+      expect(question).toHaveBeenCalledWith([expect.objectContaining({ message: 'Replace the local folder with this project?' })]);
+      expect(spawnDaemon).toHaveBeenCalled();
+      expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+      expect(recordAtTarget).not.toBeNull();
+      expect(await readFile(destinationFile(), 'utf-8')).toBe(recordAtTarget);
+      expect(existsSync(codexConfig())).toBe(true);
+    });
+
+    it('the replacement question; no → nothing changes', async () => {
+      await arrange(false);
+      const before = await readFile(destinationFile(), 'utf-8');
+      const { spawnDaemon } = await import('../daemon-manager.js');
+      const { connectTargets } = await import('../connect-orchestrator.js');
+
+      // The ChatGPT app is not installed here: `--overwrite` writes the Codex config anyway.
+      await connectTargets({ targets: { codexDesktop: true }, overwrite: true });
+
+      expect(console_.log().mock.calls.map(([m]) => stripAnsi(String(m)))).toContain('The local folder was not replaced. Nothing was changed.');
+      expect(spawnDaemon).not.toHaveBeenCalled();
+      expect(await readFile(destinationFile(), 'utf-8')).toBe(before);
+      expect(existsSync(codexConfig())).toBe(false);
+    });
+  });
+
+  it('an unreadable stored record: refuses naming the file before the daemon or any setting is touched', async () => {
+    await writeFile(destinationFile(), '{broken');
+    await setupHappyMocks();
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    const { checkStatus, writeConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { writeVsCodeClaudeCodeConfig } = await import('../connectors/vscode-claude-code.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await expect(connectTargets({ targets: { vscodeClaudeCode: true }, profile: 'p', yes: true })).rejects.toThrow('process.exit:1');
+
+    expect(vi.mocked(console.error).mock.calls.map(([m]) => String(m)).join('\n')).toContain(destinationFile());
+    expect(ConfigLoader.load).not.toHaveBeenCalled();
+    expect(checkStatus).not.toHaveBeenCalled();
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(writeVsCodeClaudeCodeConfig).not.toHaveBeenCalled();
+    expect(writeConnectionRecord).not.toHaveBeenCalled();
+    expect(await readFile(destinationFile(), 'utf-8')).toBe('{broken');
+  });
+
+  it('a connection record and no destination: saves the record\'s profile\'s destination without a prompt (AC18)', async () => {
+    await setupHappyMocks();
+    vi.doMock('inquirer', () => ({ default: { prompt: vi.fn(async () => { throw new Error('no prompt expected'); }) } }));
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+      [{ name: 'p', profile: { provider: 'ai-run-sso' } }, { name: 'q', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+    );
+    const { checkStatus, readConnectionRecord } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    vi.mocked(readConnectionRecord).mockResolvedValue({ version: 1, profile: 'p', updatedAt: '' });
+    await vscodeWrites();
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscodeClaudeCode: true } });
+
+    expect(vi.mocked(ConfigLoader.load)).toHaveBeenCalledWith(expect.anything(), { name: 'p' });
+    expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+  });
+
+  it.each([false, true])('a connect with no background connector (--vscode, --yes %s) neither chooses nor saves a destination', async (yes) => {
+    await setupHappyMocks();
+    vi.doMock('inquirer', () => ({ default: { prompt: vi.fn(async () => { throw new Error('no prompt expected'); }) } }));
+    const { ConfigLoader } = await import('../../../../utils/config.js');
+    vi.mocked(ConfigLoader.listProfiles).mockResolvedValue(
+      [{ name: 'p', profile: { provider: 'ai-run-sso' } }, { name: 'q', profile: { provider: 'ai-run-sso' } }] as unknown as Awaited<ReturnType<typeof ConfigLoader.listProfiles>>
+    );
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState() as Awaited<ReturnType<typeof spawnDaemon>>);
+    const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+    vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    try {
+      await connectTargets({ targets: { vscode: true }, yes });
+    } finally {
+      stderr.mockRestore();
+    }
+
+    expect(writeVsCodeLanguageModelsConfig).toHaveBeenCalledTimes(1);
+    expect(process.exitCode).toBe(0);
+    expect(existsSync(destinationFile())).toBe(false);
+    expect(stderr.mock.calls.map(([m]) => String(m)).join('')).not.toContain('Deprecated');
+  });
+
+  it('the destination is saved before the work consent is recorded', async () => {
+    await setupHappyMocks();
+    const { checkStatus } = await import('../daemon-manager.js');
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    const { recordConnectConsent } = await import('../connect-consent.js');
+    let atConsent: unknown;
+    vi.mocked(recordConnectConsent).mockImplementationOnce(async () => {
+      atConsent = await storedNow();
+      return { label: 'Personal subscription analytics', ok: true };
+    });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { claudeCodeOtlp: true }, profile: 'p', yes: true, includePersonalSubscriptions: true });
+
+    expect(recordConnectConsent).toHaveBeenCalledTimes(1);
+    expect(atConsent).toEqual({ ...Y, savedAt: undefined });
   });
 });

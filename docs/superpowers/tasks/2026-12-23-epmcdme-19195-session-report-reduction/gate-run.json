@@ -1,0 +1,142 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19195",
+  "head": "c43c166d2cf0c28709a08ee84ab587e8d155ac93",
+  "runner": "npm",
+  "started_at": "2026-12-23T11:48:41Z",
+  "completed_at": "2026-12-23T12:13:27.947Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7516,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 31978,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 12157,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 84857,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 258642,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "58 failed, 17313 passed, 135 skipped; 9 of 897 files failed. Many errors are EPERM on symlink creation on this Windows machine; others are assertion failures. No failing file is in the branch diff. No baseline run on origin/main was made."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 186524,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "6 failed, 575 passed, 240 skipped; only tests/integration/cli-startup-update-relaunch.test.ts failed (EPERM on rmSync in tests/helpers/fake-npm-update.ts)"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 32423,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\". CI secrets-detection still owed; see the secrets-branch-diff gate"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2186,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "HEAD~1..HEAD only; an extra npx commitlint --from origin/main --to HEAD also exited 0"
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 48332,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 386673,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "Stopped at the unit step (58 failed); the cli and orca-plugin steps did not run inside this gate. license-check, prices:check, lint and build passed. The guide lists npm run ci without prices:check and test:orca-plugin, which package.json includes"
+    },
+    {
+      "id": "related-tests",
+      "source": "hook",
+      "status": "FAIL",
+      "duration_ms": 341630,
+      "command": "npx vitest related --run --exclude 'tests/integration/agent-*.test.ts' --exclude tests/integration/cli-commands/models.test.ts src/cli/commands/analytics/report/session-report.ts src/cli/commands/analytics/report/__tests__/session-report-reduction.test.ts",
+      "exit_code": 1,
+      "notes": "lint-staged \"vitest related\" on the changed .ts files (lint-staged itself has nothing staged; its eslint step is covered by lint). 34 failed, 9909 passed, 132 skipped; 4 files failed"
+    },
+    {
+      "id": "orca-plugin",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 5174,
+      "command": "npm run test:orca-plugin",
+      "exit_code": 0,
+      "notes": "CI-enforced, not in the guide gate list; 138 passed, 2 skipped"
+    },
+    {
+      "id": "secrets-branch-diff",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 1445,
+      "command": "git diff origin/main...HEAD | docker run --rm -i -v <repo>/.gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "Local stand-in for CI secrets-detection; scans the branch diff only, not the reusable CI workflow itself"
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "Runs on the pull request title via a reusable GitHub workflow; only CI can settle it"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "Reusable CodeQL workflow (actions language); needs GitHub, only CI can settle it"
+    }
+  ],
+  "failures": {
+    "unit": "     81|   realWork = await realpath(realWork);\n     82|   work = path.join(base, 'work-link');\n     83|   await symlink(realWork, work, 'dir');\n       |   ^\n     84|   outside = path.join(base, 'outside');\n     85|   await mkdir(outside);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[55/58]⎯\n\n FAIL  |unit| src/cli/commands/proxy/connectors/__tests__/codex-desktop-roundtrip.test.ts > moveCodexDesktopToNamedKey > moves a config file that is a symbolic link through the link, and a second move leaves it\nError: EPERM: operation not permitted, symlink 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codex-home-0nmWp5\\dotfiles-config.toml' -> 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codex-home-0nmWp5\\config.toml'\n ❯ src/cli/commands/proxy/connectors/__tests__/codex-desktop-roundtrip.test.ts:283:5\n    281|     const target = join(codexHome, 'dotfiles-config.toml');\n    282|     writeFileSync(target, olderConnectConfig('Bearer [REDACTED]'));\n    283|     symlinkSync(target, getCodexDesktopConfigPath());\n       |     ^\n    284|\n    285|     await expect(moveCodexDesktopToNamedKey('codemie-proxy', 4001)).re…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[56/58]⎯\n\n FAIL  |unit| src/cli/commands/proxy/connectors/__tests__/vscode-claude-code.test.ts > moveVsCodeClaudeCodeToNamedKey > moves a settings file that is a symbolic link through the link, and a second move leaves it\nError: EPERM: operation not permitted, symlink 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-vscode-claude-code-move-ACCP8h\\dotfiles-settings.json' -> 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-vscode-claude-code-move-ACCP8h\\Code\\User\\settings.json'\n ❯ src/cli/commands/proxy/connectors/__tests__/vscode-claude-code.test.ts:500:5\n    498|     await writeFile(target, olderConnectSettings('codemie-proxy'));\n    499|     await mkdir(join(vscodeModule.getVsCodeProductDir(false), 'User'),…\n    500|     await symlink(target, settingsPath());\n       |     ^\n    501|\n    502|     expect(await moveVsCodeClaudeCodeToNamedKey('codemie-proxy', 4001)…\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[57/58]⎯\n\n FAIL  |unit| src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts > resolveJobCommand > resolves a symlinked entry to its realpath and builds argv the startup gate recognizes\nError: EPERM: operation not permitted, symlink 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-job-cmd-A0Ao4F\\codemie.js' -> 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-job-cmd-A0Ao4F\\codemie-shim'\n ❯ src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts:141:5\n    139|     const link = join(dir, 'codemie-shim');\n    140|     await writeFile(target, '');\n    141|     await symlink(target, link);\n       |     ^\n    142|     process.argv[1] = link;\n    143|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[58/58]⎯\n\n\n Test Files  9 failed | 888 passed (897)\n      Tests  58 failed | 17313 passed | 135 skipped (17506)\n   Start at  12:51:49\n   Duration  225.15s (transform 110.74s, setup 17.09s, import 412.50s, tests 1258.15s, environment 140ms)",
+    "integration": "Error: EPERM, Permission denied: 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-fake-update-sH4SvK'\n ❯ Object.cleanup tests/helpers/fake-npm-update.ts:227:5\n    225|\n    226|   function cleanup(): void {\n    227|     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryD…\n       |     ^\n    228|   }\n    229|\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:33:13\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/7]⎯\n\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 6 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > 'list' runs on the updated install (AC4)\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > 'analytics --help' runs on the updated install (AC4)\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > still installs once and runs the command when the check interval is 0 (AC6)\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > a process started with the re-entry marker does not check for an update\nError: EPERM, Permission denied: 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-fake-update-sH4SvK\\home-1QqlFh'\n ❯ Object.reset tests/helpers/fake-npm-update.ts:168:15\n    166|     rmSync(countFile, { force: true });\n    167|     rmSync(recordFile, { force: true });\n    168|     if (home) rmSync(home, { recursive: true, force: true, maxRetries:…\n       |               ^\n    169|     home = mkdtempSync(join(root, 'home-'));\n    170|     payload = next;\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:38:15\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/7]⎯\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that replaces the launcher with a recorder > relaunches the installed bin/codemie.js with the original args, cwd and the re-entry marker (AC8)\nError: EPERM, Permission denied: 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-fake-update-sH4SvK\\home-1QqlFh'\n ❯ Object.reset tests/helpers/fake-npm-update.ts:168:15\n    166|     rmSync(countFile, { force: true });\n    167|     rmSync(recordFile, { force: true });\n    168|     if (home) rmSync(home, { recursive: true, force: true, maxRetries:…\n       |               ^\n    169|     home = mkdtempSync(join(root, 'home-'));\n    170|     payload = next;\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:94:15\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/7]⎯\n\n\n Test Files  1 failed | 73 passed | 16 skipped (90)\n      Tests  6 failed | 575 passed | 240 skipped (821)\n   Start at  12:56:16\n   Duration  153.71s (transform 57.70s, setup 1.19s, import 79.47s, tests 1079.80s, environment 12ms)",
+    "full-ci": "     81|   realWork = await realpath(realWork);\n     82|   work = path.join(base, 'work-link');\n     83|   await symlink(realWork, work, 'dir');\n       |   ^\n     84|   outside = path.join(base, 'outside');\n     85|   await mkdir(outside);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[55/58]⎯\n\n FAIL  |unit| src/cli/commands/sdk/hosted/__tests__/download.test.ts > hosted-apps download command > turns a signal into an abort, cleans up, releases the trap and exits 130\nError: EPERM: operation not permitted, symlink 'C:\\Users\\<user>\\AppData\\Local\\Temp\\hosted-dl-SMyktW\\real-work' -> 'C:\\Users\\<user>\\AppData\\Local\\Temp\\hosted-dl-SMyktW\\work-link'\n ❯ src/cli/commands/sdk/hosted/__tests__/download.test.ts:83:3\n     81|   realWork = await realpath(realWork);\n     82|   work = path.join(base, 'work-link');\n     83|   await symlink(realWork, work, 'dir');\n       |   ^\n     84|   outside = path.join(base, 'outside');\n     85|   await mkdir(outside);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[56/58]⎯\n\n FAIL  |unit| src/cli/commands/sdk/hosted/__tests__/download.test.ts > the download signal trap > aborts on the first signal and cleans up, then exits 130, on the second\nError: EPERM: operation not permitted, symlink 'C:\\Users\\<user>\\AppData\\Local\\Temp\\hosted-dl-R0UtPO\\real-work' -> 'C:\\Users\\<user>\\AppData\\Local\\Temp\\hosted-dl-R0UtPO\\work-link'\n ❯ src/cli/commands/sdk/hosted/__tests__/download.test.ts:83:3\n     81|   realWork = await realpath(realWork);\n     82|   work = path.join(base, 'work-link');\n     83|   await symlink(realWork, work, 'dir');\n       |   ^\n     84|   outside = path.join(base, 'outside');\n     85|   await mkdir(outside);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[57/58]⎯\n\n FAIL  |unit| src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts > resolveJobCommand > resolves a symlinked entry to its realpath and builds argv the startup gate recognizes\nError: EPERM: operation not permitted, symlink 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-job-cmd-r8UxH6\\codemie.js' -> 'C:\\Users\\<user>\\AppData\\Local\\Temp\\codemie-job-cmd-r8UxH6\\codemie-shim'\n ❯ src/cli/commands/analytics/sync/scheduler/__tests__/generators.test.ts:141:5\n    139|     const link = join(dir, 'codemie-shim');\n    140|     await writeFile(target, '');\n    141|     await symlink(target, link);\n       |     ^\n    142|     process.argv[1] = link;\n    143|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[58/58]⎯\n\n\n Test Files  9 failed | 888 passed (897)\n      Tests  58 failed | 17313 passed | 135 skipped (17506)\n   Start at  13:09:03\n   Duration  231.48s (transform 133.10s, setup 22.75s, import 521.19s, tests 1336.97s, environment 148ms)",
+    "related-tests": "     83|   await symlink(realWork, work, 'dir');\n       |   ^\n     84|   outside = path.join(base, 'outside');\n     85|   await mkdir(outside);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[32/34]⎯\n\n FAIL  |unit| src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts > runLocalPlan > the local daemon gone between the lock hold and Claude Code's step: that step fails with its one line, the plan undone\nAssertionError: expected true to be false // Object.is equality\n\n- Expected\n+ Received\n\n- false\n+ true\n\n ❯ src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts:524:61\n    522|     expect((error as Error).message).toBe('The local analytics proxy s…\n    523|     expect(existsSync(recordPath())).toBe(false);\n    524|     expect(existsSync(join(home, '.codemie', 'analytics'))).toBe(false…\n       |                                                             ^\n    525|     expect(existsSync(join(home, '.claude', 'settings.json'))).toBe(fa…\n    526|   });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[33/34]⎯\n\n FAIL  |unit| src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts > runLocalPlan > the local daemon's start failing inside the hold: its own error, the records as before, the folder gone, the lock free\nAssertionError: expected true to be false // Object.is equality\n\n- Expected\n+ Received\n\n- false\n+ true\n\n ❯ src/cli/commands/shared/analytics-collection/__tests__/local-install.test.ts:551:61\n    549|     expect(readFileSync(recordPath(), 'utf-8')).toBe(before);\n    550|     expect(readFileSync(connection, 'utf-8')).toBe(raw);\n    551|     expect(existsSync(join(home, '.codemie', 'analytics'))).toBe(false…\n       |                                                             ^\n    552|     expect(await withDaemonLock(1_000, async () => 'free')).toBe('free…\n    553|   }, 60_000);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[34/34]⎯\n\n\n Test Files  4 failed | 491 passed | 3 skipped (498)\n      Tests  34 failed | 9909 passed | 132 skipped (10075)\n   Start at  13:00:49\n   Duration  237.73s (transform 29.70s, setup 8.70s, import 352.11s, tests 1087.80s, environment 73ms)"
+  }
+}

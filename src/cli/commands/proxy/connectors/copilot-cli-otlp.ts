@@ -14,10 +14,8 @@ import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
-import { getDirname } from '@/utils/paths.js';
 import { resolveProjectRoot } from '@/utils/project-root.js';
 import {
-  isCopilotProjectTracked,
   readCopilotConnectorScope,
   readKeptCopilotConnectorScope,
   writeCopilotConnectorScope,
@@ -27,6 +25,7 @@ import { addProjectPath, removeProjectPath } from '@/agents/core/project-allowli
 import { getCopilotHome } from '@/agents/plugins/copilot-cli/copilot-cli.paths.js';
 import { CLI_HOOK_EVENT_NAMES, COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
 import { removeFileThroughLink, writeAtomically } from './vscode.js';
+import { cliEntryScript, type HookRuntime } from './hook-runtime.js';
 
 export const CLI_HOOK_TIMEOUT_SECONDS = 30;
 const CLI_HOOK_FILE_NAME = 'codemie-copilot-cli-hooks.json';
@@ -35,6 +34,8 @@ export interface WriteCopilotCliOtlpOptions {
   scope?: 'user' | 'project';
   /** With no `scope`: an enabled project-scope record is written back as it is, anything else is scope `user`. */
   keepProjectList?: boolean;
+  /** The Node each entry runs and the variables it sets; without it, this process's Node and none. */
+  runtime?: HookRuntime;
 }
 
 export interface WriteCopilotCliOtlpResult {
@@ -60,15 +61,55 @@ export function getCopilotCliHookFilePath(): string {
   return join(getCopilotHome(), 'hooks', CLI_HOOK_FILE_NAME);
 }
 
-/** Absolute `node` + script path per event, so the hook runner's PATH doesn't matter. */
-function resolveHookEntry(eventName: string): { exec: string; args: string[]; timeoutSec: number } {
-  // dist/cli/commands/proxy/connectors/copilot-cli-otlp.js -> ../../../../../bin/codemie.js (repo root's bin/)
-  const cliEntry = join(getDirname(import.meta.url), '../../../../../bin/codemie.js');
+/**
+ * Absolute `node` + script path per event, so the hook runner's PATH doesn't matter; `env` only when the runtime sets
+ * a variable.
+ */
+function resolveHookEntry(eventName: string, source?: string, runtime?: HookRuntime): Record<string, unknown> {
+  const cliEntry = cliEntryScript();
+  const env = runtime?.env ?? {};
   return {
-    exec: process.execPath,
-    args: [cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName],
+    exec: runtime?.node ?? process.execPath,
+    args: [
+      cliEntry, 'hook', '--agent', COPILOT_CLI_OTLP_AGENT_NAME, '--event', eventName,
+      ...(source ? ['--source', source] : []),
+    ],
     timeoutSec: CLI_HOOK_TIMEOUT_SECONDS,
+    ...(Object.keys(env).length > 0 ? { env } : {}),
   };
+}
+
+/** The Copilot CLI home whose `hooks/` folder this connector writes: Copilot CLI's own folder on this machine. */
+export function copilotCliHome(): string {
+  return getCopilotHome();
+}
+
+/**
+ * The Node and the `bin/codemie.js` the first codemie entry of the hook file runs (`exec`, `null` when it is not text,
+ * and `args[0]`), or null: no file, an unreadable one, no such entry. Never throws, writes nothing.
+ */
+export async function readCopilotCliHookCommand(): Promise<{ node: string | null; script: string } | null> {
+  try {
+    const parsed = JSON.parse(await readFile(getCopilotCliHookFilePath(), 'utf-8')) as { hooks?: unknown };
+    for (const entries of Object.values((parsed.hooks ?? {}) as Record<string, unknown>)) {
+      for (const entry of Array.isArray(entries) ? entries : []) {
+        const { args, exec } = (entry ?? {}) as { args?: unknown; exec?: unknown };
+        if (Array.isArray(args) && typeof args[0] === 'string' && args[1] === 'hook') {
+          return { node: typeof exec === 'string' ? exec : null, script: args[0] };
+        }
+      }
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether CodeMie's entries of Copilot CLI are in place: its hook file exists or its scope record is enabled. */
+export async function hasCopilotCliOtlpHooks(): Promise<boolean> {
+  if (existsSync(getCopilotCliHookFilePath())) return true;
+  const scope = await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME);
+  return scope.kind === 'ok' && scope.value.enabled;
 }
 
 /**
@@ -93,11 +134,17 @@ export async function readCopilotCliHookInstall(): Promise<string | null> {
   }
 }
 
+export interface CopilotHookFileOptions {
+  /** `--source` marker on every entry (the launcher's own file uses `plugin`); the connector's entries carry none. */
+  source?: string;
+  runtime?: HookRuntime;
+}
+
 /** Copilot CLI hook config: `version` must be the literal 1 and events live under `hooks`. */
-export function buildHookFileContent(): Record<string, unknown> {
+export function buildHookFileContent(opts: CopilotHookFileOptions = {}): Record<string, unknown> {
   const hooks: Record<string, unknown> = {};
   for (const eventName of CLI_HOOK_EVENT_NAMES) {
-    hooks[eventName] = [resolveHookEntry(eventName)];
+    hooks[eventName] = [resolveHookEntry(eventName, opts.source, opts.runtime)];
   }
   return { version: 1, hooks };
 }
@@ -122,7 +169,7 @@ export async function writeCopilotCliOtlpConfig(
 ): Promise<WriteCopilotCliOtlpResult> {
   const hookFilePath = getCopilotCliHookFilePath();
 
-  await writeAtomically(hookFilePath, `${JSON.stringify(buildHookFileContent(), null, 2)}\n`);
+  await writeAtomically(hookFilePath, `${JSON.stringify(buildHookFileContent({ runtime: opts.runtime }), null, 2)}\n`);
 
   const scope = await resolveScope(opts);
   await writeCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME, scope);
@@ -184,16 +231,3 @@ export async function removeCopilotCliOtlpConfig(
   return { removed: true, mode: 'full', hookFilePath };
 }
 
-/** Allowlist read used by `codemie proxy status`. */
-export async function describeCopilotCliScope(): Promise<string> {
-  const scope = await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME);
-  if (scope.kind === 'corrupt') return 'corrupt (fix manually or reconnect)';
-  if (!scope.value.enabled) return 'disabled';
-  if (scope.value.scope === 'user') return 'all projects';
-  return scope.value.paths.join(', ') || 'no projects tracked';
-}
-
-/** Exposed for tests / `isTracked()` parity checks only; not part of the write path above. */
-export async function isCopilotCliCwdTracked(cwd: string | undefined): Promise<boolean> {
-  return isCopilotProjectTracked(cwd, await readCopilotConnectorScope(COPILOT_CLI_OTLP_AGENT_NAME));
-}
