@@ -154,6 +154,9 @@ function holdExpiredStop(ctx: EvidenceContext | undefined, guard?: RecordGuard):
   };
 }
 
+/** The reason the backend discards with when the destination project's analytics are switched off. */
+const PROJECT_DISABLED_REASON = 'cli_analytics_disabled';
+
 const isAuthFailure = (response: WireResponse): boolean =>
   response.status === 401 ||
   response.status === 403 ||
@@ -247,6 +250,11 @@ async function send(req: SendRequest): Promise<SendOutcome> {
     }
     if (!response) return { kind: 'failed', reason: 'not_sendable' };
     let outcome = decodeResponse(response.status, response.contentType, response.body, stream === 'hooks', !!req.evidence);
+    // An ingest destination's project may be switched off now and on again later (the receiver owns the project): its
+    // "disabled" discard is a hold on the same bounded retention as the 503 holds, never a final end of the session.
+    if (req.sender.kind === 'ingest' && outcome.kind === 'discarded' && outcome.reason === PROJECT_DISABLED_REASON) {
+      outcome = { kind: 'retry', reason: 'project_disabled', detail: 'project_analytics_not_enabled', hold: true };
+    }
     if (req.evidence?.newContract) {
       const ctx = req.evidence;
       if (outcome.final && outcome.reason === 'publication_contract_unsupported' && !contractRefreshed) {

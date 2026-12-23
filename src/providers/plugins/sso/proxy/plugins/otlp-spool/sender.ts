@@ -20,6 +20,13 @@ export interface Sender {
   headers(): Record<string, string>;
   identity: { api_identity: string; owner_hash: string } | null;
   segment: string | undefined;
+  /**
+   * The destination itself proves every session sent to it belongs to the tracked project, so no hook has to stamp the
+   * session first: the daemon neither holds it `stamp_pending` nor skips an OTLP-only session (completeness-gate.ts
+   * INVARIANT). Set only by an ingest sender whose record is receiver-owned, names a project (project-scoped wiring:
+   * one folder) and carries the work consent. Never set for a login sender: there the hook is the proof.
+   */
+  tracksEverySession?: true;
   /** `stale`: the login is marked stale and re-read. `retry`: the pass is simply tried again next tick. */
   onAuthFailure: 'stale' | 'retry';
   credentials?: SSOAuth;
@@ -43,6 +50,12 @@ export function loginSender(credentials: SSOAuth, segment: string | undefined): 
  * headers the destination record carries (`--ingest-header`), which every request of the sender takes, the
  * classification-policy fetch included; a failed authentication is simply tried again on the next tick. The evidence identity is the receiver's own owner when it
  * assigns one, else none.
+ *
+ * `tracksEverySession` (a deliberate relaxation of the hook-stamp rule, for this destination only): when the receiver
+ * assigns the owner, the record names a project and the work consent is "yes", the destination is a single-folder,
+ * project-scoped connection whose receiver takes owner and project from its own session record, never from the client.
+ * No hook has to prove the folder belongs to a tracked project: the only folder that can run the agent is the one
+ * connected. A login sender keeps the rule: its folders are an allowlist the hook enforces, and OTLP carries no cwd.
  */
 export async function ingestSender(record: IngestDestination): Promise<Sender> {
   // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
@@ -55,6 +68,7 @@ export async function ingestSender(record: IngestDestination): Promise<Sender> {
     identity: record.receiverAssignsOwner ? { api_identity: apiIdentity(record.ingestUrl), owner_hash: RECEIVER_OWNER_HASH } : null,
     segment: spoolSegment({ environmentUrl: record.ingestUrl, owner: RECEIVER_OWNER_HASH }),
     onAuthFailure: 'retry',
+    ...(record.receiverAssignsOwner && record.project !== undefined && record.consent === 'yes' ? { tracksEverySession: true as const } : {}),
   };
 }
 

@@ -9,7 +9,11 @@
  * implements the per-project allowlist on the daemon side: the hook process
  * does not forward hooks for untracked projects, so their sessions reach
  * the daemon as OTEL only (OTLP carries no cwd and cannot be filtered here).
- * Never add a path that sends OTEL-only data (for example an "otel-only-force"
+ * A further exception is decided by the caller, not here (besides a valid evidence record, see the tick): a destination that tracks every session (an ingest sender
+ * whose record is receiver-owned, project-scoped and consented; `Sender.tracksEverySession`) is a single-folder
+ * connection whose receiver assigns owner and project, so there is no untracked project to filter out. `gateDecision`
+ * stays pure and unchanged; the tick turns its `wait`/`skip` into `send` for that sender only (tick-processor.ts).
+ * Never add any other path that sends OTEL-only data (for example an "otel-only-force"
  * mirroring `hooks-only-force`) without first adding daemon-side project
  * filtering, or data from untracked projects will be sent to the backend.
  */

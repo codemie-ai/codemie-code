@@ -428,14 +428,29 @@ export async function holdOrSettleReductionLocked(
     return 'unbound';
   }
   if (now - status.unboundSince < heldRetentionMs()) return 'unbound';
+  return settleReductionLocked(sessionId, status, 'no hook settled the reduction decision within the hold window; settled without one');
+}
 
+/**
+ * Settles an undecided reduction decision now, without a hook, as an expired wait does (fail-closed, see
+ * `reductionFieldLocked`). For a destination that tracks every session, whose sessions may have no hook at all.
+ * Mutates and persists `status` only when it settled something; true then. A session a hook already decided or scanned
+ * is left alone. Caller holds the session lock.
+ */
+export async function settleReductionNowLocked(sessionId: string, status: SessionStatus): Promise<boolean> {
+  if (status.reduction || status.projectScanned || status.reductionSettled) return false;
+  await settleReductionLocked(sessionId, status, 'the destination tracks every session: reduction decision settled without a hook');
+  return true;
+}
+
+async function settleReductionLocked(sessionId: string, status: SessionStatus, logLine: string): Promise<'on' | 'off'> {
   const optedIn = await readOptedInProjects();
   const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
   status.reductionSettled = true;
   if (reduce) status.reduction = true;
   delete status.unboundSince;
   await writeStatus(sessionId, status);
-  logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
+  logger.warn(`[otlp-spool] ${logLine}`, ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
   return reduce ? 'on' : 'off';
 }
 

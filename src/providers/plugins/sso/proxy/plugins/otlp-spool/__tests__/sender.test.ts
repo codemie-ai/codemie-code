@@ -112,3 +112,21 @@ describe('ingestSender', () => {
     expect(s.headers().Authorization).toBe('Bearer placeholder');
   });
 });
+
+describe('ingestSender: tracksEverySession', () => {
+  const record = { ingestUrl: 'https://ingest.example.com/cli-analytics/', receiverAssignsOwner: true, project: 'codeminions', consent: 'yes' as const, savedAt: 1 };
+
+  it('is set only for a receiver-owned, project-scoped destination with the work consent given', async () => {
+    const { ingestSender } = await import('../sender.js');
+    expect((await ingestSender(record)).tracksEverySession).toBe(true);
+    expect((await ingestSender({ ...record, receiverAssignsOwner: false })).tracksEverySession).toBeFalsy();
+    expect((await ingestSender({ ...record, project: undefined })).tracksEverySession).toBeFalsy();
+    expect((await ingestSender({ ...record, consent: 'no' })).tracksEverySession).toBeFalsy();
+    expect((await ingestSender({ ...record, consent: undefined })).tracksEverySession).toBeFalsy();
+  });
+
+  it('is never set on a login sender', async () => {
+    const { loginSender } = await import('../sender.js');
+    expect(loginSender(login, undefined).tracksEverySession).toBeUndefined();
+  });
+});

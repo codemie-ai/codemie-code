@@ -47,6 +47,25 @@ const LOGS_BYTES = Buffer.from([0x0a, 0x04, 0x0a, 0x02, 0x08, 0x01]);
 const json = (status: number, body: unknown, headers: Record<string, string> = {}): Response =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
+const TRACKING = { ...RECORD, project: 'codeminions', consent: 'yes' as const };
+
+/** A pending OTLP-only session (logs, metrics and traces; no hook ever ran) recorded for the ingest collection. */
+async function seedOtelOnly(sessionId: string, segment: string): Promise<void> {
+  const dir = join(base, segment);
+  await mkdir(dir, { recursive: true });
+  for (const suffix of ['logs', 'metrics', 'traces']) await writeFile(join(dir, `${sessionId}.otel_${suffix}.bin`), LOGS_BYTES);
+  const { createStatus, writeStatus } = await import('../session-status.js');
+  const { withSpoolSegment } = await import('../spool-paths.js');
+  await withSpoolSegment(segment, () => writeStatus(sessionId, createStatus()));
+  await writeFile(join(base, `${sessionId}.destination.json`), JSON.stringify({ project: '', environmentUrl: INGEST, owner: 'receiver', collection: 'ingest' }));
+}
+
+async function statusOf(sessionId: string, segment: string): Promise<import('../session-status.js').SessionStatus | undefined> {
+  const { readStatus } = await import('../session-status.js');
+  const { withSpoolSegment } = await import('../spool-paths.js');
+  return withSpoolSegment(segment, () => readStatus(sessionId));
+}
+
 async function senderOf(): Promise<import('../sender.js').Sender> {
   return (await import('../sender.js')).ingestSender(RECORD);
 }
@@ -237,6 +256,100 @@ describe('forwarding as an ingest sender', () => {
     await tickIngest(await senderOf());
 
     expect(gets().filter((url) => url !== `${INGEST}/classification-policy`)).toEqual([]);
+  });
+
+  describe('a destination that tracks every session (no hook, no stamp)', () => {
+    it('sends the logs, metrics and traces of a session no hook has touched, under its session id and with no project header', async () => {
+      const { ingestSender } = await import('../sender.js');
+      const sender = await ingestSender(TRACKING);
+      await seedOtelOnly('s1', segment);
+      await tickIngest(sender);
+
+      const sent = posts();
+      expect(sent.map((p) => p.url).sort()).toEqual([`${INGEST}/logs`, `${INGEST}/metrics`, `${INGEST}/traces`]);
+      for (const { headers } of sent) {
+        expect(headers['X-CodeMie-Session-Id']).toBe('s1');
+        expect(lower(headers)).not.toContain('x-codemie-project');
+      }
+      const status = await statusOf('s1', segment);
+      expect(status?.holds).toBeUndefined();
+      expect(status?.lastLoss).toBeUndefined();
+      expect(status?.cursors).toMatchObject({ logs: LOGS_BYTES.length, metrics: LOGS_BYTES.length, traces: LOGS_BYTES.length });
+    });
+
+    it('does not wait for a reduction decision a hook would have made: it is settled at once, fail-closed from local settings', async () => {
+      const { ingestSender } = await import('../sender.js');
+      await seedOtelOnly('s1', segment);
+      await tickIngest(await ingestSender(TRACKING));
+
+      expect((await statusOf('s1', segment))?.reductionSettled).toBe(true);
+    });
+
+    it('a session whose project the receiver switched off keeps its bytes and is retried, never lost at once', async () => {
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : json(503, { detail: 'project_analytics_not_enabled' }));
+      const { ingestSender } = await import('../sender.js');
+      await seedOtelOnly('s1', segment);
+      await tickIngest(await ingestSender(TRACKING));
+
+      const status = await statusOf('s1', segment);
+      expect(status?.cursors.logs).toBe(0);
+      expect(status?.lastLoss).toBeUndefined();
+    });
+
+    it.each([
+      ['an ingest record that does not name a project', { ...RECORD, consent: 'yes' as const }],
+      ['an ingest record whose work consent is "no"', { ...TRACKING, consent: 'no' as const }],
+      ['an ingest record with no consent given', { ...TRACKING, consent: undefined }],
+      ['an ingest record whose owner the receiver does not assign', { ...TRACKING, receiverAssignsOwner: false }],
+    ])('%s still holds an OTLP-only session until a hook stamps it', async (_name, record) => {
+      const { ingestSender } = await import('../sender.js');
+      const sender = await ingestSender(record);
+      await seedOtelOnly('s1', segment);
+      await tickIngest(sender);
+
+      expect(posts()).toEqual([]);
+      expect((await statusOf('s1', segment))?.holds?.session?.reason).toBe('stamp_pending');
+    });
+  });
+
+  describe('a hooks discard because the project is switched off (D15)', () => {
+    const disabled = (): Response => json(200, { accepted: 0, dropped: 1, reason: 'cli_analytics_disabled' });
+
+    it('is held and retried, not an end of the session: the bytes stay and no ending discard is recorded', async () => {
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
+        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : String(url).endsWith('/event-hooks') ? disabled() : json(200, {}));
+      await seed('s1', segment, 'ingest');
+      await tickIngest(await senderOf());
+
+      const held = await statusOf('s1', segment);
+      expect(held?.cursors.hooks).toBe(0);
+      expect(held?.endingDiscard).toBeUndefined();
+      expect(held?.lastDiscard).toBeUndefined();
+      expect(held?.delivery?.hooks).toMatchObject({ reason: 'destination_hold' });
+
+      // The project is switched on again: the same bytes go out on a later pass.
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : json(200, { accepted: 1 }));
+      const { updateStatus } = await import('../session-status.js');
+      const { withSpoolSegment } = await import('../spool-paths.js');
+      await withSpoolSegment(segment, () => updateStatus('s1', (status) => { if (status.delivery?.hooks) status.delivery.hooks.nextAt = 0; }));
+      await tickIngest(await senderOf());
+      const recovered = await statusOf('s1', segment);
+      expect(recovered?.cursors.hooks).toBeGreaterThan(0);
+      expect(recovered?.endingDiscard).toBeUndefined();
+    });
+
+    it('any other hooks discard of an ingest session still ends it', async () => {
+      fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
+        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' })
+          : String(url).endsWith('/event-hooks') ? json(200, { accepted: 0, dropped: 1, reason: 'session_project_conflict' }) : json(200, {}));
+      await seed('s1', segment, 'ingest');
+      await tickIngest(await senderOf());
+
+      const status = await statusOf('s1', segment);
+      expect(status?.endingDiscard?.reason).toBe('session_project_conflict');
+    });
   });
 
   it('skips a session of the login collection, in the ingest segment and at the root', async () => {
