@@ -13,7 +13,7 @@ import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const BIN_DIR = join(resolve(dirname(fileURLToPath(import.meta.url)), '..', '..'), 'bin');
-const launcher = readFileSync(join(BIN_DIR, 'codemie.js'), 'utf-8');
+const launcher = readFileSync(join(BIN_DIR, 'codemie-startup.js'), 'utf-8');
 const relay = readFileSync(join(BIN_DIR, 'relaunch.js'), 'utf-8');
 
 /** Source with comments removed, so prose cannot satisfy or break a structural assertion. */
@@ -71,7 +71,8 @@ describe('bin/codemie.js relaunch wiring', () => {
     const call = body.slice(body.indexOf('relaunch(', check));
     const args = call.slice(0, call.indexOf(');'));
 
-    expect(args).toContain('fileURLToPath(import.meta.url)');
+    // the launcher is bin/codemie.js, not the start-up file beside it
+    expect(args).toContain("new URL('./codemie.js', import.meta.url)");
     expect(args).toContain('process.argv.slice(2)');
   });
 
