@@ -122,6 +122,16 @@ describe('judgeDaemon', () => {
       await expect(judge()).resolves.toBe('foreign');
     });
 
+    it.each([
+      ['an editor opening the script', () => ['vim', SCRIPT]],
+      ['another command with this --state-file', () => ['tool', SCRIPT, '--state-file', stateFile]],
+      ['a non-numeric port', () => ['tool', SCRIPT, '--port', 'x', '--state-file', stateFile]],
+    ])('is foreign for %s', async (_name, argv) => {
+      answer(platform, argv());
+
+      await expect(judge()).resolves.toBe('foreign');
+    });
+
     it('is foreign for a daemon of another existing state file', async () => {
       answer(platform, daemonArgv(otherFile));
 
@@ -150,6 +160,15 @@ describe('judgeDaemon', () => {
       expect.arrayContaining([expect.stringContaining(`'ProcessId = ${PID}'`)]),
       { shell: false, timeout: 10000 }
     );
+  });
+
+  it.each([
+    ['darwin', '/Users/a b/Library/Application Support/npm/bin/codebase-memory-ui-daemon.js'],
+    ['win32', 'C:\\Program Files\\nodejs\\bin\\codebase-memory-ui-daemon.js'],
+  ] as const)('recognises a %s daemon installed under a spaced path', async (platform, script) => {
+    answer(platform, daemonArgv(stateFile, script));
+
+    await expect(judge()).resolves.toBe('daemon');
   });
 
   it('recognises another spelling of the state file', async () => {
@@ -190,12 +209,11 @@ describe('judgeDaemon', () => {
   });
 
   it.each([
-    ['a relative', ['node', SCRIPT, '--state-file', 'codebase-memory-ui.json']],
-    ['an unresolvable', ['node', SCRIPT, '--state-file', '/no/such/dir/state.json']],
-    ['a missing', ['node', SCRIPT, '--state-file']],
-    ['no', ['vim', SCRIPT]],
-  ])('cannot tell for the script with %s --state-file value', async (_name, argv) => {
-    answer('darwin', argv);
+    ['a relative', ['--state-file', 'codebase-memory-ui.json']],
+    ['an unresolvable', ['--state-file', '/no/such/dir/state.json']],
+    ['a missing', ['--state-file']],
+  ])('cannot tell for the daemon with %s --state-file value', async (_name, tail) => {
+    answer('darwin', ['node', SCRIPT, '--port', '9749', ...tail]);
 
     await expect(judge()).resolves.toBe('unknown');
   });

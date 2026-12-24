@@ -142,7 +142,7 @@ describe('Codebase Memory UI daemon identity in the manager', () => {
   const PID = 4242;
   const OTHER_PID = 4343;
   const PLATFORM = process.platform;
-  const DAEMON_LINE = `node /x/codebase-memory-ui-daemon.js --state-file ${TEST_STATE_FILE}`;
+  const DAEMON_LINE = `node /x/codebase-memory-ui-daemon.js --port 9749 --state-file ${TEST_STATE_FILE}`;
   const reply = (stdout: string) => ({ code: 0, stdout, stderr: '' });
   const errno = (code: string) => Object.assign(new Error(code), { code });
   const savedPid = async () => JSON.parse(await readFile(TEST_STATE_FILE, 'utf-8')).pid;

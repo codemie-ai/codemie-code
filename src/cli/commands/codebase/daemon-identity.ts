@@ -53,22 +53,27 @@ async function readCommandLine(pid: number): Promise<CommandLine | null> {
   }
 }
 
-function runsDaemonScript(line: CommandLine): boolean {
+/**
+ * The `--state-file` value of a command line that runs the daemon script, or null when it does not.
+ * "Runs" means the script name is immediately followed by `--port <digits> --state-file`, the only
+ * shape the CLI spawns. The interpreter is not checked: `ps` does not quote a spaced path.
+ */
+function daemonRun(line: CommandLine): { value: string | undefined } | null {
   if (Array.isArray(line)) {
-    return line.some((arg) => arg.split(/[\\/]/).pop() === DAEMON_SCRIPT);
-  }
-  const name = DAEMON_SCRIPT.replaceAll('.', '\\.');
-  return new RegExp(`(?:^|[\\\\/\\s"'])${name}(?=$|["'\\s])`).test(line);
-}
-
-function stateFileValue(line: CommandLine): string | undefined {
-  if (Array.isArray(line)) {
-    const flag = line.indexOf(STATE_FILE_FLAG);
-    return flag < 0 ? undefined : line[flag + 1];
+    const script = line.findIndex((arg, i) =>
+      arg.split(/[\\/]/).pop() === DAEMON_SCRIPT &&
+      line[i + 1] === '--port' &&
+      /^\d+$/.test(line[i + 2] ?? '') &&
+      line[i + 3] === STATE_FILE_FLAG);
+    return script < 0 ? null : { value: line[script + 4] };
   }
   // The CLI passes the flag last, so the rest of the string is its value, spaces included.
-  const match = new RegExp(`(?:^|[\\s"])${STATE_FILE_FLAG}(?:"?\\s+(.*))?$`).exec(line);
-  return match?.[1]?.trim().replace(/^"(.*)"$/, '$1') || undefined;
+  // Windows quotes a spaced script path, hence the optional quote after the name.
+  const name = DAEMON_SCRIPT.replaceAll('.', '\\.');
+  const match = new RegExp(
+    `(?:^|[\\\\/\\s"'])${name}["']?\\s+--port\\s+\\d+\\s+${STATE_FILE_FLAG}(?:"?\\s+(.*))?$`
+  ).exec(line);
+  return match ? { value: match[1]?.trim().replace(/^"(.*)"$/, '$1') || undefined } : null;
 }
 
 async function compareStateFiles(value: string, stateFile: string): Promise<DaemonVerdict> {
@@ -96,12 +101,13 @@ export async function judgeDaemon(
 
   const line = await readCommandLine(state.pid);
   if (line === null) return isProcessAlive(state.pid) ? 'unknown' : 'dead';
-  if (!runsDaemonScript(line)) return 'foreign';
+  const run = daemonRun(line);
+  if (!run) return 'foreign';
 
-  const value = stateFileValue(line);
-  return value === undefined ? 'unknown' : compareStateFiles(value, stateFile);
+  return run.value === undefined ? 'unknown' : compareStateFiles(run.value, stateFile);
 }
 
+/** What to tell the user when `pid` cannot be verified: why nothing was signalled and how to recover. */
 export function unverifiedMessage(pid: number, stateFile: string): string {
   return `Cannot verify that pid ${pid} is the Codebase Memory UI, so no signal was sent. ` +
     `Check that process: if it is not the UI, delete ${stateFile}; ` +

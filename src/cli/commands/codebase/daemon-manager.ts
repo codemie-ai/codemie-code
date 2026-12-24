@@ -77,6 +77,7 @@ export type CodebaseUiStatus =
   | { status: 'running'; state: CodebaseUiState }
   | { status: 'unknown'; state: CodebaseUiState; guidance: string };
 
+/** Status of the UI recorded in `stateFile`; a dead or foreign pid clears the record. */
 export async function checkCodebaseUiStatus(
   stateFile: string = DEFAULT_STATE_FILE
 ): Promise<CodebaseUiStatus> {
@@ -153,7 +154,11 @@ export async function spawnCodebaseUi(
   );
 }
 
-/** Signal the saved pid only when it is verified, right now, as this state file's daemon. */
+/**
+ * Signal the saved pid only when it is verified, right now, as this state file's daemon.
+ *
+ * @throws ToolExecutionError when the pid cannot be verified, cannot be signalled, or does not stop in time.
+ */
 export async function stopCodebaseUi(
   stateFile: string = DEFAULT_STATE_FILE
 ): Promise<'stopped' | 'not-running'> {
