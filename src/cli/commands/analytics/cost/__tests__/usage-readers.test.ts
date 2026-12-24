@@ -157,6 +157,45 @@ describe('readUsageByModel', () => {
     });
   });
 
+  describe('claude-desktop SDK rollup is keyed by the backend model id', () => {
+    const MODEL = 'claude-sonnet-5-5';
+    const EU = 'bedrock/eu.anthropic.claude-sonnet-5-5';
+    const US = 'bedrock/us.anthropic.claude-sonnet-5-5';
+    const turn = (id: string, backend?: string, model = MODEL) => ({
+      type: 'assistant',
+      requestId: `req-${id}`,
+      message: { id, model, ...(backend ? { 'x-litellm-model-name': backend } : {}) },
+    });
+    const result = (...models: string[]) => ({
+      type: 'result',
+      modelUsage: Object.fromEntries(models.map((model) => [model, { inputTokens: 100 }])),
+    });
+    const keys = (...messages: unknown[]) => [...readUsageByModel('claude-desktop', { messages } as never).keys()];
+
+    it.each([MODEL, `${MODEL}[1m]`])('renames %s to the backend id of its assistant lines', (key) => {
+      expect(keys(turn('m1', EU), result(key))).toEqual([EU]);
+    });
+
+    it('adds up two rollup keys served by one backend model', () => {
+      const m = readUsageByModel('claude-desktop', { messages: [turn('m1', EU), result(MODEL, `${MODEL}[1m]`)] } as never);
+      expect([...m.keys()]).toEqual([EU]);
+      expect(m.get(EU)!.input).toBe(200);
+    });
+
+    it('keeps the original key without a backend header or a matching model', () => {
+      expect(keys(turn('m1'), result(MODEL))).toEqual([MODEL]);
+      expect(keys(turn('m1', EU), result('claude-haiku-4-5'))).toEqual(['claude-haiku-4-5']);
+    });
+
+    it('picks the backend with the most distinct requests, not the most lines', () => {
+      expect(keys(turn('m1', EU), turn('m2', EU), turn('m3', US), turn('m3', US), turn('m3', US), result(MODEL))).toEqual([EU]);
+    });
+
+    it('picks the latest backend on a tie', () => {
+      expect(keys(turn('m1', EU), turn('m2', US), result(MODEL))).toEqual([US]);
+    });
+  });
+
   it('skips synthetic Claude messages (not a billable model)', () => {
     const p = {
       messages: [

@@ -21,6 +21,7 @@ import { logger } from '@/utils/logger.js';
 // statusline deploys as a sibling (see routing-headers.mjs's own header comment for why).
 import { parseRoutingHeaders, type RoutingDecision, type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
+import { normalizeModelName } from '@/utils/model-normalizer.js';
 import { resolveKimiModelId } from '@/agents/plugins/kimi/kimi.env-model.js';
 import { stepTime, type AgyParsedSession, type AgyStep } from '@/agents/plugins/agy/session/agy-transcript.js';
 
@@ -358,19 +359,67 @@ function isSdkTotalReset(previous: UsageMap, next: UsageMap): boolean {
   return false;
 }
 
+/** Model name without provider prefixes and Claude Code's `[1m]` context suffix, for matching only. */
+function comparableModelName(model: string): string {
+  return normalizeModelName(model.replace(/\[1m\]$/i, ''));
+}
+
+/**
+ * Comparable model name -> the backend id (`x-litellm-model-name`) that served it. The rollup
+ * names models without their region, which regional pricing needs; the assistant lines carry it.
+ * A model served by several backends gets the one with the most distinct requests, and the one
+ * read last on a tie.
+ */
+function backendModelIds(parsed: ParsedSession): Map<string, string> {
+  const requestsByModel = new Map<string, Map<string, Set<string>>>();
+  let unkeyedLines = 0;
+  for (const messages of allMessageArrays(parsed)) {
+    for (const { message, requestId } of messages as ClaudeRawMessage[]) {
+      const backendId = parseBackendModelName(message);
+      if (!message?.model || !backendId) {
+        continue;
+      }
+      const model = comparableModelName(message.model);
+      const byBackend = requestsByModel.get(model) ?? new Map<string, Set<string>>();
+      requestsByModel.set(model, byBackend);
+      const requests = byBackend.get(backendId) ?? new Set<string>();
+      // A streaming response repeats its key on several lines; a line without one is its own request.
+      requests.add(message.id || requestId ? `${message.id ?? ''}::${requestId ?? ''}` : `line:${unkeyedLines++}`);
+      // Re-insert so the map's order is the order each backend was last read in.
+      byBackend.delete(backendId);
+      byBackend.set(backendId, requests);
+    }
+  }
+
+  const out = new Map<string, string>();
+  for (const [model, byBackend] of requestsByModel) {
+    let most = 0;
+    for (const [backendId, requests] of byBackend) {
+      if (requests.size >= most) {
+        most = requests.size;
+        out.set(model, backendId);
+      }
+    }
+  }
+  return out;
+}
+
 /**
  * Claude-3p / Agent SDK transcripts (Claude Desktop local-agent mode, audit.jsonl)
  * emit `result` lines carrying an authoritative `modelUsage` rollup. Summing the
  * streamed assistant turns over-counts cache reads (and some turns carry no usage at
  * all), so prefer modelUsage when present. Each `result` line repeats the running total of
  * the session so far, so only the last one counts, plus the last one before every reset
- * (see {@link isSdkTotalReset}). Returns null when no `result` line has non-zero usage.
+ * (see {@link isSdkTotalReset}). Keys are backend model ids where the assistant lines name one
+ * (see {@link backendModelIds}). Returns null when no `result` line has non-zero usage.
  */
 function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
   const out: UsageMap = new Map();
+  const backendIds = backendModelIds(parsed);
+  // Rename only here: reset detection has to compare the original keys.
   const addSegment = (segment: UsageMap): void => {
     for (const [model, usage] of segment) {
-      accumulate(out, model, usage);
+      accumulate(out, backendIds.get(comparableModelName(model)) ?? model, usage);
     }
   };
   let current: UsageMap = new Map();
