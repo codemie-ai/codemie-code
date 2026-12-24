@@ -9,21 +9,24 @@ import { logger } from "@/utils/logger.js";
 import { sanitizeLogArgs } from "@/utils/security.js";
 import { takeNetworkError } from "@/utils/network-error-capture.js";
 import { canPromptUser } from "@/utils/interactive.js";
+import { apiErrorText } from "./workflow-report.js";
 import z, { ZodError } from "zod";
 
 export const SIGN_IN_MESSAGE =
   'CodeMie sign-in required: there is no session, or it expired. Run "codemie profile login" (or "codemie setup") and try again.';
 
 /**
- * Get an authenticated CodeMie SDK client. A run that cannot prompt never
- * prompts and prints no client status lines; when no session can be had it
- * prints one sign-in message and exits 1 (with `json`, after one
- * `{ status: "error", error }` document on stdout).
+ * Get an authenticated CodeMie SDK client. Set `nonInteractive` to suppress
+ * prompts and client status lines even on a TTY. A missing or expired session
+ * produces a sign-in message on stderr and exits 1. Set `json` to also emit a
+ * `{ status: "error", error }` document on stdout for client-init failures.
  */
-export async function getSdkClient(options: { json?: boolean } = {}): Promise<CodeMieClient> {
+export async function getSdkClient(
+  options: { json?: boolean; nonInteractive?: boolean } = {},
+): Promise<CodeMieClient> {
   try {
     const config = await ConfigLoader.load();
-    const nonInteractive = !canPromptUser();
+    const nonInteractive = options.nonInteractive === true || !canPromptUser();
     return await getAuthenticatedClient(config, { nonInteractive, quiet: nonInteractive });
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
@@ -146,10 +149,10 @@ export function describeSdkError(error: unknown, operation: string): SdkErrorDes
     }
     if (isGenericNetworkFailure(error, status)) {
       const network = takeNetworkError();
-      const detail = network ? `${network.code}${network.message ? `: ${network.message}` : ""}` : msg;
+      const detail = network ? `${network.code}${network.message ? `: ${network.message}` : ""}` : apiErrorText(error);
       return { lines: [`❌ API error: ${detail}`] };
     }
-    return { lines: [`❌ API error: ${msg}`] };
+    return { lines: [`❌ API error: ${apiErrorText(error)}`] };
   }
   if (error instanceof ZodError) {
     return { lines: [`❌ Operation failed:`, z.prettifyError(error)] };

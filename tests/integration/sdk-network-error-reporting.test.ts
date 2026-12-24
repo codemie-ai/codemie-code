@@ -1,12 +1,6 @@
 /**
- * Integration test: `codemie sdk assistants list` reports a response-less
- * network failure with its real error code, not as a generic "HTTP 500".
- *
- * The CLI is run as a child process against a local HTTP server that answers
- * every request with a redirect to itself. axios (follow-redirects) gives up
- * with ERR_FR_TOO_MANY_REDIRECTS and no HTTP response; the SDK maps any
- * response-less failure to `ApiError("HTTP 500 error")`, which the CLI used to
- * print verbatim.
+ * Run the CLI and its installed SDK against a local HTTP server to verify
+ * response-less failures and unreadable workflow save acknowledgments.
  *
  * Isolation: a private CODEMIE_HOME, HOME and working directory per test. The
  * SSO credential is written straight to the file store of that CODEMIE_HOME
@@ -20,7 +14,8 @@
 
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import { spawn } from 'child_process';
-import { createServer, type Server } from 'http';
+import { once } from 'node:events';
+import { createServer, type RequestListener, type Server } from 'http';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'fs';
 import { tmpdir } from 'os';
 import { join, resolve } from 'path';
@@ -36,7 +31,8 @@ const CLI_ENTRY = join(CLI_ROOT, 'bin', 'codemie.js');
 
 interface CliResult {
   status: number | null;
-  output: string;
+  stdout: string;
+  stderr: string;
 }
 
 /** Async spawn: the redirect server lives in this process, so spawnSync would deadlock. */
@@ -51,31 +47,38 @@ function runCli(args: string[], env: Record<string, string>, cwd: string): Promi
       env: { ...inherited, NO_COLOR: '1', FORCE_COLOR: '0', ...env },
       stdio: ['ignore', 'pipe', 'pipe'],
     });
-    let output = '';
-    child.stdout.on('data', (chunk) => { output += String(chunk); });
-    child.stderr.on('data', (chunk) => { output += String(chunk); });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.setEncoding('utf8').on('data', (chunk: string) => { stdout += chunk; });
+    child.stderr.setEncoding('utf8').on('data', (chunk: string) => { stderr += chunk; });
     const timer = setTimeout(() => child.kill('SIGKILL'), 25_000);
     child.on('error', (err) => { clearTimeout(timer); reject(err); });
-    child.on('close', (status) => { clearTimeout(timer); resolvePromise({ status, output }); });
+    child.on('close', (status) => { clearTimeout(timer); resolvePromise({ status, stdout, stderr }); });
   });
 }
 
-describe('sdk assistants list - network error reporting', () => {
+describe('SDK CLI responses over HTTP', () => {
   let server: Server;
-  let redirectRequests: number;
+  let handleRequest: RequestListener;
   let workDir: string;
   let codemieHome: string;
   let userHome: string;
   let origin: string;
 
+  function run(args: string[]): Promise<CliResult> {
+    return runCli(args, {
+      CODEMIE_HOME: codemieHome,
+      HOME: userHome,
+      USERPROFILE: userHome,
+      NO_PROXY: '127.0.0.1,localhost',
+      no_proxy: '127.0.0.1,localhost',
+    }, join(workDir, 'project'));
+  }
+
   beforeEach(async () => {
-    redirectRequests = 0;
-    server = createServer((req, res) => {
-      redirectRequests += 1;
-      res.writeHead(302, { Location: req.url ?? '/' });
-      res.end();
-    });
-    await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+    server = createServer((req, res) => handleRequest(req, res));
+    server.listen(0, '127.0.0.1');
+    await once(server, 'listening');
     origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
     workDir = mkdtempSync(join(tmpdir(), 'codemie-sdk-neterr-'));
@@ -118,28 +121,79 @@ describe('sdk assistants list - network error reporting', () => {
 
   afterEach(async () => {
     await new Promise<void>((done) => server.close(() => done()));
-    rmSync(workDir, { recursive: true, force: true });
+    if (workDir) rmSync(workDir, { recursive: true, force: true });
   });
 
   // @case sdk-network-error-reporting_TC_001
   it('reports ERR_FR_TOO_MANY_REDIRECTS instead of a generic HTTP 500', async () => {
-    const result = await runCli(
-      ['sdk', 'assistants', 'list', '--projects', 'p', '--page', '0', '--per-page', '5', '--json'],
-      {
-        CODEMIE_HOME: codemieHome,
-        HOME: userHome,
-        USERPROFILE: userHome,
-        NO_PROXY: '127.0.0.1,localhost',
-        no_proxy: '127.0.0.1,localhost',
-      },
-      join(workDir, 'project'),
-    );
-    const diagnostic = `cli=${CLI_ENTRY} status=${result.status} redirects=${redirectRequests}\n${result.output}`;
+    let redirectRequests = 0;
+    handleRequest = (req, res) => {
+      redirectRequests += 1;
+      res.writeHead(302, { Location: req.url ?? '/' });
+      res.end();
+    };
+    const result = await run(['sdk', 'assistants', 'list', '--projects', 'p', '--page', '0', '--per-page', '5', '--json']);
+    const output = result.stdout + result.stderr;
+    const diagnostic = `cli=${CLI_ENTRY} status=${result.status} redirects=${redirectRequests}\n${output}`;
 
     // The command reached the API, followed the redirect loop and failed on it.
     expect(result.status !== 0 && redirectRequests > 1, diagnostic).toBe(true); // repro:precondition
 
-    expect(result.output, diagnostic).not.toContain('HTTP 500'); // repro:symptom
-    expect(result.output, diagnostic).toContain('ERR_FR_TOO_MANY_REDIRECTS'); // repro:symptom
+    expect(output, diagnostic).not.toContain('HTTP 500'); // repro:symptom
+    expect(output, diagnostic).toContain('ERR_FR_TOO_MANY_REDIRECTS'); // repro:symptom
+  });
+
+  describe.each([
+    { command: 'create', args: ['create'], write: 'POST /v1/workflows', outcome: 'created', check: 'list' },
+    { command: 'update', args: ['update', 'wf-1'], write: 'PUT /v1/workflows/wf-1', outcome: 'updated', check: 'get' },
+  ])('workflows $command', ({ args, write, outcome, check }) => {
+    it.each(['JSON', 'HTML'] as const)('handles a %s response to the save request', async (kind) => {
+      const workflow = {
+        id: 'wf-1',
+        name: 'Test workflow',
+        project: 'p',
+        mode: 'Sequential',
+        shared: false,
+        yaml_config: 'states: []\n',
+      };
+      const ack = { id: workflow.id, message: 'Workflow saved' };
+      const read = 'GET /v1/workflows/id/wf-1';
+      const requests: string[] = [];
+      handleRequest = (req, res) => {
+        const url = new URL(req.url ?? '/', origin);
+        const route = `${req.method} ${url.pathname.replace(/^\/code-assistant-api/, '')}`;
+        requests.push(route);
+        req.resume();
+
+        if (route === read) {
+          res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(workflow));
+        } else if (route === write && url.searchParams.get('error_format') === 'json') {
+          if (kind === 'HTML') {
+            res.writeHead(200, { 'Content-Type': 'text/html' }).end('<html><body>Fixture sign-in page</body></html>');
+          } else {
+            res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify(ack));
+          }
+        } else {
+          res.writeHead(500).end('Unexpected fixture request');
+        }
+      };
+
+      const result = await run([
+        'sdk', 'workflows', ...args, '--data', JSON.stringify(workflow), '--format', 'json',
+      ]);
+      const diagnostic = `cli=${CLI_ENTRY} ${JSON.stringify(result)}`;
+      expect(requests, diagnostic).toEqual(check === 'get' ? [read, write] : [write]);
+
+      if (kind === 'JSON') {
+        expect(result.status, diagnostic).toBe(0);
+        expect(JSON.parse(result.stdout)).toMatchObject(ack);
+      } else {
+        expect(result.status, diagnostic).toBe(1);
+        expect(result.stdout, diagnostic).toBe('');
+        expect(result.stderr).toContain(`It is unknown whether the workflow was ${outcome}`);
+        expect(result.stderr).toContain(`codemie sdk workflows ${check}`);
+        expect(result.stderr).not.toContain('Fixture sign-in page');
+      }
+    });
   });
 });
