@@ -13,7 +13,7 @@
  */
 
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { consumeRelaunchMarker } from './relaunch.js';
 
 const hookBundle = fileURLToPath(new URL('../dist/cli/hook.bundle.mjs', import.meta.url));
@@ -30,7 +30,8 @@ if (process.argv[2] === 'hook' && !process.argv.includes('--task') && existsSync
   // Before the bundle's modules load, so the first run's compiled code serves every later one.
   const { enableHookCompileCache } = await import('../dist/cli/hook-compile-cache.js');
   enableHookCompileCache();
-  await import(hookBundle);
+  // A file:// URL: on Windows a bare absolute path (D:\...) is not a valid ESM specifier.
+  await import(pathToFileURL(hookBundle).href);
 } else {
   await import('./codemie-startup.js');
 }

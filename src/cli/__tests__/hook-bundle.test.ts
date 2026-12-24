@@ -10,9 +10,10 @@ import { beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { builtinModules } from 'node:module';
+import * as nodeModule from 'node:module';
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../../..');
 const dist = join(root, 'dist');
@@ -127,7 +128,7 @@ describe.skipIf(!built)('the hook bundle behaves like the unbundled entry', () =
     // The bundle's compile cache (binary, and the unbundled path has none) is the one thing the two may leave differently.
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? (e.name === 'cache' ? [] : files(join(dir, e.name))) : [join(dir, e.name)]));
     const left = Object.fromEntries(
-      files(home).map(f => [relative(home, f), readFileSync(f, 'utf-8').replaceAll(home, '<home>').replace(/^\[[^\]]+\]/gm, '[time]').replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z)?/g, '<time>')]),
+      files(home).map(f => [relative(home, f), readFileSync(f, 'utf-8').replaceAll(home, '<home>').replace(/^\[[^\]]+\]/gm, '[time]').replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z)?/g, '<time>').replace(/\(\d+ms\)/g, '(<n>ms)')]),
     );
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, left };
   }
@@ -160,7 +161,8 @@ describe.skipIf(!built)('the hook bundle behaves like the unbundled entry', () =
     }
   });
 
-  it('loads the bundle alone: no module of the package is loaded', () => {
+  // module.registerHooks (Node 22.15+) is how the test sees every loaded module.
+  it.skipIf(typeof (nodeModule as { registerHooks?: unknown }).registerHooks !== 'function')('loads the bundle alone: no module of the package is loaded', () => {
     const home = mkdtempSync(join(work, 'home-'));
     const preload = join(work, 'count.mjs');
     writeFileSync(preload, `import { registerHooks } from 'node:module';
@@ -183,7 +185,7 @@ process.on('exit', () => process.stderr.write('MODULES ' + JSON.stringify([...ur
     });
     const urls = JSON.parse(result.stderr.slice(result.stderr.indexOf('MODULES ') + 8)) as string[];
     const own = urls.filter(u => u.startsWith('file:') && !u.includes('/node_modules/') && !u.endsWith('/count.mjs'));
-    const names = own.map(u => relative(root, fileURLToPath(u)));
+    const names = own.map(u => relative(root, fileURLToPath(u)).split(sep).join('/'));
     // The launcher, the compile-cache switch, the bundle's entry and the chunks it needs; no module of the unbundled graph.
     expect(names.filter(name => !/^dist\/cli\/hook\.chunk-[\w-]+\.mjs$/.test(name))).toEqual(['bin/codemie.js', 'bin/relaunch.js', 'dist/cli/hook-compile-cache.js', 'dist/cli/hook.bundle.mjs']);
     // What one PreToolUse loads, in total, is far below the 10 MB the single-file bundle parsed.

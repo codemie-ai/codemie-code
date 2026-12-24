@@ -5,7 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve } from 'node:path';
+import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Readable } from 'node:stream';
 
@@ -63,13 +63,13 @@ describe('isHookInvocation', () => {
 
 describe('the hook entry import graph', () => {
   const reached = reachableFrom(join(srcRoot, 'cli/hook-entry.ts'));
-  const rel = [...reached].map(f => relative(srcRoot, f));
+  const rel = [...reached].map(f => relative(srcRoot, f).split(sep).join('/'));
 
   it('does not reach the program or any other command the program registers', () => {
     expect(rel).not.toContain('cli/program.ts');
     const programSource = readFileSync(join(srcRoot, 'cli/program.ts'), 'utf-8');
     const registered = [...programSource.matchAll(/from '(\.\/commands\/[^']+)'/g)]
-      .map(m => relative(srcRoot, resolveImport(join(srcRoot, 'cli/program.ts'), m[1])!))
+      .map(m => relative(srcRoot, resolveImport(join(srcRoot, 'cli/program.ts'), m[1])!).split(sep).join('/'))
       .filter(f => f !== 'cli/commands/hook.ts');
     expect(registered.length).toBeGreaterThan(30);
     expect(rel.filter(f => registered.includes(f))).toEqual([]);
