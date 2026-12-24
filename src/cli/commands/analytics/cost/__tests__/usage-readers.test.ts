@@ -97,6 +97,183 @@ describe('readUsageByModel', () => {
     expect(u.cacheCreation).toBe(36556);
   });
 
+  describe('claude-desktop SDK rollup is a running total', () => {
+    const MODEL = 'claude-sonnet-5-5';
+    const result = (modelUsage: Record<string, Record<string, number>>) => ({ type: 'result', modelUsage });
+    const read = (...messages: unknown[]) => readUsageByModel('claude-desktop', { messages } as never);
+
+    it('counts each turn once and keeps the 1-hour cache writes', () => {
+      const m = read(
+        result({ [MODEL]: { inputTokens: 3519, outputTokens: 140, cacheReadInputTokens: 53_198, cacheCreationInputTokens: 18_784, cacheCreationEphemeral1hInputTokens: 18_784 } }),
+        result({ [MODEL]: { inputTokens: 3527, outputTokens: 408, cacheReadInputTokens: 167_050, cacheCreationInputTokens: 19_349, cacheCreationEphemeral1hInputTokens: 19_349 } })
+      );
+      expect([...m]).toEqual([
+        [MODEL, { input: 3527, output: 408, cacheRead: 167_050, cacheCreation: 19_349, cacheCreation1h: 19_349, total: 190_334 }],
+      ]);
+    });
+
+    it('separates 1-hour from 5-minute cache writes', () => {
+      const u = read(
+        result({ [MODEL]: { cacheCreationInputTokens: 100, cacheCreationEphemeral1hInputTokens: 60, cacheCreationEphemeral5mInputTokens: 40 } })
+      ).get(MODEL)!;
+      expect(u.cacheCreation).toBe(100);
+      expect(u.cacheCreation1h).toBe(60);
+    });
+
+    it('reports no 1-hour writes when the file has no lifetime split', () => {
+      const u = read(result({ [MODEL]: { cacheCreationInputTokens: 100 } })).get(MODEL)!;
+      expect(u.cacheCreation).toBe(100);
+      expect(u.cacheCreation1h).toBe(0);
+    });
+
+    describe('when the rollup lacks the lifetime split', () => {
+      const turn = (id: string, writes: number, writes1h: number, model = MODEL, backend?: string) => ({
+        type: 'assistant',
+        requestId: `req-${id}`,
+        message: {
+          id,
+          model,
+          ...(backend ? { 'x-litellm-model-name': backend } : {}),
+          usage: { cache_creation_input_tokens: writes, cache_creation: { ephemeral_1h_input_tokens: writes1h, ephemeral_5m_input_tokens: writes - writes1h } },
+        },
+      });
+      const EU = 'bedrock/eu.anthropic.claude-sonnet-5-5';
+
+      it('takes the 1-hour writes from the assistant lines, once per request', () => {
+        const m = read(
+          turn('m1', 47_109, 47_109, MODEL, EU),
+          turn('m1', 47_109, 47_109, MODEL, EU),
+          result({ [MODEL]: { inputTokens: 4, outputTokens: 189, cacheCreationInputTokens: 47_109 } }),
+          turn('m2', 203, 203, MODEL, EU),
+          result({ [MODEL]: { inputTokens: 8, outputTokens: 222, cacheReadInputTokens: 47_109, cacheCreationInputTokens: 47_312 } })
+        );
+        expect([...m]).toEqual([
+          [EU, { input: 8, output: 222, cacheRead: 47_109, cacheCreation: 47_312, cacheCreation1h: 47_312, total: 94_651 }],
+        ]);
+      });
+
+      it.each([
+        ['raises an undercount', 100, 20, 60, 60],
+        ['keeps a higher rollup count', 100, 80, 60, 80],
+        ['never exceeds the total writes', 50, 0, 60, 50],
+      ])('%s', (_name, writes, rollup1h, lines1h, expected) => {
+        const u = read(
+          turn('m1', 100, lines1h),
+          result({ [MODEL]: { cacheCreationInputTokens: writes, cacheCreationEphemeral1hInputTokens: rollup1h } })
+        ).get(MODEL)!;
+        expect(u.cacheCreation).toBe(writes);
+        expect(u.cacheCreation1h).toBe(expected);
+      });
+
+      it('keeps the models apart', () => {
+        const m = read(
+          turn('m1', 100, 100),
+          turn('m2', 40, 0, 'claude-haiku-4-5-20251001'),
+          result({ [MODEL]: { cacheCreationInputTokens: 100 }, 'claude-haiku-4-5': { cacheCreationInputTokens: 40 } })
+        );
+        expect(m.get(MODEL)!.cacheCreation1h).toBe(100);
+        expect(m.get('claude-haiku-4-5')!.cacheCreation1h).toBe(0);
+      });
+    });
+
+    it.each([
+      ['empty', {}],
+      ['all-zero', { [MODEL]: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }],
+    ])('keeps the previous totals when the last rollup is %s', (_name, last) => {
+      const m = read(result({ [MODEL]: { inputTokens: 100, outputTokens: 10 } }), result(last));
+      expect(m.get(MODEL)).toMatchObject({ input: 100, output: 10, total: 110 });
+    });
+
+    it('adds up both segments when a count drops', () => {
+      const m = read(...[100, 150, 30].map((inputTokens) => result({ [MODEL]: { inputTokens } })));
+      expect(m.get(MODEL)!.input).toBe(180);
+    });
+
+    it('keeps a model that is missing from the next rollup', () => {
+      const m = read(result({ [MODEL]: { inputTokens: 100 } }), result({ 'claude-haiku-4-5': { inputTokens: 20 } }));
+      expect(m.get(MODEL)!.input).toBe(100);
+      expect(m.get('claude-haiku-4-5')!.input).toBe(20);
+    });
+
+    it('falls back to the assistant lines when every rollup is all-zero', () => {
+      const p = {
+        messages: [
+          { type: 'assistant', requestId: 'r1', message: { id: 'm1', model: MODEL, usage: { input_tokens: 7, output_tokens: 3 } } },
+          result({ [MODEL]: { inputTokens: 0, outputTokens: 0 } }),
+        ],
+      } as never;
+      expect(gatherUsageDeduped('claude-desktop', p, new Set()).get(MODEL)).toMatchObject({ input: 7, output: 3 });
+      expect(gatherDedupedUsageRecords('claude-desktop', p, new Set()).map((r) => r.usage.input)).toEqual([7]);
+    });
+  });
+
+  describe('claude-desktop SDK rollup is keyed by the backend model id', () => {
+    const MODEL = 'claude-sonnet-5-5';
+    const EU = 'bedrock/eu.anthropic.claude-sonnet-5-5';
+    const US = 'bedrock/us.anthropic.claude-sonnet-5-5';
+    const turn = (id: string, backend?: string, model = MODEL) => ({
+      type: 'assistant',
+      requestId: `req-${id}`,
+      message: { id, model, ...(backend ? { 'x-litellm-model-name': backend } : {}) },
+    });
+    const result = (...models: string[]) => ({
+      type: 'result',
+      modelUsage: Object.fromEntries(models.map((model) => [model, { inputTokens: 100 }])),
+    });
+    const keys = (...messages: unknown[]) => [...readUsageByModel('claude-desktop', { messages } as never).keys()];
+
+    it.each([MODEL, `${MODEL}[1m]`])('renames %s to the backend id of its assistant lines', (key) => {
+      expect(keys(turn('m1', EU), result(key))).toEqual([EU]);
+    });
+
+    it('adds up two rollup keys served by one backend model', () => {
+      const m = readUsageByModel('claude-desktop', { messages: [turn('m1', EU), result(MODEL, `${MODEL}[1m]`)] } as never);
+      expect([...m.keys()]).toEqual([EU]);
+      expect(m.get(EU)!.input).toBe(200);
+    });
+
+    it('keeps the original key without a backend header or a matching model', () => {
+      expect(keys(turn('m1'), result(MODEL))).toEqual([MODEL]);
+      expect(keys(turn('m1', EU), result('claude-haiku-4-5'))).toEqual(['claude-haiku-4-5']);
+    });
+
+    it('picks the backend with the most distinct requests, not the most lines', () => {
+      expect(keys(turn('m1', EU), turn('m2', EU), turn('m3', US), turn('m3', US), turn('m3', US), result(MODEL))).toEqual([EU]);
+    });
+
+    it('picks the latest backend on a tie', () => {
+      expect(keys(turn('m1', EU), turn('m2', US), result(MODEL))).toEqual([US]);
+    });
+
+    describe('with a snapshot date in the model name', () => {
+      const HAIKU = 'claude-haiku-4-5';
+      const DATED = `${HAIKU}-20251001`;
+      const EU_HAIKU = `bedrock/eu.anthropic.${DATED}-v1:0`;
+      const US_HAIKU = `bedrock/us.anthropic.${HAIKU}`;
+
+      it.each([
+        ['only the assistant model is dated', DATED, HAIKU],
+        ['only the rollup key is dated', HAIKU, DATED],
+      ])('finds the backend id when %s', (_name, assistantModel, key) => {
+        expect(keys(turn('m1', EU_HAIKU, assistantModel), result(key))).toEqual([EU_HAIKU]);
+      });
+
+      it.each([
+        [HAIKU, US_HAIKU],
+        [DATED, EU_HAIKU],
+      ])('prefers the exact match for %s', (key, backend) => {
+        const dated = turn('m1', EU_HAIKU, DATED);
+        const undated = turn('m2', US_HAIKU, HAIKU);
+        expect(keys(dated, undated, result(key))).toEqual([backend]);
+        expect(keys(undated, dated, result(key))).toEqual([backend]);
+      });
+
+      it('does not match two different dates', () => {
+        expect(keys(turn('m1', EU_HAIKU, DATED), result(`${HAIKU}-20260301`))).toEqual([`${HAIKU}-20260301`]);
+      });
+    });
+  });
+
   it('skips synthetic Claude messages (not a billable model)', () => {
     const p = {
       messages: [

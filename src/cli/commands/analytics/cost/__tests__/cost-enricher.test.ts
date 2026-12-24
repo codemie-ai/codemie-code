@@ -78,6 +78,32 @@ describe('enrichCosts', () => {
     expect(index.get('s1')!.capturedAt).toBeUndefined();
   });
 
+  it('prices a multi-turn Cowork rollup once, at the regional and 1-hour cache-write rates', async () => {
+    const turn = (id: string) => ({
+      type: 'assistant', requestId: `req-${id}`,
+      message: { id, model: 'claude-sonnet-5-5', 'x-litellm-model-name': 'bedrock/eu.anthropic.claude-sonnet-5-5', usage: { input_tokens: 1, output_tokens: 1 } },
+    });
+    const result = (inputTokens: number, outputTokens: number, cacheReadInputTokens: number, cacheWrites: number) => ({
+      type: 'result',
+      modelUsage: { 'claude-sonnet-5-5': {
+        inputTokens, outputTokens, cacheReadInputTokens,
+        cacheCreationInputTokens: cacheWrites, cacheCreationEphemeral1hInputTokens: cacheWrites,
+      } },
+    });
+    const { index } = await enrichCosts([{ sessionId: 's1', startEvent: { agentName: 'claude-desktop' }, deltas: [] }] as never[], {
+      ...baseDeps,
+      parseNative: async () => ({
+        sessionId: 's1', agentName: 'claude-desktop', metadata: {},
+        messages: [turn('m1'), result(3519, 140, 53_198, 18_784), turn('m2'), result(3527, 408, 167_050, 19_349)],
+      }) as never,
+    });
+    const c = index.get('s1')!;
+    expect(c.costUSD).toBeCloseTo(0.1157585, 7);
+    expect(c.tokens).toMatchObject({ input: 3527, output: 408, cacheRead: 167_050, cacheCreation: 19_349 });
+    expect(c.perModel.map((row) => row.model)).toEqual(['claude-sonnet-5-5']);
+    expect(c.costSeries).toBeUndefined();
+  });
+
   it('prices an internal captured family without reparsing its native log', async () => {
     const captured = ({
       sessionId: 'captured', agentName: 'claude', metadata: {},

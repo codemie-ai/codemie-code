@@ -1,0 +1,179 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19276_cowork-cost",
+  "head": "94e0a842bc034ef858a603302ff6dc44467a5bd8",
+  "runner": "npm",
+  "started_at": "2026-12-24T09:23:46Z",
+  "completed_at": "2026-12-24T09:28:27Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2009,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5012,
+      "command": "npm run lint",
+      "exit_code": 0,
+      "notes": "macOS sh expands the unquoted glob to 225 of about 2100 .ts files and misses the changed ones; lint-full and lint-staged-eslint cover them."
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6901,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8886,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 70070,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "905 files; 17712 passed, 15 skipped"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 58932,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "87 files passed, 3 skipped; 785 tests passed, 37 skipped"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 892,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "\"No staged changes to scan\": the script scans only staged changes. The committed range is covered by secrets-range."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 837,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "prices",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 503,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "In npm run ci but not in the guide."
+    },
+    {
+      "id": "lint-full",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 19357,
+      "command": "npx eslint '{src,tests}/**/*.ts' 'src/agents/plugins/pi/extension/*.js' --max-warnings=0",
+      "exit_code": 0,
+      "notes": "Quoted form of the lint script, so every file is linted, as on Ubuntu CI."
+    },
+    {
+      "id": "orca",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 1359,
+      "command": "npm run test:orca-plugin",
+      "exit_code": 0,
+      "notes": "In CI but not in the guide; 140 passed"
+    },
+    {
+      "id": "secrets-range",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 892,
+      "command": "git diff 65bd8c9d788ad6524b49ac9a872f3aa86ecd7173...HEAD | docker run --rm -i -v \"$PWD/.gitleaks.toml:/gitleaks.toml\" ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "Local equivalent of the CI secrets job, over the branch diff: no leaks found."
+    },
+    {
+      "id": "commitlint-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1088,
+      "command": "npx --no -- commitlint --from 65bd8c9d788ad6524b49ac9a872f3aa86ecd7173 --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": "All 3 branch commits."
+    },
+    {
+      "id": "lint-staged-eslint",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 3840,
+      "command": "npx eslint --max-warnings=0 --no-warn-ignored src/cli/commands/analytics/cost/__tests__/cost-enricher.test.ts src/cli/commands/analytics/cost/__tests__/usage-readers.test.ts src/cli/commands/analytics/cost/usage-readers.ts",
+      "exit_code": 0,
+      "notes": "lint-staged command run on the branch's changed .ts files."
+    },
+    {
+      "id": "related",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 81273,
+      "command": "npx vitest related --run --exclude 'tests/integration/agent-*.test.ts' --exclude tests/integration/cli-commands/models.test.ts src/cli/commands/analytics/cost/__tests__/cost-enricher.test.ts src/cli/commands/analytics/cost/__tests__/usage-readers.test.ts src/cli/commands/analytics/cost/usage-readers.ts",
+      "exit_code": 0,
+      "notes": "lint-staged command run on the branch's changed .ts files; 10207 tests passed, 21 skipped"
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run check:pre-commit",
+      "notes": "Aggregate of typecheck and lint, each run above."
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run ci",
+      "notes": "Aggregate; every component was run above as its own gate."
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CI job test-windows",
+      "notes": "Needs a Windows runner; only CI can settle it."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "PR Checks / PR Title",
+      "notes": "Needs a pull request; only CI can settle it."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "CodeQL (actions)",
+      "notes": "Reusable remote workflow; only CI can settle it. The branch changes no workflow files."
+    }
+  ],
+  "failures": {}
+}
