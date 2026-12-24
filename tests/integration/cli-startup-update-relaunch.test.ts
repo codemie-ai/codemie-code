@@ -13,16 +13,20 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
 import { mkdtempSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
-import { createFakeNpmUpdate, FAKE_NEW_VERSION, type FakeNpmUpdate, type RunResult } from '../helpers/fake-npm-update.js';
+import {
+  createFakeNpmUpdate, FAKE_NEW_VERSION, RUN_TIMEOUT_MS, type FakeNpmUpdate, type RunResult,
+} from '../helpers/fake-npm-update.js';
 
 const MISSING_EXPORT = 'does not provide an export named';
+/** `doctor` sometimes takes over 30 s on GitHub's Windows runners; leaves run() time to end a CLI that hangs. */
+const TEST_TIMEOUT_MS = RUN_TIMEOUT_MS + 30_000;
 
 function expectNoStaleModuleCrash(res: RunResult): void {
   expect(res.stderr).not.toContain(MISSING_EXPORT);
   expect(res.stdout).not.toContain(MISSING_EXPORT);
 }
 
-describe('startup auto-update relaunch', () => {
+describe('startup auto-update relaunch', { timeout: TEST_TIMEOUT_MS }, () => {
   let fixture: FakeNpmUpdate;
 
   beforeAll(() => {

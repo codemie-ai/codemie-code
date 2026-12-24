@@ -395,7 +395,7 @@ describe('forwardSession (project header)', () => {
 
     await forwardSession('s1', false, credentials);
 
-    expect(isSendAllowedMock).toHaveBeenCalledWith('s1', 'logs', 'Proj A', { cursor: 4, end: 14, filtered: false });
+    expect(isSendAllowedMock).toHaveBeenCalledWith('s1', 'logs', 'Proj A', { cursor: 4, end: 14, filtered: false, reduced: false });
     expect(fetchMock).toHaveBeenCalledTimes(1); // the hooks batch only
     expect(String(fetchMock.mock.calls[0][0])).toContain('/event-hooks');
     expect(advanceCursorMock).not.toHaveBeenCalledWith('s1', 'logs', expect.anything());
@@ -791,7 +791,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     if (status === 200) expect(noteDeliveryFailureMock).not.toHaveBeenCalled();
     else expect(noteDeliveryFailureMock).toHaveBeenCalledWith('s1', 'logsJson', status === 400
       ? { reason: 'delivery_rejected', detail: 'http_400' }
-      : { reason: 'delivery_failed', detail: 'http_503' }, { cursor: 4, end: 4 + Buffer.byteLength(recordJson) + 1, filtered: false });
+      : { reason: 'delivery_failed', detail: 'http_503' }, { cursor: 4, end: 4 + Buffer.byteLength(recordJson) + 1, filtered: false, reduced: false });
   });
 
   it('a stream in backoff sends nothing; auth failures and local non-attempts are not delivery failures', async () => {
@@ -1194,7 +1194,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     await forwardSession('s1', false, credentials);
     expect(proveRangeMock).toHaveBeenCalledWith(bytes, { sessionId: 's1', project: 'Proj A', signal: 'logs' });
     expect(Buffer.from(fetchMock.mock.calls[0][1].body).toString()).toBe('0123');
-    expect(isSendAllowedMock).toHaveBeenCalledWith('s1', 'logs', 'Proj A', { cursor: 5, end: 9, filtered: false });
+    expect(isSendAllowedMock).toHaveBeenCalledWith('s1', 'logs', 'Proj A', { cursor: 5, end: 9, filtered: false, reduced: false });
     expect(noteStreamHoldMock).toHaveBeenCalledWith('s1', 'logs', 'session_mismatch');
     expect(advanceCursorMock).toHaveBeenCalledWith('s1', 'logs', 9, undefined, expect.any(Number));
   });

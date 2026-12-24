@@ -42,6 +42,8 @@ import {
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from './claude-code-otlp.constants.js';
 import { type ClaudeForwardDecision, isClaudeCodeHookInput } from './claude-code-otlp.types.js';
 import { buildClaudeEventId } from './claude-code-otlp.event-id.js';
+import { claudeConfirmedNames } from './claude-code-otlp.confirmed-names.js';
+import type { ConfirmedNames } from '@/agents/core/confirmed-names.js';
 import { readPromptHookTimeoutSeconds } from './claude-code-otlp.allowlist.js';
 import { evaluateClaudeAnalyticsGate, type ClaudeAnalyticsGateReason } from './claude-code-otlp.gate.js';
 import { readClaudeAnalyticsPreferences } from './claude-code-otlp.preferences.js';
@@ -891,6 +893,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return hookEvent['hook_event_name'] === 'Notification'
       ? [...ALWAYS_DROPPED_FIELDS, 'message', 'title']
       : ALWAYS_DROPPED_FIELDS;
+  }
+
+  protected confirmedNames(type: unknown, hookEvent: Record<string, unknown>): ConfirmedNames {
+    return claudeConfirmedNames(type, hookEvent);
   }
 }
 

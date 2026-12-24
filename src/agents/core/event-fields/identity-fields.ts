@@ -4,6 +4,8 @@ import type { ProjectBindingState } from '@/utils/project-binding.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { getCodemiePath } from '@/utils/paths.js';
+import { resolveMainCheckout } from '@/utils/git-main-checkout.js';
+import { findMainCheckoutConfigDirs, isGlobalConfigFile } from '@/utils/main-checkout-config.js';
 import type { OtlpHookContext } from '../OtlpAgentAdapter.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../session-project-pin.js';
@@ -300,11 +302,6 @@ async function configFileIsReadable(file: string): Promise<boolean> {
   }
 }
 
-function isGlobalConfigFile(dir: string): boolean {
-  const norm = (p: string): string => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
-  return norm(path.join(dir, '.codemie', 'codemie-cli.config.json')) === norm(getCodemiePath('codemie-cli.config.json'));
-}
-
 /** The profile config the hook resolves for `cwd` (same walk as the project lookup); undefined on failure. */
 export async function loadHookConfig(
   cwd: string,
@@ -383,17 +380,31 @@ export async function findNearestConfigDir(startDir: string): Promise<string> {
   }
 }
 
+/** Where the prompt-reduction setting of a directory is read; passed as it is to `isReductionOn`. */
+export interface ReductionScope {
+  configDirs: string[];
+  /** The directory is in a linked worktree whose main checkout could not be found, so its setting could not be read. */
+  projectUnknown: boolean;
+}
+
 /**
  * Every directory holding a project config from `startDir` up to the git worktree root, nearest first. A nested
  * `.codemie` (a monorepo package with its own profile) must not shadow the repository's own settings, so a setting
- * that is "on if any layer is on" reads all of them. Returns `[startDir]` when none is found.
+ * that is "on if any layer is on" reads all of them. `configDirs` is `[startDir]` when none is found.
  *
  * Only for the prompt-reduction setting, which a config can turn on but never off: outside a git worktree (or when
  * the boundary is unknown) the walk continues to the filesystem root, so an opted-in non-git project is seen from
  * its subfolders. A config planted in a parent directory can only add reduction, never weaken it. Profile and
  * identity lookups use `findNearestConfigDir`, which keeps the worktree boundary.
+ *
+ * A linked git worktree also sees its main checkout's project config, because the main checkout's file may be
+ * git-ignored or uncommitted and so never reaches the worktree. Each directory walked inside the worktree is paired
+ * with its counterpart in the main checkout (`worktree/pkg` with `main/pkg`), and a counterpart is appended (nearest
+ * first, after the worktree's own dirs, once) when it holds a project config or may hold one it cannot read, so the
+ * reader fails closed there. A bare repository has no checkout to pair with, so only the folder that holds it is
+ * added. When the main checkout cannot be found, `projectUnknown` tells the reader so.
  */
-export async function findAllConfigDirs(startDir: string): Promise<string[]> {
+export async function findReductionScope(startDir: string): Promise<ReductionScope> {
   const root = await gitWorktreeRoot(startDir);
   const dirs: string[] = [];
   let dir = startDir;
@@ -406,7 +417,13 @@ export async function findAllConfigDirs(startDir: string): Promise<string[]> {
     if (parent === dir) break;
     dir = parent;
   }
-  return dirs.length > 0 ? dirs : [startDir];
+  const result = dirs.length > 0 ? dirs : [startDir];
+  if (!root) return { configDirs: result, projectUnknown: false };
+  const main = await resolveMainCheckout(root);
+  for (const dir of await findMainCheckoutConfigDirs(main, root, startDir)) {
+    if (!result.includes(dir)) result.push(dir);
+  }
+  return { configDirs: result, projectUnknown: main.kind === 'unknown' };
 }
 
 /**

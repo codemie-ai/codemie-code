@@ -171,7 +171,7 @@ interface SendRequest {
   sender: Sender;
   /** Session-bound project, for the pre-send check (and the legacy Project header). */
   project: string;
-  range: { cursor: number; end: number; filtered: boolean };
+  range: { cursor: number; end: number; filtered: boolean; reduced?: boolean };
   evidence?: EvidenceContext;
   /** The recorded session's privacy guard for every attempt, whatever the wire headers (an evidence context is one too). */
   guard?: RecordGuard;
@@ -552,7 +552,7 @@ async function forwardOtelStream(
     const result = await send({
       sessionId, stream, url: routeUrl(routeBase, stream), body: bytes,
       contentType: 'application/x-protobuf', sender, project: pending.project,
-      range: { cursor: pending.cursor, end: pending.cursor + bytes.length, filtered: false },
+      range: { cursor: pending.cursor, end: pending.cursor + bytes.length, filtered: false, reduced: false },
       evidence, guard, recordedProject,
     });
     if (!acknowledged(result)) return result;
@@ -596,7 +596,7 @@ async function forwardOtelJsonStream(
   let cursor = batch.cursor;
   for (const record of batch.records) {
     const recordByteLength = Buffer.byteLength(record, 'utf8') + 1; // +1 for the newline cut off when the batch was split
-    const range = { cursor, end: cursor + recordByteLength, filtered: false };
+    const range = { cursor, end: cursor + recordByteLength, filtered: false, reduced };
     let body = record;
     if (reduced) {
       const reducedRecord = reduceOtlpJsonRecord(record);

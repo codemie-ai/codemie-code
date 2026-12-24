@@ -17,14 +17,16 @@ import path from 'path';
 import chalk from 'chalk';
 import { fileURLToPath } from 'url';
 import { logger } from './logger.js';
-import { getLatestVersion, installGlobal } from './processes.js';
+import { CliUpdateError } from './errors.js';
+import { getLatestVersion } from './processes.js';
+import { CLI_PACKAGE_NAME, installCliVersion } from './cli-install.js';
 import { getNpmPrefixArgs } from './npm-prefix.js';
 import { compareVersions, isValidSemanticVersion } from './version-utils.js';
 import { getCodemiePath } from './paths.js';
 import { parseBooleanEnv } from './env.js';
 import { verifyActiveCli, formatStaleWarning, type ActiveCliVerdict } from './active-cli.js';
 
-export const CLI_PACKAGE_NAME = '@codemieai/code';
+export { CLI_PACKAGE_NAME };
 
 export const CODEMIE_CONNECT_UPDATE_MESSAGE =
   'This CodeMie CLI is part of CodeMie Connect. Update it from the CodeMie Connect app.';
@@ -38,8 +40,11 @@ const LAST_CHECK_FILE = path.join(getCodemiePath(), '.last-update-check');
 const UPDATE_LOCK_FILE = path.join(getCodemiePath(), '.update-lock');
 
 // A lock older than this is considered orphaned (holder crashed or was killed
-// mid-update) and is reclaimed. Generous vs. the 60s update install timeout.
-const UPDATE_LOCK_STALE_MS = 10 * 60 * 1000;
+// mid-update) and is reclaimed. Must stay longer than CLI_INSTALL_MAX_MS.
+export const UPDATE_LOCK_STALE_MS = 15 * 60 * 1000;
+
+// An update that takes longer than this is announced: the command that started it waits for it
+const PROGRESS_DELAY_MS = 3000;
 
 /**
  * Get the current CLI version from package.json
@@ -290,35 +295,39 @@ export async function updateCli(latestVersion: string, silent = false): Promise<
     console.log(chalk.cyan(`📦 Updating CodeMie CLI to ${latestVersion}...`));
   }
 
+  // stderr, so the output of the waiting command stays clean
+  const progress = silent
+    ? setTimeout(
+        () => console.error(chalk.dim(`Updating CodeMie CLI to ${latestVersion}, your command runs right after...`)),
+        PROGRESS_DELAY_MS
+      )
+    : undefined;
   try {
-    // Use force: true to handle directory conflicts during global update
-    await installGlobal(CLI_PACKAGE_NAME, {
-      version: latestVersion,
-      force: true,
-      timeout: 60000 // 1 minute timeout for update
-    });
-
+    await installCliVersion(latestVersion);
   } catch (error) {
+    clearTimeout(progress);
     // Log error for debugging
-    logger.error('CLI update failed', {
-      targetVersion: latestVersion,
-      error: error instanceof Error ? error.message : String(error),
-      silent
-    });
+    logger.error(`CLI update to ${latestVersion} failed: ${error instanceof Error ? error.message : String(error)}`);
 
     // On error, show message even in silent mode
     console.log();
     console.error(chalk.red('✗ Failed to update CodeMie CLI'));
     console.log();
-    const [, prefix] = await getNpmPrefixArgs();
-    const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
-    console.log(chalk.yellow('  You can manually update with:'));
-    console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
+    if (error instanceof CliUpdateError) {
+      // The message says what to do. The npm command below would put the same release in place unchecked
+      console.log(chalk.yellow(`  ${error.message}`));
+    } else {
+      const [, prefix] = await getNpmPrefixArgs();
+      const prefixFlag = prefix ? ` --prefix "${prefix}"` : '';
+      console.log(chalk.yellow('  You can manually update with:'));
+      console.log(chalk.white(`    npm install -g ${CLI_PACKAGE_NAME}@${latestVersion}${prefixFlag}`));
+    }
     console.log();
     console.log(chalk.dim('  💡 To disable auto-update: export CODEMIE_AUTO_UPDATE=false'));
     console.log();
     throw error;
   }
+  clearTimeout(progress);
 
   await reportUpdateResult(latestVersion, silent);
 }

@@ -11,11 +11,12 @@ import { maskSecretsDeep } from '@/utils/security.js';
 import { reduceBranch, reducePrompt, reduceRecord } from '@/agents/core/analytics-reduction.js';
 import { HOOK_EVENT_KEEP_LIST } from '@/agents/core/hook-event-keep-list.js';
 import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
-import { findAllConfigDirs } from '@/agents/core/event-fields/identity-fields.js';
+import { findReductionScope, type ReductionScope } from '@/agents/core/event-fields/identity-fields.js';
 import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
 import { stripInjectedContext } from '@/agents/plugins/claude-code-otlp/event-fields/prompt-fields.js';
 import { isCountedTranscriptLine, keepFirstByUuid } from '@/agents/plugins/claude/session/transcript-lines.js';
 import { buildClaudeEventId } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.event-id.js';
+import { claudeConfirmedNames } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.confirmed-names.js';
 import { resolveForkAgentFields, resolveToolContextFields } from '@/agents/plugins/claude-code-otlp/event-fields/tool-fields.js';
 import {
   collectEditLineStats,
@@ -345,15 +346,15 @@ function isWithin(dir: string, root: string): boolean {
  */
 export async function resolveCoworkReduction(envelope: Pick<CoworkEnvelope, 'workingDirectory'>): Promise<boolean> {
   const dir = envelope.workingDirectory;
-  let configDirs: string[] = [];
+  let scope: ReductionScope = { configDirs: [], projectUnknown: false };
   if (dir) {
     try {
-      configDirs = await findAllConfigDirs(dir);
+      scope = await findReductionScope(dir);
     } catch {
-      configDirs = [dir];
+      scope = { configDirs: [dir], projectUnknown: false };
     }
   }
-  if (await isReductionOn({ configDirs })) return true;
+  if (await isReductionOn(scope)) return true;
   const projects = await readOptedInProjects();
   if (projects === 'unreadable') return true;
   return Boolean(dir) && projects.some((root) => isWithin(dir as string, root));
@@ -417,5 +418,5 @@ export function stampCoworkEvent(
   const reducedBranch = branch ? (reduceBranch(branch) ?? '') : '';
   masked['git_branch'] = reducedBranch;
   if (typeof masked['branch_dominant'] === 'string') masked['branch_dominant'] = reducedBranch;
-  return reduceRecord(masked, HOOK_EVENT_KEEP_LIST) as WireEvent;
+  return reduceRecord(masked, HOOK_EVENT_KEEP_LIST, claudeConfirmedNames(own['type'], event)) as WireEvent;
 }

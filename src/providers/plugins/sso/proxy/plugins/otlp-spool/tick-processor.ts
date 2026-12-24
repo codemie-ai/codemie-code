@@ -21,6 +21,7 @@ import {
   recordLossLocked,
   settleReductionNowLocked,
 } from './spool-io.js';
+import { beginNativeForward, endNativeForward, recoverHeldStatusLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
 import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
@@ -285,9 +286,12 @@ export async function processSessionTick(
   const lock = await acquireForwardLock(sessionId, { mode: 'try' });
   if (!lock) return;
 
+  // From here to the end of the tick a native tail is not rewritten: this tick acknowledges offsets it read before.
+  beginNativeForward(sessionId);
   try {
     await processLockedTick(sessionId, credentials, options);
   } finally {
+    await endNativeForward(sessionId);
     await lock.release();
   }
 }
@@ -312,10 +316,13 @@ async function processLockedTick(
   const policyState = endpoint ? await tickPolicyState(sender, endpoint, reprobe, sessionId) : undefined;
 
   await withSessionLock(sessionId, async () => {
-    const status = await readStatus(sessionId);
+    // A session with only held native data may have lost its status to an older CLI's sweep: it gets one back.
+    const status = (await readStatus(sessionId)) ?? (await recoverHeldStatusLocked(sessionId));
     if (!status) {
       return;
     }
+    // Native telemetry held for a decision is released (or settled by the retention bound) before anything is read of it.
+    await settleHeldNativeSafelyLocked(sessionId, status);
     if (senderIsStale(sender)) {
       // Nothing is sent while the login is stale, but a handed-over range still expires on its original clock.
       if (await expireCarriedAgeLocked(sessionId, status)) await writeStatus(sessionId, status);
