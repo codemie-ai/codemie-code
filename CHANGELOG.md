@@ -6,6 +6,7 @@ All notable changes to this project are documented in this file, following [Keep
 
 ### Fixed
 
+- The automatic per-session report written when an agent session exits is now reduced when prompt reduction is on, globally or for the session's project; it has no unreduced opt-in. Exit files written before this fix are not rewritten and may hold the raw prompt, project path and branch. Delete them. To get a reduced copy afterwards, you can optionally re-export with `codemie analytics --session <id> --export json` while prompt reduction is still on and the session's records still exist; if the project directory no longer exists, turn reduction on globally first.
 - `codemie assistants chat` and other CodeMie SDK commands reach an HTTPS CodeMie through an HTTP proxy with a CONNECT tunnel; they used to send a plain forwarded request, which some corporate proxies answer with a redirect until the command fails with `Maximum number of redirects exceeded`
 
 ## [0.17.10] - 2026-12-22
