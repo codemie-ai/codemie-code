@@ -84,6 +84,16 @@ describe('getCodemieClient credential lookup', () => {
     expect(mockCodeMieClient).toHaveBeenCalled();
   });
 
+  it('uses the given configuration without loading the active one', async () => {
+    seedCookies({ [P]: creds });
+
+    await getCodemieClient(true, { provider: 'ai-run-sso', baseUrl: P });
+
+    expect(mockConfigLoad).not.toHaveBeenCalled();
+    expect(cookieLookupUrls()).toEqual([P]);
+    expect(mockCodeMieClient).toHaveBeenCalled();
+  });
+
   it('throws when no credentials are found under any candidate', async () => {
     mockConfigLoad.mockResolvedValue({ provider: 'ai-run-sso', baseUrl: P, codeMieUrl: W });
     seedCookies({});

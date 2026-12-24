@@ -3,7 +3,7 @@
  */
 
 import chalk from 'chalk';
-import { CodeMieClient } from 'codemie-sdk';
+import type { CodeMieClient } from 'codemie-sdk';
 import { getCodemieClient, HOSTED_WRITE_CLIENT_MARKER } from '@/utils/sdk-client.js';
 import { ConfigurationError, SignInRequiredError } from '@/utils/errors.js';
 import { resolveJwtToken, resolveJwtTokenEnvVar } from '@/providers/plugins/jwt/jwt.utils.js';
@@ -61,7 +61,9 @@ export async function getAuthenticatedClient(
     await applySystemProxyEnvironment(config.baseUrl);
     // Must precede the constructor: axios.create() copies the default adapter.
     installNetworkErrorCapture();
-    return new CodeMieClient({
+    // Imported here: the SDK is heavy and agent launchers reach this file without building a client.
+    const { CodeMieClient: SdkClient } = await import('codemie-sdk');
+    return new SdkClient({
       codemie_api_domain: config.baseUrl,
       external_token: token,
       verify_ssl: process.env.CODEMIE_INSECURE !== '1',
@@ -71,7 +73,7 @@ export async function getAuthenticatedClient(
 
   const quiet = Boolean(options.quiet);
   try {
-    return await getCodemieClient(quiet);
+    return await getCodemieClient(quiet, config);
   } catch (error) {
     if (
       !options.nonInteractive
@@ -80,7 +82,7 @@ export async function getAuthenticatedClient(
     ) {
       const reauthed = await promptReauthentication(config);
       if (reauthed) {
-        return await getCodemieClient(quiet);
+        return await getCodemieClient(quiet, config);
       }
     }
     throw error;
