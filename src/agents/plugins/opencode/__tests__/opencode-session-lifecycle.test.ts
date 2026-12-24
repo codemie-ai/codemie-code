@@ -28,6 +28,19 @@ vi.mock('../opencode.paths.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../opencode.paths.js')>()),
   getOpenCodeDbPath: () => '/data/opencode/opencode.db',
 }));
+// A test sets `catalogOverride.value` to stand in for the live model catalogue; otherwise the real
+// fetch runs and falls back to the static model list.
+const catalogOverride = vi.hoisted(() => ({ value: undefined as Record<string, unknown> | undefined }));
+vi.mock('../opencode-dynamic-models.js', async (importOriginal) => {
+  const original = await importOriginal<typeof import('../opencode-dynamic-models.js')>();
+  return {
+    ...original,
+    fetchDynamicModelConfigs: (...args: Parameters<typeof original.fetchDynamicModelConfigs>) =>
+      catalogOverride.value
+        ? Promise.resolve(catalogOverride.value as Awaited<ReturnType<typeof original.fetchDynamicModelConfigs>>)
+        : original.fetchDynamicModelConfigs(...args),
+  };
+});
 vi.mock('../../codemie-code-hooks/index.js', () => ({
   getHooksPluginDirUrl: () => 'file:///tmp/codemie-hooks/opencode-v2/',
   cleanupHooksPluginDir: vi.fn(),
@@ -51,6 +64,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  catalogOverride.value = undefined;
   vi.clearAllMocks();
   vi.unstubAllEnvs();
 });
@@ -196,6 +210,73 @@ describe('OpenCode reasoning effort', () => {
   });
 });
 
+const catalogModel = (id: string, useResponsesApi: boolean) => ({
+  id,
+  name: id,
+  family: 'test',
+  tool_call: true,
+  reasoning: true,
+  attachment: false,
+  temperature: true,
+  ...(useResponsesApi && { use_responses_api: true }),
+  modalities: { input: ['text'], output: ['text'] },
+  knowledge: '2025-01-01',
+  release_date: '2025-01-01',
+  last_updated: '2025-01-01',
+  open_weights: false,
+  cost: { input: 1, output: 2 },
+  limit: { context: 128000, output: 8192 },
+});
+
+describe('OpenCode Responses API provider block', () => {
+  const generatedConfig = async (catalog: Record<string, unknown>, model: string) => {
+    catalogOverride.value = catalog;
+    const env = proxyEnv({ CODEMIE_MODEL: model });
+    await OpenCodePluginMetadata.lifecycle!.beforeRun!(env, {} as never);
+    return JSON.parse(env.OPENCODE_CONFIG_CONTENT!);
+  };
+
+  // @case codemie-code-cli-support-opencode_TC_002
+  it('lists only the catalog Responses API models under codemie-openai', async () => {
+    const config = await generatedConfig({
+      'resp-a': catalogModel('resp-a', true),
+      'resp-b': catalogModel('resp-b', true),
+      'chat-c': catalogModel('chat-c', false),
+    }, 'resp-a');
+
+    const block = config.provider['codemie-openai'];
+    expect(block.name).toBe('CodeMie SSO (Responses API)');
+    expect(block.npm).toBe('@ai-sdk/openai');
+    expect(Object.keys(block.models).sort()).toEqual(['resp-a', 'resp-b']);
+    // The chat models stay in their own block, so no model shows twice.
+    expect(Object.keys(config.provider['codemie-proxy'].models)).toEqual(['chat-c']);
+  });
+
+  // @case codemie-code-cli-support-opencode_TC_002
+  it('enables codemie-openai and not the built-in openai provider', async () => {
+    const config = await generatedConfig({
+      'resp-a': catalogModel('resp-a', true),
+      'chat-c': catalogModel('chat-c', false),
+    }, 'chat-c');
+
+    // The built-in `openai` id would merge OpenCode's own OpenAI catalogue into the model list.
+    expect(config.enabled_providers).toContain('codemie-openai');
+    expect(config.enabled_providers).not.toContain('openai');
+  });
+
+  // @case codemie-code-cli-support-opencode_TC_002
+  it('writes no codemie-openai block for a catalog without a Responses API model', async () => {
+    const config = await generatedConfig({
+      'chat-a': catalogModel('chat-a', false),
+      'chat-c': catalogModel('chat-c', false),
+    }, 'chat-a');
+
+    expect(config.provider).not.toHaveProperty('codemie-openai');
+    expect(Object.keys(config.provider['codemie-proxy'].models).sort()).toEqual(['chat-a', 'chat-c']);
+    expect(config.model).toBe('codemie-proxy/chat-a');
+  });
+});
+
 // OpenCode titles a session with `small_model`, so it has to name a model the proxy serves.
 describe('OpenCode title model', () => {
   const smallModelFor = async (haikuModel: string | undefined): Promise<string | undefined> => {
@@ -280,7 +361,7 @@ describe('OpenCode beforeRun', () => {
     // injected and active-duration tracking is unavailable in that setup; the
     // in-process lifecycle metrics and sync timer still run.
     expect(env.CODEMIE_OPENCODE_TRANSCRIPT).toBe('/data/opencode/opencode.db');
-    expect(env.OPENCODE_CONFIG_CONTENT).toBeUndefined();
+    expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT as string)).toEqual({ experimental: { subagent_depth: 2 } });
   });
 
   it('merges profile hooks on top of the defaults', async () => {
