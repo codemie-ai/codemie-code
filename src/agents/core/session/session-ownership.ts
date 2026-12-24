@@ -10,11 +10,17 @@ const CLAUDE_AGENT_NAMES = new Set(['claude', 'claude-acp']);
 /** Prefix of session files renamed on SessionEnd (`completed_<id>[-<generation>].json`). */
 const COMPLETED_PREFIX = 'completed_';
 
-interface SessionRecordFile {
+export interface SessionRecordFile {
   sessionId?: string;
   agentName?: string;
   origin?: string;
   correlation?: { agentSessionId?: string };
+  sync?: {
+    conversations?: {
+      conversationId?: string;
+      historyIndexByConversation?: Record<string, unknown>;
+    };
+  };
 }
 
 export interface ResumeSessionMatch {
@@ -29,7 +35,7 @@ export interface ResumeSessionMatch {
   codemieSessionId?: string;
 }
 
-interface LoadedRecord {
+export interface LoadedRecord {
   fileName: string;
   record: SessionRecordFile;
   mtimeMs: number;
@@ -78,7 +84,7 @@ function isBetterMatch(candidate: LoadedRecord, current: LoadedRecord, resumeId:
   return candidate.mtimeMs > current.mtimeMs;
 }
 
-function loadRecords(dir: string): LoadedRecord[] {
+export function loadRecords(dir: string): LoadedRecord[] {
   let files: string[];
   try {
     files = readdirSync(dir).filter(
@@ -152,22 +158,36 @@ export function resolveResumeSession(
     };
   }
 
-  const codemieMatches = agentRecords.filter(
+  const match = matchCodemieRecords(agentRecords, resumeId);
+  if (!match) {
+    return { owned: false };
+  }
+  return {
+    owned: match.owned,
+    nativeId: usableNativeId(match.loaded.record),
+    codemieSessionId: match.loaded.record.sessionId,
+  };
+}
+
+/**
+ * Pick the best record for a CodeMie session id (`sessionId` or displayed file id):
+ * exact displayed id, then usable native id, then newest. `owned` is false for external resumes.
+ */
+export function matchCodemieRecords(
+  records: LoadedRecord[],
+  resumeId: string,
+): { loaded: LoadedRecord; owned: boolean } | undefined {
+  const matches = records.filter(
     ({ fileName, record }) =>
       record.sessionId === resumeId || displayedId(fileName) === resumeId,
   );
-  if (codemieMatches.length === 0) {
-    return { owned: false };
+  if (matches.length === 0) {
+    return undefined;
   }
-
-  const best = codemieMatches.reduce((top, candidate) =>
+  const best = matches.reduce((top, candidate) =>
     isBetterMatch(candidate, top, resumeId) ? candidate : top,
   );
-  return {
-    owned: !isExternalResume(best.record),
-    nativeId: usableNativeId(best.record),
-    codemieSessionId: best.record.sessionId,
-  };
+  return { loaded: best, owned: !isExternalResume(best.record) };
 }
 
 export function scanSessionsForClaudeId(

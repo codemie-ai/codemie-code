@@ -1,0 +1,392 @@
+{
+  "schema": 1,
+  "ticket": "EPMCDME-18529",
+  "generated": "2026-12-21T14:40:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 12,
+    "candidates": 13
+  },
+  "cases": [
+    {
+      "id": "EPMCDME-18529_TC_001",
+      "title": "Unknown ses_ id on codemie-code exits 1 with no help and no new session",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "run codemie-code --profile <profile-name> --resume ses_doesNotExist999",
+          "expected": "exit 1, message No session found for id, no OpenCode help"
+        },
+        {
+          "action": "count session files before and after",
+          "expected": "unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "exit code, stderr text, session file count",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_002",
+      "title": "Unknown banner-style id on codemie-code exits 1 with the not-found message",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "run codemie-code --profile <profile-name> --resume 00000000-0000-0000-0000-000000000000",
+          "expected": "exit 1, No session found for id <id>"
+        },
+        {
+          "action": "repeat with --task hi",
+          "expected": "same"
+        }
+      ],
+      "verification": {
+        "approach": "exit code and stderr",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_003",
+      "title": "--resume with an empty value keeps its existing error",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "run codemie-code --resume with an empty string",
+          "expected": "message --resume requires a session id"
+        }
+      ],
+      "verification": {
+        "approach": "stderr text",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_004",
+      "title": "Banner id with several ses_ ids resolves to the one with the latest storage time",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "fixture record: conversationId ses_OLD listed last, ses_NEW newer in storage; resolve for codemie-code and opencode",
+          "expected": "ses_NEW chosen, owned"
+        }
+      ],
+      "verification": {
+        "approach": "resolver result from built dist with temp record and sqlite fixtures",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_005",
+      "title": "Banner id with single id, no storage times, and equal times resolves deterministically",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "single candidate with storage absent",
+          "expected": "that id"
+        },
+        {
+          "action": "no times",
+          "expected": "conversationId"
+        },
+        {
+          "action": "equal times",
+          "expected": "conversationId"
+        }
+      ],
+      "verification": {
+        "approach": "resolver result for both agents",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_006",
+      "title": "ses_ id forms: own record, storage-only, external-resume record",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "own record hit with unreadable storage",
+          "expected": "owned, id resolved"
+        },
+        {
+          "action": "id only in storage",
+          "expected": "known, not owned"
+        },
+        {
+          "action": "external-resume record",
+          "expected": "not owned, id resolved"
+        }
+      ],
+      "verification": {
+        "approach": "resolver result for both agents",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_007",
+      "title": "Failure messages (b) no recorded ses_ id and (c) unreadable storage, plus other-agent record and invalid candidate",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "record without sync block or with invalid ses_ shape",
+          "expected": "message (b)"
+        },
+        {
+          "action": "corrupt opencode.db and unknown ses_ id",
+          "expected": "message (c) naming path and reason"
+        },
+        {
+          "action": "record of another agent",
+          "expected": "No session found"
+        }
+      ],
+      "verification": {
+        "approach": "failure text for both agents",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_008",
+      "title": "codemie-code launch argv for --resume ses_ is never --resume",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "enrichArgs with bare --resume ses_abc",
+          "expected": "-s ses_abc"
+        },
+        {
+          "action": "with --task or bare message",
+          "expected": "run --session ses_abc hello"
+        }
+      ],
+      "verification": {
+        "approach": "returned argv",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_009",
+      "title": "opencode-acp keeps today's behaviour",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "call resolveResumeOwnership on opencode-acp",
+          "expected": "supported false"
+        }
+      ],
+      "verification": {
+        "approach": "returned value",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_010",
+      "title": "Plain --session on codemie-code is untouched by the resolver",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "run codemie-code --session ses_unknownZZ --task hi",
+          "expected": "OpenCode's own NotFoundError, no codemie not-found message"
+        }
+      ],
+      "verification": {
+        "approach": "stderr text",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs locally without a model"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_011",
+      "title": "Real finished session resumes in the TUI by banner id and by ses_ id",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1",
+        "AC2"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "finish a codemie-code run, copy banner id, run codemie-code --profile <profile-name> --resume <banner id>",
+          "expected": "TUI opens the same OpenCode session, no help text"
+        },
+        {
+          "action": "run --resume <ses_ id> and with --task hi",
+          "expected": "same session continues"
+        }
+      ],
+      "verification": {
+        "approach": "human observation of TUI and live model",
+        "observable": false
+      },
+      "disposition": {
+        "value": "manual-human",
+        "reason": "needs an interactive TUI and a live model session",
+        "needs": "interactive terminal and the user's SSO model access"
+      }
+    },
+    {
+      "id": "EPMCDME-18529_TC_012",
+      "title": "codemie-opencode --resume with banner id and ses_ id",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1",
+        "AC2"
+      ],
+      "preconditions": [
+        "dist built at HEAD",
+        "temp fixtures only, no writes to real sessions"
+      ],
+      "steps": [
+        {
+          "action": "run codemie-code-opencode --resume <banner id>",
+          "expected": "resumes the OpenCode session"
+        }
+      ],
+      "verification": {
+        "approach": "human observation",
+        "observable": false
+      },
+      "disposition": {
+        "value": "manual-human",
+        "reason": "OpenCode CLI is not installed on this machine",
+        "needs": "OpenCode CLI installed and an interactive terminal"
+      }
+    }
+  ]
+}

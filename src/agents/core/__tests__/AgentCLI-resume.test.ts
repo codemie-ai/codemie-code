@@ -9,6 +9,9 @@ import { CopilotCliPlugin } from '../../plugins/copilot-cli/copilot-cli.plugin.j
 import { OpenCodePlugin } from '../../plugins/opencode/opencode.plugin.js';
 import { CodeMieCodePlugin } from '../../plugins/codemie-code.plugin.js';
 
+const resolveOpenCodeResume = vi.hoisted(() => vi.fn());
+vi.mock('../../plugins/opencode/opencode.resume-resolver.js', () => ({ resolveOpenCodeResume }));
+
 class ExitError extends Error {
   constructor(public code?: string | number | null) {
     super(`process.exit:${code}`);
@@ -171,6 +174,7 @@ describe('handleRun resume ownership flow', () => {
       resumeId: 'session-slug',
       cwd: process.cwd(),
       env: process.env,
+      viaResumeFlag: true,
     });
     expect(run).toHaveBeenCalledTimes(1);
   });
@@ -372,6 +376,84 @@ describe('handleRun resume ownership flow', () => {
         undefined,
       );
     });
+  });
+});
+
+describe('handleRun resume failure and empty id', () => {
+  beforeEach(() => {
+    vi.spyOn(logger, 'debug').mockImplementation(() => undefined);
+    vi.spyOn(logger, 'info').mockImplementation(() => undefined);
+    vi.spyOn(logger, 'error').mockImplementation(() => undefined);
+    vi.spyOn(logger, 'setAgentName').mockImplementation(() => undefined);
+    vi.spyOn(logger, 'setProfileName').mockImplementation(() => undefined);
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  type TestCli = {
+    handleRun: (args: string[], options: Record<string, unknown>) => Promise<void>;
+    promptExternalResume: (sessionId: string, fallbackResumeCommand?: string) => Promise<boolean>;
+  };
+
+  it('prints the resolver failure and exits 1 without prompting, auditing or running', async () => {
+    mockHandleRunDependencies();
+    const resolveResumeOwnership = vi.fn().mockResolvedValue({
+      supported: true,
+      owned: false,
+      failure: 'No session found for id ses_nope',
+    });
+    const run = vi.fn().mockResolvedValue(undefined);
+    const auditSpy = vi.spyOn(auditModule, 'appendAuditEvent').mockImplementation(() => {});
+    vi.spyOn(process, 'exit').mockImplementation(((code?: string | number | null) => {
+      throw new ExitError(code);
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const cli = new AgentCLI(createAdapter({ resolveResumeOwnership, run })) as unknown as TestCli;
+    const promptSpy = vi.spyOn(cli, 'promptExternalResume').mockResolvedValue(true);
+
+    await expect(cli.handleRun([], { resume: 'ses_nope' })).rejects.toMatchObject({ code: 1 });
+
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('No session found for id ses_nope'));
+    expect(promptSpy).not.toHaveBeenCalled();
+    expect(auditSpy).not.toHaveBeenCalled();
+    expect(run).not.toHaveBeenCalled();
+  });
+
+  it('hands the agent the ses_ id a CodeMie id resolved to (opencode plugin)', async () => {
+    mockHandleRunDependencies();
+    resolveOpenCodeResume.mockResolvedValue({ supported: true, owned: true, nativeResumeId: 'ses_native1' });
+    const plugin = new OpenCodePlugin();
+    const run = vi.fn().mockResolvedValue(undefined);
+    const cli = new AgentCLI(createAdapter({
+      name: 'opencode',
+      run,
+      resolveResumeOwnership: plugin.resolveResumeOwnership.bind(plugin),
+    })) as unknown as TestCli;
+
+    await cli.handleRun([], { resume: 'b7e2c1d0-1111-4222-8333-444455556666' });
+
+    expect(run).toHaveBeenCalledWith(
+      ['--resume', 'ses_native1'],
+      expect.objectContaining({ CODEMIE_RESUME_SESSION_ID: 'ses_native1' }),
+      undefined,
+    );
+  });
+
+  it('still rejects --resume without a value', async () => {
+    mockHandleRunDependencies();
+    const run = vi.fn().mockResolvedValue(undefined);
+    vi.spyOn(process, 'exit').mockImplementation(((code?: string | number | null) => {
+      throw new ExitError(code);
+    }) as never);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const cli = new AgentCLI(createAdapter({ run })) as unknown as TestCli;
+
+    await expect(cli.handleRun([], { resume: '' })).rejects.toMatchObject({ code: 1 });
+
+    expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('--resume requires a session id'));
+    expect(run).not.toHaveBeenCalled();
   });
 });
 

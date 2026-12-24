@@ -1,4 +1,4 @@
-import type { AgentMetadata, AgentConfig } from '../core/types.js';
+import type { AgentMetadata, AgentConfig, ResumeOwnershipInput, ResumeOwnershipResult } from '../core/types.js';
 import { existsSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getModelConfig, getChatCompletionsModelConfigs, getResponsesApiModelConfigs } from './opencode/opencode-model-configs.js';
@@ -10,7 +10,8 @@ import type { BaseExtensionInstaller } from '../core/extension/BaseExtensionInst
 import { installGlobal, uninstallGlobal, wrapperOwnerFromEnv } from '../../utils/processes.js';
 import { OpenCodeSessionAdapter } from './opencode/opencode.session.js';
 import type { LocatedRun } from './opencode/opencode.run-session.js';
-import { getOpenCodeStorageBase, getOpenCodeConfigBase } from './opencode/opencode.paths.js';
+import { getOpenCodeStorageBase, getOpenCodeConfigBase, getAgentOpenCodeStoragePath } from './opencode/opencode.paths.js';
+import { resolveOpenCodeResume } from './opencode/opencode.resume-resolver.js';
 import { resolveCodemieOpenCodeBinary, getPlatformPackage } from './codemie-code-binary.js';
 import { getHooksPluginFileUrl, cleanupHooksPlugin } from './codemie-code-hooks/index.js';
 import { getReasoningSanitizerPluginUrl, cleanupReasoningSanitizerPlugin } from './reasoning-sanitizer/index.js';
@@ -42,6 +43,75 @@ const CODEMIE_CODE_SUPPORTED_VERSION = '0.0.47';
 let capturedUserXdgConfigHome: { value: string | undefined } | undefined;
 
 const OPENCODE_SUBCOMMANDS = ['run', 'chat', 'config', 'init', 'help', 'version'];
+
+/**
+ * Wrap launch args for the OpenCode binary: `--task` or bare positional args become a `run` message
+ * (otherwise the binary reads the first arg as a directory to chdir into).
+ */
+function wrapAsRun(args: string[]): string[] {
+  const taskIndex = args.indexOf('--task');
+  if (taskIndex !== -1 && taskIndex < args.length - 1) {
+    const taskValue = args[taskIndex + 1];
+    const otherArgs = args.filter((arg, i, arr) => {
+      if (i === taskIndex || i === taskIndex + 1) return false;
+      if (arg === '-m' || arg === '--message') return false;
+      if (i > 0 && (arr[i - 1] === '-m' || arr[i - 1] === '--message')) return false;
+      return true;
+    });
+    return ['run', ...otherArgs, taskValue];
+  }
+
+  if (args.length > 0) {
+    return ['run', ...args];
+  }
+
+  return args;
+}
+
+/** Split `--resume <id>` (anywhere in the args) from the rest; undefined when absent or valueless. */
+function takeResumeId(args: string[]): { id: string; rest: string[] } | undefined {
+  const eqIndex = args.findIndex((arg) => arg.startsWith('--resume='));
+  if (eqIndex !== -1) {
+    const id = args[eqIndex].slice('--resume='.length);
+    return id ? { id, rest: args.filter((_, i) => i !== eqIndex) } : undefined;
+  }
+  const index = args.indexOf('--resume');
+  if (index === -1 || index === args.length - 1 || args[index + 1].startsWith('-')) return undefined;
+  return { id: args[index + 1], rest: args.filter((_, i) => i !== index && i !== index + 1) };
+}
+
+/** True when `rest` carries a message: a `--task <value>` or a positional that is not a flag's value. */
+function hasMessageArg(rest: string[]): boolean {
+  const taskIndex = rest.indexOf('--task');
+  if (taskIndex !== -1 && taskIndex < rest.length - 1) return true;
+  return rest.some((arg, i) => {
+    if (arg.startsWith('-')) return false;
+    const previous = i > 0 ? rest[i - 1] : undefined;
+    return previous === undefined || !previous.startsWith('-') || previous.includes('=');
+  });
+}
+
+/**
+ * Final argv for `--resume <id>`: never forwarded as `--resume`. A task or message resumes through
+ * `run --session`; with neither, top-level `-s <id>` opens the TUI on that session.
+ */
+function enrichResumeArgs(id: string, restArgs: string[], original: string[]): string[] {
+  // The explicit --resume id wins: drop any `--session <v>` / `--session=<v>` so argv carries one --session
+  const rest = restArgs.filter(
+    (arg, i) => !(arg === '--session' || arg.startsWith('--session=') || (i > 0 && restArgs[i - 1] === '--session')),
+  );
+  if (rest[0] === 'run') {
+    return ['run', '--session', id, ...rest.slice(1)];
+  }
+  if (rest.length > 0 && OPENCODE_SUBCOMMANDS.includes(rest[0])) {
+    return original;
+  }
+  if (hasMessageArg(rest)) {
+    const [run, ...tail] = wrapAsRun(rest);
+    return [run, '--session', id, ...tail];
+  }
+  return ['-s', id, ...rest];
+}
 
 /**
  * Map user-facing provider name to OpenCode's internal provider identifier.
@@ -405,29 +475,16 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
         capturedUserXdgConfigHome = undefined;
       }
 
+      const resume = takeResumeId(args);
+      if (resume) {
+        return enrichResumeArgs(resume.id, resume.rest, args);
+      }
+
       if (args.length > 0 && OPENCODE_SUBCOMMANDS.includes(args[0])) {
         return args;
       }
 
-      const taskIndex = args.indexOf('--task');
-      if (taskIndex !== -1 && taskIndex < args.length - 1) {
-        const taskValue = args[taskIndex + 1];
-        const otherArgs = args.filter((arg, i, arr) => {
-          if (i === taskIndex || i === taskIndex + 1) return false;
-          if (arg === '-m' || arg === '--message') return false;
-          if (i > 0 && (arr[i - 1] === '-m' || arr[i - 1] === '--message')) return false;
-          return true;
-        });
-        return ['run', ...otherArgs, taskValue];
-      }
-
-      // Bare positional args without a subcommand or --task are treated as a direct message.
-      // Without this, the underlying binary interprets the first arg as a directory to chdir into.
-      if (args.length > 0) {
-        return ['run', ...args];
-      }
-
-      return args;
+      return wrapAsRun(args);
     },
 
     async onSessionEnd(exitCode: number, env: NodeJS.ProcessEnv) {
@@ -546,6 +603,17 @@ export class CodeMieCodePlugin extends BaseAgentAdapter {
   extractNativeResumeId(args: string[]): string | undefined {
     // Only `--session` is a native resume form here: `-s` is the wrapper's own `--silent` and never reaches opencode; `--resume <ses_>` is the wrapper's form and travels separately
     return flagValue(args, ['--session']);
+  }
+
+  /** Map a banner CodeMie id or `ses_*` id to the OpenCode session to resume, or a failure. */
+  async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    // A plain native `--session` launch keeps passing through untouched
+    if (!input.viaResumeFlag) return { supported: false };
+    return resolveOpenCodeResume({
+      resumeId: input.resumeId,
+      agentName: this.metadata.name,
+      storagePath: getAgentOpenCodeStoragePath(this.metadata.name),
+    });
   }
 
   /** A `--continue` / `-c` launch continues the last session without naming it. */
