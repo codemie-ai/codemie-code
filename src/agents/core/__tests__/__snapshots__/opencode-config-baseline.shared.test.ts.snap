@@ -1,0 +1,358 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`codemie-code shared config skeleton > keeps user inline config next to experimental when there is no base URL 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+    "theme",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`codemie-code shared config skeleton > over 32 KiB moves the generated config to OPENCODE_CONFIG and leaves experimental inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": [
+    "enabled_providers",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "fileShare": "disabled",
+  "hasConfigFile": true,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`codemie-code shared config skeleton > with a base URL keeps the generated config inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "enabled_providers",
+    "experimental",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "inlineShare": "disabled",
+}
+`;
+
+exports[`codemie-code shared config skeleton > with a chat model keeps the generated config inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "enabled_providers",
+    "experimental",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "inlineShare": "disabled",
+}
+`;
+
+exports[`codemie-code shared config skeleton > with a non-http base URL emits the inline block only 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`codemie-code shared config skeleton > without a base URL emits the inline block only 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode shared config skeleton > keeps user inline config next to experimental when there is no base URL 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+    "theme",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode shared config skeleton > over 32 KiB moves the generated config to OPENCODE_CONFIG and leaves experimental inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": [
+    "enabled_providers",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "fileShare": "disabled",
+  "hasConfigFile": true,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode shared config skeleton > with a base URL keeps the generated config inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "enabled_providers",
+    "experimental",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "inlineShare": "disabled",
+}
+`;
+
+exports[`opencode shared config skeleton > with a chat model keeps the generated config inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "enabled_providers",
+    "experimental",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "inlineShare": "disabled",
+}
+`;
+
+exports[`opencode shared config skeleton > with a non-http base URL emits the inline block only 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode shared config skeleton > without a base URL emits the inline block only 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode-acp shared config skeleton > keeps user inline config next to experimental when there is no base URL 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+    "theme",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode-acp shared config skeleton > over 32 KiB moves the generated config to OPENCODE_CONFIG and leaves experimental inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": [
+    "enabled_providers",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "fileShare": "disabled",
+  "hasConfigFile": true,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode-acp shared config skeleton > with a base URL keeps the generated config inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "enabled_providers",
+    "experimental",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "inlineShare": "disabled",
+}
+`;
+
+exports[`opencode-acp shared config skeleton > with a chat model keeps the generated config inline 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": "true",
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "enabled_providers",
+    "experimental",
+    "model",
+    "plugin",
+    "provider",
+    "share",
+  ],
+  "inlineShare": "disabled",
+}
+`;
+
+exports[`opencode-acp shared config skeleton > with a non-http base URL emits the inline block only 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;
+
+exports[`opencode-acp shared config skeleton > without a base URL emits the inline block only 1`] = `
+{
+  "OPENCODE_DISABLE_SHARE": undefined,
+  "fileExperimental": undefined,
+  "fileKeys": undefined,
+  "fileShare": undefined,
+  "hasConfigFile": false,
+  "inlineExperimental": {
+    "subagent_depth": 2,
+  },
+  "inlineKeys": [
+    "experimental",
+  ],
+  "inlineShare": undefined,
+}
+`;

@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "task": "Consolidate the OpenCodePlugin/ACP and CodeMieCodePlugin OpenCode config builders into one shared builder with per-agent options, byte-identical output, plus characterization tests, OpenCode 1.x depth investigation, docs and a positive session-discovery test.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 18,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Two divergent config builders (opencode.plugin beforeRun, inherited by ACP; codemie-code.plugin buildOpenCodeConfig) with 10+ differences merge into one shared builder with per-agent options. Depth logic is already single-sourced in applyOpenCodeSessionConfig." },
+    { "dimension": "technical_risk", "reason": "Output must stay byte-identical while moving order-sensitive module-level XDG state, early-return order, hook merge semantics (append vs replace). No full-output baseline tests exist yet, so characterization tests come first. Closest pattern is the 16949 shared depth helper, which does not cover builder merging. Enumerated edge cases (base URL, hooks, inline vs file channel) have no existing parameterized template; bump applied." },
+    { "dimension": "file_change_estimate", "reason": "Two plugins modified, new shared builder module, new characterization tests per agent, positive session-discovery test, docs (AGENTS/guides, depth investigation record) and a whitelabel dependency note: roughly 8-10 modified plus 3-4 new across several directories." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped to L: no exact precedent for consolidating the builders, and the acceptance-criteria edge-case matrix has no existing test template",
+    "Requirements Clarity held at M: AC6 may reopen the decision if CLI-sent experimental.subagent_depth defeats the SDLC Factory plugin's raise (the Jira comment suggests it overrides a user's top-level key). The AC8 comment placement in strict JSON package.json is also unmade. The investigation needs a real OpenCode >= 1.18.2, which is not in the repo."
+  ],
+  "split_recommendation": null
+}

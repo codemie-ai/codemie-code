@@ -1,0 +1,364 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved; CR-001/002 resolved, CR-003 waived by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted all recommended dispositions: CR-001/002/003 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved; CR-001/002 resolved, CR-003 waived by user"
+    }
+  ],
+  "reviewed_head": "879db7f4ed93f885a9887050539a753969a0bdf5",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-001 resolved: litellm baseline test added for opencode and opencode-acp. CR-002 resolved: TBD placeholder removed, base URL divergence itemised in both profiles and docs/AGENTS.md. CR-003 waived, CR-004..CR-008 not blocking.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "opencode-config-baseline.test.ts",
+      "title": "No opencode litellm baseline test",
+      "problem": "No test runs opencode or opencode-acp beforeRun with CODEMIE_PROVIDER=litellm. The shared proxyBaseUrl condition now routes this through the profile flag litellmBlock: false, and the builder unit test only exercises litellm with litellmBlock: true. Only the codemie-code litellm case is snapshotted.",
+      "impact": "A change to the shared litellm condition (or flipping litellmBlock for opencode) would drop the codemie-proxy and Responses provider blocks for opencode and opencode-acp under litellm, with every existing test still passing. Reachability of the regression not confirmed by running; test gap for changed behavior.",
+      "recommendation": "Add a litellm case to opencode-config-baseline.test.ts asserting provider['codemie-proxy'].options.baseURL equals the base URL, no provider.litellm key, and model starts on codemie-proxy/.",
+      "status": "resolved",
+      "check_notes": "opencode-config-baseline.test.ts:102 runs litellm for opencode and opencode-acp, asserts codemie-proxy baseURL, no litellm block, model on codemie-proxy/.",
+      "fix": {
+        "change": "Added opencode/opencode-acp litellm case asserting codemie-proxy baseURL, no litellm block, codemie-proxy model",
+        "test": "opencode-config-baseline.test.ts: routes litellm through the codemie-proxy provider"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/opencode-config-builder.ts",
+      "line": 47,
+      "title": "Divergence follow-up TBD; base URL divergence undocumented",
+      "problem": "DIVERGENCE_FOLLOW_UP is the placeholder 'TBD' carried into every unexplained divergence entry and docs/AGENTS.md. The base URL difference (Responses block base URL, responsesProvider.baseUrl for litellm in codemie-code vs proxy URL in opencode) is a real profile option but is named in neither divergences list nor the docs table, so AC2 is only partly met.",
+      "impact": "Story AC2 requires every difference itemised with a named follow-up; a placeholder ships in delivered code against the no-placeholder rule, and nothing enforces replacement.",
+      "recommendation": "Itemise the base URL divergence in both divergences lists and the docs table, and replace 'TBD' with the filed ticket key (or drop the constant until a ticket exists).",
+      "status": "resolved",
+      "check_notes": "No TBD remains in builder or docs; base URL divergence listed in opencode.plugin.ts:272, codemie-code.plugin.ts:200 and docs/AGENTS.md:577; no-follow-up-filed note at docs line 568.",
+      "fix": {
+        "change": "Dropped TBD constant and placeholder followUp; itemised Responses base URL divergence in both profiles and docs table",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Commit subjects embed ticket key",
+      "problem": "All 9 commit subjects in the range include EPMCDME-16953; git-workflow.md Anti-Patterns says to reference the ticket in the body footer instead.",
+      "impact": "Documented commit-format standard is broken across the whole range, blocking the workflow standard.",
+      "recommendation": "Reword the subjects without the ticket key and move the reference to a body footer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "matches the branch's existing commit convention (EPMCDME-16949 commits embed the ticket key); avoids rewriting history",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "docs/AGENTS.md",
+      "title": "depth-investigation.md link may dangle",
+      "problem": "The Whitelabel paragraph links to depth-investigation.md under docs/superpowers/tasks/; that file is not in the diff and sibling task docs are untracked.",
+      "impact": "Link dangles for reviewers if the file is not committed; trigger is only a missed commit. Reachability unconfirmed.",
+      "recommendation": "Confirm depth-investigation.md is committed alongside the docs change.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "opencode.locate-transcript.test.ts",
+      "title": "New test touches real settings and env",
+      "problem": "The new codemie-code test runs real beforeRun with unmocked resolvePlugins/readPluginSettings and binary resolution, and deletes process.env.OPENCODE_STORAGE_PATH without restoring it.",
+      "impact": "Test may depend on the developer's environment or leak state into later tests; trigger is a machine with plugin settings or order-dependent tests. Reachability unconfirmed.",
+      "recommendation": "Mock or isolate plugin settings and restore OPENCODE_STORAGE_PATH in afterEach.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/opencode-config-builder.ts",
+      "line": 101,
+      "title": "Builder functions exceed 50-line guide",
+      "problem": "assembleConfig (~64 lines) and runOpenCodeBeforeRun (~70 lines) exceed the code-quality guide's 50-line function limit.",
+      "impact": "Maintainability only; no behavior consequence today, and the code was moved from inline plugin code.",
+      "recommendation": "Split into gating, context building, assembly and plugin injection helpers; extract provider blocks.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/core/opencode-config-builder.ts",
+      "line": 234,
+      "title": "Hook failure semantics unspecified",
+      "problem": "The builder awaits profile.beforeApply and beforeBaseUrlCheck without a guard. opencode wraps ensureSessionFile in try/catch while codemie-code relies on the callee not throwing; the profile contract does not say which is expected.",
+      "impact": "A throwing hook rejects beforeRun and aborts launch without depth config; trigger is an unexpected hook error. Reachability unconfirmed.",
+      "recommendation": "Document the contract on the profile interface or guard the hook calls with logging.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "AC6 requester decision outstanding",
+      "problem": "The investigation confirms on OpenCode 1.19.6 that the CLI-sent subagent depth of 2 overrides a user's higher value; the story requires reopening with the requester before approving the implementation.",
+      "impact": "Process step only; not a code defect in this change.",
+      "recommendation": "Who answers ac6-requester-comment.md, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Characterization snapshots committed from unmodified code, unchanged by refactor",
+      "status": "pending-stage-7",
+      "notes": "Needs a test run; commit ordering not visible in range diff"
+    },
+    {
+      "kind": "spec",
+      "item": "One shared builder in src/agents/core/, no depth logic",
+      "status": "pass",
+      "notes": "Both plugins delegate to runOpenCodeBeforeRun"
+    },
+    {
+      "kind": "spec",
+      "item": "Builder imports nothing from agents/plugins/",
+      "status": "pass",
+      "notes": "Imports only session-config, logger, types"
+    },
+    {
+      "kind": "spec",
+      "item": "Each divergence explicit per-agent option; table in docs/AGENTS.md",
+      "status": "partial",
+      "notes": "Base URL divergence not itemised; follow-up is TBD"
+    },
+    {
+      "kind": "spec",
+      "item": "Per-agent output byte-identical to post-16949 baseline",
+      "status": "pending-stage-7",
+      "notes": "Confirmed only by snapshot run"
+    },
+    {
+      "kind": "spec",
+      "item": "No-base-URL behavior preserved for both agents",
+      "status": "pass",
+      "notes": "Early returns and env writes match"
+    },
+    {
+      "kind": "spec",
+      "item": "Captured user XDG state keeps its capture order",
+      "status": "pass",
+      "notes": "Assigned first in beforeBaseUrlCheck"
+    },
+    {
+      "kind": "spec",
+      "item": "Existing generated-config tests pass unchanged",
+      "status": "pending-stage-7",
+      "notes": "Needs suite run"
+    },
+    {
+      "kind": "spec",
+      "item": "Positive codemie-code session-discovery test",
+      "status": "pass",
+      "notes": "Added next to negative case"
+    },
+    {
+      "kind": "spec",
+      "item": "Depth investigation documented",
+      "status": "pass",
+      "notes": "Unverified items marked"
+    },
+    {
+      "kind": "spec",
+      "item": "Docs state whitelabel 1.2.10 has no depth key",
+      "status": "pass",
+      "notes": "docs/AGENTS.md"
+    },
+    {
+      "kind": "spec",
+      "item": "Comment above CODEMIE_CODE_SUPPORTED_VERSION naming OpenCode 2 recheck",
+      "status": "pass",
+      "notes": "codemie-code.plugin.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: do not change generated output",
+      "status": "pending-stage-7",
+      "notes": "Confirmed by snapshots"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no 1.x-specific depth setting",
+      "status": "pass",
+      "notes": "No depth code added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: all launch paths use one shared builder",
+      "status": "pass",
+      "notes": "ACP inherits opencode beforeRun"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: each difference an explicit option, documented with named follow-up",
+      "status": "partial",
+      "notes": "Base URL not itemised; follow-up TBD"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: tests pin each agent against baseline matrix",
+      "status": "pending-stage-7",
+      "notes": "Matrix present; run needed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: existing generated-config tests pass",
+      "status": "pending-stage-7",
+      "notes": "Execution evidence only"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: investigation against OpenCode 1.x recorded",
+      "status": "pass",
+      "notes": "depth-investigation.md"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: CLI adds no 1.x-specific depth setting",
+      "status": "pass",
+      "notes": "No depth change in diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: reopen with requester if CLI-sent key defeats plugin raise",
+      "status": "na",
+      "notes": "Process step: requester decision outstanding"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: docs record whitelabel 1.2.10 limits",
+      "status": "pass",
+      "notes": "docs/AGENTS.md"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: comment naming OpenCode 2 recheck triggers",
+      "status": "pass",
+      "notes": "codemie-code.plugin.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: positive session-discovery test",
+      "status": "pass",
+      "notes": "opencode.locate-transcript.test.ts"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "All 9 subjects embed ticket key EPMCDME-16953; git-workflow.md says put it in the body footer."
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "runOpenCodeBeforeRun (~70 lines) and assembleConfig (~64 lines) exceed 50-line guide; DIVERGENCE_FOLLOW_UP is placeholder 'TBD'."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credentials logged, no hardcoded secrets, no unsafe path handling in changed sources."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Oversized diff: generated snapshot files were not reviewed by the blind lens and several criteria are pending-stage-7 test runs; reachability was checked only lightly. 3 blocking (test gap, AC2 partial/TBD follow-up, commit subjects with ticket key), 5 advisory, 0 deferred, 6 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

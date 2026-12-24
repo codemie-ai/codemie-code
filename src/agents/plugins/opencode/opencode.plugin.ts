@@ -20,7 +20,7 @@ import { getHooksPluginDirUrl, cleanupHooksPluginDir } from '../codemie-code-hoo
 import type { HookProcessingConfig } from '../../../cli/commands/hook.js';
 import { sendPathApiUrl } from '../../core/session/send-path.js';
 import { toBedrockModelId } from '../../../providers/plugins/bedrock/bedrock.utils.js';
-import { MAX_ENV_SIZE, writeConfigToTempFile } from '../../core/temp-config.js';
+import { runOpenCodeBeforeRun, type OpenCodeConfigProfile } from '../../core/opencode-config-builder.js';
 import { ensureSessionFile } from '../../core/session/ensure-session.js';
 
 /**
@@ -168,6 +168,113 @@ function buildHookConfig(env: NodeJS.ProcessEnv, sessionId: string): HookProcess
     ...wrapperOwnerFromEnv(env),
   };
 }
+
+/**
+ * What opencode and opencode-acp hand the shared config builder. Where this differs from the
+ * codemie-code profile, `divergences` names it; see docs/AGENTS.md (OpenCode section).
+ */
+const OPENCODE_CONFIG_PROFILE: OpenCodeConfigProfile = {
+  agentTag: 'opencode',
+  enabledProviders: [CHAT_PROVIDER_ID, RESPONSES_API_PROVIDER_ID, 'ollama', 'amazon-bedrock'],
+  chatProviderId: CHAT_PROVIDER_ID,
+  // `@ai-sdk/openai` under a custom id speaks the Responses API (POST /responses) and
+  // carries only the models listed here.
+  responsesProvider: { id: RESPONSES_API_PROVIDER_ID, npm: '@ai-sdk/openai', whitelist: false },
+  litellmBlock: false,
+
+  async loadModels(baseUrl, env, selectedModel) {
+    // Live model catalogue from the CodeMie API; falls back to the static configs on any error.
+    const allModels = await fetchDynamicModelConfigs(baseUrl, env, selectedModel);
+    // Dynamic catalogue first, then the static getModelConfig for unknown ids.
+    return {
+      modelConfig: allModels[selectedModel] ?? getModelConfig(selectedModel),
+      chatModels: getChatCompletionsModelConfigs(allModels),
+      responsesApiModels: getResponsesApiModelConfigs(allModels),
+    };
+  },
+
+  bedrockModelId: toBedrockModelId,
+
+  // - ollama / bedrock: their own providers
+  // - Responses API models: their own provider block, never `codemie-proxy`. A
+  //   `codemie-proxy/<id>` default would not resolve, and OpenCode would silently start on
+  //   another model than the one the user selected.
+  // - all others: route through codemie-proxy (SSO/proxy)
+  activeProvider(ctx) {
+    const startsOnResponsesApiModel = Boolean(ctx.proxyBaseUrl) && ctx.modelConfig.id in ctx.responsesApiModels;
+    if (startsOnResponsesApiModel) return RESPONSES_API_PROVIDER_ID;
+    if (ctx.provider === 'ollama') return 'ollama';
+    return ctx.isBedrock ? 'amazon-bedrock' : CHAT_PROVIDER_ID;
+  },
+
+  // The shell-hooks plugin is what delivers OPENCODE_HOOKS to `codemie hook`.
+  plugins: () => {
+    const pluginUrl = getHooksPluginDirUrl();
+    return [pluginUrl];
+  },
+
+  async beforeBaseUrlCheck(env) {
+    // Safety net only — onSessionStart normally created the record already,
+    // and ensureSessionFile early-returns when it exists.
+    const sessionId = env.CODEMIE_SESSION_ID;
+    if (sessionId) {
+      try {
+        await ensureSessionFile(sessionId, env, 'opencode');
+      } catch (error) {
+        logger.error('[opencode] Failed to create session file in beforeRun', { error });
+        // Don't throw - let OpenCode run even if session file creation fails
+      }
+    }
+
+    // Point the injected plugin at the transcript codemie hook must re-parse.
+    // performIncrementalSync skips any event without a transcript_path.
+    // getOpenCodeDbPath() gates on existsSync, and the DB is only created once
+    // opencode itself first writes it — i.e. after beforeRun. Falling back to
+    // the expected location keeps transcript_path non-empty on a first-ever
+    // run; without it validateHookEvent rejects every UserPromptSubmit and
+    // Stop with exit 2 for that entire first session.
+    env.CODEMIE_OPENCODE_TRANSCRIPT = getOpenCodeDbPath() ?? join(getOpenCodeDataDir(), 'opencode.db');
+
+    // Register the telemetry hooks BEFORE the base-URL early returns.
+    // Hook registration does not depend on the proxy config, and leaving it
+    // downstream meant any run without CODEMIE_BASE_URL got no turn
+    // boundaries at all, so active_duration_ms stayed 0.
+    env.OPENCODE_HOOKS = JSON.stringify({ hooks: buildMergedHooks(env) });
+  },
+
+  refine(ctx, config, activeProvider) {
+    const { env } = ctx;
+    const modelRef = `${activeProvider}/${ctx.modelId}`;
+    const variant = reasoningVariant(env, activeProvider);
+    const modelSelection = variant ? `${modelRef}#${variant}` : modelRef;
+    // `opencode run` starts on the configured model but drops its variant, so enrichArgs
+    // passes the full selection as `--model`.
+    if (variant) {
+      env[RUN_MODEL_ENV] = modelSelection;
+    }
+    config.model = modelSelection;
+
+    // A custom provider block has no "small" model of its own, so OpenCode would generate
+    // session titles with the selected model. The profile's haiku tier is CodeMie's small model.
+    const smallModelProvider = ctx.proxyBaseUrl
+      ? proxyProviderOf(env.CODEMIE_HAIKU_MODEL, ctx.chatModels, ctx.responsesApiModels)
+      : undefined;
+    if (smallModelProvider) {
+      config.small_model = `${smallModelProvider}/${env.CODEMIE_HAIKU_MODEL}`;
+    }
+  },
+
+  divergences: [
+    { aspect: 'hooks registered before the base-URL early return', kind: 'intentional', note: 'hooks are independent of the proxy and feed telemetry turn boundaries' },
+    { aspect: 'profile hooks appended per event', kind: 'intentional', note: 'a replacing profile would zero active_duration_ms', },
+    { aspect: 'provider set and ids', kind: 'unexplained', note: 'codemie-openai group with @ai-sdk/openai, no litellm block (litellm goes through the proxy)' },
+    { aspect: 'small_model, #variant, Responses-aware active provider, run model env', kind: 'unexplained', note: 'opencode only' },
+    { aspect: 'Responses provider base URL', kind: 'unexplained', note: 'proxy URL only; codemie-code falls back to the profile base URL under litellm' },
+    { aspect: 'plugins', kind: 'unexplained', note: 'hooks plugin dir URL only, no reasoning sanitizer' },
+    { aspect: 'hook command and timeouts', kind: 'unexplained', note: 'literal `codemie hook`' },
+    { aspect: 'directories', kind: 'unexplained', note: 'no XDG redirect; sets CODEMIE_OPENCODE_TRANSCRIPT' },
+  ],
+};
 
 export const OpenCodePluginMetadata: AgentMetadata = {
   name: 'opencode',
@@ -326,177 +433,8 @@ export const OpenCodePluginMetadata: AgentMetadata = {
     // NOTE: beforeRun signature is (env, config) per AgentLifecycle interface
     // Claude plugin only uses (env), but interface supports both
     async beforeRun(env: NodeJS.ProcessEnv, config: AgentConfig) {
-      // Safety net only — onSessionStart normally created the record already,
-      // and ensureSessionFile early-returns when it exists.
-      const sessionId = env.CODEMIE_SESSION_ID;
-      if (sessionId) {
-        try {
-          await ensureSessionFile(sessionId, env, 'opencode');
-        } catch (error) {
-          logger.error('[opencode] Failed to create session file in beforeRun', { error });
-          // Don't throw - let OpenCode run even if session file creation fails
-        }
-      }
-
-      // Point the injected plugin at the transcript codemie hook must re-parse.
-      // performIncrementalSync skips any event without a transcript_path.
-      // getOpenCodeDbPath() gates on existsSync, and the DB is only created once
-      // opencode itself first writes it — i.e. after beforeRun. Falling back to
-      // the expected location keeps transcript_path non-empty on a first-ever
-      // run; without it validateHookEvent rejects every UserPromptSubmit and
-      // Stop with exit 2 for that entire first session.
-      env.CODEMIE_OPENCODE_TRANSCRIPT = getOpenCodeDbPath() ?? join(getOpenCodeDataDir(), 'opencode.db');
-
-      // Register the telemetry hooks BEFORE the base-URL early returns below.
-      // Hook registration does not depend on the proxy config, and leaving it
-      // downstream meant any run without CODEMIE_BASE_URL got no turn
-      // boundaries at all, so active_duration_ms stayed 0.
-      env.OPENCODE_HOOKS = JSON.stringify({ hooks: buildMergedHooks(env) });
-
-      const provider = env.CODEMIE_PROVIDER;
-      const baseUrl = env.CODEMIE_BASE_URL;
-
-      if (!baseUrl) {
-        return env;
-      }
-
-      if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-        logger.warn(`Invalid CODEMIE_BASE_URL format: ${baseUrl}`, { agent: 'opencode' });
-        return env;
-      }
-
-      // Model selection priority: env var > config > default
-      const selectedModel = env.CODEMIE_MODEL || config?.model || 'gpt-5-2-2025-12-11';
-
-      // Fetch live model catalogue from the CodeMie API.
-      // Falls back to the static OPENCODE_MODEL_CONFIGS on any error.
-      const allModels = await fetchDynamicModelConfigs(baseUrl, env, selectedModel);
-
-      // Use dynamic catalogue first, then fall back to static getModelConfig for unknown IDs.
-      const modelConfig = allModels[selectedModel] ?? getModelConfig(selectedModel);
-
-      const { providerOptions } = modelConfig;
-
-      // Split models by API routing type
-      const chatModels = getChatCompletionsModelConfigs(allModels);
-      const responsesApiModels = getResponsesApiModelConfigs(allModels);
-
-      // Determine URLs based on provider type
-      const isBedrock = provider === 'bedrock';
-      const proxyBaseUrl = provider !== 'ollama' && !isBedrock ? baseUrl : undefined;
-      const ollamaBaseUrl = provider === 'ollama'
-        ? (baseUrl.endsWith('/v1') || baseUrl.includes('/v1/') ? baseUrl : `${baseUrl.replace(/\/$/, '')}/v1`)
-        : 'http://localhost:11434/v1';
-
-      // Determine default model provider
-      // - ollama: uses ollama provider directly
-      // - bedrock: uses OpenCode's built-in amazon-bedrock provider (AWS env vars set by provider hook)
-      // - Responses API models: their own provider block below, never `codemie-proxy`. A
-      //   `codemie-proxy/<id>` default would not resolve, and OpenCode would silently start on
-      //   another model than the one the user selected.
-      // - all others: route through codemie-proxy (SSO/proxy)
-      const startsOnResponsesApiModel = Boolean(proxyBaseUrl) && modelConfig.id in responsesApiModels;
-      const activeProvider = startsOnResponsesApiModel
-        ? RESPONSES_API_PROVIDER_ID
-        : provider === 'ollama' ? 'ollama' : (isBedrock ? 'amazon-bedrock' : CHAT_PROVIDER_ID);
-      const timeout = providerOptions?.timeout ?? parseInt(env.CODEMIE_TIMEOUT || '600') * 1000;
-
-      const modelRef = `${activeProvider}/${isBedrock ? toBedrockModelId(modelConfig.id, env.AWS_REGION || env.CODEMIE_AWS_REGION) : modelConfig.id}`;
-      const variant = reasoningVariant(env, activeProvider);
-      const modelSelection = variant ? `${modelRef}#${variant}` : modelRef;
-      // `opencode run` starts on the configured model but drops its variant, so enrichArgs
-      // passes the full selection as `--model`.
-      if (variant) {
-        env[RUN_MODEL_ENV] = modelSelection;
-      }
-
-      // A custom provider block has no "small" model of its own, so OpenCode would generate
-      // session titles with the selected model. The profile's haiku tier is CodeMie's small model.
-      const smallModelProvider = proxyBaseUrl
-        ? proxyProviderOf(env.CODEMIE_HAIKU_MODEL, chatModels, responsesApiModels)
-        : undefined;
-
-      const hasResponsesApiModels = Object.keys(responsesApiModels).length > 0;
-      const openCodeConfig: Record<string, unknown> = {
-        enabled_providers: [CHAT_PROVIDER_ID, RESPONSES_API_PROVIDER_ID, 'ollama', 'amazon-bedrock'],
-        share: 'disabled',
-        provider: {
-          ...(proxyBaseUrl && {
-            [CHAT_PROVIDER_ID]: {
-              npm: '@ai-sdk/openai-compatible',
-              name: 'CodeMie SSO',
-              options: {
-                baseURL: `${proxyBaseUrl}/`,
-                apiKey: 'proxy-handled',
-                timeout,
-                ...(providerOptions?.headers && { headers: providerOptions.headers })
-              },
-              models: chatModels
-            }
-          }),
-          // `@ai-sdk/openai` under a custom id speaks the Responses API (POST /responses) and
-          // carries only the models listed here.
-          ...(proxyBaseUrl && hasResponsesApiModels && {
-            [RESPONSES_API_PROVIDER_ID]: {
-              npm: '@ai-sdk/openai',
-              // OpenCode orders provider groups by name; a distinct, longer name keeps this group below
-              // the 'CodeMie SSO' group that holds the routers (equal names left the order arbitrary).
-              name: 'CodeMie SSO (Responses API)',
-              options: {
-                baseURL: `${proxyBaseUrl}/`,
-                apiKey: 'proxy-handled',
-                timeout,
-                ...(providerOptions?.headers && { headers: providerOptions.headers })
-              },
-              models: responsesApiModels
-            }
-          }),
-          ollama: {
-            npm: '@ai-sdk/openai-compatible',
-            name: 'Ollama',
-            options: {
-              baseURL: `${ollamaBaseUrl}/`,
-              apiKey: 'ollama',
-              timeout,
-            }
-          }
-        },
-        model: modelSelection,
-        ...(smallModelProvider && { small_model: `${smallModelProvider}/${env.CODEMIE_HAIKU_MODEL}` })
-      };
-
-      // Inject the shell-hooks plugin — it is what delivers OPENCODE_HOOKS
-      // (already registered above, before the base-URL early return) to
-      // `codemie hook`. Only this half genuinely depends on the proxy config.
-      const pluginUrl = getHooksPluginDirUrl();
-      openCodeConfig.plugin = (openCodeConfig.plugin as string[] | undefined) || [];
-      (openCodeConfig.plugin as string[]).push(pluginUrl);
-      logger.debug(`[opencode] Injected hooks plugin: ${pluginUrl}`);
-
-      env.OPENCODE_DISABLE_SHARE = 'true';
-      const configJson = JSON.stringify(openCodeConfig);
-
-      // Config injection strategy:
-      // 1. Primary: OPENCODE_CONFIG_CONTENT env var (inline JSON)
-      // 2. Fallback: OPENCODE_CONFIG env var pointing to temp file
-      // See tech spec ADR-002 and "Fallback Strategy" section
-      if (configJson.length > MAX_ENV_SIZE) {
-        logger.warn(`Config size (${configJson.length} bytes) exceeds env var limit (${MAX_ENV_SIZE}), using temp file fallback`, {
-          agent: 'opencode'
-        });
-
-        const configPath = writeConfigToTempFile(configJson, 'opencode');
-        logger.debug(`[opencode] Wrote config to temp file: ${configPath}`);
-
-        // OPENCODE_CONFIG is verified in OpenCode source: src/flag/flag.ts
-        env.OPENCODE_CONFIG = configPath;
-        return env;
-      }
-
-      // Primary path: inject config inline via OPENCODE_CONFIG_CONTENT
-      // Verified in OpenCode source: src/config/config.ts:93-96
-      env.OPENCODE_CONFIG_CONTENT = configJson;
-      return env;
+      const silent = Boolean((this as { metadata?: { silentMode?: boolean } } | undefined)?.metadata?.silentMode ?? OpenCodePluginMetadata.silentMode);
+      return runOpenCodeBeforeRun(env, config, OPENCODE_CONFIG_PROFILE, { silent });
     },
 
     enrichArgs: (args: string[], _config: AgentConfig) => {
