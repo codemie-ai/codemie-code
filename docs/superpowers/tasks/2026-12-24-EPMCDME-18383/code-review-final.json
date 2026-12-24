@@ -1,0 +1,313 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "No blocking findings; 1 advisory, 1 deferred (JWT provider guard), 8 dismissed; full roster and standards ran"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "No blocking findings; 1 advisory, 1 deferred (JWT provider guard), 8 dismissed; full roster and standards ran"
+    }
+  ],
+  "reviewed_head": "ff2ab93db4d5d2cb69134bc8c84294a2f4cab076",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses ran and every criterion passes (tests not executed); 1 finding, advisory (CR-001), 8 candidates dismissed. 1 deferred (DF-001: the JWT client path has no provider guard outside the sync; see code-review-deferred.local.md). Commit-format is partial (ticket key in subjects), graded non-blocking style.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/utils/auth.ts",
+      "line": 76,
+      "title": "Misleading error for profile without CodeMie URL",
+      "problem": "Skill or assistant setup with --profile naming a non-CodeMie profile that has no codeMieUrl at any layer now authenticates from that profile, finds no login, and in an interactive run can end with 'Authentication expired. Please re-authenticate.' It previously used the active profile's login.",
+      "impact": "Narrow trigger: a non-active, non-CodeMie profile with no CodeMie URL. Failing follows the spec (use the named profile's backend), but the message does not say the profile lacks a CodeMie URL. Workaround: run without --profile or add codeMieUrl to the profile.",
+      "recommendation": "When getPlatformUrl(config) is undefined, fail with a ConfigurationError saying the selected profile has no CodeMie URL, before offering re-authentication.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/utils/auth.ts",
+      "line": 46,
+      "title": "JWT client has no provider guard",
+      "problem": "getAuthenticatedClient builds a JWT client against config.baseUrl for any provider; assistant chat with --jwt-token on a LiteLLM-style profile would send the token there.",
+      "preexisting": "The JWT branch and chat flag handling are unchanged; the spec adds the provider guard to the skill sync only."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "The launch passes its resolved configuration to the sync",
+      "status": "pass",
+      "notes": "BaseAgentAdapter.ts:848-850"
+    },
+    {
+      "kind": "story-ac",
+      "item": "The sync uses the non-interactive getAuthenticatedClient path, JWT included",
+      "status": "pass",
+      "notes": "sync.ts:67; auth.ts JWT branch"
+    },
+    {
+      "kind": "story-ac",
+      "item": "A launch with a named profile refreshes skills from that profile's backend",
+      "status": "pass",
+      "notes": "Named profile is serialized and passed through to getCodemieClient"
+    },
+    {
+      "kind": "story-ac",
+      "item": "A JWT launch refreshes skills with the JWT token",
+      "status": "pass",
+      "notes": "CodeMie platform providers, per requester answer 1"
+    },
+    {
+      "kind": "story-ac",
+      "item": "JWT only for CodeMie platform providers; other providers skip with a debug log",
+      "status": "pass",
+      "notes": "sync.ts:61-65"
+    },
+    {
+      "kind": "story-ac",
+      "item": "A launch without JWT on another provider keeps syncing with the stored SSO login",
+      "status": "pass",
+      "notes": "Guard applies to JWT launches only"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Criteria apply to interactive launches; headless launches stay skipped",
+      "status": "pass",
+      "notes": "silentMode gate unchanged"
+    },
+    {
+      "kind": "story-ac",
+      "item": "proxy start, restart and connect pass their loaded profile config to the sync",
+      "status": "pass",
+      "notes": "launch-daemon.ts:27; connect-orchestrator.ts:1390"
+    },
+    {
+      "kind": "story-ac",
+      "item": "--jwt-token sets jwtConfig.tokenEnvVar to the default in memory only",
+      "status": "pass",
+      "notes": "AgentCLI.ts:310"
+    },
+    {
+      "kind": "story-ac",
+      "item": "getCodemieClient uses the resolved config instead of loading its own",
+      "status": "pass",
+      "notes": "sdk-client.ts:49"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Sync calls the client non-interactive and quiet and does not reload the config",
+      "status": "pass",
+      "notes": "sync.ts:67"
+    },
+    {
+      "kind": "spec",
+      "item": "getCodemieClient takes an optional config; getAuthenticatedClient passes it on first attempt and retry",
+      "status": "pass",
+      "notes": "auth.ts:76,85"
+    },
+    {
+      "kind": "spec",
+      "item": "Sync takes the resolved config, does not reload it, skips non-platform providers on JWT only",
+      "status": "pass",
+      "notes": "sync.ts:40-67"
+    },
+    {
+      "kind": "spec",
+      "item": "Which skills are synced, where they are written, and debug-only failure logging do not change",
+      "status": "pass",
+      "notes": "No change to those paths"
+    },
+    {
+      "kind": "spec",
+      "item": "Launch config comes from CODEMIE_PROFILE_CONFIG; missing or unreadable skips the sync",
+      "status": "pass",
+      "notes": "BaseAgentAdapter.ts:848-853"
+    },
+    {
+      "kind": "spec",
+      "item": "The token is never logged and the sync receives no separate token",
+      "status": "pass",
+      "notes": "Parse error is dropped; no added log carries it"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: named SSO profile refreshes from its backend while another profile is active",
+      "status": "pass",
+      "notes": "SSO auth resolved from the passed config"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: JWT on platform providers only; non-JWT other providers use the stored SSO login",
+      "status": "pass",
+      "notes": "sync.ts:62-67"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: --jwt-token wins over a custom tokenEnvVar; saved profile unchanged",
+      "status": "pass",
+      "notes": "AgentCLI.ts:289-311"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: sync never prompts, shows no status lines; missing login leaves launch and files unchanged",
+      "status": "pass",
+      "notes": "nonInteractive and quiet; errors caught"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: skill and assistant setup use the named or active profile, including on retry",
+      "status": "pass",
+      "notes": "Loaded config forwarded by getAuthenticatedClient"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: proxy start, restart and connect sync with their profile's configuration",
+      "status": "pass",
+      "notes": "launch-daemon.ts:27; connect-orchestrator.ts:1390"
+    },
+    {
+      "kind": "spec",
+      "item": "Unit tests cover criteria 1-5 at sync, launch and client level",
+      "status": "pass",
+      "notes": "Tests present; not executed by this review"
+    },
+    {
+      "kind": "spec",
+      "item": "Existing exact-argument assertions follow the new signatures",
+      "status": "pass",
+      "notes": "auth.test.ts; proxy index.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no JWT support in the proxy stored-login check",
+      "status": "pass",
+      "notes": "Not touched"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no recording of skill profile or backend, no filtering by profile",
+      "status": "pass",
+      "notes": "Not added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: resolveJwtToken precedence and setup, chat, sdk JWT lookup unchanged",
+      "status": "pass",
+      "notes": "jwt.utils.ts not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no sync on headless agent launches",
+      "status": "pass",
+      "notes": "silentMode gate unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: sync failures are not surfaced to the user",
+      "status": "pass",
+      "notes": "Debug-level only"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "Format, scopes and length pass; 3 subjects carry the ticket key and no body references it, which the guide advises against"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed production hunks reviewed; no violation introduced by this change found"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "JWT sync skipped for non-CodeMie providers; client marker fixed; no new credential logging; test key-like values are placeholders"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses ran and every criterion passes (tests not executed); 1 finding, advisory (CR-001), 8 candidates dismissed. 1 deferred (DF-001: the JWT client path has no provider guard outside the sync; see code-review-deferred.local.md). Commit-format is partial (ticket key in subjects), graded non-blocking style.",
+    "confidence": "high",
+    "risk_flags": [
+      "security"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "Shared authenticated client",
+        "level": "critical",
+        "why": "getCodemieClient accepts an optional resolved configuration and getAuthenticatedClient passes its configuration to it, which decides which login is used.",
+        "files": 2
+      },
+      {
+        "name": "Skill sync",
+        "level": "critical",
+        "why": "syncRegisteredSkills takes the launch's resolved configuration and obtains its client from getAuthenticatedClient, JWT token included.",
+        "files": 2
+      },
+      {
+        "name": "Agent launch",
+        "level": "critical",
+        "why": "The launch hands its configuration and, when --jwt-token was given, its token to the sync.",
+        "files": 4
+      },
+      {
+        "name": "Proxy commands",
+        "level": "medium",
+        "why": "proxy start, restart and connect sync with the configuration of the profile they run for.",
+        "files": 4
+      }
+    ],
+    "critical_hits": [
+      "Agent launch",
+      "Shared authenticated client",
+      "Skill sync"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/utils/__tests__/auth.test.ts",
+      "src/utils/__tests__/sdk-client.test.ts"
+    ],
+    "outside_plan": [],
+    "confirmed": false,
+    "effect": "raise: critical area Agent launch, Shared authenticated client, Skill sync touched"
+  }
+}

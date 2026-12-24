@@ -10,6 +10,7 @@ import { executeAfterRun, executeBeforeRun } from '../lifecycle-helpers.js';
 import { finalizeOwnRecord } from '../session/stale-session-reconciliation.js';
 import { noticeDeliveryAtExit } from '../session/exit-notice.js';
 import { signalProcess, signalTree } from '../../../utils/processes.js';
+import { syncRegisteredSkills } from '../../../cli/commands/skills/setup/sync.js';
 
 const FAKE_CHILD_PID = 4242;
 
@@ -236,6 +237,40 @@ describe('BaseAgentAdapter.run signals and output streams', () => {
         delete process.env[key];
       }
     }
+  });
+
+  describe('background skill sync', () => {
+    const launchConfig = { name: 'work', provider: 'ai-run-sso', baseUrl: 'https://work.example.com' };
+
+    async function launch(profileConfig: string): Promise<void> {
+      vi.spyOn(console, 'log').mockImplementation(() => undefined);
+      const running = new ProxiedAdapter({ ...metadata, silentMode: false }).run([], {
+        CODEMIE_PROFILE_CONFIG: profileConfig,
+        CODEMIE_BASE_URL: 'http://127.0.0.1:4001',
+      });
+      running.catch(() => undefined);
+      await vi.waitFor(() => expect(spawn).toHaveBeenCalled());
+      vi.useFakeTimers();
+      child.emit('exit', 0, null);
+      await vi.advanceTimersByTimeAsync(2_000);
+      await expect(running).resolves.toBeUndefined();
+    }
+
+    it('hands the launch configuration to the sync, not the proxy address', async () => {
+      await launch(JSON.stringify(launchConfig));
+
+      expect(syncRegisteredSkills).toHaveBeenCalledWith(launchConfig, process.cwd());
+    });
+
+    it.each([['absent', ''], ['unparsable', 'not-json secret-token']])(
+      'skips the sync when the launch configuration is %s',
+      async (_case, profileConfig) => {
+        await launch(profileConfig);
+
+        expect(syncRegisteredSkills).not.toHaveBeenCalled();
+        expect(JSON.stringify(vi.mocked(logger.debug).mock.calls)).not.toContain('secret-token');
+      }
+    );
   });
 
   describe('forwarding (POSIX)', () => {

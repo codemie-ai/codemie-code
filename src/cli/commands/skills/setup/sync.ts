@@ -7,8 +7,10 @@
 
 import type { SkillDetail } from 'codemie-sdk';
 import { ConfigLoader } from '@/utils/config.js';
-import { StorageScope } from '@/env/types.js';
-import { getCodemieClient } from '@/utils/sdk-client.js';
+import { StorageScope, type CodeMieConfigOptions } from '@/env/types.js';
+import { getAuthenticatedClient } from '@/utils/auth.js';
+import { AuthMethod } from '@/providers/core/types.js';
+import { isCodeMiePlatformProvider } from '@/providers/core/codemie-auth-helpers.js';
 import type { TargetAgent } from '@/cli/commands/shared/agent-targets.js';
 import { registerClaudeSkill } from '@/cli/commands/skills/setup/generators/claude-skill-generator.js';
 import { registerCodexSkill } from '@/cli/commands/skills/setup/generators/codex-skill-generator.js';
@@ -32,14 +34,16 @@ const LEGACY_SKILL_TARGETS: readonly TargetAgent[] = ['claude'];
  * Sync all registered skills with the latest content from the platform.
  * Rewrites each skill for every agent it was registered for, in its scope:
  * global skills under the home directory, local skills under cwd.
+ * Authenticates with the launch's resolved configuration, never the stored active profile.
  * Runs silently — errors are logged but never surfaced to the user.
  */
-export async function syncRegisteredSkills(profileName?: string, cwd?: string): Promise<void> {
+export async function syncRegisteredSkills(config: CodeMieConfigOptions, cwd?: string): Promise<void> {
 	const workingDir = cwd ?? process.cwd();
+	const profileName = config.name ?? 'default';
 	try {
 		const [globalSkills, localSkills] = await Promise.all([
-			ConfigLoader.loadSkillsByScope(StorageScope.GLOBAL, workingDir, profileName ?? 'default').catch(() => []),
-			ConfigLoader.loadSkillsByScope(StorageScope.LOCAL, workingDir, profileName ?? 'default').catch(() => []),
+			ConfigLoader.loadSkillsByScope(StorageScope.GLOBAL, workingDir, profileName).catch(() => []),
+			ConfigLoader.loadSkillsByScope(StorageScope.LOCAL, workingDir, profileName).catch(() => []),
 		]);
 
 		const allSkills = [
@@ -51,7 +55,13 @@ export async function syncRegisteredSkills(profileName?: string, cwd?: string): 
 			return;
 		}
 
-		const client = await getCodemieClient();
+		// A JWT issued for CodeMie must not be sent to another provider's base URL.
+		if (config.authMethod === AuthMethod.JWT && !isCodeMiePlatformProvider(config.provider)) {
+			logger.debug(`[skills-sync] Skipped: JWT authentication is not supported for provider ${config.provider}`);
+			return;
+		}
+
+		const client = await getAuthenticatedClient(config, { nonInteractive: true, quiet: true });
 
 		for (const { skill, scope } of allSkills) {
 			try {

@@ -73,6 +73,8 @@ describe('Auth Utilities', () => {
       vi.unstubAllEnvs();
 
       expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ clientMarker: 'codemie-cli' }));
+      // The SDK uses a ready JWT only as `jwt_token`; under any other key it rejects the options.
+      expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ jwt_token: 'jwt-token' }));
     });
 
     it('should return client when authentication succeeds', async () => {
@@ -93,7 +95,7 @@ describe('Auth Utilities', () => {
       await getAuthenticatedClient(mockConfig, { nonInteractive: true, quiet: true });
       await getAuthenticatedClient(mockConfig);
 
-      expect(getCodemieClient.mock.calls).toEqual([[true], [false]]);
+      expect(getCodemieClient.mock.calls).toEqual([[true, mockConfig], [false, mockConfig]]);
     });
 
     it('should retry after successful re-authentication', async () => {
@@ -115,7 +117,7 @@ describe('Auth Utilities', () => {
       const result = await getAuthenticatedClient(mockConfig);
 
       expect(result).toBe(mockClient);
-      expect(getCodemieClient).toHaveBeenCalledTimes(2);
+      expect(getCodemieClient.mock.calls).toEqual([[false, mockConfig], [false, mockConfig]]);
       expect(handleAuthValidationFailure).toHaveBeenCalledWith(
         { valid: false, error: 'Token expired' },
         mockSetupSteps,

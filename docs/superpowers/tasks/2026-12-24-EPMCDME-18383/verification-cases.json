@@ -1,0 +1,415 @@
+{
+  "schema": 1,
+  "ticket": "EPMCDME-18383",
+  "generated": "2026-12-24T12:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 13,
+    "candidates": 15
+  },
+  "cases": [
+    {
+      "id": "EPMCDME-18383_TC_001",
+      "title": "Named SSO profile launch refreshes skills from that profile's backend",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "active profile differs from the launch profile, both signed in"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively (stand-in agent binary) with the named SSO profile",
+          "expected": "the skill file holds the named backend's content, fetched with the named login"
+        },
+        {
+          "action": "inspect the active profile's backend",
+          "expected": "it received no skill request: the reported symptom is gone"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and skill file content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_002",
+      "title": "JWT profile launch refreshes skills with the JWT token",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "JWT profile on a CodeMie platform provider, token in the environment"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively (stand-in agent binary) with the JWT profile",
+          "expected": "the skill is fetched from the profile base URL with the JWT bearer token and rewritten"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and skill file content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_003",
+      "title": "--jwt-token wins over a profile's custom token variable",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "profile with a custom token variable holding another token"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively (stand-in agent binary) with --jwt-token",
+          "expected": "the skill request carries the flag's token"
+        },
+        {
+          "action": "compare the saved profile",
+          "expected": "it is unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and saved profile comparison",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_004",
+      "title": "Without --jwt-token the custom token variable is used",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "profile with a custom token variable"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively (stand-in agent binary) without the flag",
+          "expected": "the skill request carries the custom variable's token"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_005",
+      "title": "JWT launch on a non-CodeMie provider skips the sync",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "LiteLLM profile"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively (stand-in agent binary) with --jwt-token on the LiteLLM profile",
+          "expected": "no skill request, skill file unchanged, debug line about the skip"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log, skill file and debug log",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_006",
+      "title": "Non-JWT launch on another provider syncs with the stored SSO login",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "anthropic-subscription profile with a stored CodeMie login"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively (stand-in agent binary) with that profile",
+          "expected": "the skill is refreshed with the stored login"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and skill file content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_007",
+      "title": "Missing login leaves the launch and skill files as they were, silently",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends",
+        "a skill registered for Claude Code",
+        "named profile whose launch needs no CodeMie sign-in (Anthropic subscription) and has no stored CodeMie login"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code interactively with that profile",
+          "expected": "the agent runs and exits 0 with no prompt, spinner or sync status lines"
+        },
+        {
+          "action": "inspect the skill file and both backends",
+          "expected": "file unchanged; no skill request"
+        }
+      ],
+      "verification": {
+        "approach": "terminal output, exit code, stub log, skill file",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_008",
+      "title": "skills setup uses the named profile, else the active one",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code"
+      ],
+      "steps": [
+        {
+          "action": "run skills setup non-interactively with --profile naming the other profile",
+          "expected": "requests go to the named backend only"
+        },
+        {
+          "action": "run it again without --profile",
+          "expected": "requests go to the active backend only"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_009",
+      "title": "assistants setup uses the named profile, else the active one",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code"
+      ],
+      "steps": [
+        {
+          "action": "run assistants setup non-interactively with --profile naming the other profile",
+          "expected": "requests go to the named backend only"
+        },
+        {
+          "action": "run it again without --profile",
+          "expected": "requests go to the active backend only"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_010",
+      "title": "proxy start syncs with the profile it runs for",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code"
+      ],
+      "steps": [
+        {
+          "action": "run proxy start with --profile naming the other profile",
+          "expected": "the skill file holds the named backend's content"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and skill file content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_011",
+      "title": "proxy restart syncs with the profile it runs for",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code",
+        "proxy running"
+      ],
+      "steps": [
+        {
+          "action": "run proxy restart with --profile naming the other profile",
+          "expected": "the skill file holds the named backend's content"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and skill file content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_012",
+      "title": "proxy connect syncs with the profile it runs for",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code"
+      ],
+      "steps": [
+        {
+          "action": "run proxy connect for Codex desktop with --profile naming the other profile",
+          "expected": "the skill file holds the named backend's content"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log and skill file content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-18383_TC_013",
+      "title": "Headless launch still does not sync",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "throwaway home with fake profiles",
+        "two local stub backends: the active profile's and the named one's",
+        "a skill registered for Claude Code"
+      ],
+      "steps": [
+        {
+          "action": "launch Claude Code with --task",
+          "expected": "no skill request and the skill file is unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "stub request log; spec section Non-goals",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

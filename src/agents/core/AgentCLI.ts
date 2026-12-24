@@ -10,6 +10,7 @@ import { MODEL_ENV_ORIGIN_ENV, PROFILE_MODEL_ENV, resolveModelEnvOrigin } from '
 import { ensureApiBase, DEFAULT_CODEMIE_BASE_URL } from '../../providers/core/codemie-auth-helpers.js';
 import { AuthMethod, ProviderName } from '../../providers/core/types.js';
 import { JWTTemplate } from '../../providers/plugins/jwt/jwt.template.js';
+import { JWT_TOKEN_DEFAULT_ENV_VAR } from '../../providers/plugins/jwt/jwt.utils.js';
 import { logger } from '../../utils/logger.js';
 import { getDirname } from '../../utils/paths.js';
 import { installSystemProxyDispatcher } from '../../utils/system-proxy-dispatcher.js';
@@ -305,6 +306,8 @@ export class AgentCLI {
             : ensureApiBase(DEFAULT_CODEMIE_BASE_URL);
         }
         config.authMethod = AuthMethod.JWT;
+        // A profile's custom token variable must not win over the flag. In memory only, never saved.
+        config.jwtConfig = { ...config.jwtConfig, tokenEnvVar: JWT_TOKEN_DEFAULT_ENV_VAR };
       }
 
       // Normalize a user-supplied --base-url (or one loaded from a profile) so the

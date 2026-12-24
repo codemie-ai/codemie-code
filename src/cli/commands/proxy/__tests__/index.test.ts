@@ -586,7 +586,10 @@ describe('proxy connect --claude-desktop', () => {
     const command = createProxyCommand();
     await command.parseAsync(['connect', '--claude-desktop', '--profile', 'test-profile'], { from: 'user' });
 
-    expect(syncRegisteredSkills).toHaveBeenCalledWith('test-profile', process.cwd());
+    expect(syncRegisteredSkills).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'test-profile', baseUrl: 'https://example.com/api' }),
+      process.cwd()
+    );
     expect(syncPluginSkills).toHaveBeenCalledOnce();
   });
 

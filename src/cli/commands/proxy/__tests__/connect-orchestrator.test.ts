@@ -1123,6 +1123,21 @@ describe('connectTargets — per-target dispatch, summary, partial-failure seman
     expect(process.exitCode).toBe(0);
   });
 
+  it('syncs the registered skills with the configuration loaded for the connect', async () => {
+    await withFreshDaemon();
+    const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+    const { syncRegisteredSkills } = await import('../../../../cli/commands/skills/setup/sync.js');
+    vi.mocked(writeVsCodeLanguageModelsConfig).mockResolvedValue({ configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscode: true } });
+
+    expect(syncRegisteredSkills).toHaveBeenCalledWith(
+      expect.objectContaining({ name: 'p', baseUrl: 'https://x.example.com/api' }),
+      process.cwd()
+    );
+  });
+
   it('prints the VS Code BYOK named key in setup step 4', async () => {
     await withFreshDaemon();
     const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');

@@ -5,7 +5,7 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { SkillDetail } from 'codemie-sdk';
-import type { CodemieSkill } from '@/env/types.js';
+import type { CodeMieConfigOptions, CodemieSkill } from '@/env/types.js';
 import { StorageScope } from '@/env/types.js';
 
 vi.mock('@/utils/logger.js', () => ({
@@ -20,8 +20,8 @@ vi.mock('@/utils/config.js', () => ({
   },
 }));
 
-vi.mock('@/utils/sdk-client.js', () => ({
-  getCodemieClient: vi.fn(),
+vi.mock('@/utils/auth.js', () => ({
+  getAuthenticatedClient: vi.fn(),
 }));
 
 vi.mock('@/cli/commands/skills/setup/generators/claude-skill-generator.js', () => ({
@@ -41,7 +41,8 @@ vi.mock('@/cli/commands/skills/setup/generators/agy-skill-generator.js', () => (
 }));
 
 import { ConfigLoader } from '@/utils/config.js';
-import { getCodemieClient } from '@/utils/sdk-client.js';
+import { getAuthenticatedClient } from '@/utils/auth.js';
+import { logger } from '@/utils/logger.js';
 import { registerClaudeSkill } from '@/cli/commands/skills/setup/generators/claude-skill-generator.js';
 import { registerCodexSkill } from '@/cli/commands/skills/setup/generators/codex-skill-generator.js';
 import { registerGeminiSkill } from '@/cli/commands/skills/setup/generators/gemini-skill-generator.js';
@@ -49,6 +50,7 @@ import { registerAgySkill } from '@/cli/commands/skills/setup/generators/agy-ski
 import { syncRegisteredSkills } from '../sync.js';
 
 const WORKING_DIR = '/work/project';
+const CONFIG: CodeMieConfigOptions = { name: 'work', provider: 'ai-run-sso', baseUrl: 'https://work.example.com' };
 
 const detail = { id: 'skill-1', name: 'Code Review', content: 'latest body' } as SkillDetail;
 
@@ -75,13 +77,13 @@ describe('syncRegisteredSkills', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     getSkill.mockResolvedValue(detail);
-    vi.mocked(getCodemieClient).mockResolvedValue({ skills: { get: getSkill } } as unknown as Awaited<ReturnType<typeof getCodemieClient>>);
+    vi.mocked(getAuthenticatedClient).mockResolvedValue({ skills: { get: getSkill } } as unknown as Awaited<ReturnType<typeof getAuthenticatedClient>>);
   });
 
   it('rewrites a local agy skill under the working directory', async () => {
     givenRegistered(StorageScope.LOCAL, [registeredSkill(['agy'])]);
 
-    await syncRegisteredSkills('default', WORKING_DIR);
+    await syncRegisteredSkills(CONFIG, WORKING_DIR);
 
     expect(getSkill).toHaveBeenCalledWith('skill-1');
     expect(registerAgySkill).toHaveBeenCalledWith(detail, StorageScope.LOCAL, WORKING_DIR);
@@ -91,7 +93,7 @@ describe('syncRegisteredSkills', () => {
   it('rewrites a global skill for every registered agent without a working directory', async () => {
     givenRegistered(StorageScope.GLOBAL, [registeredSkill(['codex', 'gemini', 'agy'])]);
 
-    await syncRegisteredSkills('default', WORKING_DIR);
+    await syncRegisteredSkills(CONFIG, WORKING_DIR);
 
     expect(registerCodexSkill).toHaveBeenCalledWith(detail, StorageScope.GLOBAL, undefined);
     expect(registerGeminiSkill).toHaveBeenCalledWith(detail, StorageScope.GLOBAL, undefined);
@@ -102,7 +104,7 @@ describe('syncRegisteredSkills', () => {
   it('rewrites a skill without recorded targets for Claude Code only', async () => {
     givenRegistered(StorageScope.GLOBAL, [registeredSkill()]);
 
-    await syncRegisteredSkills('default', WORKING_DIR);
+    await syncRegisteredSkills(CONFIG, WORKING_DIR);
 
     expect(registerClaudeSkill).toHaveBeenCalledWith(detail, StorageScope.GLOBAL, undefined);
     expect(registerAgySkill).not.toHaveBeenCalled();
@@ -111,9 +113,52 @@ describe('syncRegisteredSkills', () => {
   it('skips the platform when no skill is registered', async () => {
     givenRegistered(StorageScope.GLOBAL, []);
 
-    await syncRegisteredSkills('default', WORKING_DIR);
+    await syncRegisteredSkills(CONFIG, WORKING_DIR);
 
-    expect(getCodemieClient).not.toHaveBeenCalled();
+    expect(getAuthenticatedClient).not.toHaveBeenCalled();
+  });
+
+  it('reads the registrations and builds the client from the launch configuration without prompting', async () => {
+    givenRegistered(StorageScope.GLOBAL, [registeredSkill()]);
+
+    await syncRegisteredSkills(CONFIG, WORKING_DIR);
+
+    expect(ConfigLoader.loadSkillsByScope).toHaveBeenCalledWith(StorageScope.GLOBAL, WORKING_DIR, 'work');
+    expect(getAuthenticatedClient).toHaveBeenCalledWith(CONFIG, { nonInteractive: true, quiet: true });
+  });
+
+  it.each(['ai-run-sso', 'bearer-auth'])('syncs a JWT launch on %s', async (provider) => {
+    givenRegistered(StorageScope.GLOBAL, [registeredSkill()]);
+
+    await syncRegisteredSkills({ ...CONFIG, provider, authMethod: 'jwt' }, WORKING_DIR);
+
+    expect(registerClaudeSkill).toHaveBeenCalledOnce();
+  });
+
+  it.each(['litellm', 'anthropic-subscription'])('sends no JWT to the %s provider', async (provider) => {
+    givenRegistered(StorageScope.GLOBAL, [registeredSkill()]);
+
+    await syncRegisteredSkills({ ...CONFIG, provider, authMethod: 'jwt' }, WORKING_DIR);
+
+    expect(getAuthenticatedClient).not.toHaveBeenCalled();
+    expect(logger.debug).toHaveBeenCalledWith(expect.stringContaining('[skills-sync]'));
+  });
+
+  it('syncs a non-platform provider that does not authenticate with a JWT', async () => {
+    givenRegistered(StorageScope.GLOBAL, [registeredSkill()]);
+
+    await syncRegisteredSkills({ ...CONFIG, provider: 'anthropic-subscription' }, WORKING_DIR);
+
+    expect(registerClaudeSkill).toHaveBeenCalledOnce();
+  });
+
+  it('writes nothing and does not reject when the client cannot be built', async () => {
+    givenRegistered(StorageScope.GLOBAL, [registeredSkill()]);
+    vi.mocked(getAuthenticatedClient).mockRejectedValue(new Error('no login'));
+
+    await expect(syncRegisteredSkills(CONFIG, WORKING_DIR)).resolves.toBeUndefined();
+
+    expect(registerClaudeSkill).not.toHaveBeenCalled();
   });
 
   it('keeps syncing the other skills when one fails to fetch', async () => {
@@ -128,7 +173,7 @@ describe('syncRegisteredSkills', () => {
       return detail;
     });
 
-    await expect(syncRegisteredSkills('default', WORKING_DIR)).resolves.toBeUndefined();
+    await expect(syncRegisteredSkills(CONFIG, WORKING_DIR)).resolves.toBeUndefined();
 
     expect(registerAgySkill).toHaveBeenCalledOnce();
     expect(registerAgySkill).toHaveBeenCalledWith(detail, StorageScope.GLOBAL, undefined);
