@@ -76,10 +76,15 @@ export async function noDestinationReplay(
 
 /**
  * Runs `visit` with the session ids of the spool root, then with those of `segment` inside that segment's scope (every
- * spool path the visit resolves is the segment's). No segment: the root only.
+ * spool path the visit resolves is the segment's). No segment: the root only. `root: false` skips the root, for a walk
+ * that may only touch its own segment.
  */
-export async function walkSpool(segment: string | undefined, visit: (sessionIds: string[]) => Promise<void>): Promise<void> {
-  await visit(await listSessionIds());
+export async function walkSpool(
+  segment: string | undefined,
+  visit: (sessionIds: string[]) => Promise<void>,
+  options: { root?: boolean } = {}
+): Promise<void> {
+  if (options.root !== false) await visit(await listSessionIds());
   if (segment) await withSpoolSegment(segment, async () => visit(await listSessionIds()));
 }
 

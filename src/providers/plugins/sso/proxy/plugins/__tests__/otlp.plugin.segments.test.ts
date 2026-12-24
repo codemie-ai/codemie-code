@@ -49,6 +49,22 @@ async function seed(sessionId: string, dest: typeof DEST): Promise<string> {
   return dir;
 }
 
+/** A session spooled at the spool root, as the background proxy spools them: no segment, no destination. */
+async function seedRoot(sessionId: string): Promise<void> {
+  const { createStatus, writeStatus } = await import('../otlp-spool/session-status.js');
+  await mkdir(spool, { recursive: true });
+  const event = { type: 'agent.tool.end', session_id: sessionId, codemie_project_name: 'Proj Root' };
+  await writeFile(join(spool, `${sessionId}.hooks.ndjson`), `${JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(event) })}\n`);
+  await writeStatus(sessionId, createStatus());
+}
+
+/** A JWT login whose token names no email claim (the legacy wire, no policy fetch). */
+async function jwtLogin(apiUrl: string): Promise<{ token: string; login: unknown }> {
+  const { explicitJwtAuth } = await import('@/providers/plugins/sso/auth/index.js');
+  const token = ['{"alg":"none"}', '{"sub":"svc"}'].map((p) => Buffer.from(p).toString('base64url')).join('.') + '.sig';
+  return { token, login: explicitJwtAuth(token, apiUrl) };
+}
+
 describe('OtlpPlugin — the interceptor walks its own destination segment', () => {
   beforeEach(async () => {
     vi.resetModules();
@@ -108,6 +124,38 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
     expect(headers).toHaveLength(1);
     expect(headers[0]['authorization']).toBe(`Bearer ${token}`);
     expect(headers[0]['cookie']).toBeUndefined();
+  });
+
+  it('a JWT session proxy leaves the spool root alone: another account\'s queued session is not sent with the launch token', async () => {
+    await seed('s-own', DEST);
+    await seedRoot('s-root');
+    const before = await readFile(join(spool, 's-root.status'));
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    const { login } = await jwtLogin('https://seg.example.com');
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentialRefresher: { get: () => login },
+      config: { authMethod: 'jwt', analyticsKey: 'test-launch-key', analyticsDestination: DEST },
+    } as never);
+
+    await interceptor.onProxyStop?.();
+
+    const projects = fetchMock.mock.calls.map(([, init]) => (init as { headers: Record<string, string> }).headers['X-CodeMie-Project']);
+    expect(projects).toEqual(['Proj Seg']);
+    expect(await readFile(join(spool, 's-root.status'))).toEqual(before);
+  });
+
+  it('an SSO session proxy still delivers the spool root, as before', async () => {
+    await seedRoot('s-root');
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentialRefresher: { get: () => credentials },
+      config: { analyticsKey: 'test-launch-key', analyticsDestination: DEST },
+    } as never);
+
+    await interceptor.onProxyStop?.();
+
+    const projects = fetchMock.mock.calls.map(([, init]) => (init as { headers: Record<string, string> }).headers['X-CodeMie-Project']);
+    expect(projects).toEqual(['Proj Root']);
   });
 
   it('S1 CR-053: a sweep before the first successful tick keeps the undelivered sessions of the proxy\'s own segment', async () => {
