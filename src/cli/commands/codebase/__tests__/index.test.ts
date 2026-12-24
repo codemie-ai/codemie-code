@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.mock('../daemon-manager.js', () => ({
   checkCodebaseUiStatus: vi.fn(),
   spawnCodebaseUi: vi.fn(),
-  stopCodebaseUi: vi.fn(),
+  stopCodebaseUi: vi.fn().mockResolvedValue('stopped'),
 }));
 
 vi.mock('../../../../utils/browser.js', () => ({
@@ -40,7 +40,7 @@ describe('codebase command', () => {
     const { openUrlInBrowser } = await import('../../../../utils/browser.js');
     const { createCodebaseCommand } = await import('../index.js');
 
-    vi.mocked(checkCodebaseUiStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(checkCodebaseUiStatus).mockResolvedValue({ status: 'stopped', state: null });
     vi.mocked(spawnCodebaseUi).mockResolvedValue({
       pid: 12345,
       port: 9749,
@@ -61,7 +61,7 @@ describe('codebase command', () => {
     const { createCodebaseCommand } = await import('../index.js');
 
     vi.mocked(checkCodebaseUiStatus).mockResolvedValue({
-      running: true,
+      status: 'running',
       state: {
         pid: 12345,
         port: 9749,
@@ -82,7 +82,7 @@ describe('codebase command', () => {
     const { createCodebaseCommand } = await import('../index.js');
 
     vi.mocked(checkCodebaseUiStatus).mockResolvedValue({
-      running: true,
+      status: 'running',
       state: {
         pid: 12345,
         port: 9749,

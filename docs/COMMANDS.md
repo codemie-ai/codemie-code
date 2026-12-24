@@ -77,6 +77,8 @@ codemie codebase open                    # Open the graph UI URL only
 
 `codemie-<agent> init codebase-memory` runs the upstream MCP installer configuration, enables automatic indexing, and indexes the current repository. The graph UI defaults to `http://localhost:9749`.
 
+`start`, `stop`, `status` and `ui` check the command line of the saved process before they treat it as the UI. When it cannot be checked, `status` shows `unknown`, and `start`, `stop` and `ui` send no signal and exit 1. The message names the pid and the state file (`~/.codemie/codebase-memory-ui.json` by default). Check that process: if it is not the UI, delete the state file; if it is the UI, end it, then delete the state file.
+
 ## Documentation & Knowledge Tools
 
 ```bash
