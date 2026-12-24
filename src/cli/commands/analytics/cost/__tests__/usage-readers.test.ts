@@ -194,6 +194,34 @@ describe('readUsageByModel', () => {
     it('picks the latest backend on a tie', () => {
       expect(keys(turn('m1', EU), turn('m2', US), result(MODEL))).toEqual([US]);
     });
+
+    describe('with a snapshot date in the model name', () => {
+      const HAIKU = 'claude-haiku-4-5';
+      const DATED = `${HAIKU}-20251001`;
+      const EU_HAIKU = `bedrock/eu.anthropic.${DATED}-v1:0`;
+      const US_HAIKU = `bedrock/us.anthropic.${HAIKU}`;
+
+      it.each([
+        ['only the assistant model is dated', DATED, HAIKU],
+        ['only the rollup key is dated', HAIKU, DATED],
+      ])('finds the backend id when %s', (_name, assistantModel, key) => {
+        expect(keys(turn('m1', EU_HAIKU, assistantModel), result(key))).toEqual([EU_HAIKU]);
+      });
+
+      it.each([
+        [HAIKU, US_HAIKU],
+        [DATED, EU_HAIKU],
+      ])('prefers the exact match for %s', (key, backend) => {
+        const dated = turn('m1', EU_HAIKU, DATED);
+        const undated = turn('m2', US_HAIKU, HAIKU);
+        expect(keys(dated, undated, result(key))).toEqual([backend]);
+        expect(keys(undated, dated, result(key))).toEqual([backend]);
+      });
+
+      it('does not match two different dates', () => {
+        expect(keys(turn('m1', EU_HAIKU, DATED), result(`${HAIKU}-20260301`))).toEqual([`${HAIKU}-20260301`]);
+      });
+    });
   });
 
   it('skips synthetic Claude messages (not a billable model)', () => {

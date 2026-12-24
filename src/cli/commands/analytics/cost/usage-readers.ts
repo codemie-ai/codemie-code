@@ -365,6 +365,20 @@ function comparableModelName(model: string): string {
 }
 
 /**
+ * The backend id for a rollup key: the exact comparable name first, else one that differs only by
+ * a snapshot date (`-20251001`) present on one side. Two different dates never match.
+ */
+function findBackendId(backendIds: Map<string, string>, rollupKey: string): string | undefined {
+  const name = comparableModelName(rollupKey);
+  const undated = (model: string): string => model.replace(/-\d{8}$/, '');
+  return (
+    backendIds.get(name) ??
+    backendIds.get(undated(name)) ??
+    [...backendIds].find(([model]) => undated(model) === name)?.[1]
+  );
+}
+
+/**
  * Comparable model name -> the backend id (`x-litellm-model-name`) that served it. The rollup
  * names models without their region, which regional pricing needs; the assistant lines carry it.
  * A model served by several backends gets the one with the most distinct requests, and the one
@@ -419,7 +433,7 @@ function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
   // Rename only here: reset detection has to compare the original keys.
   const addSegment = (segment: UsageMap): void => {
     for (const [model, usage] of segment) {
-      accumulate(out, backendIds.get(comparableModelName(model)) ?? model, usage);
+      accumulate(out, findBackendId(backendIds, model) ?? model, usage);
     }
   };
   let current: UsageMap = new Map();
