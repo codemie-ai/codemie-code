@@ -47,6 +47,11 @@ async function ensureCodebaseMemoryUiInstalled(): Promise<boolean> {
   return true;
 }
 
+function reportFailure(error: unknown): void {
+  console.error(chalk.red(`✗ ${error instanceof Error ? error.message : String(error)}`));
+  process.exitCode = 1;
+}
+
 export function createCodebaseCommand(): Command {
   const codebase = new Command('codebase');
   codebase.description('Manage Codebase Memory MCP and graph visualization UI');
@@ -60,10 +65,19 @@ export function createCodebaseCommand(): Command {
         return;
       }
       const port = parsePort(opts.port, DEFAULT_CODEBASE_UI_PORT);
-      const { running } = await checkCodebaseUiStatus();
-      if (running) {
-        console.log('Restarting Codebase Memory graph UI...');
-        await stopCodebaseUi();
+      try {
+        const current = await checkCodebaseUiStatus();
+        if (current.status === 'unknown') {
+          reportFailure(current.guidance);
+          return;
+        }
+        if (current.status === 'running') {
+          console.log('Restarting Codebase Memory graph UI...');
+          await stopCodebaseUi();
+        }
+      } catch (error) {
+        reportFailure(error);
+        return;
       }
 
       console.log('Starting Codebase Memory graph UI...');
@@ -73,8 +87,7 @@ export function createCodebaseCommand(): Command {
         });
         console.log(chalk.green(`✓ Codebase Memory UI running at ${daemonState.url}`));
       } catch (error) {
-        console.error(chalk.red(`✗ ${error instanceof Error ? error.message : String(error)}`));
-        process.exitCode = 1;
+        reportFailure(error);
       }
     });
 
@@ -82,25 +95,38 @@ export function createCodebaseCommand(): Command {
     .command('stop')
     .description('Stop the Codebase Memory graph UI')
     .action(async () => {
-      const { running } = await checkCodebaseUiStatus();
-      if (!running) {
-        console.log('Codebase Memory UI is not running.');
-        return;
-      }
+      try {
+        const current = await checkCodebaseUiStatus();
+        if (current.status === 'unknown') {
+          reportFailure(current.guidance);
+          return;
+        }
 
-      await stopCodebaseUi();
-      console.log(chalk.green('✓ Codebase Memory UI stopped'));
+        const outcome = current.status === 'running' ? await stopCodebaseUi() : 'not-running';
+        console.log(outcome === 'stopped'
+          ? chalk.green('✓ Codebase Memory UI stopped')
+          : 'Codebase Memory UI is not running.');
+      } catch (error) {
+        reportFailure(error);
+      }
     });
 
   codebase
     .command('status')
     .description('Show Codebase Memory graph UI status')
     .action(async () => {
-      const { running, state } = await checkCodebaseUiStatus();
-      if (!running || !state) {
+      const current = await checkCodebaseUiStatus();
+      if (current.status === 'stopped') {
         console.log('Status: stopped');
         return;
       }
+      if (current.status === 'unknown') {
+        console.log(`Status:  ${chalk.yellow('unknown')}`);
+        console.log(`  ${current.guidance}`);
+        return;
+      }
+
+      const { state } = current;
 
       console.log(`Status:  ${chalk.green('running')}`);
       console.log(`  URL:     ${state.url}`);
@@ -116,8 +142,14 @@ export function createCodebaseCommand(): Command {
       if (!(await ensureCodebaseMemoryUiInstalled())) {
         return;
       }
-      let { running, state } = await checkCodebaseUiStatus();
-      if (!running || !state) {
+      const current = await checkCodebaseUiStatus();
+      if (current.status === 'unknown') {
+        reportFailure(current.guidance);
+        return;
+      }
+
+      let state = current.state;
+      if (!state) {
         const port = parsePort(opts.port, DEFAULT_CODEBASE_UI_PORT);
         console.log('Starting Codebase Memory graph UI...');
         try {
@@ -125,8 +157,7 @@ export function createCodebaseCommand(): Command {
             port,
           });
         } catch (error) {
-          console.error(chalk.red(`✗ ${error instanceof Error ? error.message : String(error)}`));
-          process.exitCode = 1;
+          reportFailure(error);
           return;
         }
       }
