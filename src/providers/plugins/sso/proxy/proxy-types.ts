@@ -16,6 +16,8 @@ export interface SessionAnalyticsDestination {
   owner: string;
   /** Whose collection the session belongs to: a CodeMie login (`login`) or an ingest URL (`ingest`). Absent = `login`. */
   collection?: 'login' | 'ingest';
+  /** SHA-256 fingerprint of ingest identity fields (headers, project, receiverAssignsOwner) for spool segmentation. Never holds raw header values. */
+  ingestBinding?: string;
 }
 
 /**

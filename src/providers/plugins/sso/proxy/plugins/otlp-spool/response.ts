@@ -203,6 +203,7 @@ export function decodeResponse(status: number, contentType: string, body: BodyRe
     const why = reasonOf(reason);
     return accepted === 0 && why ? { kind: 'discarded', reason: why, accepted } : { kind: 'ok', accepted: accepted as number | undefined };
   }
+  if (strict && /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) return unverified;
   if (body.bytes.length === 0) return { kind: 'ok' }; // a genuine empty Export*ServiceResponse
   const partial = otlpPartial(body.bytes, contentType);
   if (partial === 'malformed') return unverified;

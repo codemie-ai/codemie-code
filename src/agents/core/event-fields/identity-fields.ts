@@ -12,11 +12,10 @@ import { pinProjectName, readPinnedProjectName, type PinnedProject } from '../se
 import { coldStartTarget } from '@/cli/commands/proxy/cold-start-target.js';
 import { readBackgroundChoice, readStoredDestination, type IngestDestination, type StoredDestinationRead } from '@/agents/core/analytics-destination/stored-destination.js';
 import type { EvidenceRecord } from '../evidence/record-store.js';
-import { RECEIVER_OWNER_HASH } from '../evidence/api-identity.js';
 import { launchMode } from '../evidence/routing.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
-import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { ingestSpoolSegment, spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { readsDaemonState } from '../destination-source.js';
 import {
@@ -179,7 +178,7 @@ async function analyticsProjectOr(
   const ingest = stored.kind === 'none' ? await readIngestRecord() : undefined;
   const binding = stored.kind === 'stored'
     ? spoolSegment(stored.value)
-    : ingest ? spoolSegment({ environmentUrl: ingest.ingestUrl, owner: RECEIVER_OWNER_HASH }) : undefined;
+    : ingest ? ingestSpoolSegment(ingest) : undefined;
   const pinned = sessionId ? await readPinnedProjectName(sessionId, binding) : undefined;
   if (pinned) {
     return pinned;

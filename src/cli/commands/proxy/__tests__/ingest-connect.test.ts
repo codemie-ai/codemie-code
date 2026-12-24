@@ -23,6 +23,7 @@ let resolveConnectProfile: ReturnType<typeof vi.fn>;
 let promptAnalyticsConfirmation: ReturnType<typeof vi.fn>;
 let configLoad: ReturnType<typeof vi.fn>;
 let logs: string[];
+let warns: string[];
 let errors: string[];
 let fetchMock: ReturnType<typeof vi.fn>;
 
@@ -53,8 +54,10 @@ beforeEach(() => {
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
   logs = [];
+  warns = [];
   errors = [];
   vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')); });
+  vi.spyOn(console, 'warn').mockImplementation((...a: unknown[]) => { warns.push(a.join(' ')); });
   vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { errors.push(a.join(' ')); });
   process.exitCode = undefined;
   startIngestDaemon = vi.fn(async () => STATE);
@@ -323,6 +326,37 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(errors).toHaveLength(1);
   });
 
+  it('warns without rejecting when a non-loopback http:// ingest URL is configured with auth headers, and never prints header values', async () => {
+    const httpUrl = 'http://10.0.0.5:8080/analytics';
+    const outcome = await connect({}, {
+      ingestUrl: httpUrl,
+      project: 'minion-1',
+      ingestHeaders: ['Authorization: Bearer placeholder-secret', 'X-API-Key: k-secret'],
+    });
+
+    expect(outcome.wired).toBe(true);
+    expect(process.exitCode).not.toBe(1);
+    expect(errors).toEqual([]);
+    expect(warns.some((w) => w.includes(httpUrl) && w.includes('Authorization') && w.includes('X-API-Key'))).toBe(true);
+    for (const out of [...logs, ...warns, ...errors]) {
+      expect(out).not.toContain('placeholder-secret');
+      expect(out).not.toContain('k-secret');
+    }
+  });
+
+  it.each([
+    ['loopback IPv4', 'http://127.0.0.1:8080/analytics', ['Authorization: Bearer x']],
+    ['localhost', 'http://localhost:8080/analytics', ['Authorization: Bearer x']],
+    ['loopback IPv6', 'http://[::1]:8080/analytics', ['Authorization: Bearer x']],
+    ['https non-loopback', 'https://ingest.example.com/analytics', ['Authorization: Bearer x']],
+    ['non-loopback http with non-auth header only', 'http://10.0.0.5:8080/analytics', ['X-Tenant: team-a']],
+  ])('does not emit an unencrypted HTTP auth warning for %s', async (_label, ingestUrl, ingestHeaders) => {
+    const outcome = await connect({}, { ingestUrl, project: 'minion-1', ingestHeaders });
+
+    expect(outcome.wired).toBe(true);
+    expect(warns).toEqual([]);
+  });
+
   it('a later plain connect replaces the ingest record', async () => {
     await connect({}, { project: 'minion-1' });
     const { readBackgroundChoice, writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
@@ -373,7 +407,7 @@ describe('proxy connect --credential-less: a failed connect leaves the machine a
 });
 
 describe('proxy connect --credential-less: over the local folder', () => {
-  it('settles the local folder: its spool is removed once the ingest record replaces it', async () => {
+  it('settles the local folder: its spool is removed once the ingest record replaces it when no pending sessions remain', async () => {
     const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
     const { localSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js');
     const { mkdirSync } = await import('node:fs');
@@ -385,6 +419,45 @@ describe('proxy connect --credential-less: over the local folder', () => {
 
     expect(outcome.wired).toBe(true);
     expect(existsSync(localSpoolRoot())).toBe(false);
+    expect(warns).toEqual([]);
+  });
+
+  it('preserves the local spool and warns when pending (undrained) local analytics remain', async () => {
+    const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { localSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js');
+    const { mkdirSync } = await import('node:fs');
+    await writeLocalFolderDestination();
+    mkdirSync(localSpoolRoot(), { recursive: true });
+    const pendingHooks = join(localSpoolRoot(), 'sess-pending.hooks.ndjson');
+    writeFileSync(pendingHooks, '{"hookEvent":"{}"}\n');
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(true);
+    expect(existsSync(localSpoolRoot())).toBe(true);
+    expect(existsSync(pendingHooks)).toBe(true);
+    expect(warns.some((w) => w.includes('pending local analytics') && w.includes(localSpoolRoot()))).toBe(true);
+  });
+
+  it('removes the local spool when existing local sessions are completely drained', async () => {
+    const { writeLocalFolderDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { localSpoolRoot } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js');
+    const { withLocalSpool } = await import('@/cli/commands/shared/analytics-collection/local-spool.js');
+    const { createStatus, writeStatus } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js');
+    const { mkdirSync } = await import('node:fs');
+    await writeLocalFolderDestination();
+    mkdirSync(localSpoolRoot(), { recursive: true });
+    const line = '{"hookEvent":"{}"}\n';
+    writeFileSync(join(localSpoolRoot(), 'sess-drained.hooks.ndjson'), line);
+    const status = createStatus();
+    status.cursors.hooks = Buffer.byteLength(line);
+    await withLocalSpool(() => writeStatus('sess-drained', status));
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(true);
+    expect(existsSync(localSpoolRoot())).toBe(false);
+    expect(warns).toEqual([]);
   });
 
   it('a failed connect keeps the local folder record and its spool', async () => {

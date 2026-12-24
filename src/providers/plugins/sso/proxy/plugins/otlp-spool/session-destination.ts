@@ -13,13 +13,20 @@ import { destinationRecordFile, spoolBaseRoot } from './spool-paths.js';
 
 function asDestination(value: unknown): SessionAnalyticsDestination | null {
   if (!value || typeof value !== 'object') return null;
-  const { project, environmentUrl, owner, collection } = value as Record<string, unknown>;
+  const { project, environmentUrl, owner, collection, ingestBinding } = value as Record<string, unknown>;
   if (typeof project !== 'string' || typeof environmentUrl !== 'string' || typeof owner !== 'string') return null;
   if (collection !== undefined && collection !== 'login' && collection !== 'ingest') return null;
+  if (ingestBinding !== undefined && (typeof ingestBinding !== 'string' || !ingestBinding.trim())) return null;
   // A destination names an environment and an owner: a record with either empty would bind the session to a segment no
   // signed-in proxy ever matches.
   if (!environmentUrl.trim() || !owner.trim()) return null;
-  return { project, environmentUrl, owner, ...(collection ? { collection } : {}) };
+  return {
+    project,
+    environmentUrl,
+    owner,
+    ...(collection ? { collection } : {}),
+    ...(ingestBinding ? { ingestBinding } : {}),
+  };
 }
 
 /** The destination recorded for `sessionId`; `null` when none is recorded or the record is unreadable. */
@@ -76,6 +83,7 @@ export async function claimSessionDestination(
     environmentUrl: configured.environmentUrl,
     owner: configured.owner,
     ...(configured.collection ? { collection: configured.collection } : {}),
+    ...(configured.ingestBinding ? { ingestBinding: configured.ingestBinding } : {}),
   };
   if (!isSafeSessionId(sessionId) || !asDestination(own)) return own;
   try {

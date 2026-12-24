@@ -1,7 +1,7 @@
 import type { SSOAuth } from '../../../auth/types.js';
 import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { mergeIngestHeaders } from '@/agents/core/analytics-destination/ingest-headers.js';
-import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { ingestSpoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
 import type { IngestDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { clientHeaders } from '../../../../../core/codemie-auth-helpers.js';
 import { CLI_ANALYTICS_BASE } from '../../../sso.http-client.js';
@@ -93,7 +93,7 @@ export function ingestSender(record: IngestDestination): Sender {
     routeBase: () => routeBase,
     headers: () => mergeIngestHeaders(clientHeaders(), record.ingestHeaders),
     identity,
-    segment: spoolSegment({ environmentUrl: record.ingestUrl, owner: RECEIVER_OWNER_HASH }),
+    segment: ingestSpoolSegment(record),
     onAuthFailure: 'retry',
     isStale: () => false,
     boundProjectAccepted: () => true,

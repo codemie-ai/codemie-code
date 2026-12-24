@@ -129,7 +129,8 @@ const answerFor = (s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadabl
 
 /**
  * The receiver-owned scope's answer: the ingest record's `consent` for its own project and ingest URL, never
- * `project-consent.json`. Its incarnation is the record's `savedAt`, so rewriting the record is a new answer.
+ * `project-consent.json`. Its incarnation is the record's `savedAt`, preserved when re-saving unchanged URL/project/consent
+ * and refreshed whenever any of them changes.
  */
 async function ingestAnswerFor(s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadable'> {
   const choice = await readBackgroundChoice();

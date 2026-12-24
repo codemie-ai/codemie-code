@@ -7,9 +7,12 @@ import { readFile, rm, unlink, writeFile } from 'node:fs/promises';
 import chalk from 'chalk';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
-import { sanitizeLogArgs } from '@/utils/security.js';
+import { isSensitiveKey, sanitizeLogArgs } from '@/utils/security.js';
 import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
+import { listSessionIdsStrict } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
+import { createStatus, readStatus } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js';
+import { hasPendingData, readSpoolState } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-state.js';
 import { withLocalSpool } from '@/cli/commands/shared/analytics-collection/local-spool.js';
 import {
   FLUSH_INTERVAL_MAX_SECONDS,
@@ -21,7 +24,7 @@ import {
   writeIngestDestination,
   type IngestDestination,
 } from '@/agents/core/analytics-destination/stored-destination.js';
-import { ingestHeaderNames, parseIngestHeaders } from '@/agents/core/analytics-destination/ingest-headers.js';
+import { ingestHeaderNames, parseIngestHeaders, type IngestHeaders } from '@/agents/core/analytics-destination/ingest-headers.js';
 import { CONNECTION_FILE, type DaemonState } from './daemon-manager.js';
 import { DaemonStartTimeoutError } from './daemon-process.js';
 import { SHALLOW_TIMEOUT_MS } from './health-check.js';
@@ -154,10 +157,64 @@ async function rollback(previous: { destination: string | null; connection: stri
   }
 }
 
-/** The local folder's half-done moves settled and its spool removed, once the ingest record has replaced it. */
+const AUTH_HEADER_NAME_PATTERN = /(?:authorization|api[_-]?key|auth[_-]?token|access[_-]?token|token|secret|password|credential)/i;
+
+/** Whether `url` uses plain `http:` with a non-loopback host (not `localhost`, `*.localhost`, `127.x.x.x`, or `::1`). */
+export function isNonLoopbackHttpUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:') return false;
+    const host = parsed.hostname.replace(/^\[|\]$/g, '').toLowerCase();
+    if (host === 'localhost' || host === 'localhost.' || host.endsWith('.localhost')) return false;
+    if (host === '::1' || host === '0:0:0:0:0:0:0:1') return false;
+    if (/^127(?:\.\d{1,3}){3}$/.test(host)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Names of ingest headers that appear to carry authentication credentials (values are never returned). */
+function authHeaderNames(headers: IngestHeaders | undefined): string[] {
+  return ingestHeaderNames(headers).filter((name) => AUTH_HEADER_NAME_PATTERN.test(name) || isSensitiveKey(name));
+}
+
+/** Count of sessions in the local spool that still hold undrained or held analytics data. */
+async function countPendingLocalSessions(): Promise<number> {
+  return withLocalSpool(async () => {
+    const ids = await listSessionIdsStrict();
+    let pending = 0;
+    for (const sessionId of ids) {
+      const status = (await readStatus(sessionId)) ?? createStatus();
+      const spool = await readSpoolState(sessionId, status);
+      if (hasPendingData(spool)) pending += 1;
+    }
+    return pending;
+  });
+}
+
+/**
+ * The local folder's half-done moves settled and its spool removed only when no pending (undrained)
+ * local spool data remains; pending local analytics are preserved with a warning instead of deleted.
+ */
 async function settleLocalFolder(): Promise<void> {
   try {
     await withLocalSpool(resolveMarkers);
+    const pendingSessions = await countPendingLocalSessions();
+    if (pendingSessions > 0) {
+      const spoolPath = localSpoolRoot();
+      logger.warn(
+        '[proxy] preserving local spool with pending analytics data after switching to ingest',
+        ...sanitizeLogArgs({ pendingSessions, spoolPath })
+      );
+      console.warn(
+        chalk.yellow(
+          `Warning: ${pendingSessions} pending local analytics session(s) remain in ${spoolPath}; ` +
+            'the local spool was preserved instead of being deleted.'
+        )
+      );
+      return;
+    }
     await rm(localSpoolRoot(), { recursive: true, force: true });
   } catch (error) {
     logger.warn('[proxy] the local spool was not cleaned after the local folder was replaced', ...sanitizeLogArgs(error));
@@ -228,6 +285,19 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     return NOTHING_WIRED;
   }
   console.log(chalk.cyan(ingestModeLine(record)));
+  const authHeaders = authHeaderNames(record.ingestHeaders);
+  if (authHeaders.length > 0 && isNonLoopbackHttpUrl(record.ingestUrl)) {
+    logger.warn(
+      '[proxy] Ingest URL uses plain HTTP on a non-loopback host with authentication headers',
+      ...sanitizeLogArgs({ ingestUrl: record.ingestUrl, headers: authHeaders })
+    );
+    console.warn(
+      chalk.yellow(
+        `Warning: --ingest-url (${record.ingestUrl}) uses unencrypted http:// on a non-loopback host ` +
+          `with authentication header(s) (${authHeaders.join(', ')}). Use https:// outside trusted internal networks.`
+      )
+    );
+  }
   const unhealthy = await healthFailure(state.url);
   if (unhealthy) {
     return failAndRollback(unhealthy.reason, unhealthy.timedOut ? EXIT_CODE_DAEMON_SLOW_START : 1);

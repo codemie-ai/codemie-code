@@ -62,11 +62,34 @@ describe('ingestSender', () => {
     expect(s.credentials).toBeUndefined();
   });
 
-  it('spools in the segment of the ingest URL and the receiver-assigned owner', async () => {
+  it('spools in the segment bound to ingest URL, headers, project, and receiverAssignsOwner', async () => {
     const { ingestSender } = await import('../sender.js');
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
-    const { RECEIVER_OWNER_HASH } = await import('@/agents/core/evidence/api-identity.js');
-    expect((await ingestSender(record)).segment).toBe(spoolSegment({ environmentUrl: record.ingestUrl, owner: RECEIVER_OWNER_HASH }));
+    const { ingestSpoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    expect((await ingestSender(record)).segment).toBe(ingestSpoolSegment(record));
+
+    // Reconnecting with different headers, project, or receiverAssignsOwner isolates into a distinct segment.
+    const base = ingestSender({ ...record, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' } }).segment;
+    expect(ingestSender({ ...record, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-2', 'X-Org': 'a' } }).segment).not.toBe(base);
+    expect(ingestSender({ ...record, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-1' } }).segment).not.toBe(base);
+    expect(ingestSender({ ...record, project: 'proj-b', ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' } }).segment).not.toBe(base);
+    expect(ingestSender({ ...record, project: 'proj-a', receiverAssignsOwner: false, ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' } }).segment).not.toBe(base);
+
+    // Same URL + headers + project + receiverAssignsOwner (regardless of header order/case, URL trailing slash, flushIntervalSeconds, consent, savedAt) resolves to the SAME segment.
+    expect(
+      ingestSender({
+        ingestUrl: 'https://INGEST.example.com/cli-analytics',
+        project: ' Proj-A ',
+        receiverAssignsOwner: true,
+        ingestHeaders: { 'x-org': 'a', authorization: 'Bearer token-1' },
+        flushIntervalSeconds: 15,
+        consent: 'yes',
+        savedAt: 999,
+      }).segment
+    ).toBe(base);
+
+    // Raw header values never appear in the segment name.
+    expect(base).toMatch(/^dest-[0-9a-f]{32}$/);
+    expect(base).not.toContain('token-1');
   });
 
   it('has the receiver identity when the receiver assigns the owner, none otherwise', async () => {

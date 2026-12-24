@@ -234,6 +234,46 @@ describe('ingest destination', () => {
     await expect(writeIngestDestination({ ...ingest, ingestHeaders: { Cookie: 'x' } })).rejects.toBeInstanceOf(ConfigurationError);
   });
 
+  it('preserves savedAt when re-saving unchanged ingestUrl, project, and consent (e.g. changing flushIntervalSeconds), and updates it when any of them changes', async () => {
+    const initialSavedAt = 1_700_000_000_000;
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 3, kind: 'ingest', ...ingest, savedAt: initialSavedAt })
+    );
+
+    // Changing flushIntervalSeconds or headers with canonical equivalent URL/project preserves savedAt.
+    await writeIngestDestination({
+      ingestUrl: 'https://INGEST.example.com/v1/otlp/',
+      project: ' p ',
+      consent: 'yes',
+      receiverAssignsOwner: true,
+      flushIntervalSeconds: 15,
+      ingestHeaders: { Authorization: 'Bearer placeholder' },
+    });
+    const preserved = await readBackgroundChoice();
+    expect(preserved.kind === 'ingest' && preserved.value.savedAt).toBe(initialSavedAt);
+    expect(preserved.kind === 'ingest' && preserved.value.flushIntervalSeconds).toBe(15);
+
+    // Changing consent refreshes savedAt.
+    await writeIngestDestination({ ...ingest, consent: 'no' });
+    const changedConsent = await readBackgroundChoice();
+    expect(changedConsent.kind).toBe('ingest');
+    if (changedConsent.kind !== 'ingest') return;
+    expect(changedConsent.value.savedAt).toBeGreaterThan(initialSavedAt);
+
+    // Changing project refreshes savedAt.
+    const afterConsent = changedConsent.value.savedAt;
+    await writeIngestDestination({ ...ingest, consent: 'no', project: 'Q' });
+    const changedProject = await readBackgroundChoice();
+    expect(changedProject.kind === 'ingest' && changedProject.value.savedAt).toBeGreaterThan(afterConsent);
+
+    // Changing ingestUrl refreshes savedAt.
+    const afterProject = changedProject.kind === 'ingest' ? changedProject.value.savedAt : afterConsent;
+    await writeIngestDestination({ ...ingest, consent: 'no', project: 'Q', ingestUrl: 'https://other.example.com/v1/otlp' });
+    const changedUrl = await readBackgroundChoice();
+    expect(changedUrl.kind === 'ingest' && changedUrl.value.savedAt).toBeGreaterThan(afterProject);
+  });
+
   it('exposes a receiver owner hash no email can produce', () => {
     expect(RECEIVER_OWNER_HASH).toMatch(/^[0-9a-f]{64}$/);
     expect(ownerHash('user@example.com')).not.toBe(RECEIVER_OWNER_HASH);

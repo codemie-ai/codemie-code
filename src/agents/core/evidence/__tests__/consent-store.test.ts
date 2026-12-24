@@ -564,6 +564,14 @@ describe('consent-store — the receiver-owned scope reads the ingest record', (
     expect(await consentStatus(ref, ingestScope, work)).toBe('revoked');
   });
 
+  it('re-saving the ingest record with unchanged URL, project, and consent (e.g. changing flushIntervalSeconds) keeps the frozen reference holding', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const ref = (await resolveConsent(ingestScope, work)) as string;
+    await writeIngestDestination({ ingestUrl: `${INGEST_URL}/`, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true, flushIntervalSeconds: 15 });
+    expect(await resolveConsent(ingestScope, work)).toBe(ref);
+    expect(await consentStatus(ref, ingestScope, work)).toBe('holds');
+  });
+
   it('a login-keyed scope ignores the ingest record', async () => {
     await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Proj-A', consent: 'yes', receiverAssignsOwner: true });
     expect(await resolveConsent(scope, work)).toBeUndefined();

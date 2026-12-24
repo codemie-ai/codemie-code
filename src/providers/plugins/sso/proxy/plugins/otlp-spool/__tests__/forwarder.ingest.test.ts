@@ -238,17 +238,35 @@ describe('forwarding as an ingest sender', () => {
     expect(JSON.stringify(status)).toContain(`http_${code}`);
   });
 
-  it('a 2xx at a wrong ingest path still acknowledges (AC13)', async () => {
+  it('does not acknowledge a 200 HTML response from a misconfigured gateway: queued ingest analytics stay unacknowledged', async () => {
     fetchMock.mockImplementation(async () =>
       new Response('<html>no such route</html>', { status: 200, headers: { 'content-type': 'text/html' } }));
     await seed('s1', segment, 'ingest');
     await tickIngest(await senderOf());
 
-    const { readStatus } = await import('../session-status.js');
-    const { withSpoolSegment } = await import('../spool-paths.js');
-    const status = await withSpoolSegment(segment, () => readStatus('s1'));
-    expect(status?.cursors.hooks).toBeGreaterThan(0);
-    expect(status?.cursors.logs).toBe(LOGS_BYTES.length);
+    const status = await statusOf('s1', segment);
+    expect(status?.cursors.hooks).toBe(0);
+    expect(status?.cursors.logs).toBe(0);
+    expect(status?.delivery?.hooks).toMatchObject({ reason: 'response_unverified' });
+    expect(status?.delivery?.logs).toMatchObject({ reason: 'response_unverified' });
+  });
+
+  it('reconnecting to the same ingest URL with different headers or project uses a distinct segment and never forwards an earlier backlog', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const first = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-a' } });
+    const second = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-b' } });
+    const sameWithNewFlush = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { authorization: 'Bearer token-a' }, flushIntervalSeconds: 15 });
+
+    expect(second.segment).not.toBe(first.segment);
+    expect(sameWithNewFlush.segment).toBe(first.segment);
+
+    await seed('s-old', first.segment, 'ingest');
+    await tickIngest(second);
+    expect(posts()).toEqual([]);
+
+    // Reconnecting with the same URL + headers + project (e.g. changing flush interval) still drains seamlessly.
+    await tickIngest(sameWithNewFlush);
+    expect(posts().map((p) => p.url).sort()).toEqual([`${INGEST}/event-hooks`, `${INGEST}/logs`]);
   });
 
   it('makes no GET but the classification policy', async () => {
@@ -268,22 +286,25 @@ describe('forwarding as an ingest sender', () => {
     ])('%s holds an OTLP-only session without hooks as stamp_pending (never forwards without hooks)', async (_name, record) => {
       const { ingestSender } = await import('../sender.js');
       const sender = ingestSender(record);
-      await seedOtelOnly('s1', segment);
+      const targetSegment = sender.segment as string;
+      await seedOtelOnly('s1', targetSegment);
       await tickIngest(sender);
 
       expect(posts()).toEqual([]);
-      expect((await statusOf('s1', segment))?.holds?.session?.reason).toBe('stamp_pending');
-      expect((await statusOf('s1', segment))?.cursors).toMatchObject({ logs: 0, metrics: 0, traces: 0 });
+      expect((await statusOf('s1', targetSegment))?.holds?.session?.reason).toBe('stamp_pending');
+      expect((await statusOf('s1', targetSegment))?.cursors).toMatchObject({ logs: 0, metrics: 0, traces: 0 });
     });
 
     it('a 503 project_analytics_not_enabled response on a session with hooks is still held and retried', async () => {
       fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
         init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : json(503, { detail: 'project_analytics_not_enabled' }));
       const { ingestSender } = await import('../sender.js');
-      await seed('s1', segment, 'ingest');
-      await tickIngest(ingestSender(TRACKING));
+      const sender = ingestSender(TRACKING);
+      const targetSegment = sender.segment as string;
+      await seed('s1', targetSegment, 'ingest');
+      await tickIngest(sender);
 
-      const status = await statusOf('s1', segment);
+      const status = await statusOf('s1', targetSegment);
       expect(status?.cursors.hooks).toBe(0);
       expect(status?.lastLoss).toBeUndefined();
       expect(status?.delivery?.hooks).toMatchObject({ reason: 'destination_hold' });

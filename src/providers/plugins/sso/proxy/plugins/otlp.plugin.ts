@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from 'http';
 import type { ProxyPlugin, PluginContext, ProxyInterceptor, AnalyticsHealthReply, ResponseMetadata } from './types.js';
 import type { ProxyContext, ProxyConfig, SessionAnalyticsDestination } from '../proxy-types.js';
 import { RECEIVER_OWNER_HASH } from '@/agents/core/evidence/api-identity.js';
+import { ingestBindingFingerprint } from '@/agents/core/analytics-destination/spool-segment.js';
 import type { ProxyHTTPClient } from '../proxy-http-client.js';
 import type { SSOAuth } from '../../auth/index.js';
 import { withVerifiedOwner } from '../../../../core/credential-owner.js';
@@ -102,7 +103,13 @@ export interface OtlpHookLifecycle {
 async function ingestIntakeDestination(): Promise<SessionAnalyticsDestination | undefined> {
   const choice = await readBackgroundChoice();
   if (choice.kind !== 'ingest') return undefined;
-  return { project: '', environmentUrl: choice.value.ingestUrl, owner: RECEIVER_OWNER_HASH, collection: 'ingest' };
+  return {
+    project: '',
+    environmentUrl: choice.value.ingestUrl,
+    owner: RECEIVER_OWNER_HASH,
+    collection: 'ingest',
+    ingestBinding: ingestBindingFingerprint(choice.value),
+  };
 }
 
 class OtlpInterceptor implements ProxyInterceptor {

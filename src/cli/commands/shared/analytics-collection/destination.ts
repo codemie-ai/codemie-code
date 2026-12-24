@@ -13,6 +13,8 @@ import { isDaemonAlive, readConnectionRecord, readState } from '../../proxy/daem
 import { readBackgroundChoice, readStoredDestination, type BackgroundChoice } from './stored-destination.js';
 
 export {
+  ingestBindingFingerprint,
+  ingestSpoolSegment,
   isSpoolSegmentBinding,
   NO_DESTINATION_HOLD,
   spoolSegment,

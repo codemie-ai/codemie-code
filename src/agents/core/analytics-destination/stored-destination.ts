@@ -182,16 +182,17 @@ export function unreadableRecordText(): string {
 }
 
 /** Runs `write` under the record's pid-lock, refusing when the file on disk is unreadable. */
-async function replaceRecord(write: (path: string) => Promise<void>): Promise<void> {
+async function replaceRecord(write: (path: string, current: BackgroundChoice) => Promise<void>): Promise<void> {
   const path = storedDestinationPath();
   await mkdir(dirname(path), { recursive: true, mode: 0o700 });
   const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
   if (!lock) throw new ConfigurationError('The background destination store is busy and was not changed. Retry in a moment.');
   try {
-    if ((await readBackgroundChoice()).kind === 'unreadable') {
+    const current = await readBackgroundChoice();
+    if (current.kind === 'unreadable') {
       throw new ConfigurationError(unreadableRecordText());
     }
-    await write(path);
+    await write(path, current);
   } finally {
     await lock.release();
   }
@@ -222,7 +223,25 @@ export async function writeLocalFolderDestination(): Promise<void> {
   );
 }
 
-/** Makes the ingest URL the background destination, over any readable record. Refuses an invalid URL and an unreadable file. */
+/** Whether two ingest destinations share the same canonical ingest URL, optional project (case-insensitive), and consent answer. */
+function sameIngestConsentScope(a: IngestDestination, b: Omit<IngestDestination, 'savedAt'>): boolean {
+  const sameProject =
+    a.project === undefined && b.project === undefined
+      ? true
+      : a.project !== undefined && b.project !== undefined && a.project.trim().toLowerCase() === b.project.trim().toLowerCase();
+  if (!sameProject || a.consent !== b.consent) return false;
+  try {
+    return apiIdentity(a.ingestUrl) === apiIdentity(b.ingestUrl);
+  } catch {
+    return a.ingestUrl === b.ingestUrl;
+  }
+}
+
+/**
+ * Makes the ingest URL the background destination, over any readable record. Refuses an invalid URL and an unreadable file.
+ * Preserves the previous `savedAt` when re-saving an ingest record with the same canonical `ingestUrl`, `project`, and
+ * `consent` so idempotent reconnects or `--flush-interval-seconds` updates do not invalidate active session consent.
+ */
 export async function writeIngestDestination(v: Omit<IngestDestination, 'savedAt'>): Promise<void> {
   if (!validIngestUrl(v.ingestUrl)) {
     throw new ConfigurationError('The background destination was not saved: the ingest URL must be http(s) without credentials, query or fragment.');
@@ -240,8 +259,15 @@ export async function writeIngestDestination(v: Omit<IngestDestination, 'savedAt
   if (v.consent !== undefined) record.consent = v.consent;
   if (v.ingestHeaders !== undefined && Object.keys(v.ingestHeaders).length > 0) record.ingestHeaders = v.ingestHeaders;
   if (v.flushIntervalSeconds !== undefined) record.flushIntervalSeconds = v.flushIntervalSeconds;
-  record.savedAt = Date.now();
-  await replaceRecord((path) => atomicReplace(path, JSON.stringify(record, null, 2)));
+  await replaceRecord((path, current) => {
+    const savedAt =
+      current.kind === 'ingest' && sameIngestConsentScope(current.value, v)
+        ? current.value.savedAt
+        : current.kind === 'ingest'
+          ? Math.max(Date.now(), current.value.savedAt + 1)
+          : Date.now();
+    return atomicReplace(path, JSON.stringify({ ...record, savedAt }, null, 2));
+  });
 }
 
 /** Same destination: project (trimmed, case-insensitive), canonical API identity of the environment, owner hash. */

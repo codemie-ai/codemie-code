@@ -233,7 +233,9 @@ async function send(req: SendRequest): Promise<SendOutcome> {
       if (response && isAuthFailure(response)) return { kind: 'auth-expired' };
     }
     if (!response) return { kind: 'failed', reason: 'not_sendable' };
-    let outcome = decodeResponse(response.status, response.contentType, response.body, stream === 'hooks', !!req.evidence);
+    // Evidence requests and all ingest requests require a verified acknowledgement so a generic 200 HTML page never discards queued analytics.
+    const strictResponse = Boolean(req.evidence) || req.sender.kind === 'ingest';
+    let outcome = decodeResponse(response.status, response.contentType, response.body, stream === 'hooks', strictResponse);
     if (req.evidence?.newContract) {
       const ctx = req.evidence;
       if (outcome.final && outcome.reason === 'publication_contract_unsupported' && !contractRefreshed) {
