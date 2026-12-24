@@ -1,6 +1,8 @@
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SSOAuth } from '../../../auth/index.js';
+import { loginSender, senderIsStale, type Sender } from './sender.js';
+import { sessionCollection } from './session-destination.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { isStopped, writeNotice } from '@/agents/core/evidence/stop-marker.js';
 import { hasScopeEvidence } from '@/agents/core/evidence/session-scope.js';
@@ -9,7 +11,7 @@ import { advertisesContract } from './policy-cache.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatus, writeStatus, type SessionStatus } from './session-status.js';
 import { acquireForwardLock } from './forward-lock.js';
-import { OTEL_STREAMS, OTEL_JSON_STREAMS } from './spool-paths.js';
+import { OTEL_STREAMS, OTEL_JSON_STREAMS, currentSpoolSegment } from './spool-paths.js';
 import { hasPendingData, hooksGroupPresent, readSpoolState, type SpoolState } from './spool-state.js';
 import {
   applyProjectPolicyLocked,
@@ -24,7 +26,6 @@ import { gateDecision } from './completeness-gate.js';
 import { readHookRecordsLocked } from './copilot-usage-spool.js';
 import { sessionOtelExpected } from './session-otel-expected.js';
 import { forwardSession } from './forwarder.js';
-import { areCredentialsStale } from './auth-state.js';
 import {
   applyProjectDecision,
   decideProject,
@@ -41,7 +42,9 @@ import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
 import { applyRefusals } from './consent-refusal.js';
 import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { readStoredDestination, type IngestDestination } from '@/agents/core/analytics-destination/stored-destination.js';
+import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 
 type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
 
@@ -55,7 +58,7 @@ async function stickyPersonalOf(key: string): Promise<boolean> {
  * the session lock is taken, so a slow backend never blocks spool appends. `undefined` = no identity.
  */
 async function tickPolicyState(
-  credentials: SSOAuth,
+  sender: Sender,
   endpoint: AnalyticsEndpoint,
   reprobe: boolean,
   sessionId: string
@@ -66,7 +69,7 @@ async function tickPolicyState(
   // Only a new-contract session needs the backend to advertise the contract (bounded refresh when it does not).
   const found = await readRecord(recordKey(id.api_identity, id.owner_hash, sessionId));
   const needContract = (found?.kind === 'existing' || found?.kind === 'created') && found.record.funding_route !== undefined;
-  return sessionPolicyState(ns, endpoint.baseUrl, credentials, undefined, reprobe, needContract);
+  return sessionPolicyState(ns, endpoint.baseUrl, sender, undefined, reprobe, needContract);
 }
 
 /**
@@ -81,7 +84,7 @@ async function applySessionEvidenceLocked(
   sessionId: string,
   status: SessionStatus,
   spool: SpoolState,
-  credentials: SSOAuth,
+  sender: Sender,
   policy: PolicyState | undefined,
   now: number = Date.now()
 ): Promise<{ decision: TickEvidenceDecision; result?: ClassResult }> {
@@ -91,7 +94,7 @@ async function applySessionEvidenceLocked(
     status.evidenceMarked = true;
   }
 
-  const id = forwarderIdentity(credentials);
+  const id = sender.identity;
   const key = id ? recordKey(id.api_identity, id.owner_hash, sessionId) : undefined;
   const heldSince = status.holds?.session?.since;
   const found = key ? await readRecord(key) : undefined;
@@ -216,6 +219,8 @@ async function holdEndpointMismatch(sessionId: string, now: number = Date.now())
 export interface SessionTickOptions {
   /** The proxy's final flush on stop: an ended hooks-only session is sent without the hooks-only wait. */
   final?: boolean;
+  /** The sender this tick forwards as; absent = the login sender of the credentials. */
+  sender?: Sender;
 }
 
 /** A session-end event is in the hooks spool (the caller holds the session lock). */
@@ -249,9 +254,19 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
     const stored = await readStoredDestination();
     if (stored.kind !== 'stored') return 0;
     const { owner_hash, api_identity } = answerKeyOf(stored.value);
-    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return await applyRefusals({ owner_hash, api_identity }, { segment: spoolSegment(stored.value) });
+  } catch {
+    return 0;
+  }
+}
+
+/**
+ * A stored consent "no" of the ingest record stops and deletes what it refuses in the ingest segment, keyed by the
+ * receiver's owner on the ingest URL. Never throws.
+ */
+export async function applyIngestRefusals(record: IngestDestination, segment: string | undefined): Promise<number> {
+  try {
+    return await applyRefusals({ owner_hash: RECEIVER_OWNER_HASH, api_identity: apiIdentity(record.ingestUrl) }, segment ? { segment } : {});
   } catch {
     return 0;
   }
@@ -259,7 +274,8 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
 
 export async function processSessionTick(
   sessionId: string,
-  credentials: SSOAuth,
+  /** The login to send with; none for a sender that has no login (`options.sender`). */
+  credentials: SSOAuth | undefined,
   options: SessionTickOptions = {}
 ): Promise<void> {
   // The daemon and wrapper share the spool. Hold the lock across checkpoint recovery and
@@ -279,7 +295,7 @@ export async function processSessionTick(
 
 async function processLockedTick(
   sessionId: string,
-  credentials: SSOAuth,
+  credentials: SSOAuth | undefined,
   options: SessionTickOptions
 ): Promise<void> {
   let shouldForward = false;
@@ -288,10 +304,13 @@ async function processLockedTick(
   // Re-decided every tick: the policy is refreshed (when due) before the classification below.
   // One analytics endpoint per tick, validated against the credential identity before any network call.
   // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
-  const endpoint = areCredentialsStale() ? undefined : await resolveSessionEndpoint(sessionId, credentials);
+  const sender = options.sender ?? loginSender(credentials as SSOAuth, currentSpoolSegment());
+  // A session answers to the collection its destination record names: the other collection's sender leaves it alone.
+  if ((await sessionCollection(sessionId)) !== sender.kind) return;
+  const endpoint = senderIsStale(sender) ? undefined : await resolveSessionEndpoint(sessionId, sender);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
   const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';
-  const policyState = endpoint ? await tickPolicyState(credentials, endpoint, reprobe, sessionId) : undefined;
+  const policyState = endpoint ? await tickPolicyState(sender, endpoint, reprobe, sessionId) : undefined;
 
   await withSessionLock(sessionId, async () => {
     // A session with only held native data may have lost its status to an older CLI's sweep: it gets one back.
@@ -301,7 +320,7 @@ async function processLockedTick(
     }
     // Native telemetry held for a decision is released (or settled by the retention bound) before anything is read of it.
     await settleHeldNativeSafelyLocked(sessionId, status);
-    if (areCredentialsStale()) {
+    if (senderIsStale(sender)) {
       // Nothing is sent while the login is stale, but a handed-over range still expires on its original clock.
       if (await expireCarriedAgeLocked(sessionId, status)) await writeStatus(sessionId, status);
       return;
@@ -313,7 +332,7 @@ async function processLockedTick(
     // session hold it persists also gates the snapshots and `isSendAllowed`.
     let evidenceSend = false;
     if (hasPendingData(spool)) {
-      const { decision, result } = await applySessionEvidenceLocked(sessionId, status, spool, credentials, policyState);
+      const { decision, result } = await applySessionEvidenceLocked(sessionId, status, spool, sender, policyState);
       if (decision.action === 'hold' || decision.action === 'lose' || decision.action === 'suppress') return;
       evidenceSend = decision.action === 'send_evidence';
       classification = result;
@@ -378,7 +397,7 @@ async function processLockedTick(
   });
 
   if (shouldForward) {
-    if (classification) await forwardSession(sessionId, hooksOnly, credentials, classification, endpoint);
-    else await forwardSession(sessionId, hooksOnly, credentials, undefined, endpoint);
+    if (classification) await forwardSession(sessionId, hooksOnly, credentials, classification, endpoint, sender);
+    else await forwardSession(sessionId, hooksOnly, credentials, undefined, endpoint, sender);
   }
 }

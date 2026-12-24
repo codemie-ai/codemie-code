@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import type { PluginContext } from '../types.js';
 import { toSSOAuth } from '@/providers/plugins/sso/auth/selection.js';
 
-const m = vi.hoisted(() => ({ userInfo: vi.fn(), tick: vi.fn(), refusals: vi.fn(), storedRefusals: vi.fn(), stored: null as unknown }));
+const m = vi.hoisted(() => ({ userInfo: vi.fn(), tick: vi.fn(), refusals: vi.fn(), storedRefusals: vi.fn(), ingestRefusals: vi.fn(), stored: null as unknown }));
 
 vi.mock('../otlp-spool/auth-state.js', () => ({
   areCredentialsStale: () => false,
@@ -29,6 +29,7 @@ vi.mock('../otlp-spool/tick-processor.js', () => ({
   processSessionTick: m.tick,
   applyConsentRefusals: m.refusals,
   applyStoredDestinationRefusals: m.storedRefusals,
+  applyIngestRefusals: m.ingestRefusals,
 }));
 vi.mock('@/providers/core/codemie-auth-helpers.js', async (orig) => ({
   ...(await orig<object>()),
@@ -45,11 +46,11 @@ const user = (email: string) => ({ userId: 'u', name: 'n', username: 'x', email,
 let home = '';
 const priorHome = process.env.CODEMIE_HOME;
 
-async function daemonWith(creds: unknown) {
+async function daemonWith(creds: unknown, extra: Record<string, unknown> = {}) {
   const { OtlpPlugin } = await import('../otlp.plugin.js');
   const interceptor = new OtlpPlugin().createInterceptor({
     credentialRefresher: { get: () => creds },
-    config: { targetApiUrl: API, syncApiUrl: API, syncCodeMieUrl: STORED.loginUrl },
+    config: { targetApiUrl: API, syncApiUrl: API, syncCodeMieUrl: STORED.loginUrl, ...extra },
   } as unknown as PluginContext);
   return { tick: () => (interceptor as unknown as { tick: () => Promise<void> }).tick() };
 }
@@ -68,6 +69,7 @@ beforeEach(async () => {
   m.tick.mockReset().mockResolvedValue(undefined);
   m.refusals.mockReset().mockResolvedValue(0);
   m.storedRefusals.mockReset().mockResolvedValue(0);
+  m.ingestRefusals.mockReset().mockResolvedValue(0);
   m.stored = null;
   const { useSpoolRoot, proxySpoolRoot } = await import('../otlp-spool/spool-paths.js');
   useSpoolRoot(proxySpoolRoot());
@@ -83,7 +85,7 @@ describe('the background daemon\'s forwarding login and the stored destination',
   it('forwards with a login of the stored environment and owner', async () => {
     await storeX();
     await (await daemonWith(login('A'))).tick();
-    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything());
+    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything(), { sender: expect.anything() });
   });
 
   it.each([
@@ -93,6 +95,39 @@ describe('the background daemon\'s forwarding login and the stored destination',
     await storeX();
     await (await daemonWith(creds())).tick();
     expect(m.tick).not.toHaveBeenCalled();
+  });
+
+  it('an ingest destination ticks as the ingest sender with no login, even with a stored login present', async () => {
+    const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true });
+    await (await daemonWith(login('A'), { ingestIntake: true })).tick();
+    expect(m.tick).toHaveBeenCalledWith('sess-root', undefined, {
+      sender: expect.objectContaining({ kind: 'ingest', onAuthFailure: 'retry' }),
+    });
+    expect(m.tick.mock.calls[0][2].sender).not.toHaveProperty('credentials');
+    expect(m.userInfo).not.toHaveBeenCalled();
+    expect(m.refusals).not.toHaveBeenCalled();
+  });
+
+  it('an ingest tick applies the record consent refusals in the ingest segment, before the walk', async () => {
+    const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const record = { ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true, consent: 'no' as const };
+    await writeIngestDestination(record);
+    const order: string[] = [];
+    m.ingestRefusals.mockImplementation(async () => { order.push('refusals'); return 0; });
+    m.tick.mockImplementation(async () => { order.push('tick'); });
+    await (await daemonWith(undefined, { ingestIntake: true })).tick();
+    const { ingestSender } = await import('../otlp-spool/sender.js');
+    expect(m.ingestRefusals).toHaveBeenCalledWith(expect.objectContaining(record), (await ingestSender(record as never)).segment);
+    expect(order).toEqual(['refusals', 'tick']);
+  });
+
+  it('a daemon that is not the ingest one never takes the ingest branch, whatever the record says', async () => {
+    const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true });
+    await (await daemonWith(login('A'))).tick();
+    expect(m.ingestRefusals).not.toHaveBeenCalled();
+    expect(m.tick).not.toHaveBeenCalledWith('sess-root', undefined, expect.objectContaining({ sender: expect.objectContaining({ kind: 'ingest' }) }));
   });
 
   it('sends nothing while the stored destination is unreadable', async () => {
@@ -131,7 +166,7 @@ describe('the background daemon\'s forwarding login and the stored destination',
 
   it('with none stored forwards with its login as before', async () => {
     await (await daemonWith(login('B'))).tick();
-    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything());
+    expect(m.tick).toHaveBeenCalledWith('sess-root', expect.anything(), { sender: expect.anything() });
   });
 
   it('a background batch held for the stored destination is released once the running daemon\'s login is usable, not before', async () => {

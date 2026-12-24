@@ -4411,6 +4411,21 @@ describe('ensureOtlpProxy', () => {
       expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', project: 'proj', ...FROM_X });
     });
 
+    it('a login start never adopts a live ingest daemon: it is stopped and the profile\'s daemon spawned', async () => {
+      await storeX();
+      const s = await arrange();
+      const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
+      const ingest = { ...matchingDesktopState({ project: 'proj', ...FROM_X }), mode: 'ingest', profile: '' };
+      vi.mocked(s.daemon.checkStatus).mockResolvedValue({ running: true, state: ingest as never });
+      const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
+
+      const result = await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false, true);
+
+      expect(s.daemon.stopDaemon).toHaveBeenCalledTimes(1);
+      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
+      expect(result.startedInThisRun).toBe(true);
+    });
+
     it('does not restart a daemon running with the profile\'s own project, whatever project is stored', async () => {
       await storeX();
       const s = await arrange();

@@ -5,7 +5,8 @@
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import type { ProxyConfig, SessionAnalyticsDestination } from '../../proxy-types.js';
 import { usableLoginFor } from '@/agents/core/destination-login.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { NO_DESTINATION_HOLD, spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { readStoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { listSessionIds, withSpoolSegment } from './spool-paths.js';
 import { claimSessionDestination, readSessionDestination } from './session-destination.js';
 import { readStatus } from './session-status.js';
@@ -20,8 +21,6 @@ export async function ownSpoolSegment(
   credentials: SSOAuth | undefined,
   owner: string
 ): Promise<string | undefined> {
-  // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
-  const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
   if (config?.analyticsDestination) return spoolSegment(config.analyticsDestination);
   if (!credentials || credentials.source === 'explicit') return undefined;
   // The same derivation as a session proxy's environment: the sync API URL, else the login's own API base (an SSO
@@ -66,8 +65,6 @@ export async function noDestinationReplay(
     const stored = await readStoredDestination();
     const project = stored.kind === 'stored' ? stored.value.project.trim() : '';
     if (!project) return undefined;
-    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
-    const { NO_DESTINATION_HOLD } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return { fp: NO_DESTINATION_HOLD, project };
   } catch {
     return undefined;
@@ -99,8 +96,6 @@ export async function segmentDestination(
     const stored = await readStoredDestination();
     if (stored.kind !== 'stored') return undefined;
     const { project, environmentUrl, owner } = stored.value;
-    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return spoolSegment({ environmentUrl, owner }) === segment ? { project, environmentUrl, owner } : undefined;
   } catch {
     return undefined;

@@ -26,15 +26,21 @@ import { DAEMON_LOCK_COMMAND_BUDGET_MS, DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLo
 import { requestedDaemonPort } from './connect-orchestrator.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
 
-/** The daemon's arguments after its entry: the local mode, the gateway key, the state file, the port when given. */
-export function localDaemonArgs(opts: { port?: number; gatewayKey: string; stateFile: string }): string[] {
+/** The mode of a daemon with no upstream and no profile. */
+export type NoUpstreamMode = NonNullable<DaemonState['mode']>;
+
+/** The daemon's arguments after its entry: the mode, the gateway key, the state file, the port when given. */
+export function noUpstreamDaemonArgs(mode: NoUpstreamMode, opts: { port?: number; gatewayKey: string; stateFile: string }): string[] {
   return [
-    '--mode', 'local',
+    '--mode', mode,
     '--gateway-key', opts.gatewayKey,
     '--state-file', opts.stateFile,
     ...(opts.port ? ['--port', String(opts.port)] : []),
   ];
 }
+
+/** The daemon's arguments of the local mode. */
+export const localDaemonArgs = (opts: { port?: number; gatewayKey: string; stateFile: string }): string[] => noUpstreamDaemonArgs('local', opts);
 
 /**
  * The live local daemon of `state`: alive, `mode: 'local'`, and not of an older CLI by its version alone — a local
@@ -97,24 +103,26 @@ async function closeStartLog(log: Awaited<ReturnType<typeof openStartLog>>): Pro
 }
 
 /**
- * Stops whatever daemon runs and spawns the local one on `port` (a free one when that port is busy), with the gateway
- * key of the state left behind, else the shared one, then points Claude Code's OTLP endpoint at it. Writes no
- * connection record. Its stderr goes to the start log; a start that does not come up writes the failed-start record
+ * Stops whatever daemon runs and spawns the one of `mode` (local, or the ingest one) on `port` (a free one when that
+ * port is busy), with the gateway key of the state left behind, else the shared one, then points Claude Code's OTLP
+ * endpoint at it. Writes no connection record. Its stderr goes to the start log; a start that does not come up writes the failed-start record
  * (naming the start log only when it was opened) and rethrows its own error. A start log that does not close changes
  * neither outcome: the failure is logged. `unprovenPause` (the hook's start) is passed to the stop. Called under the
  * daemon lock.
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function spawnLocalDaemon(
+export async function spawnNoUpstreamDaemon(
+  mode: NoUpstreamMode,
   port: number,
-  { unprovenPause }: Pick<StopDaemonOptions, 'unprovenPause'> = {}
+  { unprovenPause, env }: Pick<StopDaemonOptions, 'unprovenPause'> & { env?: NodeJS.ProcessEnv } = {}
 ): Promise<DaemonState> {
   const gatewayKey = (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
   await stopDaemon({ unprovenPause });
   const log = await openStartLog();
   let state: DaemonState;
   try {
-    state = await launchDaemonProcess(localDaemonArgs({ port, gatewayKey, stateFile: DEFAULT_STATE_FILE }), log?.fd);
+    const args = noUpstreamDaemonArgs(mode, { port, gatewayKey, stateFile: DEFAULT_STATE_FILE });
+    state = env === undefined ? await launchDaemonProcess(args, log?.fd) : await launchDaemonProcess(args, log?.fd, env);
   } catch (err) {
     await closeStartLog(log);
     try {
@@ -133,11 +141,15 @@ export async function spawnLocalDaemon(
   return state;
 }
 
+/** Spawns the local daemon: {@link spawnNoUpstreamDaemon} in local mode. */
+export const spawnLocalDaemon = (port: number, opts: Pick<StopDaemonOptions, 'unprovenPause'> = {}): Promise<DaemonState> =>
+  spawnNoUpstreamDaemon('local', port, opts);
+
 /**
  * True while the failed-start record is younger than {@link START_FAILURE_PAUSE_MS}; a record dated later than now or
  * with an unparsable time does not pause.
  */
-async function startFailedRecently(): Promise<boolean> {
+export async function startFailedRecently(): Promise<boolean> {
   const failure = await readStartFailure();
   if (failure === null) return false;
   const age = Date.now() - Date.parse(failure.at);

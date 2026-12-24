@@ -3,11 +3,12 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { ConfigurationError } from '@/utils/errors.js';
-import { ownerHash } from '@/agents/core/evidence/api-identity.js';
+import { ownerHash, RECEIVER_OWNER_HASH } from '@/agents/core/evidence/api-identity.js';
 import {
   readBackgroundChoice,
   readStoredDestination,
   sameDestination,
+  writeIngestDestination,
   writeLocalFolderDestination,
   writeStoredDestination,
 } from '../stored-destination.js';
@@ -172,5 +173,109 @@ describe('background choice', () => {
     expect(existsSync(join(process.env.CODEMIE_HOME!, releasesBeforeLookAt.connectionRecord))).toBe(false);
     const settings = JSON.parse(readFileSync(join(process.env.CODEMIE_HOME!, releasesBeforeLookAt.syncSettings), 'utf-8')) as Record<string, unknown>;
     expect(settings).not.toHaveProperty(releasesBeforeLookAt.localKey);
+  });
+});
+
+describe('ingest destination', () => {
+  const ingest = { ingestUrl: 'https://ingest.example.com/v1/otlp', project: 'P', consent: 'yes' as const, receiverAssignsOwner: true };
+
+  it('round-trips as an ingest choice, stored reads none', async () => {
+    await writeIngestDestination(ingest);
+    const choice = await readBackgroundChoice();
+    expect(choice.kind).toBe('ingest');
+    if (choice.kind !== 'ingest') return;
+    expect(choice.value).toMatchObject(ingest);
+    expect(typeof choice.value.savedAt).toBe('number');
+    expect(JSON.parse(readFileSync(file, 'utf-8')).version).toBe(3);
+    expect(await readStoredDestination()).toEqual({ kind: 'none' });
+  });
+
+  it('accepts a record without project and consent', async () => {
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com', receiverAssignsOwner: false });
+    const choice = await readBackgroundChoice();
+    expect(choice.kind).toBe('ingest');
+  });
+
+  it.each([
+    ['userinfo url', { ingestUrl: 'https://u:p@ingest.example.com' }],
+    ['query url', { ingestUrl: 'https://ingest.example.com/x?token=1' }],
+    ['blank url', { ingestUrl: '  ' }],
+    ['bad consent', { consent: 'maybe' }],
+  ])('reads unreadable for a v3 record with %s and refuses to overwrite it', async (_n, patch) => {
+    writeFileSync(file, JSON.stringify({ version: 3, kind: 'ingest', ingestUrl: 'https://ingest.example.com', receiverAssignsOwner: true, savedAt: 1, ...patch }));
+    expect(await readBackgroundChoice()).toEqual({ kind: 'unreadable' });
+    await expect(writeIngestDestination(ingest)).rejects.toBeInstanceOf(ConfigurationError);
+  });
+
+  it('round-trips the ingest headers next to the URL, and a record without them has none', async () => {
+    await writeIngestDestination({ ...ingest, ingestHeaders: { Authorization: 'Bearer placeholder' } });
+    const choice = await readBackgroundChoice();
+    expect(choice.kind === 'ingest' && choice.value.ingestHeaders).toEqual({ Authorization: 'Bearer placeholder' });
+    expect(JSON.parse(readFileSync(file, 'utf-8')).ingestHeaders).toEqual({ Authorization: 'Bearer placeholder' });
+
+    await writeIngestDestination(ingest);
+    const plain = await readBackgroundChoice();
+    expect(plain.kind === 'ingest' && 'ingestHeaders' in plain.value).toBe(false);
+    expect('ingestHeaders' in JSON.parse(readFileSync(file, 'utf-8'))).toBe(false);
+  });
+
+  it.each([
+    ['a forbidden header', { Cookie: 'x' }],
+    ['a bad name', { 'A B': 'x' }],
+    ['a non-string value', { A: 1 }],
+    ['an array', ['A: 1']],
+  ])('reads unreadable for a v3 record with %s in its headers and refuses to overwrite it', async (_n, ingestHeaders) => {
+    writeFileSync(file, JSON.stringify({ version: 3, kind: 'ingest', ingestUrl: 'https://ingest.example.com', receiverAssignsOwner: true, savedAt: 1, ingestHeaders }));
+    expect(await readBackgroundChoice()).toEqual({ kind: 'unreadable' });
+    await expect(writeIngestDestination(ingest)).rejects.toBeInstanceOf(ConfigurationError);
+  });
+
+  it('refuses to save invalid headers', async () => {
+    await expect(writeIngestDestination({ ...ingest, ingestHeaders: { Cookie: 'x' } })).rejects.toBeInstanceOf(ConfigurationError);
+  });
+
+  it('preserves savedAt when re-saving unchanged ingestUrl, project, and consent (e.g. changing flushIntervalSeconds), and updates it when any of them changes', async () => {
+    const initialSavedAt = 1_700_000_000_000;
+    writeFileSync(
+      file,
+      JSON.stringify({ version: 3, kind: 'ingest', ...ingest, savedAt: initialSavedAt })
+    );
+
+    // Changing flushIntervalSeconds or headers with canonical equivalent URL/project preserves savedAt.
+    await writeIngestDestination({
+      ingestUrl: 'https://INGEST.example.com/v1/otlp/',
+      project: ' p ',
+      consent: 'yes',
+      receiverAssignsOwner: true,
+      flushIntervalSeconds: 15,
+      ingestHeaders: { Authorization: 'Bearer placeholder' },
+    });
+    const preserved = await readBackgroundChoice();
+    expect(preserved.kind === 'ingest' && preserved.value.savedAt).toBe(initialSavedAt);
+    expect(preserved.kind === 'ingest' && preserved.value.flushIntervalSeconds).toBe(15);
+
+    // Changing consent refreshes savedAt.
+    await writeIngestDestination({ ...ingest, consent: 'no' });
+    const changedConsent = await readBackgroundChoice();
+    expect(changedConsent.kind).toBe('ingest');
+    if (changedConsent.kind !== 'ingest') return;
+    expect(changedConsent.value.savedAt).toBeGreaterThan(initialSavedAt);
+
+    // Changing project refreshes savedAt.
+    const afterConsent = changedConsent.value.savedAt;
+    await writeIngestDestination({ ...ingest, consent: 'no', project: 'Q' });
+    const changedProject = await readBackgroundChoice();
+    expect(changedProject.kind === 'ingest' && changedProject.value.savedAt).toBeGreaterThan(afterConsent);
+
+    // Changing ingestUrl refreshes savedAt.
+    const afterProject = changedProject.kind === 'ingest' ? changedProject.value.savedAt : afterConsent;
+    await writeIngestDestination({ ...ingest, consent: 'no', project: 'Q', ingestUrl: 'https://other.example.com/v1/otlp' });
+    const changedUrl = await readBackgroundChoice();
+    expect(changedUrl.kind === 'ingest' && changedUrl.value.savedAt).toBeGreaterThan(afterProject);
+  });
+
+  it('exposes a receiver owner hash no email can produce', () => {
+    expect(RECEIVER_OWNER_HASH).toMatch(/^[0-9a-f]{64}$/);
+    expect(ownerHash('user@example.com')).not.toBe(RECEIVER_OWNER_HASH);
   });
 });

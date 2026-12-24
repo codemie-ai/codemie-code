@@ -275,6 +275,8 @@ export interface SessionPolicy {
 export interface PolicyInput {
   hooksSize: number;
   hooksOnlyAllowed: boolean;
+  /** The session belongs to the ingest collection: with no project it is sent without one, never discarded. */
+  unboundSends?: boolean;
 }
 
 const DISCARD: StreamPolicy = { kind: 'discard' };
@@ -297,8 +299,9 @@ export function evaluateProjectPolicy(status: SessionStatus, input: PolicyInput)
   }
 
   if (gate.state === 'unbound') {
-    // AC8: an evidence session without a project is sent without Project headers, never discarded locally.
-    if (status.sendMode === 'evidence') {
+    // AC8: an evidence session without a project is sent without Project headers, never discarded locally; so is an
+    // ingest session, which has no project to wait for.
+    if (status.sendMode === 'evidence' || input.unboundSends) {
       const send: StreamPolicy = { kind: 'send', project: '' };
       return { state: 'unbound', hooks: send, otel: send, sealed: false };
     }

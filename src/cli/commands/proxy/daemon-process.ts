@@ -21,20 +21,34 @@ export function daemonEntry(): string {
   return join(getDirname(import.meta.url), '../../../../bin/proxy-daemon.js');
 }
 
+/** Thrown when the spawned proxy daemon process does not write a live state file within DAEMON_READY_TIMEOUT_MS. */
+export class DaemonStartTimeoutError extends ToolExecutionError {
+  constructor(timeoutMs: number) {
+    super(
+      'proxy-daemon',
+      `Daemon failed to start within ${timeoutMs / 1000} seconds. Check logs: ~/.codemie/logs/`
+    );
+    this.name = 'DaemonStartTimeoutError';
+  }
+}
+
 /**
  * Spawns the daemon's entry with `args` and waits up to DAEMON_READY_TIMEOUT_MS for the state its process writes,
  * which it answers, the failed-start record removed. `stderrFd`, an open file, takes the child's stderr; without it
  * stderr is ignored. A child slower than that is left running (the next start adopts it) and a timeout is thrown.
  */
-export async function launchDaemonProcess(args: string[], stderrFd?: number): Promise<DaemonState> {
+export async function launchDaemonProcess(
+  args: string[],
+  stderrFd?: number,
+  env?: NodeJS.ProcessEnv
+): Promise<DaemonState> {
   const stateFile = DEFAULT_STATE_FILE;
   // The child's pid is the one its daemon writes into the state: a state naming another pid is another daemon.
   // A failed spawn returns -1, which no state names, so it ends in the timeout below.
-  const pid = spawnDetached(
-    process.execPath,
-    [daemonEntry(), ...args],
-    stderrFd === undefined ? {} : { stdio: ['ignore', 'ignore', stderrFd] }
-  );
+  const pid = spawnDetached(process.execPath, [daemonEntry(), ...args], {
+    ...(stderrFd === undefined ? {} : { stdio: ['ignore', 'ignore', stderrFd] }),
+    ...(env === undefined ? {} : { env }),
+  });
 
   const attempts = DAEMON_READY_TIMEOUT_MS / DAEMON_READY_POLL_INTERVAL_MS;
   for (let i = 0; i < attempts; i++) {
@@ -46,10 +60,7 @@ export async function launchDaemonProcess(args: string[], stderrFd?: number): Pr
     }
   }
 
-  throw new ToolExecutionError(
-    'proxy-daemon',
-    `Daemon failed to start within ${DAEMON_READY_TIMEOUT_MS / 1000} seconds. Check logs: ~/.codemie/logs/`
-  );
+  throw new DaemonStartTimeoutError(DAEMON_READY_TIMEOUT_MS);
 }
 
 /** A local start that did not come up: when (ISO), why (one line), and the file the child's stderr went to, when this start opened one. */

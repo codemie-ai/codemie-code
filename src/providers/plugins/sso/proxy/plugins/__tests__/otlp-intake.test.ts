@@ -232,3 +232,73 @@ describe('createOtlpIntake — session proxy with a launch key', () => {
     expect(await readdir(spool)).not.toContain(spoolSegment(CONFIG_DEST));
   });
 });
+
+describe('createOtlpIntake — ingest daemon intake', () => {
+  const DEST = { project: '', environmentUrl: 'https://ingest.example.com/api', owner: 'receiver', collection: 'ingest' as const };
+  let home: string;
+
+  beforeEach(async () => {
+    home = await mkdtemp(join(tmpdir(), 'otlp-intake-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+  });
+
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await logger.close();
+    await rm(home, { recursive: true, force: true });
+  });
+
+  const request = (): ProxyContext => ({
+    method: 'POST',
+    url: '/v1/analytics/hooks',
+    headers: {},
+    requestBody: Buffer.from(JSON.stringify({ agentName: 'claude-code-otlp', hookEvents: [{ session_id: SESSION, type: 'agent.tool.end' }] })),
+    metadata: { gatewayKeyValidated: true },
+  } as unknown as ProxyContext);
+
+  it('claims the session for the ingest destination (collection ingest) and spools it into that segment', async () => {
+    const intake = createOtlpIntake({
+      projectNamesOf: () => undefined,
+      afterHooksWrite: vi.fn(),
+      recordStampLoss: vi.fn(async () => undefined),
+      ingestDestination: async () => DEST,
+    });
+    const res = fakeResponse();
+
+    await intake.handleHooks(request(), res);
+
+    const segment = spoolSegment(DEST);
+    expect(res.statusCode).toBe(202);
+    expect(await readdir(join(home, 'proxy', 'otlp-spool', segment))).toContain(`${SESSION}.hooks.ndjson`);
+    expect(JSON.parse(await readFile(join(home, 'proxy', 'otlp-spool', `${SESSION}.destination.json`), 'utf-8'))).toEqual(DEST);
+  });
+
+  it('still needs the gateway key', async () => {
+    const intake = createOtlpIntake({
+      projectNamesOf: () => undefined,
+      afterHooksWrite: vi.fn(),
+      recordStampLoss: vi.fn(async () => undefined),
+      ingestDestination: async () => DEST,
+    });
+    const res = fakeResponse();
+
+    await intake.handleHooks({ ...request(), metadata: {} } as ProxyContext, res);
+
+    expect(res.statusCode).toBe(401);
+  });
+
+  it('a record that no longer names an ingest URL spools nothing and is not accepted', async () => {
+    const intake = createOtlpIntake({
+      projectNamesOf: () => undefined,
+      afterHooksWrite: vi.fn(),
+      recordStampLoss: vi.fn(async () => undefined),
+      ingestDestination: async () => undefined,
+    });
+    const res = fakeResponse();
+
+    await intake.handleHooks(request(), res);
+
+    expect(res.statusCode).toBe(500);
+    expect(await readdir(join(home, 'proxy', 'otlp-spool')).catch(() => [])).toEqual([]);
+  });
+});

@@ -7,6 +7,9 @@ import {
   type NamespaceId,
 } from '../policy-cache.js';
 import { evidenceDir } from '@/agents/core/evidence/record-store.js';
+import { CLI_ANALYTICS_BASE } from '../../../../sso.http-client.js';
+
+const ROUTE_BASE = `https://a.example.com/api${CLI_ANALYTICS_BASE}`;
 
 // Lets one test land a concurrent save between a refresh's own save and its readback; inert otherwise.
 const concurrentSave = vi.hoisted(() => ({ laterBy: 0 }));
@@ -36,7 +39,7 @@ const json = (status: number, body: unknown, ct = 'application/json') =>
   (async () => new Response(typeof body === 'string' ? body : JSON.stringify(body), { status, headers: { 'content-type': ct } })) as unknown as typeof fetch;
 const okFetch = json(200, { organizations: ['Org A'], version: 'v1' });
 const run = (fetchImpl: typeof fetch, now: number, id = ns, headers: Record<string, string> | null = auth, force = false) =>
-  refreshPolicy(id, { baseUrl: 'https://a.example.com/api/', headers, fetchImpl, now, force });
+  refreshPolicy(id, { routeBase: ROUTE_BASE, headers, fetchImpl, now, force });
 
 beforeEach(() => { home = mkdtempSync(join(tmpdir(), 'pol-')); saved = process.env.CODEMIE_HOME; process.env.CODEMIE_HOME = home; });
 afterEach(() => { if (saved === undefined) delete process.env.CODEMIE_HOME; else process.env.CODEMIE_HOME = saved; rmSync(home, { recursive: true, force: true }); });
@@ -149,7 +152,7 @@ describe('policy-cache', () => {
       try {
         concurrentSave.laterBy = 1000;
         const f = json(200, { organizations: [], version: 'v1', publication_contracts: ['1'] });
-        const s = await refreshPolicy(ns, { baseUrl: 'https://a.example.com/api/', headers: auth, fetchImpl: f, needContract });
+        const s = await refreshPolicy(ns, { routeBase: ROUTE_BASE, headers: auth, fetchImpl: f, needContract });
         expect(s).toMatchObject({ usable: true, capability: 'evidence', policy: { version: 'v1' } });
         // a file stamped later than the caller's clock stays unusable for an injected earlier now
         expect((await getPolicyState(ns, { now: T0 })).usable).toBe(false);
@@ -173,7 +176,7 @@ describe('policy-cache', () => {
       }) as unknown as typeof fetch;
       const calls = Array.from({ length: count }, async (_v, i) => {
         await sleep(i * step);
-        return refreshPolicy(ns, { baseUrl: 'https://a.example.com/api/', headers: auth, fetchImpl: delayed((count - i) * step), needContract });
+        return refreshPolicy(ns, { routeBase: ROUTE_BASE, headers: auth, fetchImpl: delayed((count - i) * step), needContract });
       });
       const states = await Promise.all(calls);
       for (const s of states) expect(s).toMatchObject({ usable: true, capability: 'evidence' });
@@ -204,7 +207,7 @@ describe('policy-cache', () => {
 
 describe('policy-cache publication contracts', () => {
   const withList = json(200, { organizations: ['Org A'], version: 'v1', publication_contracts: ['1'] });
-  const opts = (now: number, fetchImpl: typeof fetch) => ({ baseUrl: 'https://a.example.com/api/', headers: auth, fetchImpl, now, needContract: true });
+  const opts = (now: number, fetchImpl: typeof fetch) => ({ routeBase: ROUTE_BASE, headers: auth, fetchImpl, now, needContract: true });
 
   it('no list: one refresh, then backoff holds; never advertised', async () => {
     let calls = 0;

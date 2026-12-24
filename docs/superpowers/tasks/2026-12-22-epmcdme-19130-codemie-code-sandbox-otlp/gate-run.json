@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19130-CodeMinions-session-analytics-in-chat",
+  "head": "de7609cff02a08b7242ebf89c253932227cf4351",
+  "runner": "npm",
+  "started_at": "2026-12-22T20:30:29Z",
+  "completed_at": "2026-12-22T20:30:55Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4175,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "prices-check",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 133,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "Part of the npm run ci chain in package.json; not in the guide list."
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2907,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4066,
+      "command": "npm run typecheck",
+      "exit_code": 0,
+      "notes": "Same command as the .husky/pre-commit typecheck step, so the hook is covered by this gate."
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6440,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npx vitest run --project unit",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. Runs locally with: npx vitest run --project unit"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npx vitest run --project cli",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. Runs locally with: npx vitest run --project cli"
+    },
+    {
+      "id": "orca-plugin",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "npm run test:orca-plugin",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. Runs locally with: npm run test:orca-plugin"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npm run validate:secrets",
+      "exit_code": null,
+      "notes": "user decision: Docker stopped. Also the pre-commit hook's validate:secrets step. Needs Docker running locally; CI secrets-detection job is still owed."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 329,
+      "command": "npx --no -- commitlint --from 9ee7ab7585d34aa98ec31d615c58d73ef539973c --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": "Covers the 10 branch commits (merge base to HEAD), not only HEAD~1..HEAD as in commitlint:last. Also the commit-msg hook's check."
+    },
+    {
+      "id": "check-pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7046,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "command": "npx lint-staged",
+      "exit_code": null,
+      "notes": "No staged files in the worktree, so the eslint step has nothing to check; lint gate covers the full tree. Its vitest step is user decision: tests run on CI."
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npm run ci",
+      "exit_code": null,
+      "notes": "user decision: tests run on CI. Its non-test steps (license-check, prices:check, lint, build) were run individually above and passed."
+    },
+    {
+      "id": "secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "CI reusable workflow (codemie-ai/ci-workflows) runs remotely; not reachable locally."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "CodeQL analysis workflow runs on GitHub, not locally."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "PR title check needs an open PR; runs in CI."
+    },
+    {
+      "id": "publish",
+      "source": "ci",
+      "status": "N/A",
+      "notes": "Manual release workflow (workflow_dispatch), not a merge gate."
+    }
+  ],
+  "failures": {},
+  "notes": "Outcome PASSED under the user's waiver: unit, integration, orca-plugin, full-ci and lint-staged (vitest) are not run locally and run on CI. secrets (gitleaks) is not run because Docker is stopped by user decision. Every gate that ran passed."
+}

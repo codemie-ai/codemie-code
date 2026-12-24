@@ -248,6 +248,79 @@ describe('disconnectTargets', () => {
   });
 });
 
+describe('disconnectTargets — an ingest connect', () => {
+  it('leaves no CodeMie env keys or hook entries in settings.json, stops the ingest daemon and removes the record', async () => {
+    vi.resetModules();
+    const home = await mkdtemp(join(tmpdir(), 'disconnect-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+    vi.stubEnv('HOME', home);
+    vi.stubEnv('USERPROFILE', home);
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stopIngestDaemon = vi.fn(async () => true);
+    vi.doMock('../ingest-daemon.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../ingest-daemon.js')>()),
+      stopIngestDaemon,
+    }));
+    try {
+      const { writeIngestDestination, storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      const { writeClaudeCodeOtlpConfig } = await import('../connectors/claude-code-otlp.js');
+      const { getClaudeSettingsPath } = await import('@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js');
+      await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', project: 'p', receiverAssignsOwner: true });
+      await writeClaudeCodeOtlpConfig({ daemon: { url: 'http://127.0.0.1:4999', gatewayKey: 'codemie-proxy' } });
+      const { readFile } = await import('node:fs/promises');
+      expect(await readFile(getClaudeSettingsPath(), 'utf-8')).toContain('OTEL_EXPORTER_OTLP_ENDPOINT');
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: { claudeCodeOtlp: true } });
+
+      const after = await readFile(getClaudeSettingsPath(), 'utf-8').catch(() => '');
+      expect(after).not.toMatch(/OTEL_|CODEMIE|codemie/);
+      expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+      const { existsSync } = await import('node:fs');
+      expect(existsSync(storedDestinationPath())).toBe(false);
+    } finally {
+      log.mockRestore();
+      vi.doUnmock('../ingest-daemon.js');
+      vi.unstubAllEnvs();
+      await (await import('@/utils/logger.js')).logger.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+
+  it('a project-scoped removal that leaves other projects tracked keeps the daemon and the record', async () => {
+    vi.resetModules();
+    const home = await mkdtemp(join(tmpdir(), 'disconnect-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', join(home, '.codemie'));
+    const log = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const stopIngestDaemon = vi.fn(async () => true);
+    vi.doMock('../ingest-daemon.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../ingest-daemon.js')>()),
+      stopIngestDaemon,
+    }));
+    vi.doMock('../connectors/claude-code-otlp.js', () => ({
+      removeClaudeCodeOtlpConfig: vi.fn().mockResolvedValue({ removed: true, path: '/s.json', mode: 'entry-removed', allowlist: ['/other'] }),
+    }));
+    try {
+      const { writeIngestDestination, storedDestinationPath } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', project: 'p', receiverAssignsOwner: true });
+      const { disconnectTargets } = await import('../disconnect-orchestrator.js');
+
+      await disconnectTargets({ targets: { claudeCodeOtlp: true }, scope: 'project' });
+
+      expect(stopIngestDaemon).not.toHaveBeenCalled();
+      const { existsSync } = await import('node:fs');
+      expect(existsSync(storedDestinationPath())).toBe(true);
+    } finally {
+      log.mockRestore();
+      vi.doUnmock('../ingest-daemon.js');
+      vi.doUnmock('../connectors/claude-code-otlp.js');
+      vi.unstubAllEnvs();
+      await (await import('@/utils/logger.js')).logger.close();
+      await rm(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    }
+  });
+});
+
 describe('disconnectTargets — the analytics aggregates', () => {
   const CLAUDE = { claudeDesktop: true, vscodeClaudeCode: true, claudeCodeOtlp: true };
   let home: string;

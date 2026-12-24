@@ -22,7 +22,7 @@ import {
 import { bindingLabel, type ProjectBindingState } from './project-binding.js';
 import { envKeyId, isFromDotenv, recordDotenvValues } from './model-origin.js';
 import { writeJsonFileAtomic } from './atomic-write.js';
-import { ProviderRegistry } from '../providers/index.js';
+import { ProviderRegistry } from '../providers/templates.js';
 import { getCodemieHome, getCodemiePath } from './paths.js';
 import { ConfigurationError } from './errors.js';
 import { logger } from './logger.js';

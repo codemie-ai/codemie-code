@@ -1,0 +1,61 @@
+{
+  "schema": 1,
+  "task": "Make `codemie proxy connect --claude-otlp` usable non-interactively and credential-less inside the CodeMinions sandbox under claude-agent-acp, sending to a platform-defined endpoint, with local behaviour unchanged.",
+  "generated": "2026-12-22T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 5, "label": "XL" },
+    "technical_risk":       { "score": 6, "label": "XXL" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 4, "label": "L" },
+    "affected_layers":      { "score": 6, "label": "XXL" }
+  },
+  "total": 32,
+  "size": "XXL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the connect orchestrator (proxy/connect-orchestrator.ts), the Claude settings connector, the daemon and SSO proxy, the OTLP intake and spool, the forwarder, the hook adapter (claude-code-otlp plugin), evidence identity and consent, and the sibling codeminions-runtime sandbox (claude-agent-acp env and settings). Cross-system: the platform endpoint is a shared contract with the backend. Scored XXL." },
+    { "dimension": "requirements_clarity", "reason": "Several gaps the technical analysis could not close: the backend worker's analytics entry point (repo codemie, not read), the shared contract file with EPMCDME-19144 (not identified), whether Claude over ACP reads the connect-written settings env and hooks (adapter not installed locally), session.id behaviour after resume (D7), and what 'local launch' means for parity (AC1/AC2). Scored XL, not XXL: the story ACs are enumerated (AC1, AC2, AC5, AC6, AC7), the gaps are discoverable by spikes." },
+    { "dimension": "technical_risk", "reason": "Security-sensitive and novel: five credential-coupling points (connect verifySsoCredentials, SSOProxy.start, hook currentEvidenceIdentity and ensureProxyAuth, forwarder forwardingLogin, authHeadersFor) would all need a credential-less mode, and no credential-less send exists today. Auth red flag applied. External dependency of unknown reliability (ACP adapter 0.108.0 behaviour, backend endpoint). Resend/double-count (AC6) and session identity (AC5) have no test coverage for ACP. No exact precedent. Scored XXL." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 12-16 modified files across src/cli/commands/proxy, connectors, otlp-spool (forwarder, classification, tick-processor), plugins/sso proxy, claude-code-otlp plugin and evidence modules, plus new tests and sandbox-side files in codeminions-runtime. Estimate, since the analysis gives no exact list. Scored XL." },
+    { "dimension": "dependencies", "reason": "No new packages identified. Config and environment changes: settings.json env and hooks, CODEMIE_* variables, sandbox image install of codemie-code, and a compatibility check against the pinned @agentclientprotocol/claude-agent-acp@0.108.0. Scored L." },
+    { "dimension": "affected_layers", "reason": "CLI command layer, connector/config writer, proxy daemon and OTLP intake, spool/forwarder, hook adapter and identity, plus Infrastructure (sandbox image in codeminions-runtime) and External (platform analytics endpoint). Crosses codebases (codemie-code, codeminions-runtime, backend codemie). Scored XXL." }
+  ],
+  "red_flags_applied": [
+    "Component Scope held at XXL: integration with a new external platform endpoint and cross-system work across three repos",
+    "Technical Risk held at XXL: authentication/credential model change (security-sensitive); external dependency of unknown reliability",
+    "Affected Layers held at XXL: cross-codebase work plus external integration",
+    "Component Scope touches core shared utilities (forwarder, evidence identity, hook gate) used by local launch and Copilot connectors"
+  ],
+  "split_recommendation": {
+    "strategy": "by-component",
+    "secondary_strategy": null,
+    "ordering_note": "Foundation first: the codemie-code slice (credential-less connect, daemon start, hook gate, forwarder auth and endpoint contract) must land before the codeminions-runtime slice that wires the sandbox image and agent settings. Confirm the backend analytics entry point and the EPMCDME-19144 contract before starting the codemie-code slice. The backend repo is not a slice in this run; it is a prerequisite contract to verify.",
+    "slices": [
+      {
+        "title": "Credential-less non-interactive connect and send in codemie-code",
+        "slice_slug": "codemie-credential-less-send",
+        "component": "codemie-code",
+        "feature": "sandbox-claude-otlp",
+        "scope": "Make proxy connect --claude-otlp non-interactive and credential-less (no SSO login required for connect, daemon start, hook gate, or forwarder), sending to a platform-defined endpoint and headers, with local behaviour and local-launch parity (AC1, AC2, AC6, AC7) unchanged.",
+        "depends_on": null
+      },
+      {
+        "title": "Sandbox wiring and ACP verification in codeminions-runtime",
+        "slice_slug": "sandbox-acp-wiring",
+        "component": "codeminions-runtime",
+        "feature": "sandbox-claude-otlp",
+        "scope": "Install codemie-code in the sandbox image, write the agent-user Claude settings (OTel env, hooks) for the claude-agent-acp route, and verify with the pinned adapter that OTLP reaches the proxy and session.id behaves on resume (AC5).",
+        "depends_on": "Credential-less non-interactive connect and send in codemie-code"
+      }
+    ]
+  }
+}

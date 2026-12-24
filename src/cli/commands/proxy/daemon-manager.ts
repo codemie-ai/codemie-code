@@ -44,8 +44,11 @@ export interface DaemonState {
   heldRetentionMs?: number;
   /** When the daemon noticed Claude Desktop connected to it; absent while it is not. Written by the daemon alone. */
   desktopConnectedSince?: string;
-  /** `'local'` for the daemon of the local folder (no upstream, no profile); absent for a daemon of a profile. */
-  mode?: 'local';
+  /**
+   * `'local'` for the daemon of the local folder, `'ingest'` for the credential-less daemon that sends to an ingest URL
+   * (neither has an upstream or a profile); absent for a daemon of a profile.
+   */
+  mode?: 'local' | 'ingest';
   startedAt: string;
   // Health tracking (written by the daemon's watcher; all optional and
   // backward-compatible — absent means "unknown / assume ok").

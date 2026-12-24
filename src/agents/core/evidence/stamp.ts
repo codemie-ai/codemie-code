@@ -13,8 +13,9 @@ import { canonicalizePath } from '../project-allowlist.js';
 import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
-import { NO_DESTINATION_HOLD, spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { NO_DESTINATION_HOLD, spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readStoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { readConnectionRecord } from '@/cli/commands/proxy/daemon-manager.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 
@@ -29,6 +30,8 @@ export interface EvidenceInputs {
   agent?: 'copilot-cli-otlp';
   /** A fresh session's start: its login may be resolved from the recorded profile while the daemon has no state yet. */
   recoverWithoutDaemon?: true;
+  /** The ingest collection's owner-keyed identity (receiver-assigned owner): the record is keyed by it, no login is read. */
+  ingestIdentity?: { api_identity: string; owner_hash: string };
 }
 
 /**
@@ -39,7 +42,7 @@ export interface EvidenceInputs {
  */
 export type StampResult =
   /** `fp`: fingerprint of the login the record was keyed with, so held events can be bound to it; `credentials`: that login, for the event identity. */
-  | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOAuth }
+  | { ok: true; record: EvidenceRecord; fp: string; credentials?: SSOAuth }
   | { ok: false; reason: string; detail?: string; pending?: { fp: string; fields: PendingFields } };
 
 /** `detail` of a stamp refused because the proxy profile's analytics project could not be looked up (no record is made). */
@@ -209,49 +212,62 @@ export async function stampEvidence(
   const sessionId = context.sessionId;
   if (!sessionId) return { ok: false, reason: 'session_id_absent' };
   try {
-    const auth = await resolveHookCredentials({
-      recordedProfile: inputs.recoverWithoutDaemon === true,
-      ...(context.destination ? { destination: context.destination } : {}),
-    });
-    const sessionProxy = context.destination?.source === 'session-proxy';
-    if (!auth?.apiUrl) {
-      return { ok: false, reason: 'no_credentials', ...(await pendingForDestination(context, inputs, sessionId, policy)) };
-    }
-    const email = resolveEmailFromCredentials(auth);
-    if (!email) {
-      const pending = sessionProxy
-        ? await pendingForDestination(context, inputs, sessionId, policy)
-        : await pendingFor(auth, context, inputs, sessionId, policy);
-      return { ok: false, reason: 'no_owner', ...pending };
-    }
+    const ingest = inputs.ingestIdentity;
+    let auth: SSOAuth | null = null;
     let api: string;
-    try {
-      api = apiIdentity(auth.apiUrl);
-    } catch {
-      return { ok: false, reason: 'api_url_unparsable' };
+    let owner: string;
+    let fp: string;
+    if (ingest) {
+      api = ingest.api_identity;
+      owner = ingest.owner_hash;
+      fp = spoolSegment({ environmentUrl: api, owner });
+    } else {
+      auth = await resolveHookCredentials({
+        recordedProfile: inputs.recoverWithoutDaemon === true,
+        ...(context.destination ? { destination: context.destination } : {}),
+      });
+      const sessionProxy = context.destination?.source === 'session-proxy';
+      if (!auth?.apiUrl) {
+        return { ok: false, reason: 'no_credentials', ...(await pendingForDestination(context, inputs, sessionId, policy)) };
+      }
+      const email = resolveEmailFromCredentials(auth);
+      if (!email) {
+        const pending = sessionProxy
+          ? await pendingForDestination(context, inputs, sessionId, policy)
+          : await pendingFor(auth, context, inputs, sessionId, policy);
+        return { ok: false, reason: 'no_owner', ...pending };
+      }
+      try {
+        api = apiIdentity(auth.apiUrl);
+      } catch {
+        return { ok: false, reason: 'api_url_unparsable' };
+      }
+      owner = ownerHash(email);
+      fp = credentialFingerprint(auth);
     }
+    const credentials = auth ? { credentials: auth } : {};
 
-    const key = recordKey(api, ownerHash(email), sessionId);
+    const key = recordKey(api, owner, sessionId);
     const found = await readRecord(key);
     if (found) {
       if (found.kind !== 'created' && found.kind !== 'existing') return { ok: false, reason: found.kind };
       await touch(key);
-      return { ok: true, record: found.record, fp: credentialFingerprint(auth), credentials: auth };
+      return { ok: true, record: found.record, fp, ...credentials };
     }
 
     const hookFields = await hookTimeFields(context, inputs, sessionId, api, policy);
     // Explicit work consent is frozen as a path-free reference; only the new contract carries it, and only with a project.
     const consent_ref = hookFields.funding_route !== undefined && hookFields.project
-      ? await resolveConsent({ owner_hash: ownerHash(email), api_identity: api, project: hookFields.project, proxyProject: isProxyOrigin(hookFields) }, context.cwd)
+      ? await resolveConsent({ owner_hash: owner, api_identity: api, project: hookFields.project, proxyProject: isProxyOrigin(hookFields) }, context.cwd)
       : undefined;
-    const fields = await withSessionFolder({ ...hookFields, ...(consent_ref ? { consent_ref } : {}), owner_hash: ownerHash(email) }, context.cwd);
+    const fields = await withSessionFolder({ ...hookFields, ...(consent_ref ? { consent_ref } : {}), owner_hash: owner }, context.cwd);
     let created = await createOrRead(key, fields);
     if (created.kind === 'evidence_capacity') {
       // At the cap: evict idle records whose sessions have no undelivered spool now, not at the next sweep.
       const { pendingSpoolSessionIds } = await import('@/providers/plugins/sso/proxy/plugins/otlp-spool/sweep.js');
       created = await createOrRead(key, fields, { pendingSessionIds: await pendingSpoolSessionIds() });
     }
-    if (created.kind === 'created' || created.kind === 'existing') return { ok: true, record: created.record, fp: credentialFingerprint(auth), credentials: auth };
+    if (created.kind === 'created' || created.kind === 'existing') return { ok: true, record: created.record, fp, ...credentials };
     const detail = 'reason' in created && created.reason !== created.kind ? created.reason : undefined;
     return { ok: false, reason: created.kind, ...(detail ? { detail } : {}) };
   } catch (error) {

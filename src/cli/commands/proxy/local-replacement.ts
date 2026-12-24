@@ -27,6 +27,19 @@ export async function isLocalFolderMachine(): Promise<boolean> {
 }
 
 /**
+ * A profile daemon is refused on a machine whose background record is an ingest URL: it would send as the ingest
+ * sender until the next hook replaced it. `proxy connect` replaces the ingest record; `start | restart --profile` does not.
+ * @throws {ConfigurationError} when the record is an ingest one
+ */
+export async function refuseProfileOverIngest(command: string): Promise<void> {
+  if ((await readBackgroundChoice()).kind !== 'ingest') return;
+  throw new ConfigurationError(
+    `This machine collects through an ingest URL (credential-less connect), which \`${command}\` does not replace. ` +
+      'Run `codemie proxy connect` to switch to a CodeMie login. Nothing was changed.'
+  );
+}
+
+/**
  * Shows that the project replaces the local folder and asks (`y/N`); `--yes` answers yes. With no terminal and no
  * `--yes` it throws a `ConfigurationError`: nothing changes. Answers whether to go on.
  */

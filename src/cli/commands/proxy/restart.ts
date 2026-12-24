@@ -10,6 +10,7 @@ import {
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { moveClientsToNamedKeys, requestedDaemonPort } from './connect-orchestrator.js';
@@ -24,7 +25,7 @@ import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
-import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
+import { isLocalFolderMachine, projectReplacingLocalFolder, refuseProfileOverIngest, replaceLocalFolder } from './local-replacement.js';
 import { profileConfigOfRecord, type LoadedProfileConfig } from './connect-destination.js';
 import { profileDirToRecord } from './profile-scope.js';
 
@@ -261,6 +262,7 @@ function daemonChanged(
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function restartProxy(opts: ProxyRestartOptions): Promise<void> {
+  if (opts.profile !== undefined) await refuseProfileOverIngest(`codemie proxy restart --profile ${opts.profile}`);
   const before = await readDaemonStatus();
   // Over the local folder `--profile` replaces it with the profile's project, asked before anything changes.
   let replacing: Replacing;
@@ -271,7 +273,7 @@ export async function restartProxy(opts: ProxyRestartOptions): Promise<void> {
     replacing = asked;
   }
   // A live local daemon has no profile to preserve: it is replaced by the profile's, as a stopped daemon is started.
-  const local = before.state?.mode === 'local';
+  const local = before.state !== null && !isProfileDaemon(before.state);
   const run = before.running && before.state && !local
     ? await prepareRunning(before.state, opts, replacing)
     : await prepareStopped(opts, replacing);

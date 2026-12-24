@@ -10,6 +10,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
+import { loginSender } from '../sender.js';
 import { join } from 'node:path';
 import { toSSOAuth } from '../../../../auth/selection.js';
 import type { SSOAuth } from '../../../../auth/types.js';
@@ -106,7 +107,7 @@ describe('owner-pending replay records the session destination (EPMCDME-18448)',
       expect(await destinationOf('s-held')).toEqual(DEST);
       const { resolveSessionEndpoint } = await import('../classification.js');
       const { withSpoolSegment } = await import('../spool-paths.js');
-      const endpoint = await withSpoolSegment(segment, () => resolveSessionEndpoint('s-held', login));
+      const endpoint = await withSpoolSegment(segment, () => resolveSessionEndpoint('s-held', loginSender(login, segment)));
       expect(endpoint).not.toBeNull();
       expect(endpoint?.project).toBe(DEST.project);
     });
@@ -122,7 +123,7 @@ describe('owner-pending replay records the session destination (EPMCDME-18448)',
       expect(await destinationOf('s-held')).toBeNull();
       const { resolveSessionEndpoint } = await import('../classification.js');
       const { withSpoolSegment } = await import('../spool-paths.js');
-      expect(await withSpoolSegment(segment, () => resolveSessionEndpoint('s-held', login))).toBeNull();
+      expect(await withSpoolSegment(segment, () => resolveSessionEndpoint('s-held', loginSender(login, segment)))).toBeNull();
     });
 
     it('should not replace a destination already recorded for the session', async () => {

@@ -23,8 +23,8 @@ import type {
   UserPromptSubmitHookInput,
   UserPromptSubmitHookSpecificOutput,
 } from '@anthropic-ai/claude-agent-sdk';
-import { type AuthGateResult, ensureCodeMieSsoAuthOrWait } from '@/providers/plugins/sso/sso.auth-gate.js';
-import { describeLogin, SSO_LOGIN_WAIT_MS } from '@/providers/plugins/sso/sso.detached-login.js';
+import { ProviderRegistry } from '@/providers/templates.js';
+import type { AuthGateResult } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { logger } from '@/utils/logger.js';
 import { isValidUuid } from '@/utils/paths.js';
@@ -69,7 +69,6 @@ import {
   type SubagentFile,
 } from './transcript/orchestrator.js';
 import { readForkedSkillMarker, readSubagentMeta, resolveSubagentSkill, subagentFilePath } from './transcript/subagent-usage.js';
-import { ProviderRegistry } from '@/providers/index.js';
 import type { EvidenceInputs } from '@/agents/core/evidence/stamp.js';
 import {
   fundingRoute,
@@ -294,7 +293,7 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
         if (hookInput.hook_event_name === 'UserPromptSubmit') {
           this.promptAuthResult = await this.ensureProxyAuth();
           if (!this.promptAuthResult.ok) {
-            const decision = this.promptAuthBlock(this.promptAuthResult);
+            const decision = await this.promptAuthBlock(this.promptAuthResult);
             logger.error(`[${this.name}] Blocking prompt: ${decision.reason}`);
             this.emitBlock(decision);
             return 'stop';
@@ -797,6 +796,9 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
   private async ensureProxyAuth(): Promise<AuthGateResult> {
     // The session's profile, not the cwd's: the hook follows the agent into subdirectories (EPMCDME-16308).
     const profile = await resolveHookAuthProfile();
+    // The sign-in modules are loaded here, on the one path that signs in: they pull in the SSO stack and the prompt library.
+    const { ensureCodeMieSsoAuthOrWait } = await import('@/providers/plugins/sso/sso.auth-gate.js');
+    const { SSO_LOGIN_WAIT_MS } = await import('@/providers/plugins/sso/sso.detached-login.js');
     // Settings written before the 180s prompt timeout keep the 30s default: never outwait the installed timeout.
     const timeoutMs = ((await readPromptHookTimeoutSeconds()) ?? LEGACY_HOOK_TIMEOUT_SECONDS) * 1000;
     const waitMs = Math.max(0, Math.min(SSO_LOGIN_WAIT_MS, timeoutMs - HOOK_TIMEOUT_HEADROOM_MS));
@@ -843,12 +845,13 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       }
     }
 
-    return this.promptAuthBlock(authResult);
+    return await this.promptAuthBlock(authResult);
   }
 
-  private promptAuthBlock(
+  private async promptAuthBlock(
     authResult: Extract<AuthGateResult, { ok: false }>
-  ): Extract<ClaudeForwardDecision, { decision: 'block' }> {
+  ): Promise<Extract<ClaudeForwardDecision, { decision: 'block' }>> {
+    const { describeLogin } = await import('@/providers/plugins/sso/sso.detached-login.js');
     return {
       decision: 'block',
       reason: `${describeLogin(authResult.loginOutcome, { wait: authResult.waitResult })}\n(${authResult.reason})`,

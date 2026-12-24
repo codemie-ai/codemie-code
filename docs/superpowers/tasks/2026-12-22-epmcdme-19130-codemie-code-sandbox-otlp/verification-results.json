@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "head": "de7609cff02a08b7242ebf89c253932227cf4351",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC3",
+      "reason": "plain connect needs a real CodeMie login, not available here"
+    },
+    {
+      "item": "AC10",
+      "reason": "backend de-duplication, a backend precondition outside this repo"
+    },
+    {
+      "item": "AC13",
+      "reason": "unit-test criterion: covered by the unit gate"
+    },
+    {
+      "item": "AC8 stale_policy 409 refetch",
+      "reason": "stub did not simulate a 409; covered by unit tests only"
+    },
+    {
+      "item": "Release: new public arguments, next minor npm version",
+      "reason": "process step outside this diff"
+    }
+  ],
+  "results": [
+    {
+      "id": "EPMCDME-19130_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0, mode line printed, 16 hooks and OTLP env merged, foreign key and Stop hook kept, daemon healthy",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "12 combinations rejected with a one-line reason, exit 1 on the two checked, no record or settings written",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "hooks, logs, metrics, traces each acked once at the stub with no Authorization, Cookie, owner, project or session header",
+      "evidence": [
+        "evidence.local/ingest-stub-requests.jsonl"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "mode line says nothing will be sent; OTEL-only session spooled but held (stamp_pending), never sent in 2+ ticks; rerun at de7609cf",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "consent yes and no each stored in the record, no prompt, mode line echoes it",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "mode line says receiver assigns the owner; no owner header on sent requests",
+      "evidence": [
+        "evidence.local/ingest-stub-requests.jsonl"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "only GET at the stub was /classification-policy; 409 stale_policy path not exercised",
+      "evidence": [
+        "evidence.local/ingest-stub-requests.jsonl"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "hook exit 0 with new native id while daemon down; daemon back healthy from the stored record",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "401 gave 4-5 attempts per stream in 60 s, daemon stayed healthy, after recovery each stream delivered once",
+      "evidence": [
+        "evidence.local/ingest-stub-requests.jsonl"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0, CodeMie env keys and hooks removed, foreign key and Stop hook kept, record removed, daemon down",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "proxy status, doctor and analytics status each print the ingest mode line (url, project, consent, owner) for the stored record",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "two homes gave daemons on ports 4001 and 51019, each spool under its own home, one file set per native id",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-19130_TC_013",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "observed": "claude-agent-acp sandbox cannot run here",
+      "evidence": [],
+      "screenshot": null,
+      "reason": "non-local environment: claude-agent-acp sandbox image"
+    }
+  ]
+}

@@ -172,7 +172,7 @@ async function contactDaemon(state: DaemonState): Promise<DaemonContact> {
   if (grade.level === 'error') {
     return { verified: false, sections: [livenessError(state, reply, failure)] };
   }
-  const running = `Running at ${state.url} (pid ${state.pid}, ${state.mode === 'local' ? 'local folder' : `profile ${state.profile}`}`;
+  const running = `Running at ${state.url} (pid ${state.pid}, ${state.mode === 'local' ? 'local folder' : state.mode === 'ingest' ? 'ingest URL' : `profile ${state.profile}`}`;
   const recorded = recordedHealthIssue(state);
   const daemon: ProxyDoctorSection = state.version
     ? { id: 'daemon', status: 'ok', message: `${running}, version ${state.version})` }

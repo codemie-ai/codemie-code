@@ -1,0 +1,419 @@
+{
+  "schema": 1,
+  "ticket": "EPMCDME-19130",
+  "generated": "2026-12-22T20:30:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 13,
+    "candidates": 13
+  },
+  "cases": [
+    {
+      "id": "EPMCDME-19130_TC_001",
+      "title": "Credential-less connect merges settings and starts a healthy ingest daemon",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1",
+        "Settings merged into ~/.claude/settings.json, foreign keys preserved; disconnect removes them"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "settings.json holds a foreign key and a foreign hook"
+      ],
+      "steps": [
+        {
+          "action": "run proxy connect --claude-otlp --yes --credential-less --ingest-url <stub> --project <id> --consent yes",
+          "expected": "exit 0, no prompt, effective-mode line printed"
+        },
+        {
+          "action": "read settings.json and proxy status --json",
+          "expected": "OTLP env keys and 16 hooks merged, foreign key and hook kept, daemon healthy"
+        }
+      ],
+      "verification": {
+        "approach": "spec Arguments and Runtime contract",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_002",
+      "title": "Each rejected argument combination exits 1 and writes nothing",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC7"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "empty home"
+      ],
+      "steps": [
+        {
+          "action": "run connect with each invalid combination (one flag missing, no --yes, --profile, other target, userinfo or query or non-http URL, bad --consent)",
+          "expected": "exit 1 with a one-line reason each"
+        },
+        {
+          "action": "list files in the home",
+          "expected": "no record, no settings.json, no daemon"
+        }
+      ],
+      "verification": {
+        "approach": "spec Arguments, last bullet",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_003",
+      "title": "Hook events and three OTLP streams reach the ingest base without identity headers",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "connected folder with --project and --consent yes"
+      ],
+      "steps": [
+        {
+          "action": "drive SessionStart and UserPromptSubmit hooks, then POST OTLP logs, metrics and traces to the local gateway",
+          "expected": "gateway answers 200"
+        },
+        {
+          "action": "read the stub's recorded requests",
+          "expected": "one acknowledged POST per /event-hooks, /logs, /metrics, /traces; no Authorization, Cookie, owner, project or session header; non-identity headers present"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC2 and Runtime contract",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_004",
+      "title": "Connect without --project prints that nothing will be sent and collects no OTEL-only session",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests"
+      ],
+      "steps": [
+        {
+          "action": "connect without --project",
+          "expected": "exit 0, mode line states project none: nothing will be sent"
+        },
+        {
+          "action": "post OTLP for a session in that folder and wait several send ticks",
+          "expected": "session held, nothing reaches the stub"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC4",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_005",
+      "title": "--consent yes and no are stored in the ingest record without a prompt",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests"
+      ],
+      "steps": [
+        {
+          "action": "connect with --consent yes, then with --consent no",
+          "expected": "no prompt, mode line shows the answer, record holds it"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC5",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_006",
+      "title": "--receiver-assigns-owner is reported and sends no owner stamp",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC6"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests"
+      ],
+      "steps": [
+        {
+          "action": "connect with --receiver-assigns-owner",
+          "expected": "mode line shows receiver assigns the owner"
+        },
+        {
+          "action": "inspect the sent requests",
+          "expected": "no owner header"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC6",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_007",
+      "title": "Classification policy comes from the ingest base and no other GET is made",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC8"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests"
+      ],
+      "steps": [
+        {
+          "action": "send a tracked session and read the stub requests",
+          "expected": "GET /classification-policy on the ingest base is the only GET"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC8",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_008",
+      "title": "Hooks never block a prompt, accept a new native id, and revive a dead daemon from the record",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC9"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "connected folder"
+      ],
+      "steps": [
+        {
+          "action": "stop the daemon, run a UserPromptSubmit hook with a native id never seen",
+          "expected": "hook exits 0, no block output"
+        },
+        {
+          "action": "check the health endpoint",
+          "expected": "daemon is running again from the stored record"
+        }
+      ],
+      "verification": {
+        "approach": "spec Runtime contract, Hooks",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_009",
+      "title": "Every auth failure (401) is retried with backoff and data resends after recovery",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC11"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "stub can switch to answering 401"
+      ],
+      "steps": [
+        {
+          "action": "switch the stub to 401, send a session, wait several ticks",
+          "expected": "repeated attempts at tick spacing, daemon healthy, session not stopped"
+        },
+        {
+          "action": "switch the stub back to 200",
+          "expected": "each stream delivered once"
+        }
+      ],
+      "verification": {
+        "approach": "spec Response handling",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_010",
+      "title": "Disconnect removes CodeMie keys and hooks and keeps foreign settings",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "Settings merged into ~/.claude/settings.json, foreign keys preserved; disconnect removes them"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "connected ingest mode"
+      ],
+      "steps": [
+        {
+          "action": "run proxy disconnect --claude-otlp",
+          "expected": "exit 0"
+        },
+        {
+          "action": "read settings.json and the home",
+          "expected": "no CodeMie env keys or hooks, foreign key and hook kept, ingest record and daemon gone"
+        }
+      ],
+      "verification": {
+        "approach": "spec Runtime contract, Settings",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_011",
+      "title": "Status, doctor and analytics status report the ingest mode",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC12"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "connected ingest mode"
+      ],
+      "steps": [
+        {
+          "action": "run proxy status, proxy doctor, proxy analytics status",
+          "expected": "each reports the ingest destination, not a missing one"
+        }
+      ],
+      "verification": {
+        "approach": "spec One mode, one record, one sender",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_012",
+      "title": "Two homes run two daemons with separate spools and sessions stay apart per native id",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC14",
+        "AC7 isolation between simultaneous sessions"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME under a temp dir",
+        "local stub ingest endpoint recording requests",
+        "a second home"
+      ],
+      "steps": [
+        {
+          "action": "connect in both homes and send sessions with different native ids",
+          "expected": "two healthy daemons on different ports"
+        },
+        {
+          "action": "list each spool",
+          "expected": "spool under each CODEMIE_HOME, one file set per native id"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC14",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "EPMCDME-19130_TC_013",
+      "title": "Session in the Claude Code and claude-agent-acp sandbox image",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "sandbox image with Claude Code and claude-agent-acp"
+      ],
+      "steps": [
+        {
+          "action": "start a real minion session after connect",
+          "expected": "Claude settings env and hooks are honoured and OTLP is sent"
+        }
+      ],
+      "verification": {
+        "approach": "spec Open risks and verification; cannot run on this machine",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

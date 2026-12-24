@@ -180,7 +180,7 @@ describe('hook -> lookup failure -> durable hold -> recovery without a new hook'
 
     // the next tick walks the replayed session; the forwarder's own key finds the record the replay created
     await d.tick();
-    expect(m.tick).toHaveBeenCalledWith(SESSION, expect.anything());
+    expect(m.tick).toHaveBeenCalledWith(SESSION, expect.anything(), { sender: expect.anything() });
     const creds = m.tick.mock.calls.filter(([sid]) => sid === SESSION).at(-1)![1];
     const id = forwarderIdentity(creds)!;
     expect(id.owner_hash).toBe(ownerHash('dev.a@example.com'));

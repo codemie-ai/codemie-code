@@ -4,7 +4,9 @@
  * Spawned as a detached process by `codemie proxy start`.
  * Starts CodeMieProxy on the requested port, writes state file, handles SIGTERM.
  * With `--mode local` it is the daemon of the local folder: no upstream, no profile, no credentials; it takes the
- * analytics endpoints into the local spool and answers 404 to everything else.
+ * analytics endpoints into the local spool and answers 404 to everything else. With `--mode ingest` it is the daemon of
+ * the credential-less collection: no upstream, no profile, no login; it spools into the ingest destination's segment,
+ * and its forwarder sends to the ingest URL the background destination record names.
  */
 import { parseArgs } from 'node:util';
 import { readFile, writeFile, unlink, rename } from 'node:fs/promises';
@@ -35,6 +37,7 @@ import { CLAUDE_DESKTOP, defaultClientOf } from '../providers/plugins/sso/proxy/
 import { getPluginRegistry } from '../providers/plugins/sso/proxy/plugins/registry.js';
 import { GatewayKeyPlugin } from '../providers/plugins/sso/proxy/plugins/gateway-key.plugin.js';
 import { LocalAnalyticsPlugin } from '../providers/plugins/sso/proxy/plugins/local-analytics.plugin.js';
+import { OtlpPlugin } from '../providers/plugins/sso/proxy/plugins/otlp.plugin.js';
 import { NoUpstreamPlugin } from '../providers/plugins/sso/proxy/plugins/no-upstream.plugin.js';
 import { leadAdmits } from '../cli/commands/analytics/sync/policy.js';
 
@@ -58,20 +61,21 @@ const { values } = parseArgs({
 });
 
 const mode = values['mode'] as string | undefined;
-if (mode !== undefined && mode !== 'local') {
+if (mode !== undefined && mode !== 'local' && mode !== 'ingest') {
   process.stderr.write(`[proxy-daemon] Invalid --mode value: ${mode}\n`);
   process.exit(1);
 }
 const local = mode === 'local';
+const ingest = mode === 'ingest';
 
 const targetUrl = values['target-url'] as string | undefined;
 const stateFile = values['state-file'] as string | undefined;
 
-if (local && (!values['gateway-key'] || !stateFile)) {
-  process.stderr.write('[proxy-daemon] --gateway-key and --state-file are required with --mode local\n');
+if ((local || ingest) && (!values['gateway-key'] || !stateFile)) {
+  process.stderr.write(`[proxy-daemon] --gateway-key and --state-file are required with --mode ${mode}\n`);
   process.exit(1);
 }
-if (!local && (!targetUrl || !stateFile)) {
+if (!local && !ingest && (!targetUrl || !stateFile)) {
   process.stderr.write('[proxy-daemon] --target-url and --state-file are required\n');
   process.exit(1);
 }
@@ -108,6 +112,31 @@ async function localProxyConfig(): Promise<ProxyConfig> {
   };
 }
 
+/**
+ * The ingest daemon's config: no provider and no sync URL, so the proxy loads no credentials at its start; the target
+ * is an empty string, as no request reaches an upstream. Its intake spools into the ingest destination's segment, and
+ * its forwarder reads the ingest URL from the background destination record.
+ */
+async function ingestProxyConfig(): Promise<ProxyConfig> {
+  return {
+    targetApiUrl: '',
+    port,
+    host: '127.0.0.1',
+    gatewayKey,
+    version: (await getCurrentCliVersion()) ?? '0.0.0',
+    ingestIntake: true,
+  };
+}
+
+/** The gateway key, the OTLP intake and forwarder, and the 404 for the rest; every other plugin off. */
+async function keepIngestPluginsOnly(): Promise<void> {
+  const registry = getPluginRegistry();
+  for (const plugin of registry.getAll()) {
+    const keep = plugin instanceof GatewayKeyPlugin || plugin instanceof OtlpPlugin || plugin instanceof NoUpstreamPlugin;
+    await registry.setEnabled(plugin.id, keep);
+  }
+}
+
 /** The gateway key, the local intake and the 404 for the rest; every other plugin off. */
 async function keepLocalPluginsOnly(): Promise<void> {
   const registry = getPluginRegistry();
@@ -118,7 +147,7 @@ async function keepLocalPluginsOnly(): Promise<void> {
   }
 }
 
-const config: ProxyConfig = local ? await localProxyConfig() : {
+const config: ProxyConfig = local ? await localProxyConfig() : ingest ? await ingestProxyConfig() : {
   targetApiUrl: targetUrl!,
   port,
   // Bind to 127.0.0.1 explicitly — Claude Desktop's gateway URL validator
@@ -143,6 +172,7 @@ const config: ProxyConfig = local ? await localProxyConfig() : {
 installSystemProxyDispatcher();
 
 if (local) await keepLocalPluginsOnly();
+if (ingest) await keepIngestPluginsOnly();
 
 let proxy = new CodeMieProxy(config);
 let telemetryRuntime: DesktopTelemetryRuntime | undefined;
@@ -321,10 +351,10 @@ process.on('SIGTERM', async () => { await cleanup(); process.exit(0); });
 process.on('SIGINT',  async () => { await cleanup(); process.exit(0); });
 
 /**
- * The local daemon's start: the proxy brought up on the requested port (a free one when it is busy), the state written
+ * The no-upstream daemons' start (local, ingest): the proxy brought up on the requested port (a free one when it is busy), the state written
  * with no upstream, no project and no consent protocol, and a watcher that checks liveness alone.
  */
-async function startLocal(): Promise<void> {
+async function startLocal(daemonMode: 'local' | 'ingest'): Promise<void> {
   try {
     const { port: actualPort, url } = await proxy.start();
     config.port = actualPort;
@@ -335,7 +365,7 @@ async function startLocal(): Promise<void> {
       url,
       profile: '',
       gatewayKey,
-      mode: 'local',
+      mode: daemonMode,
       version: config.version,
       startedAt: daemonStartedAt(),
       ...healthPatch(),
@@ -353,15 +383,15 @@ async function startLocal(): Promise<void> {
       }
     );
     watcher.start();
-    logger.debug(`[proxy-daemon] Started the local daemon on ${url}`);
+    logger.debug(`[proxy-daemon] Started the ${daemonMode} daemon on ${url}`);
   } catch (error) {
     process.stderr.write(`[proxy-daemon] Failed to start: ${(error as Error).message}\n`);
     process.exit(1);
   }
 }
 
-if (local) {
-  await startLocal();
+if (local || ingest) {
+  await startLocal(local ? 'local' : 'ingest');
 } else {
   // One resolver shared by the proxy's client attribution and the telemetry poll, so both
   // read and write the same attribution cache; on the config before the first proxy creates its plugins.

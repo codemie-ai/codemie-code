@@ -34,8 +34,9 @@ vi.mock('../otlp-spool/tick-processor.js', () => ({
   applyStoredDestinationRefusals: async () => 0,
 }));
 // No stored background destination: the daemon forwards with its own login, and no file is read under fake timers.
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+vi.mock('@/agents/core/analytics-destination/stored-destination.js', () => ({
   readStoredDestination: vi.fn(async () => ({ kind: 'none' })),
+  readBackgroundChoice: vi.fn(async () => ({ kind: 'none' })),
 }));
 // The owner check returns the login as it is: no `/v1/user` call.
 vi.mock('@/providers/core/credential-owner.js', () => ({ withVerifiedOwner: async (auth: unknown) => auth }));
@@ -170,7 +171,7 @@ describe('OtlpInterceptor — credential refresh', () => {
 
     expect(resolveFreshCredentialsMock).toHaveBeenCalledWith(config);
     expect(clearCredentialsStaleMock).toHaveBeenCalledTimes(1);
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds, { final: true });
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', freshCreds, { final: true, sender: expect.anything() });
   });
 });
 
@@ -199,7 +200,7 @@ describe('OtlpInterceptor — bounded shutdown flush', () => {
     await vi.advanceTimersByTimeAsync(10);
     await stopped;
 
-    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials, { final: true });
+    expect(processSessionTickMock).toHaveBeenCalledWith('s1', credentials, { final: true, sender: expect.anything() });
     expect(vi.getTimerCount()).toBe(0);
   });
 

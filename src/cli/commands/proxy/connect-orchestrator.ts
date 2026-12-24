@@ -124,6 +124,7 @@ import {
   resolveConnectProfile,
   type ConnectDestination,
 } from './connect-destination.js';
+import { ingestArgsGiven, runIngestConnect, type IngestConnectArgs } from './ingest-connect.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -179,6 +180,8 @@ export interface ConnectOptions {
    * aggregate: they are routed through the proxy whatever they are configured with. Absent is none typed.
    */
   explicitRoutes?: ExplicitRoutes;
+  /** The credential-less connect arguments (`--credential-less --ingest-url ...`); any of them given selects that connect. */
+  ingest?: IngestConnectArgs;
   /** Runs before connect ends the process on a failure (the credential check, `printProxyError`). */
   beforeExit?: () => Promise<void>;
 }
@@ -647,7 +650,8 @@ export async function ensureDaemon(
   killOlder = false
 ): Promise<{ state: DaemonState; startedInThisRun: boolean }> {
   let { running, state } = await checkStatus();
-  if (adoptLive && running && state) {
+  // A live ingest daemon is never adopted by a login start: it is replaced by the profile's.
+  if (adoptLive && running && state && state.mode !== 'ingest') {
     return { state, startedInThisRun: false };
   }
   // Connect has no explicit port option: preserve a matching daemon's actual fallback port.
@@ -1184,6 +1188,9 @@ export async function moveClientsToNamedKeys(state: DaemonState, targetOk: Reado
 export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutcome> {
   const { targets } = opts;
   const aggregates = opts.aggregates ?? [];
+
+  // Before the scope, profile and SSO steps: this connect has no login.
+  if (ingestArgsGiven(opts.ingest)) return runIngestConnect(opts, opts.ingest);
 
   if (!hasAnyTarget(targets)) {
     console.log(CONNECT_TARGET_LIST);

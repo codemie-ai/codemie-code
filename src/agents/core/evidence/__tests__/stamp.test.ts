@@ -11,12 +11,13 @@ const mocks = vi.hoisted(() => ({
   resolveAnalyticsProject: vi.fn(),
   loadHookConfig: vi.fn(),
   resolveProfileIdentity: vi.fn(),
+  resolveHookCredentials: vi.fn(),
 }));
 
 vi.mock('../../hook-credentials.js', async () => {
   const { toSSOAuth } = await import('@/providers/plugins/sso/auth/selection.js');
   return {
-    resolveHookCredentials: async () =>
+    resolveHookCredentials: mocks.resolveHookCredentials.mockImplementation(async () =>
       toSSOAuth(
         {
           type: 'cookie',
@@ -26,7 +27,7 @@ vi.mock('../../hook-credentials.js', async () => {
           },
         },
         'https://analytics.example.com',
-      ),
+      )),
   };
 });
 vi.mock('../../event-fields/identity-fields.js', () => ({
@@ -140,7 +141,7 @@ describe('stampEvidence — a background hook with no usable login holds its bat
   async function loadStamp(): Promise<typeof import('../stamp.js')> {
     vi.resetModules();
     vi.doMock('../../hook-credentials.js', () => ({ resolveHookCredentials: async () => null }));
-    vi.doMock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: readStored }));
+    vi.doMock('@/agents/core/analytics-destination/stored-destination.js', () => ({ readStoredDestination: readStored }));
     vi.doMock('@/cli/commands/proxy/daemon-manager.js', () => ({ readConnectionRecord: readRecord }));
     return import('../stamp.js');
   }
@@ -157,7 +158,7 @@ describe('stampEvidence — a background hook with no usable login holds its bat
 
   afterEach(() => {
     vi.doUnmock('../../hook-credentials.js');
-    vi.doUnmock('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    vi.doUnmock('@/agents/core/analytics-destination/stored-destination.js');
     vi.doUnmock('@/cli/commands/proxy/daemon-manager.js');
     if (saved === undefined) delete process.env.CODEMIE_HOME;
     else process.env.CODEMIE_HOME = saved;
@@ -210,5 +211,37 @@ describe('stampEvidence — a background hook with no usable login holds its bat
     const result = await stamp({ cwd: '/repo', sessionId: 's-sp', destination: sessionProxy } as never, inputs);
     expect(result).toMatchObject({ ok: false, reason: 'no_credentials', pending: { fp: spoolSegment(sessionProxy) } });
     expect(readStored).not.toHaveBeenCalled();
+  });
+});
+
+describe('stampEvidence — the ingest identity (no login)', () => {
+  const INGEST_URL = 'https://ingest.example.com/api';
+
+  beforeEach(() => {
+    saved = process.env.CODEMIE_HOME;
+    home = mkdtempSync(join(tmpdir(), 'stamp-ingest-'));
+    process.env.CODEMIE_HOME = home;
+    mocks.loadHookConfig.mockResolvedValue(undefined);
+    mocks.resolveAnalyticsProject.mockResolvedValue({ project: 'sandbox-proj', origin: 'proxy' });
+    mocks.resolveHookCredentials.mockClear();
+  });
+
+  afterEach(() => {
+    if (saved === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = saved;
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  it('stamps with the ingest identity: keyed by the receiver owner, never resolving credentials', async () => {
+    const { apiIdentity, RECEIVER_OWNER_HASH } = await import('../api-identity.js');
+    const { recordKey, readRecord } = await import('../record-store.js');
+    const ingestIdentity = { api_identity: apiIdentity(INGEST_URL), owner_hash: RECEIVER_OWNER_HASH };
+    const stamped = await stampEvidence({ cwd: '/repo', sessionId: 's-ingest' } as never, { ...inputs, ingestIdentity });
+    expect(stamped.ok).toBe(true);
+    if (!stamped.ok) return;
+    expect(stamped.record).toMatchObject({ project: 'sandbox-proj', po: 'p', api_identity: ingestIdentity.api_identity, owner_hash: RECEIVER_OWNER_HASH });
+    expect(mocks.resolveHookCredentials).not.toHaveBeenCalled();
+    const found = await readRecord(recordKey(ingestIdentity.api_identity, RECEIVER_OWNER_HASH, 's-ingest'));
+    expect(found).toMatchObject({ kind: 'existing' });
   });
 });

@@ -18,6 +18,7 @@ import {
   type DaemonState,
   type StopDaemonOptions,
 } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { startTargetOf, type RestartableState } from './cold-start-target.js';
 import { DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import {
@@ -144,7 +145,7 @@ function warnStartingWithoutCredentials(name: string, problem: string, scope?: s
  * `acceptOlder`): seeds the connection record and re-points Claude Code's OTLP endpoint at it.
  */
 async function adoptLiveDaemon(state: DaemonState | null, acceptOlder: boolean): Promise<boolean> {
-  if (!state || state.mode === 'local' || !(await isDaemonAlive(state))) return false;
+  if (!state || !isProfileDaemon(state) || !(await isDaemonAlive(state))) return false;
   if (!acceptOlder && (await isOlderDaemon(state))) return false;
   await seedConnectionRecord(state);
   await refreshClaudeCodeOtlpEndpoint(state);
