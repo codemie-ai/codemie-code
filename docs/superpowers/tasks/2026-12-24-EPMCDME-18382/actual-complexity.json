@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 9,
+  "size": "XS",
+  "band_range": "6-9",
+  "files_changed": 2,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "One private function (install verification in the native installer utility) changed; raised from XS to S only because that utility is shared by several agent installers" },
+    { "dimension": "technical_risk", "reason": "Small change to shell selection with platform-specific path rules for Windows and POSIX; follows the existing shell-free exec pattern of the PowerShell installer path, covered by a parameterized platform table, trivial rollback. Total sits at the top of XS, close to the bundled XS logging anchor in shape and below the S validation anchor, which spans two layers" }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XS to S: touches a shared utility"
+  ],
+  "split_recommendation": null
+}
