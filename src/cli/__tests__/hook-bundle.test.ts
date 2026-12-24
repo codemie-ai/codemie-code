@@ -121,7 +121,7 @@ describe.skipIf(!built)('the hook bundle behaves like the unbundled entry', () =
     const payload = JSON.stringify({ hook_event_name: event, session_id: 's1', tool_name: 'Bash', tool_input: { command: 'ls' }, prompt: 'hi', cwd: home });
     const result = spawnSync(process.execPath, [join(binDir, 'bin/codemie.js'), 'hook', ...args], {
       input: payload,
-      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CODEMIE_HOME: join(home, '.codemie') },
+      env: { PATH: process.env.PATH, HOME: home, USERPROFILE: home, CODEMIE_HOME: join(home, '.codemie'), ...extraEnv },
       encoding: 'utf-8',
     });
     // The bundle's compile cache (binary, and the unbundled path has none) is the one thing the two may leave differently.
