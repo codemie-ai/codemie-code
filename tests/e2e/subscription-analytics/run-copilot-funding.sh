@@ -53,7 +53,7 @@ echo "backend up (pid $BACKEND_PID, $BACKEND_REPO)" | tee -a "$LOG"
 env -i PATH="$PATH" SYSTEMROOT="${SYSTEMROOT:-}" TEMP="${TEMP:-}" TMP="${TMP:-}" \
   CODEMIE_HOME="$WORK/codemie-home" HOME="$WORK/home" USERPROFILE="$WORK/home" \
   CLI_REPO="$CLI_REPO" E2E_WORK="$WORK" E2E_API="http://127.0.0.1:$API_PORT" E2E_OUT="$EVIDENCE_DIR/results.json" \
-  node --import "file:///$HERE/no-keytar-register.mjs" "$HERE/drive-copilot.mjs" 2>&1 | tee "$EVIDENCE_DIR/drive.out"
+  node --import "file:///$HERE/../../helpers/no-keytar-register.mjs" "$HERE/drive-copilot.mjs" 2>&1 | tee "$EVIDENCE_DIR/drive.out"
 RC=${PIPESTATUS[0]}
 echo "drive exit=$RC" | tee -a "$LOG"
 exit "$RC"
