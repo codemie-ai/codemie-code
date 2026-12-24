@@ -251,22 +251,31 @@ describe('forwarding as an ingest sender', () => {
     expect(status?.delivery?.logs).toMatchObject({ reason: 'response_unverified' });
   });
 
-  it('reconnecting to the same ingest URL with different headers or project uses a distinct segment and never forwards an earlier backlog', async () => {
+  it('reconnecting to a different project, header set, or interior URL path isolates backlog, while rotating a credential value or flush interval keeps draining seamlessly', async () => {
     const { ingestSender } = await import('../sender.js');
     const first = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-a' } });
-    const second = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-b' } });
-    const sameWithNewFlush = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { authorization: 'Bearer token-a' }, flushIntervalSeconds: 15 });
+    const otherProject = ingestSender({ ...RECORD, project: 'proj-b', ingestHeaders: { Authorization: 'Bearer token-a' } });
+    const otherHeaders = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-a', 'X-Tenant': 't2' } });
+    const otherInteriorPath = ingestSender({ ...RECORD, ingestUrl: 'https://ingest.example.com//cli-analytics', project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-a' } });
+    const rotatedCredAndFlush = ingestSender({ ...RECORD, project: 'proj-a', ingestHeaders: { authorization: 'Bearer rotated-token-b' }, flushIntervalSeconds: 15 });
 
-    expect(second.segment).not.toBe(first.segment);
-    expect(sameWithNewFlush.segment).toBe(first.segment);
+    expect(otherProject.segment).not.toBe(first.segment);
+    expect(otherHeaders.segment).not.toBe(first.segment);
+    expect(otherInteriorPath.segment).not.toBe(first.segment);
+    expect(rotatedCredAndFlush.segment).toBe(first.segment);
 
     await seed('s-old', first.segment, 'ingest');
-    await tickIngest(second);
+    await tickIngest(otherProject);
+    await tickIngest(otherHeaders);
+    await tickIngest(otherInteriorPath);
     expect(posts()).toEqual([]);
 
-    // Reconnecting with the same URL + headers + project (e.g. changing flush interval) still drains seamlessly.
-    await tickIngest(sameWithNewFlush);
+    // Rotating the Authorization token value (and/or changing flush interval) keeps the same segment and drains seamlessly under the new credential.
+    await tickIngest(rotatedCredAndFlush);
     expect(posts().map((p) => p.url).sort()).toEqual([`${INGEST}/event-hooks`, `${INGEST}/logs`]);
+    for (const { headers } of posts()) {
+      expect(headers.authorization).toBe('Bearer rotated-token-b');
+    }
   });
 
   it('makes no GET but the classification policy', async () => {

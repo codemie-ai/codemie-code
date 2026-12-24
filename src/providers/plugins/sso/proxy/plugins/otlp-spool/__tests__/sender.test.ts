@@ -62,25 +62,46 @@ describe('ingestSender', () => {
     expect(s.credentials).toBeUndefined();
   });
 
-  it('spools in the segment bound to ingest URL, headers, project, and receiverAssignsOwner', async () => {
+  it('spools in the segment bound to ingest URL (preserving interior slashes), header names, project, and receiverAssignsOwner while surviving credential rotation', async () => {
     const { ingestSender } = await import('../sender.js');
     const { ingestSpoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     expect((await ingestSender(record)).segment).toBe(ingestSpoolSegment(record));
 
-    // Reconnecting with different headers, project, or receiverAssignsOwner isolates into a distinct segment.
+    // Reconnecting with different header sets, project, receiverAssignsOwner, or interior path slashes isolates into a distinct segment.
     const base = ingestSender({ ...record, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' } }).segment;
-    expect(ingestSender({ ...record, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-2', 'X-Org': 'a' } }).segment).not.toBe(base);
     expect(ingestSender({ ...record, project: 'proj-a', ingestHeaders: { Authorization: 'Bearer token-1' } }).segment).not.toBe(base);
     expect(ingestSender({ ...record, project: 'proj-b', ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' } }).segment).not.toBe(base);
     expect(ingestSender({ ...record, project: 'proj-a', receiverAssignsOwner: false, ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' } }).segment).not.toBe(base);
-
-    // Same URL + headers + project + receiverAssignsOwner (regardless of header order/case, URL trailing slash, flushIntervalSeconds, consent, savedAt) resolves to the SAME segment.
     expect(
       ingestSender({
-        ingestUrl: 'https://INGEST.example.com/cli-analytics',
+        ...record,
+        ingestUrl: 'https://ingest.example.com//cli-analytics',
+        project: 'proj-a',
+        ingestHeaders: { Authorization: 'Bearer token-1', 'X-Org': 'a' },
+      }).segment
+    ).not.toBe(base);
+    expect(
+      ingestSender({
+        ...record,
+        ingestUrl: 'https://ingest.example.com/a//b',
+        project: 'proj-a',
+      }).segment
+    ).not.toBe(
+      ingestSender({
+        ...record,
+        ingestUrl: 'https://ingest.example.com/a/b',
+        project: 'proj-a',
+      }).segment
+    );
+
+    // Rotating an expiring credential value (same header names, URL, project, owner mode) resolves to the SAME segment,
+    // as does varying header order/case, URL host case/default port/trailing slashes, flushIntervalSeconds, consent, or savedAt.
+    expect(
+      ingestSender({
+        ingestUrl: 'https://INGEST.example.com:443/cli-analytics///',
         project: ' Proj-A ',
         receiverAssignsOwner: true,
-        ingestHeaders: { 'x-org': 'a', authorization: 'Bearer token-1' },
+        ingestHeaders: { 'x-org': 'rotated-org-token', authorization: 'Bearer rotated-token-2' },
         flushIntervalSeconds: 15,
         consent: 'yes',
         savedAt: 999,
