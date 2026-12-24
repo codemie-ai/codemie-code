@@ -185,3 +185,24 @@ describe('batch path temp file cleanup', () => {
 		expect(rmMock).not.toHaveBeenCalled();
 	});
 });
+
+describe('install verification command', () => {
+	it.each([
+		['win32', 'C:\\Users\\John Doe\\.kimi-code\\bin\\kimi.exe', false],
+		['linux', '/home/john doe/.local/bin/claude', false],
+		['darwin', '/Users/John Doe/.local/bin/claude', false],
+		['linux', '~/.local/bin/claude', true],
+		['win32', 'claude', false],
+	])('on %s runs %s with shell: %s', async (platform, target, shell) => {
+		setPlatform(platform);
+		execMock.mockResolvedValue({ code: 0, stdout: '1.2.3', stderr: '' });
+
+		const result = await installNativeAgent('claude', claudeUrls, undefined, {
+			verifyCommand: 'claude',
+			verifyPath: target,
+		});
+
+		expect(result).toMatchObject({ success: true, installedVersion: '1.2.3' });
+		expect(execMock).toHaveBeenLastCalledWith(target, ['--version'], { timeout: 5000, shell });
+	});
+});
