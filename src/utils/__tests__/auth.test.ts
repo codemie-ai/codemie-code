@@ -73,6 +73,8 @@ describe('Auth Utilities', () => {
       vi.unstubAllEnvs();
 
       expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ clientMarker: 'codemie-cli' }));
+      // The SDK uses a ready JWT only as `jwt_token`; under any other key it rejects the options.
+      expect(mockCodeMieClient).toHaveBeenCalledWith(expect.objectContaining({ jwt_token: 'jwt-token' }));
     });
 
     it('should return client when authentication succeeds', async () => {

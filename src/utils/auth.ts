@@ -65,7 +65,7 @@ export async function getAuthenticatedClient(
     const { CodeMieClient: SdkClient } = await import('codemie-sdk');
     return new SdkClient({
       codemie_api_domain: config.baseUrl,
-      external_token: token,
+      jwt_token: token,
       verify_ssl: process.env.CODEMIE_INSECURE !== '1',
       clientMarker: HOSTED_WRITE_CLIENT_MARKER,
     });
