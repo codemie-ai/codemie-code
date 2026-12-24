@@ -299,7 +299,7 @@ export function extractModelIdentityTimeline(parsed: ParsedSession): ModelIdenti
   return out;
 }
 
-/** Claude Agent SDK `result` line — the authoritative per-model usage rollup. */
+/** Claude Agent SDK `result` line — the authoritative per-model usage rollup, a running total. */
 interface ClaudeSdkResult {
   type?: string;
   modelUsage?: Record<
@@ -309,45 +309,86 @@ interface ClaudeSdkResult {
       outputTokens?: number;
       cacheReadInputTokens?: number;
       cacheCreationInputTokens?: number;
+      /** Cache-write lifetime split; absent in files written by older versions. */
+      cacheCreationEphemeral1hInputTokens?: number;
+      cacheCreationEphemeral5mInputTokens?: number;
     }
   >;
+}
+
+/** One `result` line's per-model totals, without `<synthetic>` and all-zero entries. */
+function sdkUsageSnapshot(modelUsage: NonNullable<ClaudeSdkResult['modelUsage']>): UsageMap {
+  const snapshot: UsageMap = new Map();
+  for (const [model, u] of Object.entries(modelUsage)) {
+    if (model === '<synthetic>') {
+      continue;
+    }
+    const input = u.inputTokens ?? 0;
+    const output = u.outputTokens ?? 0;
+    const cacheRead = u.cacheReadInputTokens ?? 0;
+    const cacheCreation = u.cacheCreationInputTokens ?? 0;
+    const total = input + output + cacheRead + cacheCreation;
+    if (total === 0) {
+      continue;
+    }
+    // Without the lifetime split (older files) every write keeps the 5-minute rate.
+    const cacheCreation1h = u.cacheCreationEphemeral1hInputTokens ?? 0;
+    snapshot.set(model, { input, output, cacheRead, cacheCreation, cacheCreation1h, total });
+  }
+  return snapshot;
+}
+
+/**
+ * True when `next` cannot continue the running total in `previous`: a model is gone or one of its
+ * counts dropped. The 1-hour count is not compared, because it can be an undercount.
+ */
+function isSdkTotalReset(previous: UsageMap, next: UsageMap): boolean {
+  for (const [model, before] of previous) {
+    const after = next.get(model);
+    if (
+      !after ||
+      after.input < before.input ||
+      after.output < before.output ||
+      after.cacheRead < before.cacheRead ||
+      after.cacheCreation < before.cacheCreation
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
  * Claude-3p / Agent SDK transcripts (Claude Desktop local-agent mode, audit.jsonl)
  * emit `result` lines carrying an authoritative `modelUsage` rollup. Summing the
  * streamed assistant turns over-counts cache reads (and some turns carry no usage at
- * all), so prefer modelUsage when present. Returns null when there is no result line.
+ * all), so prefer modelUsage when present. Each `result` line repeats the running total of
+ * the session so far, so only the last one counts, plus the last one before every reset
+ * (see {@link isSdkTotalReset}). Returns null when no `result` line has non-zero usage.
  */
 function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
   const out: UsageMap = new Map();
-  let found = false;
+  const addSegment = (segment: UsageMap): void => {
+    for (const [model, usage] of segment) {
+      accumulate(out, model, usage);
+    }
+  };
+  let current: UsageMap = new Map();
   for (const raw of messagesOf(parsed) as ClaudeSdkResult[]) {
     if (raw.type !== 'result' || !raw.modelUsage) {
       continue;
     }
-    for (const [model, u] of Object.entries(raw.modelUsage)) {
-      if (model === '<synthetic>') {
-        continue;
-      }
-      found = true;
-      const input = u.inputTokens ?? 0;
-      const output = u.outputTokens ?? 0;
-      const cacheRead = u.cacheReadInputTokens ?? 0;
-      const cacheCreation = u.cacheCreationInputTokens ?? 0;
-      accumulate(out, model, {
-        input,
-        output,
-        cacheRead,
-        cacheCreation,
-        // SDK modelUsage rollup carries no TTL breakdown, so any 1h-TTL writes here
-        // fall back to the 5m rate in costBreakdown (a conservative under-estimate).
-        cacheCreation1h: 0,
-        total: input + output + cacheRead + cacheCreation,
-      });
+    const snapshot = sdkUsageSnapshot(raw.modelUsage);
+    if (snapshot.size === 0) {
+      continue; // an error or interrupted turn can report nothing; keep the earlier totals
     }
+    if (isSdkTotalReset(current, snapshot)) {
+      addSegment(current);
+    }
+    current = snapshot;
   }
-  return found ? out : null;
+  addSegment(current);
+  return out.size > 0 ? out : null;
 }
 
 /** Claude Desktop: prefer the SDK modelUsage rollup, else sum assistant usage. */
@@ -982,8 +1023,9 @@ export function gatherUsageDeduped(
     return out;
   }
   if (a === 'claude' || a === 'claude-acp' || a === 'claude-desktop') {
-    // The rollup sums every `result` message in `parsed` — for a session sharing its native
-    // log with others, `parsed` is the ENTIRE shared file, not just this session's own slice.
+    // The rollup is the running total of every `result` message in `parsed` — for a session
+    // sharing its native log with others, `parsed` is the ENTIRE shared file, not just this
+    // session's own slice.
     // Only trust it when this session is the sole owner of its log file (allowRollup); when
     // unsafe, fall through to the windowed per-message path below instead.
     const sdkRollup = readClaudeSdkResult(parsed);
