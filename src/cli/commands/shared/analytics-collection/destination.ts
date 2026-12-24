@@ -22,7 +22,7 @@ export interface AnalyticsDestination {
   owner: string;
   /**
    * `'none'` — a do-not-send destination — is what the off marker (`CODEMIE_SESSION_ANALYTICS_OFF=jwt`, set by a JWT
-   * launch) resolves to: no post, no daemon read, no daemon start.
+   * launch with no owner to report analytics as) resolves to: no post, no daemon read, no daemon start.
    */
   source: 'session-proxy' | 'background' | 'none';
 }
@@ -36,7 +36,7 @@ export interface AnalyticsIntake {
   key: string;
 }
 
-/** Whether `env` carries the JWT launch's off marker: such a launch sends no analytics. */
+/** Whether `env` carries the off marker of a JWT launch with no owner: such a launch sends no analytics. */
 function analyticsOff(env: NodeJS.ProcessEnv): boolean {
   return env['CODEMIE_SESSION_ANALYTICS_OFF']?.trim() === 'jwt';
 }

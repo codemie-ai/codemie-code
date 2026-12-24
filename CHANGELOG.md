@@ -4,6 +4,10 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- A JWT launch (`--jwt-token`, `CODEMIE_JWT_TOKEN`, or a bearer-auth profile whose token is in its environment variable or profile file) whose token names an owner reports its analytics through its own session proxy, as the token's `email` claim (its `preferred_username` when it has no email) and to the launch's project, so service accounts in CI appear in AI Attribution; its proxy and hooks send with the launch token, and the session counts as routed through CodeMie (`api_based`) even when the profile file names no auth method; a token that names neither, or a bearer-auth token kept only in the credential store, still prints that its analytics are not reported, and session sync is unchanged in every case
+
 ### Fixed
 
 - The automatic per-session report written when an agent session exits is now reduced when prompt reduction is on, globally or for the session's project; it has no unreduced opt-in. Exit files written before this fix are not rewritten and may hold the raw prompt, project path and branch. Delete them. To get a reduced copy afterwards, you can optionally re-export with `codemie analytics --session <id> --export json` while prompt reduction is still on and the session's records still exist; if the project directory no longer exists, turn reduction on globally first.

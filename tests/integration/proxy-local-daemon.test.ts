@@ -144,8 +144,12 @@ describe.skipIf(!existsSync(DAEMON_DIST))('the local daemon (real spawn)', () =>
 
 describe.skipIf(!existsSync(DAEMON_DIST))('the daemon entry\'s --mode', () => {
   it('another value than local → one line on stderr, exit 1', () => {
+    // lint-staged sets NO_COLOR; with vitest's FORCE_COLOR Node would warn on the child's stderr
+    const env = { ...process.env };
+    delete env.NO_COLOR;
     const run = spawnSync(process.execPath, [DAEMON_DIST, '--mode', 'remote', '--state-file', join(tmpdir(), 'unused-state.json')], {
       encoding: 'utf-8',
+      env,
     });
     expect(run.status).toBe(1);
     expect(run.stderr).toBe('[proxy-daemon] Invalid --mode value: remote\n');
