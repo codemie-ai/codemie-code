@@ -1,4 +1,4 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import {
   chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync,
 } from 'node:fs';
@@ -22,7 +22,8 @@ import { fileURLToPath } from 'node:url';
  */
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const RUN_TIMEOUT_MS = 90_000;
+/** Limit of one `run()`. A test's own timeout must be longer, or vitest gives up first and the CLI is left running. */
+export const RUN_TIMEOUT_MS = 90_000;
 
 export const FAKE_NEW_VERSION = '99.0.0';
 
@@ -126,6 +127,18 @@ function strippedEnv(): NodeJS.ProcessEnv {
   return env;
 }
 
+/**
+ * End the launcher and the CLI it relaunched. On Windows a process left behind keeps its cwd (the home) locked,
+ * so every later reset() would fail with EBUSY. Elsewhere the launcher forwards SIGTERM to its child.
+ */
+function killTree(child: ChildProcess): void {
+  if (process.platform === 'win32' && child.pid !== undefined) {
+    spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+  } else {
+    child.kill('SIGTERM');
+  }
+}
+
 export function createFakeNpmUpdate(): FakeNpmUpdate {
   const root = mkdtempSync(join(tmpdir(), 'codemie-fake-update-'));
   const pkgDir = join(root, 'pkg');
@@ -208,9 +221,10 @@ export function createFakeNpmUpdate(): FakeNpmUpdate {
       child.stdout.on('data', chunk => (stdout += chunk));
       child.stderr.on('data', chunk => (stderr += chunk));
       child.stdin.end();
+      let timedOut = false;
       const timer = setTimeout(() => {
-        child.kill('SIGKILL');
-        fail(new Error(`codemie ${args.join(' ')} did not exit within ${RUN_TIMEOUT_MS}ms\nstdout: ${stdout}\nstderr: ${stderr}`));
+        timedOut = true;
+        killTree(child);
       }, RUN_TIMEOUT_MS);
       child.on('error', error => {
         clearTimeout(timer);
@@ -218,6 +232,11 @@ export function createFakeNpmUpdate(): FakeNpmUpdate {
       });
       child.on('close', (code, signal) => {
         clearTimeout(timer);
+        // Reported only once the processes are gone, so the next reset() can delete the home
+        if (timedOut) {
+          fail(new Error(`codemie ${args.join(' ')} did not exit within ${RUN_TIMEOUT_MS}ms\nstdout: ${stdout}\nstderr: ${stderr}`));
+          return;
+        }
         done({ code, signal, stdout, stderr });
       });
     });

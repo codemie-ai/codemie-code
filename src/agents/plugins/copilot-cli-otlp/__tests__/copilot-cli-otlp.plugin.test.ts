@@ -725,3 +725,20 @@ describe('CopilotCliOtlpPlugin byFilter of an untracked hook', () => {
     await expect(byFilter()).resolves.toBe(false);
   });
 });
+
+describe('CopilotCliOtlpPlugin names with a space in a reduced session (EPMCDME-19112)', () => {
+  const reduce = (type: string): Record<string, unknown> => {
+    const plugin = new CopilotCliOtlpPlugin() as unknown as {
+      buildEvent(e: Record<string, unknown>, ctx: Record<string, unknown>): Record<string, unknown>;
+    };
+    const ctx = { cwd: '/repo', hookTime: new Date(0), commonFields: {}, agentFields: {}, reduced: true };
+    const out = plugin.buildEvent({ type, session_id: 'sid-1', agent_type: 'my reviewer', skill_name: 'my skill' }, ctx);
+    return { agent_type: out['agent_type'], skill_name: out['skill_name'] };
+  };
+
+  it('keeps the names Copilot proved real', () => {
+    expect(reduce('agent.subagent.start')).toEqual({ agent_type: 'my reviewer', skill_name: 'REDACTED:SKILL-NAME' });
+    expect(reduce('agent.tool.start')).toEqual({ agent_type: 'my reviewer', skill_name: 'REDACTED:SKILL-NAME' });
+    expect(reduce('agent.tool.end')).toEqual({ agent_type: 'my reviewer', skill_name: 'my skill' });
+  });
+});
