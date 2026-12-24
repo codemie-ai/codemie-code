@@ -18,6 +18,7 @@ import { createProxyAnalyticsCommand } from './analytics-command.js';
 import { createProxyDoctorCommand } from './doctor/command.js';
 import { createProxyClientsCommand } from './clients-command.js';
 import { composeProxyDoctor } from './doctor/compose.js';
+import { buildRunningStatusJson, buildStoppedStatusJson } from './status-json.js';
 import { printLocalFindings, printLocalSections } from './doctor/destination-sections.js';
 import { analyticsProjectSections, printAnalyticsProjectSections } from './analytics-project-report.js';
 import { printDesktopInspection } from './inspect-desktop.js';
@@ -195,6 +196,7 @@ interface UnifiedConnectOptions extends AggregateOptions {
   project?: string;
   consent?: string;
   ingestHeader?: string[];
+  flushIntervalSeconds?: string;
 }
 
 /** The `Next:` outcome of a connect: an analytics connector wins, then Claude Desktop; otherwise the default. */
@@ -306,7 +308,7 @@ export function createProxyCommand(): Command {
       const { running, state } = await readDaemonStatus();
       if (!running || !state) {
         if (opts.json) {
-          console.log(JSON.stringify({ status: 'stopped' }, null, 2));
+          console.log(JSON.stringify(await buildStoppedStatusJson(), null, 2));
         } else {
           console.log('Status: stopped');
           if (!(await printLocalFindings('  '))) {
@@ -328,17 +330,7 @@ export function createProxyCommand(): Command {
       const key = opts.showKey ? state.gatewayKey : MASKED_KEY;
 
       if (opts.json) {
-        const payload: Record<string, unknown> = {
-          status: healthy ? 'healthy' : 'unhealthy',
-          apiKey: key,
-          url: state.url,
-          port: state.port,
-          profile: state.profile,
-          ...(state.project && { project: state.project }),
-          version: state.version ?? null,
-          uptimeSec,
-        };
-        console.log(JSON.stringify(payload, null, 2));
+        console.log(JSON.stringify(await buildRunningStatusJson({ healthy, state, apiKey: key, uptimeSec }), null, 2));
         return;
       }
 
@@ -409,6 +401,7 @@ export function createProxyCommand(): Command {
     .option('--receiver-assigns-owner', 'With --credential-less: send without the local owner stamp; the receiver assigns the owner')
     .option('--project <name>', 'With --credential-less: track this folder as that project; without it nothing is collected')
     .option('--consent <yes|no>', 'With --credential-less: the work-consent answer, recorded without a prompt')
+    .option('--flush-interval-seconds <seconds>', 'With --credential-less --ingest-url: how often the ingest daemon flushes spooled analytics, in seconds (5 to 3600)')
     .action(async (opts: UnifiedConnectOptions) => {
       if (opts.force) deprecate(CONNECT_FORCE_DEPRECATION);
       if (opts.silent) deprecate(CONNECT_SILENT_DEPRECATION);
@@ -434,6 +427,7 @@ export function createProxyCommand(): Command {
           project: opts.project,
           consent: opts.consent,
           ingestHeaders: opts.ingestHeader,
+          flushIntervalSeconds: opts.flushIntervalSeconds,
         },
         // `--claude-otlp` implies both flags (source `implied`); only a typed flag routes its client unconditionally.
         explicitRoutes: {

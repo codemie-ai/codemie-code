@@ -7,7 +7,7 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { canonicalizePath, comparable, isPathInside } from '@/agents/core/project-allowlist.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { atomicReplace } from './record-store.js';
-import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readBackgroundChoice } from '@/agents/core/analytics-destination/stored-destination.js';
 import { RECEIVER_OWNER_HASH, apiIdentity } from './api-identity.js';
 import { answerRef, readAnswer, type ConsentAnswer } from './project-consent.js';
 

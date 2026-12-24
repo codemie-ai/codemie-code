@@ -5,7 +5,7 @@ import { resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { logger } from '@/utils/logger.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
-import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readStoredDestination, type StoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { readsDaemonState } from './destination-source.js';
 import { usableLoginFor } from './destination-login.js';
 import { apiIdentity, ownerHash } from './evidence/api-identity.js';

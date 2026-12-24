@@ -208,14 +208,7 @@ export async function resolveSessionEndpoint(
   sessionId: string,
   sender: Sender
 ): Promise<AnalyticsEndpoint | null> {
-  const credentials = sender.credentials;
-  if (sender.kind === 'ingest') {
-    // The ingest URL is the only endpoint: there is no login identity to validate it against.
-    const destination = currentSpoolSegment() ? await readSessionDestination(sessionId) : null;
-    return { baseUrl: sender.routeBase(), identity: sender.identity, ...(destination?.project ? { project: destination.project } : {}) };
-  }
-  if (!credentials) return null;
-  if (!currentSpoolSegment()) return resolveAnalyticsEndpoint(credentials);
-  const destination = await readSessionDestination(sessionId);
-  return destination ? resolveAnalyticsEndpoint(credentials, destination) : null;
+  const inSegment = Boolean(currentSpoolSegment());
+  const destination = inSegment ? await readSessionDestination(sessionId) : null;
+  return sender.resolveEndpoint({ inSegment, destination });
 }

@@ -19,7 +19,6 @@ import {
   forwarderIdentity,
   pendingHooksMarkedLocked,
   recordLossLocked,
-  settleReductionNowLocked,
 } from './spool-io.js';
 import { beginNativeForward, endNativeForward, recoverHeldStatusLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 import { expireCarriedAgeLocked } from './delivery-state.js';
@@ -43,7 +42,8 @@ import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
 import { applyRefusals } from './consent-refusal.js';
 import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
-import { readStoredDestination, type IngestDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { readStoredDestination, type IngestDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 
 type TickEvidenceDecision = SessionEvidenceDecision | { action: 'suppress' };
@@ -116,7 +116,6 @@ async function applySessionEvidenceLocked(
     contractAdvertised: policy ? advertisesContract(policy) : false,
     // An unreadable verdict may hide a sticky Personal: treated as Personal (fail closed, never legacy).
     stickyPersonal: key ? await stickyPersonalOf(key) : false,
-    destinationTracks: sender.tracksEverySession === true,
     preEpoch: isPreEpoch(await sessionBirthMs(sessionId), await readOrCreateEpoch()),
     heldSince,
     now,
@@ -255,8 +254,6 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
     const stored = await readStoredDestination();
     if (stored.kind !== 'stored') return 0;
     const { owner_hash, api_identity } = answerKeyOf(stored.value);
-    // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return await applyRefusals({ owner_hash, api_identity }, { segment: spoolSegment(stored.value) });
   } catch {
     return 0;
@@ -357,18 +354,13 @@ async function processLockedTick(
       return;
     }
 
-    // A destination that tracks every session settles the reduction decision at once instead of waiting for a hook
-    // (fail-closed from the local settings, as an expired wait would); a later hook still binds its own stamp.
-    if (sender.tracksEverySession === true) await settleReductionNowLocked(sessionId, status);
-
     // Only the final flush reads the hooks spool for an end event, and only for a hooks-only session.
     const ended = options.final === true && hooksGroupPresent(spool) && (await hooksSpoolHasEnd(sessionId));
     const otelExpected = hooksGroupPresent(spool) ? await sessionOtelExpected(sessionId) : true;
     let decision = gateDecision(spool, status, otelExpected, { final: options.final, ended });
     // A valid evidence record proves the project is tracked (the hook stamps only tracked projects),
-    // which is what the OTEL-only invariant guards: such a session no longer waits to be skipped. So does a
-    // destination that tracks every session (`Sender.tracksEverySession`, ingest only).
-    if ((evidenceSend || sender.tracksEverySession === true) && !hooksGroupPresent(spool) && decision !== 'noop') {
+    // which is what the OTEL-only invariant guards: such a session no longer waits to be skipped.
+    if (evidenceSend && !hooksGroupPresent(spool) && decision !== 'noop') {
       decision = 'send';
     }
     const pending = hasPendingData(spool);

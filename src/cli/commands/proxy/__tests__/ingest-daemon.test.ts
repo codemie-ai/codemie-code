@@ -22,6 +22,7 @@ vi.mock('../connectors/desktop.js', async (importOriginal) => ({
 const version = (JSON.parse(readFileSync(join(process.cwd(), 'package.json'), 'utf-8')) as { version: string }).version;
 const homes: string[] = [];
 let spawned: string[][];
+let spawnedEnvs: Array<NodeJS.ProcessEnv | undefined>;
 const sleepers: ChildProcess[] = [];
 
 function sleeper(): ChildProcess {
@@ -43,8 +44,9 @@ async function useHome(): Promise<string> {
   vi.stubEnv('HOME', home);
   vi.stubEnv('USERPROFILE', home);
   const { spawnDetached } = await import('@/utils/processes.js');
-  vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[]) => {
+  vi.mocked(spawnDetached).mockImplementation(((_command: string, args: string[], options?: { env?: NodeJS.ProcessEnv }) => {
     spawned.push(args.slice(1));
+    spawnedEnvs.push(options?.env);
     const child = sleeper();
     const arg = (name: string): string => args[args.indexOf(name) + 1];
     writeFileSync(arg('--state-file'), JSON.stringify(ingestState(child.pid!, { gatewayKey: arg('--gateway-key') })), 'utf-8');
@@ -53,13 +55,14 @@ async function useHome(): Promise<string> {
   return home;
 }
 
-async function recordIngest(): Promise<void> {
+async function recordIngest(extra: { flushIntervalSeconds?: number } = {}): Promise<void> {
   const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
-  await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
+  await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true, ...extra });
 }
 
 beforeEach(() => {
   spawned = [];
+  spawnedEnvs = [];
 });
 
 afterEach(async () => {
@@ -156,5 +159,46 @@ describe('two CODEMIE_HOME values (AC14)', () => {
     expect(daemonB.DEFAULT_STATE_FILE).toBe(join(second, 'proxy-daemon.json'));
     expect(spoolA).not.toBe(pathsB.getCodemiePath('proxy', 'otlp-spool'));
     expect(JSON.parse(readFileSync(stateA, 'utf-8')).pid).not.toBe(JSON.parse(readFileSync(daemonB.DEFAULT_STATE_FILE, 'utf-8')).pid);
+  });
+});
+
+describe('flushIntervalSeconds daemon env (AR-4)', () => {
+  it('passes OTLP_SEND_INTERVAL_MINUTES and scaled OTLP_SEND_MAX_ATTEMPTS when flushIntervalSeconds is set', async () => {
+    await useHome();
+    vi.stubEnv('OTLP_SEND_MAX_ATTEMPTS', '');
+    delete process.env.OTLP_SEND_MAX_ATTEMPTS;
+    await recordIngest({ flushIntervalSeconds: 15 });
+    const { startIngestDaemon } = await import('../ingest-daemon.js');
+
+    await startIngestDaemon();
+
+    expect(spawnedEnvs).toHaveLength(1);
+    expect(spawnedEnvs[0]?.OTLP_SEND_INTERVAL_MINUTES).toBe(String(15 / 60));
+    expect(spawnedEnvs[0]?.OTLP_SEND_MAX_ATTEMPTS).toBe('24');
+  });
+
+  it('preserves an explicit OTLP_SEND_MAX_ATTEMPTS and floors scaled attempts at 3', async () => {
+    await useHome();
+    const { ingestDaemonEnv } = await import('../ingest-daemon.js');
+
+    const preserved = ingestDaemonEnv(15, { OTLP_SEND_MAX_ATTEMPTS: '7' });
+    expect(preserved?.OTLP_SEND_INTERVAL_MINUTES).toBe('0.25');
+    expect(preserved?.OTLP_SEND_MAX_ATTEMPTS).toBe('7');
+
+    const floored = ingestDaemonEnv(300, {});
+    expect(floored?.OTLP_SEND_INTERVAL_MINUTES).toBe('5');
+    expect(floored?.OTLP_SEND_MAX_ATTEMPTS).toBe('3');
+
+    expect(ingestDaemonEnv(undefined, {})).toBeUndefined();
+  });
+
+  it('leaves env undefined (preserving the 120-second default) when flushIntervalSeconds is omitted', async () => {
+    await useHome();
+    await recordIngest();
+    const { startIngestDaemon } = await import('../ingest-daemon.js');
+
+    await startIngestDaemon();
+
+    expect(spawnedEnvs).toEqual([undefined]);
   });
 });

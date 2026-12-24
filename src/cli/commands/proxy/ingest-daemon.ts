@@ -6,7 +6,7 @@
  * an ingest URL, unless a start failed less than 30 s ago. Starts share the local daemon's start log and failed-start
  * record.
  */
-import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readBackgroundChoice } from '@/agents/core/analytics-destination/stored-destination.js';
 import { isDaemonAlive, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
 import { forgetStartFailure } from './daemon-process.js';
 import { isOlderVersionDaemon } from './daemon-compat.js';
@@ -44,12 +44,36 @@ export async function ingestRecorded(): Promise<boolean> {
 }
 
 /**
+ * Computes the child environment overrides for an ingest daemon when `flushIntervalSeconds` is configured.
+ * Sets `OTLP_SEND_INTERVAL_MINUTES` to `flushIntervalSeconds / 60` and, unless `OTLP_SEND_MAX_ATTEMPTS` is
+ * already set in `baseEnv`, scales `OTLP_SEND_MAX_ATTEMPTS` to `Math.max(3, Math.ceil(360 / flushIntervalSeconds))`
+ * so the ~6-minute hooks-only wait wall-clock window is preserved. Returns `undefined` when omitted (preserving
+ * the default 120-second interval).
+ */
+export function ingestDaemonEnv(
+  flushIntervalSeconds: number | undefined,
+  baseEnv: NodeJS.ProcessEnv = process.env
+): NodeJS.ProcessEnv | undefined {
+  if (flushIntervalSeconds === undefined) return undefined;
+  const env: NodeJS.ProcessEnv = {
+    ...baseEnv,
+    OTLP_SEND_INTERVAL_MINUTES: String(flushIntervalSeconds / 60),
+  };
+  if (baseEnv.OTLP_SEND_MAX_ATTEMPTS === undefined) {
+    env.OTLP_SEND_MAX_ATTEMPTS = String(Math.max(3, Math.ceil(360 / flushIntervalSeconds)));
+  }
+  return env;
+}
+
+/**
  * Stops whatever daemon runs and spawns the ingest one on `port` (a free one when that port is busy), with the gateway
  * key of the state left behind, else the shared one. Writes no connection record. Called under the daemon lock.
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function spawnIngestDaemon(port: number, opts: { unprovenPause?: boolean } = {}): Promise<DaemonState> {
-  return (await import('./local-daemon.js')).spawnNoUpstreamDaemon('ingest', port, opts);
+  const choice = await readBackgroundChoice();
+  const env = choice.kind === 'ingest' ? ingestDaemonEnv(choice.value.flushIntervalSeconds) : undefined;
+  return (await import('./local-daemon.js')).spawnNoUpstreamDaemon('ingest', port, { ...opts, ...(env !== undefined ? { env } : {}) });
 }
 
 /**
@@ -82,17 +106,18 @@ export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> 
 
 /**
  * The state of a live ingest daemon of this CLI, else a new one on `port`.
+ * When `opts.restart` is true, replaces any running ingest daemon so updated settings (e.g. flush interval) take effect.
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function startIngestDaemon(port?: number): Promise<DaemonState> {
+export async function startIngestDaemon(port?: number, opts?: { restart?: boolean }): Promise<DaemonState> {
   return withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () => {
     const state = await readState();
-    if (state && (await isLiveIngest(state))) {
+    if (!opts?.restart && state && (await isLiveIngest(state))) {
       await forgetStartFailure();
       await refreshClaudeCodeOtlpEndpoint(state);
       return state;
     }
-    return spawnIngestDaemon(port ?? (await requestedPort()));
+    return spawnIngestDaemon(port ?? state?.port ?? (await requestedPort()));
   });
 }
 

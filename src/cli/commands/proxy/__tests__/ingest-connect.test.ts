@@ -122,6 +122,16 @@ describe('proxy connect --credential-less: rejects before writing', () => {
     ['an --ingest-header without a colon', {}, { ingestHeaders: ['Authorization Bearer x'] }],
     ['a forbidden --ingest-header', {}, { ingestHeaders: ['Cookie: a=b'] }],
     ['a bad --ingest-header name', {}, { ingestHeaders: ['A B: x'] }],
+    ['--flush-interval-seconds without the pair', {}, { credentialLess: false, ingestUrl: undefined, flushIntervalSeconds: '15' }],
+    ['--flush-interval-seconds without --ingest-url', {}, { ingestUrl: undefined, flushIntervalSeconds: '15' }],
+    ['--flush-interval-seconds without --credential-less', {}, { credentialLess: false, flushIntervalSeconds: '15' }],
+    ['--flush-interval-seconds below minimum (4)', {}, { flushIntervalSeconds: '4' }],
+    ['--flush-interval-seconds zero', {}, { flushIntervalSeconds: '0' }],
+    ['--flush-interval-seconds negative', {}, { flushIntervalSeconds: '-15' }],
+    ['--flush-interval-seconds above maximum (3601)', {}, { flushIntervalSeconds: '3601' }],
+    ['--flush-interval-seconds non-integer', {}, { flushIntervalSeconds: '15.5' }],
+    ['--flush-interval-seconds non-numeric', {}, { flushIntervalSeconds: '15s' }],
+    ['--flush-interval-seconds blank', {}, { flushIntervalSeconds: '  ' }],
   ];
 
   it.each(rejected)('%s: exit 1, no settings.json, no record, no daemon', async (_name, over, ingest) => {
@@ -211,6 +221,22 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(logs.find((l) => l.includes('Mode:'))).not.toContain('headers');
   });
 
+  it('persists --flush-interval-seconds in the record and prints it in the mode line; omits it when unset', async () => {
+    await connect({}, { project: 'minion-1', flushIntervalSeconds: '15' });
+
+    const record = JSON.parse(readFileSync((await paths()).record, 'utf-8'));
+    expect(record.flushIntervalSeconds).toBe(15);
+    expect(logs.find((l) => l.includes('Mode:'))).toContain('flush: 15s');
+
+    logs = [];
+    await connect({}, { project: 'minion-1' });
+    const recordWithout = JSON.parse(readFileSync((await paths()).record, 'utf-8'));
+    expect('flushIntervalSeconds' in recordWithout).toBe(false);
+    expect(logs.find((l) => l.includes('Mode:'))).not.toContain('flush:');
+    // Changing flush interval from 15 to undefined restarts the ingest daemon so the new interval takes effect.
+    expect(startIngestDaemon).toHaveBeenLastCalledWith(undefined, { restart: true });
+  });
+
   it('without --project tracks no folder and says nothing will be sent', async () => {
     await connect();
 
@@ -269,6 +295,32 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(process.exitCode).toBe(1);
     expect(errors).toHaveLength(1);
     expect(errors[0]).toContain('port busy');
+  });
+
+  it('exits 75 (EXIT_CODE_DAEMON_SLOW_START) when daemon startup times out', async () => {
+    const { DaemonStartTimeoutError } = await import('../daemon-process.js');
+    const { EXIT_CODE_DAEMON_SLOW_START } = await import('../ingest-connect.js');
+    expect(EXIT_CODE_DAEMON_SLOW_START).toBe(75);
+    startIngestDaemon.mockImplementation(async () => { throw new DaemonStartTimeoutError(10_000); });
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(75);
+    expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(1);
+  });
+
+  it('exits 75 (EXIT_CODE_DAEMON_SLOW_START) when /health times out', async () => {
+    const timeoutErr = new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    fetchMock.mockImplementation(async () => { throw timeoutErr; });
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(75);
+    expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+    expect(errors).toHaveLength(1);
   });
 
   it('a later plain connect replaces the ingest record', async () => {

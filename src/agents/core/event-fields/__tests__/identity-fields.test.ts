@@ -33,7 +33,7 @@ vi.mock('@/agents/core/session-project-pin.js', () => ({
   pinProjectName: project.pinProjectName,
 }));
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: project.coldStartTarget }));
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+vi.mock('@/agents/core/analytics-destination/stored-destination.js', () => ({
   readStoredDestination: project.readStoredDestination,
   readBackgroundChoice: project.readBackgroundChoice,
 }));

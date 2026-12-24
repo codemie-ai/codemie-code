@@ -5,14 +5,18 @@
  * from this value instead. It carries no credentials: the session proxy's intake address and per-launch key are a
  * separate value (`AnalyticsIntake`), handed only to the sender.
  */
-import { createHash } from 'node:crypto';
-import { apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { coldStartTarget } from '../../proxy/cold-start-target.js';
 import { isDaemonAlive, readConnectionRecord, readState } from '../../proxy/daemon-manager.js';
 import { readBackgroundChoice, readStoredDestination, type BackgroundChoice } from './stored-destination.js';
+
+export {
+  isSpoolSegmentBinding,
+  NO_DESTINATION_HOLD,
+  spoolSegment,
+} from '@/agents/core/analytics-destination/spool-segment.js';
 
 export interface AnalyticsDestination {
   project: string;
@@ -111,43 +115,6 @@ export async function backgroundDestination(): Promise<AnalyticsDestination | nu
     return null;
   }
 }
-
-/** The environment as every side names it: its canonical API identity; an address that is not a URL, trimmed as it is. */
-function canonicalEnvironment(environmentUrl: string): string {
-  try {
-    return apiIdentity(environmentUrl.trim());
-  } catch {
-    return environmentUrl.trim();
-  }
-}
-
-/**
- * A filename-safe, deterministic spool folder name for one (environment, owner) pair: `dest-` and a hash of the
- * canonical pair (the environment's API identity, the trimmed lower-cased owner), so a session proxy and a daemon that
- * write the same environment or owner differently (a trailing slash, letter case) name the same segment. The name holds
- * no part of the owner's email or the host: the readable values live in the session's destination record (mode 0600).
- */
-export function spoolSegment(d: Pick<AnalyticsDestination, 'environmentUrl' | 'owner'>): string {
-  const pair = [canonicalEnvironment(d.environmentUrl), d.owner.trim().toLowerCase()];
-  return `dest-${createHash('sha256').update(JSON.stringify(pair)).digest('hex').slice(0, 32)}`;
-}
-
-/**
- * Whether a held batch's binding is a destination segment as {@link spoolSegment} names it, not a login fingerprint:
- * fingerprints are hex and never start with `dest-`.
- */
-export function isSpoolSegmentBinding(binding: string): boolean {
-  return binding.startsWith('dest-');
-}
-
-/**
- * The binding of a background batch held with no destination at all (neither a connection record nor a stored
- * destination, or an unreadable stored destination): the segment of the empty pair. Once `proxy connect` saves a
- * destination, the daemon that owns it (a login usable for it) sends these batches there, to the destination's project
- * and subject to its consent answer (`owner-pending-replay.ts`); until then they are held, and they expire with the
- * owner-pending retention window (24 hours).
- */
-export const NO_DESTINATION_HOLD = spoolSegment({ environmentUrl: '', owner: '' });
 
 /** What makes the background proxy a CodeMie destination: a stored project, else the profile a daemon starts from. */
 export type CodemieDestination =

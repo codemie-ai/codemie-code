@@ -258,86 +258,52 @@ describe('forwarding as an ingest sender', () => {
     expect(gets().filter((url) => url !== `${INGEST}/classification-policy`)).toEqual([]);
   });
 
-  describe('a destination that tracks every session (no hook, no stamp)', () => {
-    it('sends the logs, metrics and traces of a session no hook has touched, under its session id and with no project header', async () => {
-      const { ingestSender } = await import('../sender.js');
-      const sender = await ingestSender(TRACKING);
-      await seedOtelOnly('s1', segment);
-      await tickIngest(sender);
-
-      const sent = posts();
-      expect(sent.map((p) => p.url).sort()).toEqual([`${INGEST}/logs`, `${INGEST}/metrics`, `${INGEST}/traces`]);
-      for (const { headers } of sent) {
-        expect(headers['X-CodeMie-Session-Id']).toBe('s1');
-        expect(lower(headers)).not.toContain('x-codemie-project');
-      }
-      const status = await statusOf('s1', segment);
-      expect(status?.holds).toBeUndefined();
-      expect(status?.lastLoss).toBeUndefined();
-      expect(status?.cursors).toMatchObject({ logs: LOGS_BYTES.length, metrics: LOGS_BYTES.length, traces: LOGS_BYTES.length });
-    });
-
-    it('does not wait for a reduction decision a hook would have made: it is settled at once, fail-closed from local settings', async () => {
-      const { ingestSender } = await import('../sender.js');
-      await seedOtelOnly('s1', segment);
-      await tickIngest(await ingestSender(TRACKING));
-
-      expect((await statusOf('s1', segment))?.reductionSettled).toBe(true);
-    });
-
-    it('a session whose project the receiver switched off keeps its bytes and is retried, never lost at once', async () => {
-      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
-        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : json(503, { detail: 'project_analytics_not_enabled' }));
-      const { ingestSender } = await import('../sender.js');
-      await seedOtelOnly('s1', segment);
-      await tickIngest(await ingestSender(TRACKING));
-
-      const status = await statusOf('s1', segment);
-      expect(status?.cursors.logs).toBe(0);
-      expect(status?.lastLoss).toBeUndefined();
-    });
-
+  describe('OTEL-only completeness gate parity (AR-7)', () => {
     it.each([
+      ['an ingest record with receiverAssignsOwner, project and consent yes', TRACKING],
       ['an ingest record that does not name a project', { ...RECORD, consent: 'yes' as const }],
       ['an ingest record whose work consent is "no"', { ...TRACKING, consent: 'no' as const }],
       ['an ingest record with no consent given', { ...TRACKING, consent: undefined }],
       ['an ingest record whose owner the receiver does not assign', { ...TRACKING, receiverAssignsOwner: false }],
-    ])('%s still holds an OTLP-only session until a hook stamps it', async (_name, record) => {
+    ])('%s holds an OTLP-only session without hooks as stamp_pending (never forwards without hooks)', async (_name, record) => {
       const { ingestSender } = await import('../sender.js');
-      const sender = await ingestSender(record);
+      const sender = ingestSender(record);
       await seedOtelOnly('s1', segment);
       await tickIngest(sender);
 
       expect(posts()).toEqual([]);
       expect((await statusOf('s1', segment))?.holds?.session?.reason).toBe('stamp_pending');
+      expect((await statusOf('s1', segment))?.cursors).toMatchObject({ logs: 0, metrics: 0, traces: 0 });
+    });
+
+    it('a 503 project_analytics_not_enabled response on a session with hooks is still held and retried', async () => {
+      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : json(503, { detail: 'project_analytics_not_enabled' }));
+      const { ingestSender } = await import('../sender.js');
+      await seed('s1', segment, 'ingest');
+      await tickIngest(ingestSender(TRACKING));
+
+      const status = await statusOf('s1', segment);
+      expect(status?.cursors.hooks).toBe(0);
+      expect(status?.lastLoss).toBeUndefined();
+      expect(status?.delivery?.hooks).toMatchObject({ reason: 'destination_hold' });
     });
   });
 
-  describe('a hooks discard because the project is switched off (D15)', () => {
+  describe('a hooks discard because the project is switched off (AR-1)', () => {
     const disabled = (): Response => json(200, { accepted: 0, dropped: 1, reason: 'cli_analytics_disabled' });
 
-    it('is held and retried, not an end of the session: the bytes stay and no ending discard is recorded', async () => {
+    it('is a final discard matching local launch: advances cursor, records endingDiscard, and does not hold', async () => {
       fetchMock.mockImplementation(async (url: string, init: RequestInit) =>
         init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : String(url).endsWith('/event-hooks') ? disabled() : json(200, {}));
       await seed('s1', segment, 'ingest');
       await tickIngest(await senderOf());
 
-      const held = await statusOf('s1', segment);
-      expect(held?.cursors.hooks).toBe(0);
-      expect(held?.endingDiscard).toBeUndefined();
-      expect(held?.lastDiscard).toBeUndefined();
-      expect(held?.delivery?.hooks).toMatchObject({ reason: 'destination_hold' });
-
-      // The project is switched on again: the same bytes go out on a later pass.
-      fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
-        init.method === 'GET' ? json(200, { organizations: [], version: 'v1' }) : json(200, { accepted: 1 }));
-      const { updateStatus } = await import('../session-status.js');
-      const { withSpoolSegment } = await import('../spool-paths.js');
-      await withSpoolSegment(segment, () => updateStatus('s1', (status) => { if (status.delivery?.hooks) status.delivery.hooks.nextAt = 0; }));
-      await tickIngest(await senderOf());
-      const recovered = await statusOf('s1', segment);
-      expect(recovered?.cursors.hooks).toBeGreaterThan(0);
-      expect(recovered?.endingDiscard).toBeUndefined();
+      const status = await statusOf('s1', segment);
+      expect(status?.cursors.hooks).toBeGreaterThan(0);
+      expect(status?.endingDiscard?.reason).toBe('cli_analytics_disabled');
+      expect(status?.lastDiscard?.reason).toBe('cli_analytics_disabled');
+      expect(status?.delivery?.hooks).toBeUndefined();
     });
 
     it('any other hooks discard of an ingest session still ends it', async () => {

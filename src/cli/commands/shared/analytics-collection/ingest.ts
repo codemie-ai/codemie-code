@@ -36,6 +36,7 @@ function ingestLines(value: IngestDestination): string[] {
     `Consent:                ${value.consent ?? 'not asked'}`,
     `Owner:                  ${value.receiverAssignsOwner ? 'assigned by the receiver' : 'not assigned by the receiver'}`,
     ...(names.length > 0 ? [`Headers:                ${names.join(', ')} (values not shown)`] : []),
+    ...(value.flushIntervalSeconds !== undefined ? [`Flush interval:         ${value.flushIntervalSeconds}s`] : []),
   ];
 }
 
@@ -92,6 +93,9 @@ export function ingestCollection(): AnalyticsCollection {
           { status: 'info', message: `Owner: ${value.receiverAssignsOwner ? 'assigned by the receiver' : 'not assigned by the receiver'}` },
           ...(ingestHeaderNames(value.ingestHeaders).length > 0
             ? [{ status: 'info' as const, message: `Headers: ${ingestHeaderNames(value.ingestHeaders).join(', ')} (values not shown)` }]
+            : []),
+          ...(value.flushIntervalSeconds !== undefined
+            ? [{ status: 'info' as const, message: `Flush interval: ${value.flushIntervalSeconds}s` }]
             : []),
         ],
       }];

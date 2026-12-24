@@ -113,20 +113,38 @@ describe('ingestSender', () => {
   });
 });
 
-describe('ingestSender: tracksEverySession', () => {
+describe('polymorphic Sender methods (AR-13)', () => {
   const record = { ingestUrl: 'https://ingest.example.com/cli-analytics/', receiverAssignsOwner: true, project: 'codeminions', consent: 'yes' as const, savedAt: 1 };
 
-  it('is set only for a receiver-owned, project-scoped destination with the work consent given', async () => {
-    const { ingestSender } = await import('../sender.js');
-    expect((await ingestSender(record)).tracksEverySession).toBe(true);
-    expect((await ingestSender({ ...record, receiverAssignsOwner: false })).tracksEverySession).toBeFalsy();
-    expect((await ingestSender({ ...record, project: undefined })).tracksEverySession).toBeFalsy();
-    expect((await ingestSender({ ...record, consent: 'no' })).tracksEverySession).toBeFalsy();
-    expect((await ingestSender({ ...record, consent: undefined })).tracksEverySession).toBeFalsy();
+  it('boundProjectAccepted enforces case-insensitive equality on login and accepts any reported project on ingest', async () => {
+    const { ingestSender, loginSender } = await import('../sender.js');
+    const loginS = loginSender(login, undefined);
+    const ingestS = ingestSender(record);
+
+    expect(loginS.boundProjectAccepted('TeamA', 'teama')).toBe(true);
+    expect(loginS.boundProjectAccepted('TeamB', 'teama')).toBe(false);
+    expect(ingestS.boundProjectAccepted('ActualProject', 'codeminions')).toBe(true);
   });
 
-  it('is never set on a login sender', async () => {
-    const { loginSender } = await import('../sender.js');
-    expect(loginSender(login, undefined).tracksEverySession).toBeUndefined();
+  it('prepareAttributionHeaders passes through on login and strips project headers + ensures session id on ingest', async () => {
+    const { ingestSender, loginSender } = await import('../sender.js');
+    const loginS = loginSender(login, undefined);
+    const ingestS = ingestSender(record);
+    const input = {
+      'X-CodeMie-Project': 'p',
+      'X-CodeMie-Project-Source': 'profile',
+      'X-CodeMie-Publication-Contract': '1',
+    };
+
+    expect(loginS.prepareAttributionHeaders(input, 'sess-1')).toEqual(input);
+    expect(ingestS.prepareAttributionHeaders(input, 'sess-1')).toEqual({
+      'X-CodeMie-Publication-Contract': '1',
+      'X-CodeMie-Session-Id': 'sess-1',
+    });
+  });
+
+  it('isStale is always false for ingestSender', async () => {
+    const { ingestSender } = await import('../sender.js');
+    expect(ingestSender(record).isStale()).toBe(false);
   });
 });

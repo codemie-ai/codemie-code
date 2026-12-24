@@ -2048,7 +2048,7 @@ describe('proxy status', () => {
       await writeLocalFolderDestination();
     });
 
-    it('running: the local rows in place of Profile and Project; the keys of --json unchanged', async () => {
+    it('running: the local rows in place of Profile and Project; --json includes versioned destination and claudeOtlp', async () => {
       await arrangeStatus(LOCAL_RUNNING, [
         ...OK_SECTIONS,
         { id: 'local', status: 'warn', message: 'Local analytics folder is missing (/h/analytics/sessions)', hint: INSTALL_HINT },
@@ -2059,7 +2059,11 @@ describe('proxy status', () => {
 
       expect(lines.slice(5, 7)).toEqual(['  Local analytics folder is missing (/h/analytics/sessions)', `    ${INSTALL_HINT}`]);
       expect(lines.some((line) => line.startsWith('  Profile:') || line.startsWith('  Project:'))).toBe(false);
-      expect(Object.keys(payload).sort()).toEqual(['apiKey', 'port', 'profile', 'status', 'uptimeSec', 'url', 'version']);
+      expect(Object.keys(payload).sort()).toEqual([
+        'apiKey', 'claudeOtlp', 'destination', 'port', 'profile', 'schemaVersion', 'status', 'uptimeSec', 'url', 'version',
+      ]);
+      expect(payload.schemaVersion).toBe(1);
+      expect(payload.destination).toEqual({ kind: 'local-folder' });
     });
 
     it('stopped: the local rows of the collection alone, no composition run, no Profile or Project', async () => {
@@ -2072,7 +2076,12 @@ describe('proxy status', () => {
       expect(lines).toContain(`  Local analytics folder is missing (${join(clientHome, 'analytics', 'sessions')})`);
       expect(lines.some((line) => line.startsWith('  Profile:') || line.startsWith('  Project:'))).toBe(false);
       expect(composeProxyDoctor).not.toHaveBeenCalled();
-      expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
+      expect(await runStatusJson()).toEqual({
+        schemaVersion: 1,
+        status: 'stopped',
+        destination: { kind: 'local-folder' },
+        claudeOtlp: { hooksInstalled: false, maxHookTimeoutSec: null, otelEndpointConfigured: false },
+      });
     });
 
     it('stopped: one session moved and not delivered, one in the local spool → the one count row, no row per session', async () => {
@@ -2241,14 +2250,17 @@ describe('proxy status', () => {
     expect(payload).not.toHaveProperty('reason');
   });
 
-  it('emits JSON with only the facts and the masked key (running, healthy)', async () => {
+  it('emits JSON with only the facts, versioned destination/claudeOtlp, and the masked key (running, healthy)', async () => {
     await arrangeStatus(runningState, [...OK_SECTIONS, { id: 'clients', status: 'warn', message: 'shared key' }]);
 
     const printed = await runStatus(['status', '--json']);
     const payload = JSON.parse(printed.join('\n')) as Record<string, unknown>;
 
     expect(payload).toEqual({
+      schemaVersion: 1,
       status: 'healthy',
+      destination: { kind: 'profile', project: 'team-project' },
+      claudeOtlp: { hooksInstalled: false, maxHookTimeoutSec: null, otelEndpointConfigured: false },
       apiKey: '****',
       url: 'http://127.0.0.1:4001',
       port: 4001,
@@ -2296,7 +2308,7 @@ describe('proxy status', () => {
     expect(lines.some((line) => line.includes('timed out once'))).toBe(false);
   });
 
-  it('emits { status: "stopped" } JSON and "Status: stopped" text when the daemon is not running, composing nothing', async () => {
+  it('emits versioned stopped JSON and "Status: stopped" text when the daemon is not running, composing nothing', async () => {
     await arrangeStatus(null);
     const { composeProxyDoctor } = await import('../doctor/compose.js');
     const daemon = await import('../daemon-manager.js');
@@ -2304,7 +2316,12 @@ describe('proxy status', () => {
 
     // With neither a record nor a stored destination the only other line says to run connect (AC18)
     expect((await runStatus(['status'])).filter((line) => !line.includes('No background destination — run codemie proxy connect'))).toEqual(['Status: stopped']);
-    expect(await runStatus(['status', '--json'])).toEqual([JSON.stringify({ status: 'stopped' }, null, 2)]);
+    expect(await runStatusJson()).toEqual({
+      schemaVersion: 1,
+      status: 'stopped',
+      destination: { kind: 'none' },
+      claudeOtlp: { hooksInstalled: false, maxHookTimeoutSec: null, otelEndpointConfigured: false },
+    });
     expect(composeProxyDoctor).not.toHaveBeenCalled();
   });
 

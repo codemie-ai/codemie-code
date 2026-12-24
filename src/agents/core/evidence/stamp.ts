@@ -13,8 +13,9 @@ import { canonicalizePath } from '../project-allowlist.js';
 import { createOrRead, isProxyOrigin, readRecord, recordFits, recordKey, touch, type EvidenceFields, type EvidenceRecord } from './record-store.js';
 import type { PendingFields } from './owner-pending.js';
 import { credentialFingerprint } from '@/providers/core/credential-owner.js';
-import { NO_DESTINATION_HOLD, spoolSegment, type AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { NO_DESTINATION_HOLD, spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
+import { readStoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { readConnectionRecord } from '@/cli/commands/proxy/daemon-manager.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 

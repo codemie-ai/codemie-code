@@ -98,11 +98,6 @@ export interface SessionEvidenceInput {
   stopped?: boolean;
   /** Default true. False: the backend does not (or not yet) advertise the negotiated contract. */
   contractAdvertised?: boolean;
-  /**
-   * The session's destination vouches for every session sent to it (`Sender.tracksEverySession`): a session with no
-   * stamp and no hook is sent unstamped instead of waiting for a hook to prove its project. Never set for a login.
-   */
-  destinationTracks?: boolean;
 }
 
 export type SessionEvidenceDecision =
@@ -134,8 +129,6 @@ export function evaluateSessionEvidence(input: SessionEvidenceInput): SessionEvi
   if (input.capability === 'legacy') return input.stickyPersonal ? hold('personal_not_forwardable') : legacy;
   if (valid) return { action: 'send_evidence', record: valid };
   if (input.hasHooks || input.preEpoch) return legacy;
-  // Only the destination's own guarantee replaces the stamp's proof of a tracked project (see `Sender.tracksEverySession`).
-  if (input.destinationTracks) return legacy;
   return hold('stamp_pending');
 }
 

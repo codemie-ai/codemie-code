@@ -119,8 +119,7 @@ function echoVerified(echo: WireResponse['echo'], ctx: EvidenceContext): boolean
   if (dest !== 'project' && dest !== 'personal') return false;
   if (!ctx.consent) return true;
   if (dest !== 'project' || !echo.boundProject) return false;
-  if (ctx.sender.kind === 'ingest') return true;
-  return echo.boundProject.toLowerCase() === (ctx.record.project ?? '').toLowerCase();
+  return ctx.sender.boundProjectAccepted(echo.boundProject, ctx.record.project);
 }
 
 /** Persist the stop; a failed marker write is kept as a stop intent that blocks every later send and retries (stop-intent.ts). */
@@ -154,9 +153,6 @@ function holdExpiredStop(ctx: EvidenceContext | undefined, guard?: RecordGuard):
   };
 }
 
-/** The reason the backend discards with when the destination project's analytics are switched off. */
-const PROJECT_DISABLED_REASON = 'cli_analytics_disabled';
-
 const isAuthFailure = (response: WireResponse): boolean =>
   response.status === 401 ||
   response.status === 403 ||
@@ -182,20 +178,8 @@ interface SendRequest {
 /** A recorded session's key and frozen record: all  needs. */
 export interface RecordGuard { key: string; record: EvidenceRecord }
 
-/**
- * The attribution headers an ingest sender never adds: the platform takes owner and project from its trusted context
- * and ignores a client's (headers given with `--ingest-header` are the sender's own and are not touched here).
- */
-const INGEST_STRIPPED_HEADERS: ReadonlySet<string> = new Set(['x-codemie-project', 'x-codemie-project-source']);
-const SESSION_ID_HEADER = 'X-CodeMie-Session-Id';
-
 async function requestHeaders(req: SendRequest): Promise<Record<string, string>> {
-  const headers = await attributionHeaders(req);
-  if (req.sender.kind !== 'ingest') return headers;
-  const kept = Object.fromEntries(Object.entries(headers).filter(([name]) => !INGEST_STRIPPED_HEADERS.has(name.toLowerCase())));
-  // The receiver requires the session id on every batch (400 session_id_required without it), also for a legacy request.
-  if (!Object.keys(kept).some((name) => name.toLowerCase() === SESSION_ID_HEADER.toLowerCase())) kept[SESSION_ID_HEADER] = req.sessionId;
-  return kept;
+  return req.sender.prepareAttributionHeaders(await attributionHeaders(req), req.sessionId);
 }
 
 async function attributionHeaders(req: SendRequest): Promise<Record<string, string>> {
@@ -250,11 +234,6 @@ async function send(req: SendRequest): Promise<SendOutcome> {
     }
     if (!response) return { kind: 'failed', reason: 'not_sendable' };
     let outcome = decodeResponse(response.status, response.contentType, response.body, stream === 'hooks', !!req.evidence);
-    // An ingest destination's project may be switched off now and on again later (the receiver owns the project): its
-    // "disabled" discard is a hold on the same bounded retention as the 503 holds, never a final end of the session.
-    if (req.sender.kind === 'ingest' && outcome.kind === 'discarded' && outcome.reason === PROJECT_DISABLED_REASON) {
-      outcome = { kind: 'retry', reason: 'project_disabled', detail: 'project_analytics_not_enabled', hold: true };
-    }
     if (req.evidence?.newContract) {
       const ctx = req.evidence;
       if (outcome.final && outcome.reason === 'publication_contract_unsupported' && !contractRefreshed) {

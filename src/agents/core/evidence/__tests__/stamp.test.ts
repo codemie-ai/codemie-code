@@ -141,7 +141,7 @@ describe('stampEvidence — a background hook with no usable login holds its bat
   async function loadStamp(): Promise<typeof import('../stamp.js')> {
     vi.resetModules();
     vi.doMock('../../hook-credentials.js', () => ({ resolveHookCredentials: async () => null }));
-    vi.doMock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: readStored }));
+    vi.doMock('@/agents/core/analytics-destination/stored-destination.js', () => ({ readStoredDestination: readStored }));
     vi.doMock('@/cli/commands/proxy/daemon-manager.js', () => ({ readConnectionRecord: readRecord }));
     return import('../stamp.js');
   }
@@ -158,7 +158,7 @@ describe('stampEvidence — a background hook with no usable login holds its bat
 
   afterEach(() => {
     vi.doUnmock('../../hook-credentials.js');
-    vi.doUnmock('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    vi.doUnmock('@/agents/core/analytics-destination/stored-destination.js');
     vi.doUnmock('@/cli/commands/proxy/daemon-manager.js');
     if (saved === undefined) delete process.env.CODEMIE_HOME;
     else process.env.CODEMIE_HOME = saved;

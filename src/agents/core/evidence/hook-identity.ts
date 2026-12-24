@@ -1,7 +1,7 @@
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
 import { resolveHookCredentials } from '../hook-credentials.js';
 import { resolveEmailFromCredentials } from '../identity-resolver.js';
-import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readBackgroundChoice } from '@/agents/core/analytics-destination/stored-destination.js';
 import { RECEIVER_OWNER_HASH, apiIdentity, ownerHash } from './api-identity.js';
 
 /**

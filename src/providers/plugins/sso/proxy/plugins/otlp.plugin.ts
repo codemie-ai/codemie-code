@@ -19,7 +19,7 @@ import { currentSpoolSegment } from './otlp-spool/spool-paths.js';
 import { resolveEmailFromCredentials } from '@/agents/core/identity-resolver.js';
 import { sweepSpool } from './otlp-spool/sweep.js';
 import { ingestSender, loginSender, type Sender } from './otlp-spool/sender.js';
-import { readBackgroundChoice } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readBackgroundChoice } from '@/agents/core/analytics-destination/stored-destination.js';
 import {
   applyConsentRefusals,
   applyStoredDestinationRefusals,
@@ -436,7 +436,7 @@ class OtlpInterceptor implements ProxyInterceptor {
     if (this.config?.ingestIntake) {
       const choice = await readBackgroundChoice();
       if (choice.kind === 'ingest') {
-        const sender = await ingestSender(choice.value);
+        const sender = ingestSender(choice.value);
         // An ingest daemon walks and sweeps this one segment only (gated on its own mode), so caching it is safe; the
         // sweep then also expires the sessions of an earlier ingest URL's segment under retention.
         this.segment = sender.segment;

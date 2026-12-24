@@ -16,7 +16,7 @@ const choiceMock = vi.fn();
 
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readState: readStateMock, readConnectionRecord: readRecordMock }));
 vi.mock('@/cli/commands/proxy/otlp-cold-start.js', () => ({ resolveColdStartProfile: coldStartProfileMock }));
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: readStoredMock, readBackgroundChoice: choiceMock }));
+vi.mock('@/agents/core/analytics-destination/stored-destination.js', () => ({ readStoredDestination: readStoredMock, readBackgroundChoice: choiceMock }));
 vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
   resolveSSOAuthForUrl: storedLoginMock,

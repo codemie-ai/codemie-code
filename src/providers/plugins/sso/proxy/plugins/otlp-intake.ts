@@ -7,6 +7,7 @@ import type { ServerResponse } from 'http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { ProxyContext, SessionAnalyticsDestination } from '../proxy-types.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
+import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
 import { ConfigurationError } from '@/utils/errors.js';
@@ -215,7 +216,6 @@ class SpoolIntake implements OtlpIntake {
       const configured = await this.parts.ingestDestination();
       if (!configured) throw new ConfigurationError('The background destination is no longer an ingest URL.');
       const destination = await claimSessionDestination(sessionId, configured);
-      const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
       return withSpoolSegment(spoolSegment(destination), fn);
     }
     if (!session) return fn();
@@ -223,7 +223,6 @@ class SpoolIntake implements OtlpIntake {
     // the caller checked.
     if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
     const destination = await claimSessionDestination(sessionId, session.destination);
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return withSpoolSegment(spoolSegment(destination), fn);
   }
 
@@ -240,8 +239,7 @@ class SpoolIntake implements OtlpIntake {
   ): Promise<boolean> {
     const hold = batch.owner_pending;
     if (!hold || typeof hold.fields !== 'object' || hold.fields === null || Array.isArray(hold.fields)) return false;
-    const [{ spoolSegment }, { enqueuePendingOwner }, { apiIdentity }] = await Promise.all([
-      import('@/cli/commands/shared/analytics-collection/destination.js'),
+    const [{ enqueuePendingOwner }, { apiIdentity }] = await Promise.all([
       import('@/agents/core/evidence/owner-pending.js'),
       import('@/agents/core/evidence/api-identity.js'),
     ]);

@@ -114,14 +114,15 @@ async function closeStartLog(log: Awaited<ReturnType<typeof openStartLog>>): Pro
 export async function spawnNoUpstreamDaemon(
   mode: NoUpstreamMode,
   port: number,
-  { unprovenPause }: Pick<StopDaemonOptions, 'unprovenPause'> = {}
+  { unprovenPause, env }: Pick<StopDaemonOptions, 'unprovenPause'> & { env?: NodeJS.ProcessEnv } = {}
 ): Promise<DaemonState> {
   const gatewayKey = (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
   await stopDaemon({ unprovenPause });
   const log = await openStartLog();
   let state: DaemonState;
   try {
-    state = await launchDaemonProcess(noUpstreamDaemonArgs(mode, { port, gatewayKey, stateFile: DEFAULT_STATE_FILE }), log?.fd);
+    const args = noUpstreamDaemonArgs(mode, { port, gatewayKey, stateFile: DEFAULT_STATE_FILE });
+    state = env === undefined ? await launchDaemonProcess(args, log?.fd) : await launchDaemonProcess(args, log?.fd, env);
   } catch (err) {
     await closeStartLog(log);
     try {

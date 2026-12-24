@@ -753,3 +753,44 @@ export async function isClaudeCodeOtlpOnProtobuf(): Promise<boolean> {
     return false;
   }
 }
+
+/** Versioned `claudeOtlp` status block emitted by `codemie proxy status --json` (schemaVersion 1). */
+export interface ClaudeOtlpStatusSummary {
+  hooksInstalled: boolean;
+  maxHookTimeoutSec: number | null;
+  otelEndpointConfigured: boolean;
+}
+
+/**
+ * Summarizes CodeMie's Claude Code OTLP hooks, maximum hook timeout, and local-daemon OTLP endpoint wiring
+ * from `~/.claude/settings.json`. Read-only; never throws (missing or unreadable settings report all false/null).
+ */
+export async function readClaudeOtlpStatusSummary(): Promise<ClaudeOtlpStatusSummary> {
+  let settings: ClaudeSettings;
+  try {
+    settings = await readSettingsFile(getClaudeSettingsPath());
+  } catch {
+    return { hooksInstalled: false, maxHookTimeoutSec: null, otelEndpointConfigured: false };
+  }
+
+  const codemieHooks = Object.values(settings.hooks ?? {})
+    .flatMap((groups) => (Array.isArray(groups) ? groups : []))
+    .flatMap((group) => (isHookGroup(group) ? group.hooks : []))
+    .filter(isHookEntry)
+    .filter(isCodemieCommand);
+
+  const hooksInstalled = codemieHooks.length > 0;
+  let maxHookTimeoutSec: number | null = null;
+  if (hooksInstalled) {
+    const timeouts = codemieHooks
+      .map((hook) => hook.timeout)
+      .filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+    // Only report a numeric maximum when every CodeMie hook specifies an explicit finite timeout.
+    if (timeouts.length === codemieHooks.length) {
+      maxHookTimeoutSec = Math.max(...timeouts);
+    }
+  }
+
+  const otelEndpointConfigured = isOwnedLocalDaemonOtlpEnv(settings.env ?? {});
+  return { hooksInstalled, maxHookTimeoutSec, otelEndpointConfigured };
+}

@@ -6,6 +6,7 @@ import { TEMPLATE_FIELDS } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-o
 import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
 import { isReducedSession, markReducedSession } from '@/agents/core/reduced-session.js';
 import { isReductionOnForDirectory } from '@/agents/core/reduction-decision.js';
+import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
 import { appendSpool } from './spool-io.js';
 import { listHookRecords, readHookRecordsLocked } from './copilot-usage-spool.js';
 import { readStatus } from './session-status.js';
@@ -106,8 +107,6 @@ async function withoutStampedLine(
     const destination = await within(readSessionDestination(sessionId), null);
     if (destination === undefined) return 'stop_scan_timeout';
     if (destination && segment) {
-      // Dynamic: the destination module reaches the proxy's plugin registry, which loads this module.
-      const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
       if (spoolSegment(destination) !== segment) return 'session_destination_differs';
     }
   } catch {

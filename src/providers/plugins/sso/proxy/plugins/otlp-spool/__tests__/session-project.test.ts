@@ -469,36 +469,6 @@ describe('hold and loss persistence', () => {
   });
 });
 
-describe('evaluateSessionEvidence: a destination that tracks every session (ingest)', () => {
-  const record = { schema: 1, session_id: 's', project: 'A' } as unknown as EvidenceRecord;
-  const base: SessionEvidenceInput = {
-    hasHooks: false, marked: false, record: undefined, capability: 'evidence', stickyPersonal: false, preEpoch: false,
-    now: 10_000, retentionMs: 1_000,
-  };
-  const run = (over: Partial<SessionEvidenceInput>) => evaluateSessionEvidence({ ...base, ...over });
-
-  it.each(['evidence', 'unknown'] as const)('a new OTLP-only session with no stamp is sent without waiting for a hook (%s capability)', (capability) => {
-    expect(run({ capability, destinationTracks: true })).toEqual({ action: 'send_legacy', reason: 'unstamped_legacy' });
-  });
-
-  it('without the flag (login, or an ingest destination that does not track) the session still waits for its stamp', () => {
-    expect(run({})).toEqual({ action: 'hold', reason: 'stamp_pending' });
-    expect(run({ destinationTracks: false })).toEqual({ action: 'hold', reason: 'stamp_pending' });
-    expect(run({ destinationTracks: false, heldSince: 9_001 })).toEqual({ action: 'hold', reason: 'stamp_pending' });
-  });
-
-  it('a stamp, when a hook does create one, still wins: the session is sent with evidence', () => {
-    expect(run({ destinationTracks: true, record: { kind: 'existing', record } })).toEqual({ action: 'send_evidence', record });
-  });
-
-  it('the holds that need no hook to appear stay: a stop, an unusable stamp, a sticky Personal verdict', () => {
-    expect(run({ destinationTracks: true, stopped: true })).toEqual({ action: 'hold', reason: 'publication_stopped' });
-    expect(run({ destinationTracks: true, record: { kind: 'stamp_invalid', reason: 'x' } })).toEqual({ action: 'hold', reason: 'stamp_invalid' });
-    expect(run({ destinationTracks: true, marked: true })).toEqual({ action: 'hold', reason: 'stamp_invalid' });
-    expect(run({ destinationTracks: true, capability: 'legacy', stickyPersonal: true })).toEqual({ action: 'hold', reason: 'personal_not_forwardable' });
-  });
-});
-
 describe('evaluateSessionEvidence: publication stop and contract hold', () => {
   const base = { hasHooks: true, marked: true, capability: 'evidence' as const, stickyPersonal: false, preEpoch: false, now: 1000, retentionMs: 500 };
   const record = (funding_route?: 'subscription') => ({
