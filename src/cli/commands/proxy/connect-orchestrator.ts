@@ -1387,7 +1387,7 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
 
     const cwd = process.cwd();
     await Promise.allSettled([
-      syncRegisteredSkills(profile, cwd),
+      syncRegisteredSkills(config, cwd),
       syncPluginSkills(),
     ]);
 
