@@ -97,6 +97,66 @@ describe('readUsageByModel', () => {
     expect(u.cacheCreation).toBe(36556);
   });
 
+  describe('claude-desktop SDK rollup is a running total', () => {
+    const MODEL = 'claude-sonnet-5-5';
+    const result = (modelUsage: Record<string, Record<string, number>>) => ({ type: 'result', modelUsage });
+    const read = (...messages: unknown[]) => readUsageByModel('claude-desktop', { messages } as never);
+
+    it('counts each turn once and keeps the 1-hour cache writes', () => {
+      const m = read(
+        result({ [MODEL]: { inputTokens: 3519, outputTokens: 140, cacheReadInputTokens: 53_198, cacheCreationInputTokens: 18_784, cacheCreationEphemeral1hInputTokens: 18_784 } }),
+        result({ [MODEL]: { inputTokens: 3527, outputTokens: 408, cacheReadInputTokens: 167_050, cacheCreationInputTokens: 19_349, cacheCreationEphemeral1hInputTokens: 19_349 } })
+      );
+      expect([...m]).toEqual([
+        [MODEL, { input: 3527, output: 408, cacheRead: 167_050, cacheCreation: 19_349, cacheCreation1h: 19_349, total: 190_334 }],
+      ]);
+    });
+
+    it('separates 1-hour from 5-minute cache writes', () => {
+      const u = read(
+        result({ [MODEL]: { cacheCreationInputTokens: 100, cacheCreationEphemeral1hInputTokens: 60, cacheCreationEphemeral5mInputTokens: 40 } })
+      ).get(MODEL)!;
+      expect(u.cacheCreation).toBe(100);
+      expect(u.cacheCreation1h).toBe(60);
+    });
+
+    it('reports no 1-hour writes when the file has no lifetime split', () => {
+      const u = read(result({ [MODEL]: { cacheCreationInputTokens: 100 } })).get(MODEL)!;
+      expect(u.cacheCreation).toBe(100);
+      expect(u.cacheCreation1h).toBe(0);
+    });
+
+    it.each([
+      ['empty', {}],
+      ['all-zero', { [MODEL]: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }],
+    ])('keeps the previous totals when the last rollup is %s', (_name, last) => {
+      const m = read(result({ [MODEL]: { inputTokens: 100, outputTokens: 10 } }), result(last));
+      expect(m.get(MODEL)).toMatchObject({ input: 100, output: 10, total: 110 });
+    });
+
+    it('adds up both segments when a count drops', () => {
+      const m = read(...[100, 150, 30].map((inputTokens) => result({ [MODEL]: { inputTokens } })));
+      expect(m.get(MODEL)!.input).toBe(180);
+    });
+
+    it('keeps a model that is missing from the next rollup', () => {
+      const m = read(result({ [MODEL]: { inputTokens: 100 } }), result({ 'claude-haiku-4-5': { inputTokens: 20 } }));
+      expect(m.get(MODEL)!.input).toBe(100);
+      expect(m.get('claude-haiku-4-5')!.input).toBe(20);
+    });
+
+    it('falls back to the assistant lines when every rollup is all-zero', () => {
+      const p = {
+        messages: [
+          { type: 'assistant', requestId: 'r1', message: { id: 'm1', model: MODEL, usage: { input_tokens: 7, output_tokens: 3 } } },
+          result({ [MODEL]: { inputTokens: 0, outputTokens: 0 } }),
+        ],
+      } as never;
+      expect(gatherUsageDeduped('claude-desktop', p, new Set()).get(MODEL)).toMatchObject({ input: 7, output: 3 });
+      expect(gatherDedupedUsageRecords('claude-desktop', p, new Set()).map((r) => r.usage.input)).toEqual([7]);
+    });
+  });
+
   it('skips synthetic Claude messages (not a billable model)', () => {
     const p = {
       messages: [
