@@ -126,6 +126,56 @@ describe('readUsageByModel', () => {
       expect(u.cacheCreation1h).toBe(0);
     });
 
+    describe('when the rollup lacks the lifetime split', () => {
+      const turn = (id: string, writes: number, writes1h: number, model = MODEL, backend?: string) => ({
+        type: 'assistant',
+        requestId: `req-${id}`,
+        message: {
+          id,
+          model,
+          ...(backend ? { 'x-litellm-model-name': backend } : {}),
+          usage: { cache_creation_input_tokens: writes, cache_creation: { ephemeral_1h_input_tokens: writes1h, ephemeral_5m_input_tokens: writes - writes1h } },
+        },
+      });
+      const EU = 'bedrock/eu.anthropic.claude-sonnet-5-5';
+
+      it('takes the 1-hour writes from the assistant lines, once per request', () => {
+        const m = read(
+          turn('m1', 47_109, 47_109, MODEL, EU),
+          turn('m1', 47_109, 47_109, MODEL, EU),
+          result({ [MODEL]: { inputTokens: 4, outputTokens: 189, cacheCreationInputTokens: 47_109 } }),
+          turn('m2', 203, 203, MODEL, EU),
+          result({ [MODEL]: { inputTokens: 8, outputTokens: 222, cacheReadInputTokens: 47_109, cacheCreationInputTokens: 47_312 } })
+        );
+        expect([...m]).toEqual([
+          [EU, { input: 8, output: 222, cacheRead: 47_109, cacheCreation: 47_312, cacheCreation1h: 47_312, total: 94_651 }],
+        ]);
+      });
+
+      it.each([
+        ['raises an undercount', 100, 20, 60, 60],
+        ['keeps a higher rollup count', 100, 80, 60, 80],
+        ['never exceeds the total writes', 50, 0, 60, 50],
+      ])('%s', (_name, writes, rollup1h, lines1h, expected) => {
+        const u = read(
+          turn('m1', 100, lines1h),
+          result({ [MODEL]: { cacheCreationInputTokens: writes, cacheCreationEphemeral1hInputTokens: rollup1h } })
+        ).get(MODEL)!;
+        expect(u.cacheCreation).toBe(writes);
+        expect(u.cacheCreation1h).toBe(expected);
+      });
+
+      it('keeps the models apart', () => {
+        const m = read(
+          turn('m1', 100, 100),
+          turn('m2', 40, 0, 'claude-haiku-4-5-20251001'),
+          result({ [MODEL]: { cacheCreationInputTokens: 100 }, 'claude-haiku-4-5': { cacheCreationInputTokens: 40 } })
+        );
+        expect(m.get(MODEL)!.cacheCreation1h).toBe(100);
+        expect(m.get('claude-haiku-4-5')!.cacheCreation1h).toBe(0);
+      });
+    });
+
     it.each([
       ['empty', {}],
       ['all-zero', { [MODEL]: { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 } }],
