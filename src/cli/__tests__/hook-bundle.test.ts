@@ -128,7 +128,7 @@ describe.skipIf(!built)('the hook bundle behaves like the unbundled entry', () =
     // The bundle's compile cache (binary, and the unbundled path has none) is the one thing the two may leave differently.
     const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap(e => (e.isDirectory() ? (e.name === 'cache' ? [] : files(join(dir, e.name))) : [join(dir, e.name)]));
     const left = Object.fromEntries(
-      files(home).map(f => [relative(home, f), readFileSync(f, 'utf-8').replaceAll(home, '<home>').replace(/^\[[^\]]+\]/gm, '[time]').replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z)?/g, '<time>').replace(/\(\d+ms\)/g, '(<n>ms)')]),
+      files(home).map(f => [relative(home, f), readFileSync(f, 'utf-8').replaceAll(home, '<home>').replaceAll(home.replaceAll('\\', '\\\\'), '<home>').replace(/^\[[^\]]+\]/gm, '[time]').replace(/\d{4}-\d\d-\d\d(T[\d:.]+Z)?/g, '<time>').replace(/\(\d+ms\)/g, '(<n>ms)')]),
     );
     return { status: result.status, stdout: result.stdout, stderr: result.stderr, left };
   }
