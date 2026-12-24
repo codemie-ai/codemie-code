@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "Make the background registered-skill sync at agent launch and proxy start/connect use the launch's resolved configuration (named profile or JWT) through the non-interactive authenticated client path instead of the default profile with SSO.",
+  "generated": "2026-12-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 17,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "The skill sync, its three callers (agent launch in BaseAgentAdapter, proxy daemon launch, proxy connect orchestrator) and the shared auth and SDK client utilities are involved. The shared SSO client path also serves skills setup, assistants setup and chat, and sdk commands." },
+    { "dimension": "technical_risk", "reason": "The client path named by the ticket (getAuthenticatedClient) uses the passed configuration only for JWT; its SSO branch reloads the active profile, so the closest existing pattern does not cover credential selection per profile. Sync failures are silent, which can hide a wrong backend. The background path must stay quiet and non-interactive." },
+    { "dimension": "requirements_clarity", "reason": "Both acceptance criteria are clear, but the Expected text assumes a behaviour the code does not have for SSO. How far to change the shared SSO branch is undecided, as is whether the JWT block in proxy credential verification before the sync is in scope (and the custom JWT token variable case)." },
+    { "dimension": "file_change_estimate", "reason": "About five to six production files plus a few existing test files, no new production files. Two existing assertions depend on exact call arguments." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: touches core shared utilities (auth and SDK client construction)",
+    "Technical Risk bumped from S to M: affects authentication",
+    "Technical Risk bumped from M to L: the closest existing pattern does not cover the authentication aspect (SSO branch ignores the passed configuration)"
+  ],
+  "split_recommendation": null
+}
