@@ -1,0 +1,121 @@
+{
+  "schema": 1,
+  "head": "7f92374272f55e3c05d6a3df576ed87e801dcb8a",
+  "guide_gates": [],
+  "services": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC7",
+      "reason": "unit-test criterion: covered by the unit gate"
+    }
+  ],
+  "results": [
+    {
+      "id": "codebase-ui-daemon_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "status and stop exit 0, state removed, unrelated process alive (state older than machine boot, so the before-boot rule decided it)",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "start exit 0, new daemon saved and running, unrelated process alive (stand-in codebase-memory-mcp)",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "ui exit 0, new daemon running, URL passed to a stand-in browser opener, unrelated process alive",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "status and stop exit 0, state removed",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "status and stop exit 0, stopped and not running",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "pid 0 and -1: status exit 0, stopped, state removed",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "start exit 1 with failure message, no running message",
+      "evidence": [
+        "evidence.local/codebase-ui-daemon_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_008",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "no executor for this surface: user rule forbids ps on this machine",
+      "observed": "Manual, where process queries are allowed, with a throwaway CODEMIE_HOME and codebase-memory installed: codemie codebase start; codemie codebase stop. Expect \"stopped\" and no process left.",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_009",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "no executor for this surface: user rule forbids ps on this machine",
+      "observed": "Manual: codemie codebase start twice; expect \"Restarting\", the first daemon pid gone and a new one running.",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_010",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "no executor for this surface: user rule forbids ps on this machine",
+      "observed": "Manual: run sleep 300 &; write codebase-memory-ui.json with its pid and the current time as startedAt; run codemie codebase status, stop and start. Expect stopped, state cleared, sleep alive.",
+      "evidence": [],
+      "screenshot": null
+    },
+    {
+      "id": "codebase-ui-daemon_TC_011",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "no executor for this surface: user rule forbids ps on this machine",
+      "observed": "Manual: write a state with a live pid, current startedAt, whose command line cannot be read or whose --state-file value is relative; run status, stop, start and ui. Expect unknown, exit 1 for the last three, no signal, state kept.",
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}
