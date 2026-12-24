@@ -111,7 +111,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('the local daemon (real spawn)', () =>
   it('edge: an export naming two sessions → each session\'s records in its own file', async () => {
     expect((await post('/v1/analytics/otlp/v1/logs', logsOf(B, A))).status).toBe(200);
     const records = (id: string) =>
-      readFileSync(join(spool(), `${id}.otel_logs.ndjson`), 'utf-8').trimEnd().split('\n').at(-1)!;
+      readFileSync(join(spool(), `${id}.otel_logs.ndjson.held`), 'utf-8').trimEnd().split('\n').at(-1)!;
     expect(records(B)).toContain(B);
     expect(records(B)).not.toContain(A);
   });
@@ -122,7 +122,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('the local daemon (real spawn)', () =>
       'content-type': 'application/x-protobuf',
     });
     expect(res.status).toBe(200);
-    expect(spooled()).toContain(`${C}.otel_traces.bin`);
+    expect(spooled()).toContain(`${C}.otel_traces.bin.held`);
   });
 
   it.each([
@@ -144,8 +144,12 @@ describe.skipIf(!existsSync(DAEMON_DIST))('the local daemon (real spawn)', () =>
 
 describe.skipIf(!existsSync(DAEMON_DIST))('the daemon entry\'s --mode', () => {
   it('another value than local → one line on stderr, exit 1', () => {
+    // lint-staged sets NO_COLOR; with vitest's FORCE_COLOR Node would warn on the child's stderr
+    const env = { ...process.env };
+    delete env.NO_COLOR;
     const run = spawnSync(process.execPath, [DAEMON_DIST, '--mode', 'remote', '--state-file', join(tmpdir(), 'unused-state.json')], {
       encoding: 'utf-8',
+      env,
     });
     expect(run.status).toBe(1);
     expect(run.stderr).toBe('[proxy-daemon] Invalid --mode value: remote\n');

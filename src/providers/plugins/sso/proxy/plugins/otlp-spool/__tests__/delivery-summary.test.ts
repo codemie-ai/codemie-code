@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sessionDeliveryFacts, summarizeSpoolDelivery } from '../delivery-summary.js';
 import { createStatus, type SessionStatus } from '../session-status.js';
-import { spoolRoot, statusFile, streamFile, type SpoolStream } from '../spool-paths.js';
+import { heldFile, spoolRoot, statusFile, streamFile, type SpoolStream } from '../spool-paths.js';
 
 describe('summarizeSpoolDelivery', () => {
   let home: string;
@@ -59,6 +59,12 @@ describe('summarizeSpoolDelivery', () => {
     await session('a', { hooks: 100, logs: 50 }, (s) => { s.cursors.hooks = 40; });
     await session('b', { metricsJson: 30 });
     expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 60 + 50 + 30, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
+  });
+
+  it('counts native telemetry held for the reduction decision as unsent, but not as on hold', async () => {
+    await session('undecided', {});
+    await writeFile(heldFile('undecided', 'logsJson'), 'x'.repeat(70));
+    expect(await summarizeSpoolDelivery()).toEqual({ pendingBytes: 70, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false });
   });
 
   it('flags a mismatch hold only while the session has pending data', async () => {
@@ -316,6 +322,12 @@ describe('sessionDeliveryFacts', () => {
       };
     });
     expect((await sessionDeliveryFacts('rejected')).failure).toEqual({ reason: 'delivery_rejected', detail: 'http_400', nextAt: 2_500 });
+  });
+
+  it('answers native telemetry held for the reduction decision as unsent bytes', async () => {
+    await session('undecided', {});
+    await writeFile(heldFile('undecided', 'logsJson'), 'x'.repeat(70));
+    expect(await sessionDeliveryFacts('undecided')).toEqual({ unsentBytes: 70 });
   });
 
   it('answers no unsent bytes for a drained session', async () => {

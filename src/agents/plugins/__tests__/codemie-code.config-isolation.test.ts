@@ -29,7 +29,7 @@ vi.mock('../../../utils/logger.js', () => ({
 }));
 vi.mock('../../../utils/processes.js', async (importOriginal) => ({
   installGlobal: vi.fn(),
-  uninstallGlobal: vi.fn(),
+  uninstallGlobal: vi.fn(() => Promise.resolve({ removed: true })),
   wrapperOwnerFromEnv: (await importOriginal<typeof import('../../../utils/processes.js')>()).wrapperOwnerFromEnv,
 }));
 vi.mock('../../../cli/commands/hook.js', () => ({ processEvent: vi.fn() }));

@@ -21,6 +21,9 @@ codemie analytics --open --from 2025-01-01 --to 2025-01-31
 # Filter to one project
 codemie analytics --open --project codemie-code
 
+# Several projects in one report: a session matching any pattern is included
+codemie analytics --open --project /a --project /b
+
 # Save to a specific path
 codemie analytics --export -o ~/reports/weekly.html
 
@@ -292,7 +295,7 @@ The JSON output deliberately ends in `.report.json` rather than `.json` so a dir
 - blanks each session's `title` — otherwise the full first user prompt, which can contain code, URLs, or secrets;
 - reduces `project` from the absolute path (which usually contains your OS user name) to its last path segment;
 - removes `agentSessionFile` (the absolute native log path) — `hadLog` still says whether a log was found;
-- replaces a `--project` filter value in `meta.projectFilter` with `<redacted>`.
+- replaces a `--project` filter value in `meta.projectFilter` with `<redacted>`. With several `--project` flags, `meta.projectFilter` is the `", "`-joined list (`analytics view --project` is single-valued).
 
 All metrics (tokens, cost, turns, tools, models, durations) are unchanged. `meta.userEmail` and `branch` are kept; branch names can still hint at a ticket or topic. It affects only the exported file — terminal output and local session data are untouched.
 
@@ -307,6 +310,8 @@ When an interactive agent session exits — `codemie-claude`, `codemie-codex`, `
 - **Enabled by default** — it runs in-process as part of session finalization, not as a separate command.
 - **Disable per run** with `--no-analytics-report`, e.g. `codemie claude --no-analytics-report ...` (the flag is available on every agent that supports the feature).
 - **Non-fatal** — a failure never blocks session exit, and the report is skipped when the session produced no analytics data.
+- **Reduced when prompt reduction is on** — globally or for the session's project, the file is reduced like the other reports. It has no unreduced opt-in. The setting is read when the session ends: a project setting turned off during the session no longer applies, and if the project directory was removed, the file is reduced only when reduction is on globally or some project on this machine has opted in.
+- **Files written before this fix** are not rewritten and may hold the raw prompt, project path and branch. Delete them. To get a reduced copy afterwards, you can optionally re-export with `codemie analytics --session <id> --export json` while prompt reduction is still on and the session's records still exist. If the project directory no longer exists, turn prompt reduction on globally first.
 
 ---
 
@@ -385,7 +390,7 @@ Filter flags:
   --last <duration>         Last N days/hours/minutes: 7d, 24h, 30m
   --from <YYYY-MM-DD>       Start date (inclusive, UTC calendar day)
   --to   <YYYY-MM-DD>       End date (inclusive: the whole UTC day, through 23:59:59.999Z)
-  --project <pattern>       Filter by project name (basename, partial, or full path)
+  --project <pattern>       Filter by project name (basename, partial, or full path; / and \ alike) (repeatable)
   --agent <name>            Filter by agent: claude, codex, agy, gemini, etc.
   --branch <name>           Filter by git branch
   --session <id>            Filter to a single session
@@ -429,11 +434,13 @@ All filter, report, and export flags from the base command also apply to `analyt
 codemie analytics view --input <file> [options]
 
   --input <file>            A file written by `codemie analytics --export json` (required)
-  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp
-  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp
+  --from <date>             Start, inclusive: YYYY-MM-DD (a UTC day) or an ISO timestamp; the
+                            date (or the date part of a timestamp) must be a real calendar day
+  --to <date>               End, inclusive: YYYY-MM-DD (the whole UTC day) or an ISO timestamp;
+                            the date must be a real calendar day, as for --from
   --last <duration>         Sessions from the last duration (7d, 24h, 30m); overrides --from/--to
   --agent <name>            Only this agent (claude, codex, ...)
-  --project <path>          Only this project: its exact project path or its folder name
+  --project <path>          Only this project: its exact project path or its folder name; / and \ alike
   --branch <name>           Only sessions whose main branch is this one
   --compare                 Add the totals of the same-length range just before, and the change
   --session <id>            Print one session with its step trace instead of a summary

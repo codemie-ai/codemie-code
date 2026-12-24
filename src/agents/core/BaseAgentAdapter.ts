@@ -1,9 +1,9 @@
-import { AgentMetadata, AgentAdapter, AgentConfig, MCPConfigSummary, ExtensionsScanSummary, VersionCompatibilityResult, AgentAdapterType } from './types.js';
+import { AgentMetadata, AgentAdapter, UninstallOutcome, AgentConfig, MCPConfigSummary, ExtensionsScanSummary, VersionCompatibilityResult, AgentAdapterType } from './types.js';
 import { resolveAgentUpgradeCommand } from './agent-aliases.js';
 import * as npm from '../../utils/processes.js';
 // Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
 import { VERSION_PROBE_OPTIONS } from '@/utils/exec.js';
-import { NpmError, createErrorContext } from '../../utils/errors.js';
+import { CodeMieError, NpmError, createErrorContext } from '../../utils/errors.js';
 import {
   exec,
   detectGitBranch,
@@ -34,6 +34,7 @@ import { join, win32 as winPath } from 'path';
 import { resolveHomeDir, isSamePathResolved } from '../../utils/paths.js';
 import { classifyShadow, type ShadowVerdict } from '../../utils/path-shadow.js';
 import { getCodemieNpmPrefix, getCodemieOrGlobalNpmPrefix, getGlobalNpmPrefix, getNpmBinDir } from '../../utils/npm-prefix.js';
+import { classifyLeftovers, formatLeftoverHint } from '../../utils/uninstall-leftovers.js';
 import { getMCPConfigSummary as getMCPConfigSummaryUtil } from '../../utils/mcp-config.js';
 import { getExtensionsScanSummary } from '../../utils/extensions-scan.js';
 import {
@@ -270,21 +271,45 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
   }
 
   /**
-   * Uninstall agent via npm
+   * Uninstall agent via npm, then verify no package of the agent's command is left in the
+   * effective prefix. Foreign installs (other prefixes, package managers) are only reported.
    */
-  async uninstall(): Promise<void> {
+  async uninstall(): Promise<UninstallOutcome | void> {
     if (!this.metadata.npmPackage) {
       throw new Error(`${this.displayName} is built-in and cannot be uninstalled`);
     }
 
+    let removed: boolean;
     try {
-      await npm.uninstallGlobal(this.metadata.npmPackage);
+      ({ removed } = await npm.uninstallGlobal(this.metadata.npmPackage));
     } catch (error: unknown) {
       if (error instanceof NpmError) {
         throw new Error(`Failed to uninstall ${this.displayName}: ${error.message}`);
       }
       throw error;
     }
+
+    if (!this.metadata.cliCommand) {
+      return { removed, foreign: [] };
+    }
+
+    const prefix = await getCodemieOrGlobalNpmPrefix();
+    const report = await classifyLeftovers(this.metadata.cliCommand, { prefix });
+
+    if (report.leftBehind.length > 0) {
+      const globalPrefix = prefix === null || (await isSamePathResolved(prefix, (await getGlobalNpmPrefix()) ?? ''));
+      const paths = report.leftBehind.map(l => l.path).join(', ');
+      throw new CodeMieError(
+        `Failed to uninstall ${this.displayName}: still present: ${paths}. ${formatLeftoverHint(report, prefix, globalPrefix)}`
+      );
+    }
+    for (const path of report.foreign) {
+      logger.warn(`Another ${this.metadata.cliCommand} remains on PATH and was not removed: ${path}`);
+    }
+    if (report.unverified) {
+      logger.warn(`Could not verify removal of ${this.displayName}: PATH lookup gave no answer`);
+    }
+    return { removed, foreign: report.foreign };
   }
 
   /**
@@ -1145,7 +1170,9 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
             this.renderSessionEnd();
 
-            if (code === 0) {
+            // Claude handles the launcher's intentional SIGTERM and exits with 128 + 15.
+            const switched = this.metadata.name === 'claude' && code === 143 && process.env.CODEMIE_CLAUDE_SWITCHING === '1';
+            if (code === 0 || switched) {
               resolve();
             } else {
               reject(new Error(`${this.displayName} exited with code ${code}`));
@@ -1272,7 +1299,8 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     // names where they go. Own fields, never `gatewayKey`: model routes stay open and the key reaches no log line.
     // The owner is filled in by setupProxy(), which can wait for the stored login.
     // SSO launch, stated by the provider's auth type: the provider authenticates by SSO and the launch's auth method
-    // is SSO or unset (an SSO provider's default). A JWT launch, or any other auth method on that provider, gets none.
+    // is SSO or unset (an SSO provider's default). Any other auth method on that provider gets none, except a JWT
+    // launch whose token is in CODEMIE_JWT_TOKEN (below).
     const authMethod = env.CODEMIE_AUTH_METHOD?.trim();
     const provider = env.CODEMIE_PROVIDER ? ProviderRegistry.getProvider(env.CODEMIE_PROVIDER) : undefined;
     const isSsoLaunch = provider?.authType === 'sso' && (!authMethod || authMethod === 'sso');
@@ -1450,11 +1478,13 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
         env.CODEMIE_SESSION_ANALYTICS_OFF = 'jwt';
         // On stderr, never stdout (which may be a protocol or a parsed stream), and not at all for a silent launch
         // (the ACP variants, whose streams are the protocol's).
+        // The two causes get their own message: a token that was never read has no claims to check.
         if (!this.metadata.silentMode) {
+          const reason = env.CODEMIE_JWT_TOKEN?.trim()
+            ? 'no email or username could be read from the launch\'s JWT'
+            : 'the launch\'s JWT is not in CODEMIE_JWT_TOKEN (pass --jwt-token or set CODEMIE_JWT_TOKEN to report them)';
           process.stderr.write(
-            `${chalk.yellow(
-              'Analytics for this session are not reported: no email or username could be read from the launch\'s JWT. Session sync is unchanged.'
-            )}\n`
+            `${chalk.yellow(`Analytics for this session are not reported: ${reason}. Session sync is unchanged.`)}\n`
           );
         }
       }

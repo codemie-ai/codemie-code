@@ -58,9 +58,10 @@ vi.mock('../../../utils/processes.js', () => ({
   detectGitRemoteRepo: vi.fn(() => Promise.resolve(null)),
   exec:               vi.fn(),
   installGlobal:      vi.fn(),
-  uninstallGlobal:    vi.fn(),
+  uninstallGlobal:    vi.fn(() => Promise.resolve({ removed: true })),
   getCommandPath:     vi.fn(() => Promise.resolve(null)),
   getCommandMatches:  vi.fn(() => Promise.resolve({ status: 'unanswered' })),
+  getAllCommandMatches: vi.fn(() => Promise.resolve({ status: 'answered', matches: [], degraded: false })),
   processStartedAt:   vi.fn(() => 0),
   WRAPPER_PID_ENV: 'CODEMIE_WRAPPER_PID',
   WRAPPER_STARTED_AT_ENV: 'CODEMIE_WRAPPER_STARTED_AT',
@@ -738,6 +739,25 @@ describe('BaseAgentAdapter', () => {
       expect(env.CODEMIE_SESSION_ANALYTICS_ENV_URL).toBeUndefined();
     });
 
+    it('JWT launch with no token says the token is not in CODEMIE_JWT_TOKEN, not that its claims are missing', async () => {
+      const err = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+      const adapter = new TestAdapter(proxyCapableMetadata);
+      const env: NodeJS.ProcessEnv = {
+        CODEMIE_PROVIDER: 'ai-run-sso',
+        CODEMIE_AUTH_METHOD: 'jwt',
+        CODEMIE_BASE_URL: 'https://llm-gateway.example.com',
+      };
+
+      await (adapter as any).setupProxy(env);
+
+      const notices = err.mock.calls.map((c) => String(c[0])).filter((l) => l.includes('Analytics for this session are not reported'));
+      expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain('not in CODEMIE_JWT_TOKEN');
+      expect(notices[0]).not.toContain('email or username');
+      expect(env.CODEMIE_SESSION_ANALYTICS_OFF).toBe('jwt');
+      err.mockRestore();
+    });
+
     it('JWT launch prints the analytics notice once on stderr, sets no session-analytics URL or key, and session sync config is unchanged', async () => {
       const { CodeMieProxy } = await import('../../../providers/plugins/sso/index.js');
       vi.mocked(CodeMieProxy).mockClear();
@@ -760,6 +780,7 @@ describe('BaseAgentAdapter', () => {
       // stdout stays clean: it may be a protocol stream (CR-004).
       expect(log.mock.calls.some((c) => String(c[0]).includes('Analytics for this session'))).toBe(false);
       expect(notices).toHaveLength(1);
+      expect(notices[0]).toContain('no email or username could be read');
       expect(notices[0]).toContain('Session sync is unchanged.');
       expect(env.CODEMIE_SESSION_ANALYTICS_URL).toBeUndefined();
       expect(env.CODEMIE_SESSION_ANALYTICS_KEY).toBeUndefined();

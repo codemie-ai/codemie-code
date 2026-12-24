@@ -1,0 +1,110 @@
+{
+  "schema": 1,
+  "head": "e35885f5b4b08a42856190a2142066c910636b4f",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    {
+      "id": "worktree-reduction_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_001/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_002/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_003/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_004/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_005/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_006/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_007/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_008/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_009/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_010/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "worktree-reduction_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/worktree-reduction_TC_011/observed.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}
