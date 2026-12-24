@@ -282,7 +282,7 @@ codemie sdk projects csv-import '<project>' <file.csv>
 
 > See [examples/categories.md](${CLAUDE_PLUGIN_ROOT}/skills/codemie-sdk/examples/categories.md) for full field reference and examples.
 
-**Note:** Categories can only be used for assistants (set via the `categories` field on create/update).
+**Note:** Categories are used by assistants, workflows, hosted apps and skills (set via the `categories` field on create/update). For skills, take ids from `codemie sdk skills list-categories`.
 
 ```bash
 codemie sdk assistant-categories list [--paginated] [--page <n>] [--per-page <n>] [--json]

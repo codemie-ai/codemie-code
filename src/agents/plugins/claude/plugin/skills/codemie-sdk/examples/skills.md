@@ -57,7 +57,7 @@ codemie sdk skills create --json skill.json
 | `content` | ✅ | string | Markdown skill instructions, minimum 100 chars |
 | `project` | ✅ | string | Project to create the skill in |
 | `visibility` | — | string | `"private"` (default), `"project"`, or `"public"` |
-| `categories` | — | string[] | Max 3 category values (use `list-categories` to get valid values) |
+| `categories` | — | string[] | Max 3 platform category ids (use `list-categories` to get valid ids); unknown ids, including old values such as `development`, are rejected with 422 |
 | `toolkits` | — | array | Integration toolkits |
 | `mcp_servers` | — | array | MCP server connections |
 
@@ -130,8 +130,8 @@ codemie sdk skills get-assistants <skill-id> --json
 # Publish to marketplace (no categories)
 codemie sdk skills publish <id>
 
-# Publish with categories (max 3, use values from list-categories)
-codemie sdk skills publish <id> --categories development,testing
+# Publish with categories (max 3, use ids from list-categories)
+codemie sdk skills publish <id> --categories engineering,quality-assurance
 
 # Unpublish from marketplace
 codemie sdk skills unpublish <id>
@@ -145,7 +145,7 @@ codemie sdk skills list-categories
 codemie sdk skills list-categories --json
 ```
 
-Use the `value` field from `list-categories` output when setting `categories` on create/update or publish.
+Skill categories are the same platform categories that assistants use. The `value` field from `list-categories` is the category id; use it when setting `categories` on create/update or publish. Old values such as `development` or `testing` are no longer accepted (`development` became `engineering`; `testing` and `code_review` became `quality-assurance`).
 
 ## Reactions
 
