@@ -1,0 +1,237 @@
+{
+  "schema": 1,
+  "ticket": "native-install-spaced-paths",
+  "generated": "2026-12-24T00:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 8,
+    "candidates": 8
+  },
+  "cases": [
+    {
+      "id": "native-install-spaced-paths_TC_001",
+      "title": "Antigravity CLI install succeeds with a space in the install path",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "built output at HEAD",
+        "temporary home directory <tmp>/John Doe",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "make the home path contain a space",
+          "expected": "binary path contains a space"
+        },
+        {
+          "action": "run the install",
+          "expected": "succeeds and reports the stand-in version 9.8.7; no install failure"
+        }
+      ],
+      "verification": {
+        "approach": "run the built agent install method that the CLI command calls; check the returned version and that the stand-in was run with --version",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_002",
+      "title": "Kimi install succeeds with a space in the install path",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "built output at HEAD",
+        "temporary home directory <tmp>/John Doe",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "run the install",
+          "expected": "succeeds and reports the stand-in version 9.8.7; no install failure"
+        }
+      ],
+      "verification": {
+        "approach": "run the built agent install method that the CLI command calls; check the returned version and that the stand-in was run with --version",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_003",
+      "title": "Claude Code install succeeds with a space in the install path",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "built output at HEAD",
+        "temporary home directory <tmp>/John Doe",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "run the install",
+          "expected": "succeeds and reports the stand-in version 9.8.7; no install failure"
+        }
+      ],
+      "verification": {
+        "approach": "run the built agent install method that the CLI command calls; check the returned version and that the stand-in was run with --version",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_004",
+      "title": "Install path with shell metacharacters is run as one path",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "home directory <tmp>/John (Doe) & Co",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "run the install",
+          "expected": "succeeds and reports the stand-in version 9.8.7; no install failure"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Architecture: the path reaches spawn as one argument; run the built agent install method that the CLI command calls; check the returned version and that the stand-in was run with --version",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_005",
+      "title": "A ~ verify path still resolves through the shell",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built output at HEAD",
+        "temporary home directory <tmp>/John Doe",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "verify a ~/ path",
+          "expected": "succeeds with version 9.8.7"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Review Focus: non-absolute paths keep using the shell",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_006",
+      "title": "A bare command name still verifies from PATH",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built output at HEAD",
+        "temporary home directory <tmp>/John Doe",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "verify a bare command found in a PATH directory with a space",
+          "expected": "succeeds with version 9.8.7"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Review Focus: bare command names keep running without a shell",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_007",
+      "title": "A binary that exits non-zero at a spaced path is still reported as failed",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built output at HEAD",
+        "temporary home directory <tmp>/John Doe",
+        "stand-in installer and stand-in binary; no network"
+      ],
+      "steps": [
+        {
+          "action": "install a stand-in whose version check exits 1",
+          "expected": "the result is unsuccessful with no version"
+        }
+      ],
+      "verification": {
+        "approach": "bug description: success means the installed binary runs",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "native-install-spaced-paths_TC_008",
+      "title": "Install succeeds with a space in the Windows profile path",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "Windows machine with a profile folder containing a space"
+      ],
+      "steps": [
+        {
+          "action": "run the agy, kimi and claude installs",
+          "expected": "each succeeds"
+        }
+      ],
+      "verification": {
+        "approach": "observe the install result on Windows",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}
