@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 
 import { existsSync } from 'node:fs';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { isHookInvocation } from './hook-invocation.js';
 import { enableHookCompileCache } from './hook-compile-cache.js';
 
@@ -13,7 +13,8 @@ if (isHookInvocation(process.argv)) {
   const bundle = fileURLToPath(new URL('./hook.bundle.mjs', import.meta.url));
   if (existsSync(bundle)) {
     enableHookCompileCache();
-    await import(bundle);
+    // A file:// URL: on Windows a bare absolute path (D:\...) is not a valid ESM specifier.
+    await import(pathToFileURL(bundle).href);
   } else {
     const { runHookEntry } = await import('./hook-entry.js');
     await runHookEntry(process.argv);
