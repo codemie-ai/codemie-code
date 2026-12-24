@@ -310,7 +310,7 @@ interface ClaudeSdkResult {
       outputTokens?: number;
       cacheReadInputTokens?: number;
       cacheCreationInputTokens?: number;
-      /** Cache-write lifetime split; absent in files written by older versions. */
+      /** Cache-write lifetime split; absent, or an undercount, depending on the Claude Code version. */
       cacheCreationEphemeral1hInputTokens?: number;
       cacheCreationEphemeral5mInputTokens?: number;
     }
@@ -332,7 +332,7 @@ function sdkUsageSnapshot(modelUsage: NonNullable<ClaudeSdkResult['modelUsage']>
     if (total === 0) {
       continue;
     }
-    // Without the lifetime split (older files) every write keeps the 5-minute rate.
+    // Versions without the lifetime split are filled in from the assistant lines, see oneHourWrites.
     const cacheCreation1h = u.cacheCreationEphemeral1hInputTokens ?? 0;
     snapshot.set(model, { input, output, cacheRead, cacheCreation, cacheCreation1h, total });
   }
@@ -365,16 +365,16 @@ function comparableModelName(model: string): string {
 }
 
 /**
- * The backend id for a rollup key: the exact comparable name first, else one that differs only by
- * a snapshot date (`-20251001`) present on one side. Two different dates never match.
+ * The entry for `model` in a map keyed by comparable names: the exact name first, else one that
+ * differs only by a snapshot date (`-20251001`) present on one side. Two different dates never match.
  */
-function findBackendId(backendIds: Map<string, string>, rollupKey: string): string | undefined {
-  const name = comparableModelName(rollupKey);
-  const undated = (model: string): string => model.replace(/-\d{8}$/, '');
+function findByModelName<T>(byName: Map<string, T>, model: string): T | undefined {
+  const name = comparableModelName(model);
+  const undated = (value: string): string => value.replace(/-\d{8}$/, '');
   return (
-    backendIds.get(name) ??
-    backendIds.get(undated(name)) ??
-    [...backendIds].find(([model]) => undated(model) === name)?.[1]
+    byName.get(name) ??
+    byName.get(undated(name)) ??
+    [...byName].find(([key]) => undated(key) === name)?.[1]
   );
 }
 
@@ -419,13 +419,28 @@ function backendModelIds(parsed: ParsedSession): Map<string, string> {
 }
 
 /**
+ * Comparable model name -> 1-hour cache writes on the assistant lines, one count per request. Some
+ * Claude Code versions (Cowork's 2.1.202, for one) leave the lifetime split out of `modelUsage`,
+ * while their assistant lines still carry it.
+ */
+function oneHourWrites(parsed: ParsedSession): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const { model, usage } of extractClaudeUsageRecords(parsed)) {
+    const name = comparableModelName(model);
+    out.set(name, (out.get(name) ?? 0) + usage.cacheCreation1h);
+  }
+  return out;
+}
+
+/**
  * Claude-3p / Agent SDK transcripts (Claude Desktop local-agent mode, audit.jsonl)
  * emit `result` lines carrying an authoritative `modelUsage` rollup. Summing the
  * streamed assistant turns over-counts cache reads (and some turns carry no usage at
  * all), so prefer modelUsage when present. Each `result` line repeats the running total of
  * the session so far, so only the last one counts, plus the last one before every reset
  * (see {@link isSdkTotalReset}). Keys are backend model ids where the assistant lines name one
- * (see {@link backendModelIds}). Returns null when no `result` line has non-zero usage.
+ * (see {@link backendModelIds}). Only the 1-hour share of the cache writes is topped up from the
+ * assistant lines (see {@link oneHourWrites}). Returns null when no `result` line has non-zero usage.
  */
 function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
   const out: UsageMap = new Map();
@@ -433,7 +448,7 @@ function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
   // Rename only here: reset detection has to compare the original keys.
   const addSegment = (segment: UsageMap): void => {
     for (const [model, usage] of segment) {
-      accumulate(out, findBackendId(backendIds, model) ?? model, usage);
+      accumulate(out, findByModelName(backendIds, model) ?? model, usage);
     }
   };
   let current: UsageMap = new Map();
@@ -451,7 +466,15 @@ function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
     current = snapshot;
   }
   addSegment(current);
-  return out.size > 0 ? out : null;
+  if (out.size === 0) {
+    return null;
+  }
+  const writes1h = oneHourWrites(parsed);
+  for (const [model, usage] of out) {
+    const cacheCreation1h = Math.max(usage.cacheCreation1h, findByModelName(writes1h, model) ?? 0);
+    out.set(model, { ...usage, cacheCreation1h: Math.min(cacheCreation1h, usage.cacheCreation) });
+  }
+  return out;
 }
 
 /** Claude Desktop: prefer the SDK modelUsage rollup, else sum assistant usage. */
