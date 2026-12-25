@@ -113,8 +113,19 @@ node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --read MES
 # Send an email (--send takes only --subject and --body; it ignores --to/--cc/--bcc/--attach/--html/--body-file)
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --send recipient@example.com --subject "Hello" --body "Message text"
 
-# Read every message of a conversation, newest first (conversationId and bodyPreview are in the list --json; --limit N keeps the newest N)
+# Read every message of a conversation, newest first (conversationId and bodyPreview are in the list --json; --limit N keeps the newest N).
+# Each message prints its full ID on its own line: copy it into --reply / --reply-all / --read
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --conversation CONV_ID
+
+# Reply to the sender only, in the same thread (plain text; --attach/--html are rejected, use --reply-draft for those)
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --reply MESSAGE_ID --body "Thanks, noted."
+
+# Reply to everyone on that message (To/Cc), in the same thread; plain text only, same as --reply
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --reply-all MESSAGE_ID --body "Thanks all, here is the update."
+
+# Reply-all draft with attachments and an optional HTML body, never sent (--reply-draft is the sender-only form)
+# Files under 3 MB are attached directly, larger ones (up to 150 MB) via an upload session
+node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --reply-all-draft MESSAGE_ID --body-file reply.html --html --attach report.pdf,data.xlsx
 
 # Create a draft in Drafts, never sent. --to/--cc/--bcc take comma lists. Attachments need --draft.
 node "${CLAUDE_PLUGIN_ROOT}/skills/msgraph/scripts/msgraph.js" emails --draft --to a@example.com,b@example.com --cc c@example.com \

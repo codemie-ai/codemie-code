@@ -736,11 +736,129 @@ async function cmdEmailDraft(args, token, draft) {
   if (created.webLink) console.log(`Open     : ${created.webLink}`);
 }
 
+function formatRecipients(list) {
+  const items = (list || []).map(r => {
+    const email = r?.emailAddress || {};
+    if (!email.address) return '';
+    return email.name ? `${email.name} <${email.address}>` : email.address;
+  }).filter(Boolean);
+  return items.length ? items.join(', ') : 'N/A';
+}
+
+
+function textToHtml(s) {
+  return escapeHtml(String(s || '')).replace(/\r?\n/g, '<br>');
+}
+
+function readComposeInput(args, { allowEmpty = true } = {}) {
+  for (const k of ['body', 'bodyFile', 'attach']) {
+    if (args[k] === true) throw new Error(`--${k.replace(/[A-Z]/g, c => '-' + c.toLowerCase())} needs a value`);
+  }
+  if (args.body !== undefined && args.bodyFile !== undefined) throw new Error('Use either --body or --body-file, not both');
+
+  let content = args.body || '';
+  if (args.bodyFile !== undefined) {
+    try { content = fs.readFileSync(args.bodyFile, 'utf8'); } catch { throw new Error(`Cannot read --body-file: ${args.bodyFile}`); }
+  }
+  if (!allowEmpty && !content.trim()) throw new Error('Provide --body or --body-file');
+
+  return {
+    content,
+    html: !!args.html || /\.html?$/i.test(args.bodyFile || ''),
+    attachments: resolveAttachments(args.attach),
+  };
+}
+
+async function createReplyDraft(token, messageId, mode) {
+  const action = mode === 'all' ? 'createReplyAll' : 'createReply';
+  return graphPost(`/me/messages/${encodeURIComponent(messageId)}/${action}`, token, {});
+}
+
+async function cmdEmailReplyDraft(args, token, mode = 'all') {
+  const messageId = mode === 'all' ? args.replyAllDraft : args.replyDraft;
+  if (!messageId || messageId === true) throw new Error(`--reply-${mode === 'all' ? 'all-' : ''}draft needs a message ID`);
+
+  const { content, html, attachments } = readComposeInput(args, { allowEmpty: false });
+  const draft = await createReplyDraft(token, messageId, mode);
+  const bodyContent = html ? content : textToHtml(content);
+  const existing = draft.body?.content || '';
+
+  await graphPatch(`/me/messages/${encodeURIComponent(draft.id)}`, token, {
+    body: {
+      contentType: 'HTML',
+      content: `${bodyContent}<br><br>${existing}`,
+    },
+  });
+
+  for (const att of attachments) {
+    try {
+      await addAttachment(token, draft.id, att);
+    } catch (e) {
+      throw new Error(`Reply draft ${draft.id} was created but attaching "${att.name}" failed: ${(e.responseBody || e.message).slice(0, 200)}`);
+    }
+  }
+
+  const refreshed = await graphGet(`/me/messages/${encodeURIComponent(draft.id)}`, token, {
+    $select: 'id,subject,webLink,toRecipients,ccRecipients',
+  });
+
+  if (args.json) {
+    console.log(JSON.stringify({
+      id: refreshed.id,
+      webLink: refreshed.webLink,
+      subject: refreshed.subject,
+      toRecipients: refreshed.toRecipients || [],
+      ccRecipients: refreshed.ccRecipients || [],
+      attachments: attachments.map(a => a.name),
+      replyMode: mode === 'all' ? 'replyAll' : 'reply',
+    }, null, 2));
+    return;
+  }
+
+  console.log(`Reply draft created (not sent): ${refreshed.subject}`);
+  console.log(`Mode     : ${mode === 'all' ? 'Reply all' : 'Reply'}`);
+  console.log(`ID       : ${refreshed.id}`);
+  console.log(`To       : ${formatRecipients(refreshed.toRecipients)}`);
+  if ((refreshed.ccRecipients || []).length) console.log(`Cc       : ${formatRecipients(refreshed.ccRecipients)}`);
+  for (const a of attachments) console.log(`Attached : ${a.name} (${fmtSize(a.size)})`);
+  if (refreshed.webLink) console.log(`Open     : ${refreshed.webLink}`);
+}
+
+async function cmdEmailReply(args, token, mode = 'all') {
+  const messageId = mode === 'all' ? args.replyAll : args.reply;
+  if (!messageId || messageId === true) throw new Error(`--reply-${mode === 'all' ? 'all' : ''} needs a message ID`);
+
+  // The reply/replyAll actions send plain comment text only. Fail loudly instead of
+  // silently dropping attachments or HTML and reporting success.
+  const draftFlag = mode === 'all' ? '--reply-all-draft' : '--reply-draft';
+  const flag      = mode === 'all' ? '--reply-all' : '--reply';
+  if (args.attach !== undefined || args.html || /\.html?$/i.test(args.bodyFile || '')) {
+    throw new Error(`${flag} sends a plain-text reply and cannot carry --attach or HTML. Use ${draftFlag} instead.`);
+  }
+
+  const { content } = readComposeInput(args, { allowEmpty: false });
+  const endpoint = mode === 'all' ? 'replyAll' : 'reply';
+  await graphPost(`/me/messages/${encodeURIComponent(messageId)}/${endpoint}`, token, { comment: content });
+  console.log(mode === 'all' ? `Reply-all sent for ${messageId}` : `Reply sent for ${messageId}`);
+}
+
 async function cmdEmails(args) {
   const draft = args.draft ? validateDraftArgs(args) : null;
+  const replyKind = ['replyAll', 'reply', 'replyAllDraft', 'replyDraft'].find(k => args[k] !== undefined);
+  if (replyKind) {
+    // Pure local checks before getValidToken(), like --draft: bad input never reaches the network.
+    if (draft) throw new Error('Use either --draft or --reply*, not both');
+    if (args[replyKind] === true) throw new Error(`--${replyKind.replace(/[A-Z]/g, c => '-' + c.toLowerCase())} needs a message ID`);
+    readComposeInput(args, { allowEmpty: false });
+  }
   if (args.conversation === true) { console.error('Error: --conversation requires a CONV_ID'); process.exit(1); }
   const token = await getValidToken();
   if (draft) return cmdEmailDraft(args, token, draft);
+
+  if (args.replyAll !== undefined)      return cmdEmailReply(args, token, 'all');
+  if (args.reply !== undefined)         return cmdEmailReply(args, token, 'one');
+  if (args.replyAllDraft !== undefined) return cmdEmailReplyDraft(args, token, 'all');
+  if (args.replyDraft !== undefined)    return cmdEmailReplyDraft(args, token, 'one');
 
   if (args.send) {
     await graphPost('/me/sendMail', token, {
@@ -790,6 +908,7 @@ async function cmdEmails(args) {
     for (const m of msgs) {
       const from = (m.from?.emailAddress?.name || '').slice(0, 28).padEnd(28);
       console.log(`${fmtDt(when(m)).padEnd(UTC_DT_WIDTH)}  ${from}  ${(m.subject || '(no subject)').slice(0, 40)}`);
+      console.log(`  ID: ${m.id || 'N/A'}`);
     }
     return;
   }
@@ -809,14 +928,17 @@ async function cmdEmails(args) {
   if (args.json) { console.log(JSON.stringify(emails, null, 2)); return; }
   if (!emails.length) { console.log('No emails found.'); return; }
 
-  console.log(`\n${'ID'.padEnd(36)}  ${'Date'.padEnd(UTC_DT_WIDTH)}  Rd  Subject`);
+  // Graph message ids are far longer than any column; the full id is printed on its own line
+  // under each message so it can be copied into --read / --reply / --reply-all.
+  console.log(`\n${'Date'.padEnd(UTC_DT_WIDTH)}  Rd  Subject`);
   console.log('─'.repeat(80));
   for (const e of emails) {
     const mark    = e.isRead ? '✓' : '●';
     const att     = e.hasAttachments ? '📎' : '  ';
     const subject = (e.subject || '(no subject)').slice(0, 45);
     const sender  = (e.from?.emailAddress?.name || '').slice(0, 20);
-    console.log(`${e.id.slice(0,36)}  ${fmtDt(e.receivedDateTime).padEnd(UTC_DT_WIDTH)}  ${mark}   ${att} ${subject}  (${sender})`);
+    console.log(`${fmtDt(e.receivedDateTime).padEnd(UTC_DT_WIDTH)}  ${mark}   ${att} ${subject}  (${sender})`);
+    console.log(`  ID: ${e.id}`);
   }
 }
 
@@ -2024,6 +2146,9 @@ Data:
   me [--json]                          Your profile
   emails [--limit N] [--unread] [--search Q] [--folder NAME]
          [--read ID] [--conversation CONV_ID] [--send TO --subject S --body B] [--json]
+  emails [--reply ID --body B | --body-file F] [--reply-all ID --body B | --body-file F]
+         [--reply-draft ID (--body B | --body-file F) [--html] [--attach F1,F2]]
+         [--reply-all-draft ID (--body B | --body-file F) [--html] [--attach F1,F2]]
   emails --draft [--to A,B] [--cc A] [--bcc A] [--subject S] [--body B | --body-file F] [--html]
          [--attach F1,F2] [--json]   (creates a draft, never sends)
   calendar [--limit N] [--json]
