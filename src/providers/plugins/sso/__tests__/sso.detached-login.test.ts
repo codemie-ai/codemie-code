@@ -675,7 +675,10 @@ describe('background sign-in backoff', () => {
     await rm(tempDir, { recursive: true, force: true });
   });
 
+  // @case codemie-cli-endlessly-opens-new_TC_001
   it('waits 15, 30, then 60 minutes (capped) after each unanswered attempt before a background sign-in', async () => {
+    const idleStart = Date.now();
+    const signInStartedAt: number[] = [idleStart];
     expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
 
     for (const [streak, waitMin] of [[1, 15], [2, 30], [3, 60], [4, 60]] as const) {
@@ -689,7 +692,16 @@ describe('background sign-in backoff', () => {
       expect(await startDetachedSsoLogin(URL_, 'background')).toBe('started');
       expect(spawnDetached).toHaveBeenCalledTimes(streak + 1);
       expect(await readLockFile()).toMatchObject({ priorUnanswered: streak });
+      signInStartedAt.push(Date.now());
     }
+
+    // AC-4: an idle 2-hour window opens at most 4 background sign-in attempts — the 15/30/60
+    // (capped) escalation above lands its 4th spawnDetached call inside the first 120 idle
+    // minutes, and its 5th only once that window has passed.
+    const TWO_HOURS = 120 * MIN;
+    const withinFirstTwoHours = signInStartedAt.filter((startedAt) => startedAt - idleStart < TWO_HOURS);
+    expect(withinFirstTwoHours).toHaveLength(4);
+    expect(signInStartedAt[4] - idleStart).toBeGreaterThanOrEqual(TWO_HOURS);
   });
 
   it('refuses a 6th background sign-in after 5 unanswered ones, even hours later', async () => {
