@@ -297,7 +297,7 @@ function resolveConversationFolder(clientType?: string, agentName?: string): str
   if (clientType === 'codemie-agy' || clientType === 'codemie-agy-acp' || agentName === 'agy' || agentName === 'agy-acp') {
     return 'agy';
   }
-  if (clientType === 'codemie-claude' || agentName === 'claude') {
+  if (clientType === 'codemie-claude' || clientType === 'codemie-claude-acp' || agentName === 'claude' || agentName === 'claude-acp') {
     return 'claude';
   }
   if (clientType === 'codemie-opencode' || clientType === 'codemie-opencode-acp' || agentName === 'opencode' || agentName === 'opencode-acp') {
