@@ -24,8 +24,9 @@ const mocks = vi.hoisted(() => ({
   readAnswer: vi.fn(),
   summarizeSpoolDelivery: vi.fn(),
   projectSessionLines: vi.fn(),
+  effectiveHeldRetentionMs: vi.fn(),
 }));
-vi.mock('../session-lines.js', () => ({ projectSessionLines: mocks.projectSessionLines }));
+vi.mock('../session-lines.js', () => ({ projectSessionLines: mocks.projectSessionLines, effectiveHeldRetentionMs: mocks.effectiveHeldRetentionMs }));
 vi.mock('@/agents/core/evidence/unresolved-start.js', () => ({ countUnresolvedStarts: mocks.countUnresolvedStarts }));
 vi.mock('../analytics-connectors.js', () => ({ hasActiveAnalyticsConnector: mocks.hasActiveAnalyticsConnector }));
 vi.mock('../cold-start-target.js', () => ({ coldStartTarget: mocks.coldStartTarget }));
@@ -228,15 +229,77 @@ describe('analyticsProjectFindings: a stored destination', () => {
 
   it("a login not usable for the destination: sessions are held, with the sign-in fix for the stored login address (AC1, EPMCDME-18451)", async () => {
     mocks.resolveHookCredentials.mockResolvedValue(null);
-    mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login'))));
+    mocks.projectSessionLines.mockResolvedValue(withLines(...['a', 'b', 'c', 'd'].map((id) => sessionLine(id, 'waiting_login', { owner: STORED.owner }))));
     const findings = await analyticsProjectFindings();
     const held = findings.find((f) => /held/.test(f.message));
-    expect(held).toMatchObject({
+    expect(held).toEqual({
       level: 'warn',
-      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${STORED.loginUrl}` },
+      message: `Background sessions are held (4 session(s) held): no login for environment ${STORED.environmentUrl} is signed in as ${STORED.owner}, the destination's owner, so they wait for ${STORED.owner}'s sign-in and are dropped 24h after they were held`,
+      fix: { reason: `sign in as ${STORED.owner}`, command: `codemie profile login --url ${STORED.loginUrl}` },
     });
     expect(held?.fix?.command).not.toContain('proxy connect');
-    expect(held?.message).toContain('4 session(s)');
+    expect(findings.some((f) => /other background session/.test(f.message))).toBe(false);
+  });
+
+  it('the printed line (restart, start, connect) names the cause and the account to sign in as, not only the owner (EPMCDME-18451)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login', { owner: STORED.owner })));
+    const line = (await analyticsProjectLines()).find((l) => /held/.test(l));
+    expect(line).toContain(`no login for environment ${STORED.environmentUrl} is signed in as ${STORED.owner}`);
+    expect(line).toContain(`wait for ${STORED.owner}'s sign-in`);
+  });
+
+  it('the held text names the retention the session lines use (the running daemon\'s window), not the 24h default (EPMCDME-18451)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login', { owner: STORED.owner })));
+    mocks.effectiveHeldRetentionMs.mockResolvedValueOnce(90 * 60_000);
+    const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
+    expect(held?.message).toContain('dropped 90m after they were held');
+  });
+
+  it("waiting sessions whose line records no account are not counted as the owner's: counted apart (EPMCDME-18451)", async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(
+      sessionLine('a', 'waiting_login', { owner: STORED.owner }),
+      sessionLine('b', 'waiting_login', { command: 'codemie proxy connect' }),
+      sessionLine('c', 'waiting_login', { command: 'codemie proxy connect' }),
+    ));
+    const findings = await analyticsProjectFindings();
+    expect(findings.find((f) => /Background sessions are held/.test(f.message))?.message).toContain('(1 session(s) held)');
+    expect(findings.find((f) => /other background session/.test(f.message))).toEqual({
+      level: 'warn',
+      message: '2 other background session(s) wait for a login whose account is not recorded',
+      fix: { reason: 'see each session and its fix', command: 'codemie proxy analytics status' },
+    });
+  });
+
+  it("sessions held under the owner's own login that is gone are not counted as waiting for a sign-in: reported apart (EPMCDME-18451)", async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.projectSessionLines.mockResolvedValue(withLines(
+      sessionLine('a', 'waiting_login', { owner: STORED.owner }),
+      sessionLine('b', 'not_sent', { reason: 'earlier_login', owner: STORED.owner }),
+      sessionLine('c', 'not_sent', { reason: 'earlier_login', owner: 'someone-else@example.test' }),
+    ));
+    const findings = await analyticsProjectFindings();
+    expect(findings.find((f) => /Background sessions are held/.test(f.message))?.message).toContain('(1 session(s) held)');
+    expect(findings.some((f) => /other background session/.test(f.message))).toBe(false);
+    expect(findings.find((f) => /no longer signed in/.test(f.message))).toEqual({
+      level: 'warn',
+      message: `1 background session(s) were held under ${STORED.owner}'s login that started them, which is no longer signed in: a new sign-in does not send them, and they are dropped 24h after they were held`,
+      fix: { reason: 'see each session', command: 'codemie proxy analytics status' },
+    });
+  });
+
+  it('a stored destination with a blank owner keeps the generic held text (EPMCDME-18451)', async () => {
+    mocks.resolveHookCredentials.mockResolvedValue(null);
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: { ...STORED, owner: '  ' } });
+    mocks.projectSessionLines.mockResolvedValue(withLines(sessionLine('a', 'waiting_login')));
+    const held = (await analyticsProjectFindings()).find((f) => /held/.test(f.message));
+    expect(held).toEqual({
+      level: 'warn',
+      message: `Background sessions are held (1 session(s) held): no login for environment ${STORED.environmentUrl} is signed in as the destination's owner`,
+      fix: { reason: "sign in as the destination's owner", command: `codemie profile login --url ${STORED.loginUrl}` },
+    });
   });
 
   it('the held totals equal the counts of the session lines by state: one root, one segment and one pending session (AC1)', async () => {
@@ -245,7 +308,7 @@ describe('analyticsProjectFindings: a stored destination', () => {
     // The old sources disagree on purpose: the totals must come from the lines alone.
     mocks.summarizeSpoolDelivery.mockResolvedValue({ pendingBytes: 1, heldSessions: { work_consent_required: 9 } });
     mocks.projectSessionLines.mockResolvedValue(withLines(
-      sessionLine('pending', 'waiting_login', { command: 'codemie proxy connect' }),
+      sessionLine('pending', 'waiting_login', { command: 'codemie profile login --url x', owner: STORED.owner }),
       sessionLine('root', 'waiting_consent', { environmentIsCurrent: true, reason: 'work_consent_required' }),
       sessionLine('segment', 'waiting_consent', { environment: 'https://other.example.com', reason: 'work_consent_required' }),
     ));

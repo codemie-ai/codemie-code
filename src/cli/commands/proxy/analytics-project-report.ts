@@ -29,12 +29,13 @@ import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
 import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
-import { projectSessionLines } from './session-lines.js';
-import { loginRemedy, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
+import { effectiveHeldRetentionMs, projectSessionLines } from './session-lines.js';
+import { loginRemedy, ownerHoldMessage, ownerLoginGoneMessage, ownerSignInReason, sessionCountsByState, type SessionReport, type SessionStateId } from './session-state.js';
 import type { ProxyDoctorSection } from './doctor/compose.js';
 import type { Sections } from './doctor/sections.js';
 
 const CONNECT_COMMAND = 'codemie proxy connect';
+const SESSIONS_COMMAND = 'codemie proxy analytics status';
 
 /** One finding of the report: `warn` for anything the user may want to act on, with the command that does it. */
 export interface AnalyticsProjectFinding {
@@ -47,17 +48,20 @@ export interface AnalyticsProjectFinding {
 type Identity = { owner_hash: string; api_identity: string };
 
 /**
- * The number of listed sessions in one state, or `undefined` when the session lines could not be read (never 0 for a
- * failed read); the lines are read once, on first use.
+ * The number of listed sessions in one state (with `owner`, only those whose line names that account; with `reason`,
+ * only those with that reason), or `undefined` when the session lines could not be read (never 0 for a failed read);
+ * the lines are read once, on first use.
  */
-type HeldCount = (state: SessionStateId) => Promise<number | undefined>;
+type HeldCount = (state: SessionStateId, owner?: string, reason?: string) => Promise<number | undefined>;
 
 function heldCounter(): HeldCount {
   let report: Promise<SessionReport> | undefined;
-  return async (state) => {
+  return async (state, owner, reason) => {
     report ??= projectSessionLines();
     const { lines, failed } = await report;
-    return failed ? undefined : (sessionCountsByState(lines)[state] ?? 0);
+    if (failed) return undefined;
+    const matching = lines.filter((line) => (owner === undefined || line.owner === owner) && (reason === undefined || line.reason === reason));
+    return sessionCountsByState(matching)[state] ?? 0;
   };
 }
 
@@ -121,15 +125,45 @@ async function storedFindings(stored: StoredDestination, held: HeldCount): Promi
   ];
   // The hook's own login lookup for a stored destination (`usableLoginFor` on the stored login address).
   if (!(await resolveHookCredentials())) {
-    const message = `Background sessions are held${heldCount(await held('waiting_login'))}: no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
+    // The owner comes from a file too: named only when it is a non-blank string, with its control characters stripped.
+    const owner = typeof stored.owner === 'string' && stored.owner.trim() ? sanitizeDisplayText(stored.owner) : undefined;
+    const retentionMs = owner === undefined ? undefined : await effectiveHeldRetentionMs();
+    const why = owner
+      ? ownerHoldMessage(owner, stored.environmentUrl, retentionMs)
+      : `no login for environment ${stored.environmentUrl} is signed in as the destination's owner`;
+    // Named for the owner, the count is of the waiting sessions whose line names that owner (held for the stored
+    // destination or with no destination); a waiting line that records no account is counted apart. A batch held under
+    // the owner's own login is not waiting here (no login is signed in, so its login is gone): it is reported apart.
+    const ownerCount = owner === undefined ? undefined : await held('waiting_login', owner);
+    const message = `Background sessions are held${heldCount(owner === undefined ? await held('waiting_login') : ownerCount)}: ${why}`;
     // The login address comes from a file: rendered as is by every surface, so its control characters are stripped here.
     // It is quoted as one shell word so a copied command never splits; one this platform's shell would change is named in prose.
     const signIn = loginRemedy(sanitizeDisplayText(stored.loginUrl));
+    const reason = owner ? ownerSignInReason(owner) : "sign in as the destination's owner";
     findings.push(
       'command' in signIn
-        ? { level: 'warn', message, fix: { reason: "sign in as the destination's owner", command: signIn.command } }
+        ? { level: 'warn', message, fix: { reason, command: signIn.command } }
         : { level: 'warn', message: `${message} — ${signIn.action}` }
     );
+    if (owner !== undefined) {
+      const all = await held('waiting_login');
+      const others = all === undefined || ownerCount === undefined ? undefined : all - ownerCount;
+      if (others !== undefined && others > 0) {
+        findings.push({
+          level: 'warn',
+          message: `${others} other background session(s) wait for a login whose account is not recorded`,
+          fix: { reason: 'see each session and its fix', command: SESSIONS_COMMAND },
+        });
+      }
+      const gone = await held('not_sent', owner, 'earlier_login');
+      if (gone !== undefined && gone > 0) {
+        findings.push({
+          level: 'warn',
+          message: ownerLoginGoneMessage(gone, owner, retentionMs),
+          fix: { reason: 'see each session', command: SESSIONS_COMMAND },
+        });
+      }
+    }
   }
   let identity: Identity | null = null;
   try {
