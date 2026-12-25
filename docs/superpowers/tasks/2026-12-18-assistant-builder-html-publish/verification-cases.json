@@ -1,0 +1,292 @@
+{
+  "schema": 1,
+  "ticket": "assistant-builder-html-publish",
+  "generated": "2026-12-18T18:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 10,
+    "candidates": 13
+  },
+  "cases": [
+    {
+      "id": "assistant-builder-html-publish_TC_001",
+      "title": "Page data holds only the results-only fields",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2",
+        "AC3"
+      ],
+      "preconditions": [
+        "fixture workspace with two graded rounds, scenarios carrying turns, results carrying tool input/output, grading carrying reasons and observations, change.md carrying Changes and Recommendations sections, each with unique marker strings"
+      ],
+      "steps": [
+        {
+          "action": "run codemie sdk assistants report <ws> --name Demo --page-data <ws>/final-report/data",
+          "expected": "exit 0; <ws>/final-report/data/builder-results.json exists"
+        },
+        {
+          "action": "read the JSON keys at every level",
+          "expected": "top level, rounds, scenarios, checks and changes carry exactly the BuilderResultsPage fields"
+        },
+        {
+          "action": "search the file for every marker from turns, tool input/output, grading reasons, observations and Recommendations lines",
+          "expected": "no marker appears"
+        }
+      ],
+      "verification": {
+        "approach": "spec Design item 1 interface and AC3; key-set comparison and marker search on the written file",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_002",
+      "title": "Report without --page-data keeps report.html and --json output unchanged",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4",
+        "AC5"
+      ],
+      "preconditions": [
+        "fixture workspace with two graded rounds, scenarios carrying turns, results carrying tool input/output, grading carrying reasons and observations, change.md carrying Changes and Recommendations sections, each with unique marker strings"
+      ],
+      "steps": [
+        {
+          "action": "run report <ws> --name Demo --json in copy A without --page-data",
+          "expected": "exit 0; JSON summary printed; report.html written in the latest iteration; no builder-results.json anywhere in the workspace"
+        },
+        {
+          "action": "run report with --json and --page-data in identical copy B",
+          "expected": "report.html is byte-identical to copy A's, and the JSON summary equals copy A's apart from the workspace path"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC4 and Design item 1 (changes nothing else); byte comparison across two identical workspace copies",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_003",
+      "title": "Scores and checks come from best_version after a rollback; rolled-back change notes absent",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC13"
+      ],
+      "preconditions": [
+        "workspace where v1 passes 2/2, v2 regresses to 1/2 and has its own change note"
+      ],
+      "steps": [
+        {
+          "action": "run report --page-data",
+          "expected": "best_version 1, scenarios_version 1, latest_version 2"
+        },
+        {
+          "action": "inspect scenarios and changes",
+          "expected": "check verdicts are v1's (all pass); changes holds no v2 entry; rounds lists v1 2/2 and v2 1/2"
+        }
+      ],
+      "verification": {
+        "approach": "spec AC13 and Design item 1",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_004",
+      "title": "First round with no grading reads every check as not_graded",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "workspace with only v1, scenarios.json but no grading.json (test_failed round)"
+      ],
+      "steps": [
+        {
+          "action": "run report --page-data",
+          "expected": "exit 0; best_version null; scenarios_version 1; every check verdict not_graded; round graded false"
+        }
+      ],
+      "verification": {
+        "approach": "spec Design item 1 (no graded iteration)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_005",
+      "title": "Unknown grader verdict is normalised to not_graded",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "graded workspace where one check has verdict maybe"
+      ],
+      "steps": [
+        {
+          "action": "run report --page-data",
+          "expected": "that check reads not_graded; the others keep their verdicts"
+        }
+      ],
+      "verification": {
+        "approach": "spec Design item 1 (unknown verdicts become not_graded)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_006",
+      "title": "Confirmation-run failure turns a pass into fail on the page",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "graded workspace whose confirm/grading.json fails a check that passed"
+      ],
+      "steps": [
+        {
+          "action": "run report --page-data",
+          "expected": "that check reads fail and the round's passed count excludes it"
+        }
+      ],
+      "verification": {
+        "approach": "spec Design item 1 (confirmation rule included)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_007",
+      "title": "--page-data outside the workspace is refused",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "valid fixture workspace"
+      ],
+      "steps": [
+        {
+          "action": "run report <ws> --page-data <sibling dir outside ws>",
+          "expected": "non-zero exit; error says --page-data must be inside the workspace; no builder-results.json in the outside dir; report.html not rewritten"
+        },
+        {
+          "action": "run report <ws> --page-data <ws>/../escape",
+          "expected": "refused the same way"
+        }
+      ],
+      "verification": {
+        "approach": "code-review fix (resolvePageDataDir) and help text: <dir> must be inside <workspace>",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_008",
+      "title": "Changes section parsing keeps only bullets under ## Changes",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "change.md with ## Changes holding - and * bullets, a ### sub-heading with a bullet, prose lines, then ## Recommendations with bullets"
+      ],
+      "steps": [
+        {
+          "action": "run report --page-data",
+          "expected": "changes lines are the trimmed bullets under ## Changes including the one under ###; no prose, no Recommendations bullet"
+        }
+      ],
+      "verification": {
+        "approach": "spec Design item 1 (bullet lines under ## Changes up to the next ## heading)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_009",
+      "title": "Nested page-data folder is created and a relative path resolves from the cwd",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "valid fixture workspace; final-report folder absent"
+      ],
+      "steps": [
+        {
+          "action": "from the workspace's parent dir run report ws --page-data ws/final-report/data",
+          "expected": "exit 0; ws/final-report/data/builder-results.json created"
+        }
+      ],
+      "verification": {
+        "approach": "spec Design item 3 (report --page-data <ws>/final-report/data)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_010",
+      "title": "Workspace with no iterations fails without writing page data",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "empty workspace folder"
+      ],
+      "steps": [
+        {
+          "action": "run report <ws> --page-data <ws>/final-report/data",
+          "expected": "non-zero exit naming no iterations; no builder-results.json"
+        }
+      ],
+      "verification": {
+        "approach": "loadWorkspace error path; spec says nothing beyond existing behaviour",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

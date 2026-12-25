@@ -30,7 +30,11 @@ You are given: paths to `brief.md`, the current `config.json` (contains `system_
 { "system_prompt": "…full new prompt…", "description": "…optional…", "conversation_starters": ["…optional…"] }
 ```
 
-2. Reply with the change note (it will be saved as `change.md`), in this format:
+2. Reply with the change note (it will be saved as `change.md`). This block owns the `change.md` format: the
+   `## Changes` heading is read by the CLI, which publishes its lines on the shareable results page, so keep the
+   heading exactly as written. Each Changes line describes the prompt edit in your own words and names the check
+   ids it targets. Never quote assistant answers, tool input or output, past-chat text or fixture values in it.
+   Use this format:
 
 ```
 ## Changes

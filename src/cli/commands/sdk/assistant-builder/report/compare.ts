@@ -10,6 +10,15 @@ export type CheckStatus =
   | "expectation_changed"
   | "not_graded";
 
+export type PageVerdict = Verdict | "not_graded";
+
+const VERDICTS: ReadonlySet<string> = new Set<Verdict>(["pass", "fail", "error", "blocked"]);
+
+/** Anything outside the four grader verdicts (missing, null or an unknown string) reads as not_graded. */
+export function normalizeVerdict(v: string | null | undefined): PageVerdict {
+  return typeof v === "string" && VERDICTS.has(v) ? (v as Verdict) : "not_graded";
+}
+
 export interface ClassifiedCheck {
   scenario_id: string;
   check_id: string;

@@ -1,0 +1,158 @@
+{
+  "schema": 1,
+  "head": "b62ad7caeca4b0c3bc93584d3d9d14dc4e1837a7",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC1",
+      "reason": "skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI"
+    },
+    {
+      "item": "AC2a",
+      "reason": "skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI (improver.md text)"
+    },
+    {
+      "item": "AC2b",
+      "reason": "skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI (builder Phase 1 text)"
+    },
+    {
+      "item": "AC2c",
+      "reason": "skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI"
+    },
+    {
+      "item": "AC5",
+      "reason": "CLI part covered by TC_002; the no-questions / no-page-during-loop part is skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI"
+    },
+    {
+      "item": "AC6",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC7",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC8",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC9",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC10",
+      "reason": "skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI"
+    },
+    {
+      "item": "AC11",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC11a",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC12",
+      "reason": "needs a live LLM builder run and the CodeMie hosted-apps service (external; publishing excluded for this run)"
+    },
+    {
+      "item": "AC14",
+      "reason": "rendering rule for the LLM-built page; no page is built from the CLI, skill-text behaviour of the builder/html-report agent flow: needs a live LLM builder run, not observable from the CLI"
+    }
+  ],
+  "results": [
+    {
+      "id": "assistant-builder-html-publish_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_008/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_009/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-builder-html-publish_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/assistant-builder-html-publish_TC_010/output.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}
