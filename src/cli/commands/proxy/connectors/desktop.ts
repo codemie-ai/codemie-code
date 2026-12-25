@@ -14,7 +14,18 @@ import {
   readDesktopGatewayConfig,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
-import { writeFileAtomic } from '@/utils/atomic-write.js';
+import {
+  normalizeProfile,
+  parseListValue,
+  profilePath,
+  V2_KEYS,
+  withGatewayKey,
+  type ConfigMeta,
+  type ConfigMetaEntry,
+  type ParsedList,
+} from '@/telemetry/clients/claude-desktop/claude-desktop.profile.js';
+import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
+import { writeFileAtomic, writeJsonFileAtomic } from '@/utils/atomic-write.js';
 import { withPidLock } from '@/utils/pid-lock.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { logger } from '@/utils/logger.js';
@@ -28,16 +39,10 @@ import {
 import { CLAUDE_DESKTOP, clientOfGatewayKey } from '@/providers/plugins/sso/proxy/proxy-clients.js';
 import { DEFAULT_GATEWAY_KEY, readState } from '../daemon-manager.js';
 import { buildProxyLlmModelsUrl } from './tenant-catalog.js';
+import { readDesktopState } from './desktop-library.js';
 import { isSymbolicLink } from './vscode.js';
 import managedMcpServers from './desktop-managed-mcp-servers.json' with { type: 'json' };
 import { isValidOAuthConfig, type CanonicalMcpEntry, type McpOAuthConfig } from './managed-mcp-remote.js';
-
-/**
- * Claude Desktop's Bedrock parameters (`inferenceBedrockRegion`, `inferenceBedrockProfile`, ...). They never
- * coexist with the gateway provider a connect write ends on. Kept in step with `BEDROCK.desktopKeyPrefix` in
- * src/agents/plugins/claude/cloud-provider-conflict/provider.ts (not imported: the CLI does not reach into plugins).
- */
-const DESKTOP_BEDROCK_KEY_PREFIX = 'inferenceBedrock';
 
 const INFERENCE_KEYS = [
   'inferenceProvider',
@@ -93,6 +98,7 @@ export {
   type DesktopModel,
 } from '@/providers/plugins/sso/sso.desktop-models.js';
 
+/** The "no limit" host list: written when the user's source profile has no host limit, or there is no source. */
 export const DEFAULT_COWORK_EGRESS_ALLOWED_HOSTS = ['*'] as const;
 
 export const DEFAULT_MANAGED_MCP_SERVERS =
@@ -216,29 +222,11 @@ function getManagedMcpServerUrl(server: unknown): string | undefined {
  * `parsed: false` means the value was PRESENT but unreadable — which callers that
  * reason about what the config already holds must not confuse with an empty list.
  */
-type ParsedServerList =
-  | { parsed: true; servers: unknown[] }
-  | { parsed: false };
+type ParsedServerList = ParsedList;
 
-function parseManagedServerList(value: unknown): ParsedServerList {
-  if (value === undefined || value === null) {
-    return { parsed: true, servers: [] };
-  }
-
-  if (Array.isArray(value)) {
-    return { parsed: true, servers: value };
-  }
-
-  if (typeof value !== 'string') {
-    return { parsed: false };
-  }
-
-  try {
-    const parsed = JSON.parse(value) as unknown;
-    return Array.isArray(parsed) ? { parsed: true, servers: parsed } : { parsed: false };
-  } catch {
-    return { parsed: false };
-  }
+/** A stored list value (a JSON string or a real array) as the profile module reads it; shared with the host list. */
+export function parseManagedServerList(value: unknown): ParsedServerList {
+  return parseListValue(value);
 }
 
 function parseJsonArray(value: unknown): unknown[] {
@@ -510,38 +498,17 @@ export function selectDefaultsForFailedFetch(
   );
 }
 
-export interface ManagedOauthShapeSummary {
-  /** Entries forwarding a structured OAuth client configuration. */
-  oauthConfigured: number;
-  /** Entries carrying only the legacy `oauth: true` flag. */
-  oauthFlagged: number;
-  /** Entries with `oauth: false` or no auth information at all. */
-  noAuth: number;
-}
-
-/**
- * Count the resolved oauth shapes so a silent downgrade (every entry landing on
- * `false`) or a mass validation drop is visible in the daemon log.
- *
- * Accepts loosely-typed entries so the reconciled array — managed entries plus the
- * user entries preserved beside them — can be summarized exactly as serialized.
- */
-export function summarizeManagedOauthShapes(
-  entries: readonly unknown[] | null,
-): ManagedOauthShapeSummary {
-  const summary: ManagedOauthShapeSummary = { oauthConfigured: 0, oauthFlagged: 0, noAuth: 0 };
-  for (const entry of entries ?? []) {
-    const oauth = isRecord(entry) ? entry.oauth : undefined;
-    if (isRecord(oauth)) summary.oauthConfigured += 1;
-    else if (oauth === true) summary.oauthFlagged += 1;
-    else summary.noAuth += 1;
-  }
-  return summary;
+/** An existing entry the reconcile did not keep, with the reason; the composer and the connect report read these. */
+export interface DroppedServer {
+  /** The entry's name as stored; empty for a nameless entry. */
+  name: string;
+  reason: string;
 }
 
 export interface ReconcileResult {
   servers: unknown[];
   managedNames: string[];
+  dropped: DroppedServer[];
   /**
    * `sha256` fingerprints ({@link fingerprintManagedMcpEntry}) of what CodeMie writes for each managed name,
    * keyed by lowercase name. An entry the user edited is not re-fingerprinted: it keeps the fingerprint
@@ -607,6 +574,8 @@ interface ManagedMcpPartition {
   retained: Map<string, string>;
   /** Per lowercase name of an existing entry with a recorded baseline, the baseline it matches or, edited, the recorded one. */
   baseline: Map<string, string>;
+  /** The existing entries that were not kept, with the reason. */
+  dropped: DroppedServer[];
 }
 
 /** The own string value of `key` in a fingerprint record, so a name such as `__proto__` is never read as recorded. */
@@ -633,11 +602,18 @@ function partitionManagedMcpServers(
   managed: ManagedMcpServerEntry[],
   previouslyManagedNames: string[],
   fingerprints: Record<string, string>,
-  pendingFingerprints: Record<string, string> = {}
+  pendingFingerprints: Record<string, string> = {},
+  exactNames: readonly string[] = []
 ): ManagedMcpPartition {
-  const ownedLower = new Set(
-    [...previouslyManagedNames, ...managed.map((s) => s.name)].map((n) => n.toLowerCase()),
-  );
+  // A name in `exactNames` (a bundled default) is matched by its exact spelling, as Desktop matches it, so a user's
+  // `notion` stays beside the bundled `Notion`; every other managed name is matched ignoring case.
+  const exact = new Set(exactNames);
+  const matcher = (names: string[]): ((name: string) => boolean) => {
+    const spelled = new Set(names);
+    const folded = new Set(names.filter((n) => !exact.has(n)).map((n) => n.toLowerCase()));
+    return (name) => spelled.has(name) || folded.has(name.toLowerCase());
+  };
+  const isOwned = matcher([...previouslyManagedNames, ...managed.map((s) => s.name)]);
   const existing = parseJsonArray(existingServers);
 
   const editedNames = new Set<string>();
@@ -660,7 +636,7 @@ function partitionManagedMcpServers(
     }
     // Two entries of one name: the edited one decides, whichever comes first.
     retained.set(lower, recorded);
-    if (ownedLower.has(lower)) {
+    if (isOwned(name)) {
       editedNames.add(lower);
       editedEntries.add(server);
     }
@@ -684,22 +660,46 @@ function partitionManagedMcpServers(
   // yields no identifiable entries to preserve, and a non-array value cannot be
   // written back into a field Desktop reads as an array — so [] is the
   // conservative answer to *this* question, not an inconsistency with the other.
-  const preserved = existing.filter((server) => {
-    if (editedEntries.has(server)) return true;
+  // The only home of the user-vs-managed collision rule: a name equal to a managed (or previously managed) one,
+  // ignoring case unless it is in `exactNames`, is superseded and reported in `dropped`. There is no name-validity
+  // filter and no URL rule for named user entries; an entry the user edited since CodeMie wrote it stays whatever its name.
+  const isCurrent = matcher(managed.map((s) => s.name));
+  const currentSpelled = new Set(managed.map((s) => s.name));
+  const kept: unknown[] = [];
+  const dropped: DroppedServer[] = [];
+  for (const server of existing) {
+    if (editedEntries.has(server)) {
+      kept.push(server);
+      continue;
+    }
     const name = getManagedMcpServerName(server);
     const url = getManagedMcpServerUrl(server);
     if (!name) {
       // Still drop nameless entries that point at a managed URL, so a managed
       // endpoint can never be double-registered under an anonymous entry.
-      return !(url && managedUrls.has(url));
+      if (url && managedUrls.has(url)) {
+        dropped.push({ name: '', reason: 'no name and the address of a managed server' });
+      } else {
+        kept.push(server);
+      }
+      continue;
     }
-    if (!isValidMcpServerName(name)) return false;
-    if (ownedLower.has(name.toLowerCase())) return false;
-    if (url && managedUrls.has(url)) return false;
-    return true;
-  }).map(stripDesktopLocalKeys);
+    if (isOwned(name)) {
+      dropped.push({
+        name,
+        reason: !isCurrent(name)
+          ? 'name CodeMie managed before and no longer does'
+          : currentSpelled.has(name)
+            ? 'same name as a managed server; the managed entry wins'
+            : 'same name as a managed server (letter case ignored); the managed entry wins',
+      });
+      continue;
+    }
+    kept.push(server);
+  }
+  const preserved = kept.map(stripDesktopLocalKeys);
 
-  return { written, preserved, editedNames, retained, baseline };
+  return { written, preserved, editedNames, retained, baseline, dropped };
 }
 
 /**
@@ -717,6 +717,8 @@ function partitionManagedMcpServers(
  * - `pendingFingerprints`: what a run that did not finish was about to write. An entry that matches either
  *   `fingerprints` or this is CodeMie's, not an edit: the config may or may not have been replaced before
  *   that run stopped.
+ * - `exactNames`: the bundled defaults' names. They supersede an existing entry of the same exact spelling only,
+ *   as Desktop keeps `notion` beside `Notion`; the org catalog's names supersede one ignoring case.
  *
  * Genuine user-added entries (never managed by us) are preserved.
  * Managed entries appear first in the returned array; user entries follow.
@@ -727,14 +729,16 @@ export function reconcileManagedMcpServers(
   previouslyManagedNames: string[] = [],
   fingerprints: Record<string, string> = {},
   pendingFingerprints: Record<string, string> = {},
+  exactNames: readonly string[] = [],
 ): ReconcileResult {
   const managedNames = managed.map((s) => s.name);
-  const { written, preserved, retained, baseline } = partitionManagedMcpServers(
+  const { written, preserved, retained, baseline, dropped } = partitionManagedMcpServers(
     existingServers,
     managed,
     previouslyManagedNames,
     fingerprints,
     pendingFingerprints,
+    exactNames,
   );
 
   const next = new Map<string, string>(retained);
@@ -745,6 +749,7 @@ export function reconcileManagedMcpServers(
   return {
     servers: [...written, ...preserved],
     managedNames,
+    dropped,
     fingerprints: Object.fromEntries(next),
     priorFingerprints: Object.fromEntries(baseline),
   };
@@ -754,7 +759,7 @@ export function reconcileManagedMcpServers(
  * What the CLI-owned marker holds for one Desktop config: the names CodeMie wrote into its managedMcpServers
  * and the fingerprints of what it wrote. The history of one config says nothing about another's.
  */
-interface ManagedMcpConfigRecord {
+export interface ManagedMcpConfigRecord {
   managedNames: string[];
   /** See {@link ReconcileResult.fingerprints}. Also the retained baselines of edited entries that left the managed set. */
   fingerprints: Record<string, string>;
@@ -784,7 +789,7 @@ interface ManagedMcpStore {
 }
 
 /** What a stored marker tells about one config. */
-interface ManagedMcpHistory {
+export interface ManagedMcpHistory {
   managedNames: string[];
   fingerprints: Record<string, string>;
   pendingFingerprints: Record<string, string>;
@@ -797,7 +802,7 @@ export function getManagedMcpStatePath(): string {
   return getCodemiePath('proxy', 'desktop-managed-mcp-state.json');
 }
 
-const NO_MANAGED_MCP_HISTORY: ManagedMcpHistory = {
+export const NO_MANAGED_MCP_HISTORY: ManagedMcpHistory = {
   managedNames: [],
   fingerprints: {},
   pendingFingerprints: {},
@@ -855,7 +860,7 @@ async function readManagedMcpStore(statePath: string): Promise<ManagedMcpStore> 
  * the target already holds an entry CodeMie wrote (`targetOwned`). The record of another config, a missing
  * marker and an unreadable one give no history.
  */
-async function readManagedMcpState(
+export async function readManagedMcpState(
   statePath: string,
   configId: string,
   targetOwned: boolean
@@ -877,7 +882,7 @@ async function readManagedMcpState(
  * file is removed when no record is left. The top-level `managedNames` an earlier CLI reads
  * ({@link ManagedMcpState}) is the names of the record set here, and is left out when the record is dropped.
  */
-async function writeManagedMcpRecord(
+export async function writeManagedMcpRecord(
   statePath: string,
   configId: string,
   record: ManagedMcpConfigRecord | null
@@ -905,7 +910,7 @@ async function writeManagedMcpRecord(
 }
 
 /** Runs `fn` while holding the Desktop-config lock next to the managed-MCP marker; one codemie process at a time. */
-function withDesktopConfigLock<T>(managedStatePath: string, fn: () => Promise<T>): Promise<T> {
+export function withDesktopConfigLock<T>(managedStatePath: string, fn: () => Promise<T>): Promise<T> {
   return withPidLock(
     `${managedStatePath}.lock`,
     fn,
@@ -916,27 +921,10 @@ function withDesktopConfigLock<T>(managedStatePath: string, fn: () => Promise<T>
   );
 }
 
-export interface DesktopGatewayConfig {
-  inferenceProvider: 'gateway';
-  inferenceGatewayBaseUrl: string;
-  inferenceGatewayApiKey: string;
-  inferenceGatewayAuthScheme: 'bearer';
-  /** Pins Desktop to the static gateway key, so it never starts an interactive gateway SSO sign-in. */
-  inferenceCredentialKind: 'static';
-}
-
 /** Name `connect` gives the Claude Desktop config entry it owns in `configLibrary/_meta.json`. */
 export const CODEMIE_DESKTOP_CONFIG_NAME = 'CodeMie Proxy';
 
-export interface ConfigMetaEntry {
-  id: string;
-  name: string;
-}
-
-export interface ConfigMeta {
-  appliedId?: string;
-  entries?: ConfigMetaEntry[];
-}
+export type { ConfigMeta, ConfigMetaEntry };
 
 /** The Claude Desktop config entry `connect` writes and `disconnect` cleans. */
 export interface CodeMieDesktopConfigTarget {
@@ -947,16 +935,6 @@ export interface CodeMieDesktopConfigTarget {
   appliedId: string | undefined;
   /** Name of the applied entry when it is not the CodeMie one and has a `_meta.json` entry. */
   previousAppliedName: string | undefined;
-}
-
-export function buildGatewayConfig(proxyUrl: string, gatewayKey: string): DesktopGatewayConfig {
-  return {
-    inferenceProvider: 'gateway',
-    inferenceGatewayBaseUrl: proxyUrl,
-    inferenceGatewayApiKey: gatewayKey,
-    inferenceGatewayAuthScheme: 'bearer',
-    inferenceCredentialKind: 'static',
-  };
 }
 
 /**
@@ -988,20 +966,19 @@ export function describeManagedSettingsOverride(
 }
 
 /**
- * Returns the path to the active inference config JSON file under configLibrary/.
- * If `_meta.json` doesn't exist or has no safe `appliedId`, returns the path that
- * a freshly-generated UUID would use; the caller is responsible for creating
- * `_meta.json` to register it.
+ * Returns the path to the CodeMie inference config JSON file under configLibrary/: the profile the state record
+ * names (for this Desktop directory) when its file exists, else the path a freshly-generated UUID would use. It never
+ * falls back to the applied profile: that is the user's, not CodeMie's.
  */
 export async function getDesktopConfigPath(baseDir: string = getDesktopBaseDir()): Promise<string> {
   const libDir = join(baseDir, 'configLibrary');
-  const metaPath = join(libDir, '_meta.json');
-  if (existsSync(metaPath)) {
+  const record = await readDesktopState();
+  if (record?.baseDir === baseDir && record.codemieProfileId !== null) {
     try {
-      const appliedId = appliedConfigId(JSON.parse(await readFile(metaPath, 'utf-8')));
-      if (appliedId) return join(libDir, `${appliedId}.json`);
-    } catch {
-      // Corrupt meta — fall through to fresh UUID
+      const recorded = profilePath(libDir, record.codemieProfileId);
+      if (existsSync(recorded)) return recorded;
+    } catch (error) {
+      logger.debug('[claude-desktop] Recorded CodeMie profile id is not usable', ...sanitizeLogArgs(error));
     }
   }
   return join(libDir, `${randomUUID()}.json`);
@@ -1038,7 +1015,7 @@ function isNamedCodeMieConfig(meta: ConfigMeta, configId: string): boolean {
  * to be positively CodeMie's ({@link isCodeMieOwnedDesktopEntry}), since another local gateway can look like it.
  * Never throws.
  */
-function isCodeMieDesktopConfig(meta: ConfigMeta, configId: string, entry: unknown, localKey: string): boolean {
+export function isCodeMieDesktopConfig(meta: ConfigMeta, configId: string, entry: unknown, localKey: string): boolean {
   if (!isNamedCodeMieConfig(meta, configId)) return isCodeMieOwnedDesktopEntry(entry, localKey);
   const gateway = desktopGatewayOfEntry(entry);
   return gateway !== null && isDesktopPointedAtLocalProxy(gateway, localKey);
@@ -1115,7 +1092,7 @@ async function findCodeMieConfigOnDisk(libDir: string, meta: ConfigMeta, localKe
 }
 
 /** The safe config id of `configPath` when it is a `<id>.json` directly under `libDir`, else undefined. */
-function configIdOfPath(libDir: string, configPath: string | undefined): string | undefined {
+export function configIdOfPath(libDir: string, configPath: string | undefined): string | undefined {
   if (configPath === undefined || resolve(dirname(configPath)) !== resolve(libDir)) return undefined;
   const file = basename(configPath);
   if (!file.endsWith('.json')) return undefined;
@@ -1123,7 +1100,7 @@ function configIdOfPath(libDir: string, configPath: string | undefined): string 
   return isSafeSessionId(id) ? id : undefined;
 }
 
-async function readConfigMeta(metaPath: string): Promise<ConfigMeta> {
+export async function readConfigMeta(metaPath: string): Promise<ConfigMeta> {
   if (!existsSync(metaPath)) return {};
   try {
     const parsed: unknown = JSON.parse(await readFile(metaPath, 'utf-8'));
@@ -1149,248 +1126,6 @@ export async function getCodeMieDesktopConfigPath(
   return join(libDir, `${configId}.json`);
 }
 
-export interface WriteDesktopConfigResult {
-  /** Absolute path of the config file written. */
-  configPath: string;
-  /** Name of the entry that was active before connect switched Desktop to CodeMie's; absent when nothing was switched or no named entry was active. */
-  switchedFrom?: string;
-  /** True when `appliedId` changed to the CodeMie entry. */
-  activated: boolean;
-}
-
-/**
- * Write/merge the CodeMie gateway settings into Claude Desktop's CodeMie config entry
- * (`configLibrary/<UUID>.json`, see {@link resolveCodeMieDesktopConfig}) and make it the applied
- * entry in `_meta.json`, so the app picks them up even when another config was active. No other
- * config file is touched. Desktop is given its named key, `<gatewayKey>.claude-desktop`; the
- * catalog read through the daemon keeps the shared `gatewayKey`.
- *
- * Preserves unrelated keys in the existing config file and unknown `_meta.json` fields; `_meta.json`
- * is rewritten only when the entry was added or was not applied yet.
- *
- * `targetConfigPath` is the entry an earlier {@link getCodeMieDesktopConfigPath} chose (the connect gate inspected
- * it), so the write lands on the same file whichever gateway key each side read; a path outside the library is
- * ignored and the entry is resolved here. It is a pin, not an order: when an entry CodeMie owns has appeared
- * meanwhile under another id, the write fails and asks to run the command again.
- *
- * The model check runs first; everything that reads or writes `_meta.json`, the config file or the managed-MCP
- * marker then runs under a lock, so two concurrent connects register one entry and never overwrite each other.
- */
-export async function writeDesktopConfig(
-  proxyUrl: string,
-  gatewayKey: string,
-  baseDir: string = getDesktopBaseDir(),
-  orgMcpServers: ManagedMcpServerEntry[] | null = null,
-  managedStatePath: string = getManagedMcpStatePath(),
-  project?: string,
-  targetConfigPath?: string
-): Promise<WriteDesktopConfigResult> {
-  // Check the Claude models the profile's project offers Desktop, so a project with none
-  // fails here with a clear message. The list itself is not written: with no
-  // `inferenceModels` in its config Desktop asks the proxy's `GET /v1/models` on every
-  // start (DesktopModelsPlugin), so later changes on the project's Models tab reach it.
-  // `null` means the upstream catalog failed, so the check is skipped rather than failed.
-  // Network I/O: done before the lock is taken, never under it.
-  const discoveredModels = await fetchClaudeModels(proxyUrl, gatewayKey, project);
-  if (discoveredModels !== null && discoveredModels.length === 0) {
-    throw new ConfigurationError(
-      project
-        ? `Project "${project}" does not allow any Claude models. Select at least one Claude model or router ` +
-          'on the project\'s Models tab, then run `codemie proxy connect --claude-desktop` again.'
-        : `Local proxy did not expose any Claude models from ${buildProxyLlmModelsUrl(proxyUrl, undefined)}.`
-    );
-  }
-  return withDesktopConfigLock(managedStatePath, () =>
-    writeDesktopConfigLocked(proxyUrl, gatewayKey, baseDir, orgMcpServers, managedStatePath, discoveredModels, targetConfigPath)
-  );
-}
-
-async function writeDesktopConfigLocked(
-  proxyUrl: string,
-  gatewayKey: string,
-  baseDir: string,
-  orgMcpServers: ManagedMcpServerEntry[] | null,
-  managedStatePath: string,
-  discoveredModels: DesktopModel[] | null,
-  targetConfigPath: string | undefined
-): Promise<WriteDesktopConfigResult> {
-  const libDir = join(baseDir, 'configLibrary');
-  if (!existsSync(libDir)) {
-    await mkdir(libDir, { recursive: true });
-  }
-  const desktopKey = `${gatewayKey}.${CLAUDE_DESKTOP}`;
-
-  const metaPath = join(libDir, '_meta.json');
-  const meta = await readConfigMeta(metaPath);
-
-  const pinnedId = configIdOfPath(libDir, targetConfigPath);
-  const target = await resolveCodeMieDesktopConfig(libDir, meta, gatewayKey, pinnedId);
-  if (pinnedId !== undefined) {
-    const current = await resolveCodeMieDesktopConfig(libDir, meta, gatewayKey);
-    if (!current.isNew && current.configId !== pinnedId) {
-      throw new ConfigurationError(
-        'Claude Desktop configuration changed while connecting; run the command again.'
-      );
-    }
-  }
-  const { configId } = target;
-  const configPath = join(libDir, `${configId}.json`);
-
-  let existing: Record<string, unknown> = {};
-  if (existsSync(configPath)) {
-    try {
-      existing = JSON.parse(await readFile(configPath, 'utf-8')) as Record<string, unknown>;
-    } catch {
-      existing = {};
-    }
-  }
-  const targetOwned = isCodeMieDesktopConfig(meta, configId, existing, gatewayKey);
-
-  // `orgMcpServers === null` means the catalog fetch FAILED (or was skipped for a
-  // missing CodeMie URL) — distinct from a successful fetch that returned []. On
-  // failure we must NOT revoke previously-managed org entries (a transient backend
-  // outage would otherwise strip the user's internal MCPs) and must leave the
-  // marker state untouched so a later successful run can still revoke.
-  const orgFetchSucceeded = orgMcpServers !== null;
-
-  // Dedup bundled public defaults against the org catalog so an entry the
-  // backend also publishes is written once (see mergeManagedMcpServers for the
-  // collision precedence). On a FAILED fetch the defaults are first narrowed to
-  // those the config does not already hold, so a previously-written org entry
-  // that shadowed a default is never evicted by the public endpoint it replaced.
-  const org = orgMcpServers ?? [];
-  const seedDefaults = orgFetchSucceeded
-    ? DEFAULT_MANAGED_MCP_SERVERS
-    : selectDefaultsForFailedFetch(existing.managedMcpServers);
-  const { managed: managedSet, oauthDowngrades, displacedDefaults } = mergeManagedMcpServers(seedDefaults, org);
-  if (oauthDowngrades.length > 0) {
-    logger.warn(
-      '[proxy] Managed MCP entry published without the auth its bundled default declares (auth downgrade) — forwarding it as published',
-      ...sanitizeLogArgs({
-        oauthDowngradeCount: oauthDowngrades.length,
-        sourceBundledDefaults: oauthDowngrades.map((downgrade) => downgrade.defaultName),
-        downgradedBackendEntries: oauthDowngrades.map((downgrade) => downgrade.backendName),
-        downgradedUrls: oauthDowngrades.map((downgrade) => downgrade.url),
-      })
-    );
-  }
-  const history = orgFetchSucceeded
-    ? await readManagedMcpState(managedStatePath, configId, targetOwned)
-    : NO_MANAGED_MCP_HISTORY;
-  const { servers: managedMcpServers, managedNames, fingerprints, priorFingerprints } = reconcileManagedMcpServers(
-    existing.managedMcpServers,
-    managedSet,
-    history.managedNames,
-    history.fingerprints,
-    history.pendingFingerprints,
-  );
-
-  // Marker write-ahead (successful fetch only): record the UNION of previously-
-  // and newly-managed names BEFORE writing the config. If we crash between this
-  // write and the config write, the next run still sees every name we might have
-  // left in the config and can revoke it — so neither an add nor a revoke can
-  // orphan an entry. The fingerprints are journaled the same way: what the
-  // entries in the config match now stays as the previous baseline, and what this
-  // run is about to write goes in as the pending one, so whichever side of the
-  // config write a crash falls on, no entry CodeMie wrote reads as a user edit.
-  // The marker is narrowed to the exact managed set AFTER the config is durable
-  // (see below), which releases revoked names so a user can later reclaim them. On
-  // a failed fetch we leave the prior marker untouched so a later successful run
-  // can still revoke.
-  if (orgFetchSucceeded) {
-    const unionNames = [...new Set([...history.managedNames, ...managedNames])];
-    await writeManagedMcpRecord(managedStatePath, configId, {
-      managedNames: unionNames,
-      fingerprints: priorFingerprints,
-      pendingFingerprints: fingerprints,
-    });
-  }
-
-  // Summarize the reconciled list we are about to serialize (not the org catalog
-  // index.ts already logs), so the shape counts always add up to
-  // managedMcpServerCount and a logged auth downgrade is visible in the field.
-  // seededDefaultCount reports what was offered to the merge, not what was
-  // written — displacedDefaultCount and displacedDefaults reconcile the difference.
-  const writtenOauthShapes = summarizeManagedOauthShapes(managedMcpServers);
-  logger.info(
-    '[proxy] Preparing Claude Desktop config payload',
-    ...sanitizeLogArgs({
-      baseDir,
-      configPath,
-      inferenceGatewayBaseUrl: proxyUrl,
-      inferenceGatewayApiKey: desktopKey,
-      discoveredModelCount: discoveredModels?.length ?? null,
-      discoveredModels: discoveredModels?.map((model) => model.id) ?? null,
-      managedMcpServerCount: managedMcpServers.length,
-      seededDefaultCount: seedDefaults.length,
-      displacedDefaultCount: displacedDefaults.length,
-      displacedDefaults,
-      oauthDowngradeCount: oauthDowngrades.length,
-      oauthConfiguredCount: writtenOauthShapes.oauthConfigured,
-      oauthFlaggedCount: writtenOauthShapes.oauthFlagged,
-      noAuthCount: writtenOauthShapes.noAuth,
-      existingConfigKeys: Object.keys(existing),
-    })
-  );
-
-  for (const key of [...INFERENCE_KEYS, ...GATEWAY_SIGN_IN_KEYS]) {
-    delete existing[key];
-  }
-  for (const key of Object.keys(existing)) {
-    if (key.startsWith(DESKTOP_BEDROCK_KEY_PREFIX)) delete existing[key];
-  }
-  delete existing.inferenceModels;
-  delete existing.modelDiscoveryEnabled;
-  delete existing.coworkEgressAllowedHosts;
-  delete existing.managedMcpServers;
-
-  const merged = {
-    ...existing,
-    ...buildGatewayConfig(proxyUrl, desktopKey),
-    modelDiscoveryEnabled: true,
-    coworkEgressAllowedHosts: JSON.stringify([...DEFAULT_COWORK_EGRESS_ALLOWED_HOSTS]),
-    managedMcpServers: JSON.stringify(managedMcpServers),
-  };
-  await writeFileAtomic(configPath, JSON.stringify(merged, null, 2));
-  logger.info(
-    '[proxy] Claude Desktop config file updated',
-    ...sanitizeLogArgs({
-      configPath,
-      inferenceGatewayBaseUrl: proxyUrl,
-      inferenceGatewayApiKey: desktopKey,
-      managedMcpServerCount: managedMcpServers.length,
-      finalConfigKeys: Object.keys(merged),
-    })
-  );
-
-  // Narrow the marker to exactly what we just wrote, now that the config is
-  // durable (see the write-ahead union above). This releases names dropped from
-  // the managed set so they no longer count as owned on the next run.
-  if (orgFetchSucceeded) {
-    await writeManagedMcpRecord(managedStatePath, configId, { managedNames, fingerprints });
-  }
-
-  const entries = Array.isArray(meta.entries) ? [...meta.entries] : [];
-  const appended = !entries.some((entry) => entry?.id === configId);
-  if (appended) {
-    entries.push({ id: configId, name: CODEMIE_DESKTOP_CONFIG_NAME });
-  }
-  const activated = target.appliedId !== configId;
-  if (appended || activated) {
-    const updatedMeta: ConfigMeta = { ...meta, appliedId: configId, entries };
-    await writeFileAtomic(metaPath, JSON.stringify(updatedMeta, null, 2));
-  }
-  if (activated) {
-    logger.info(
-      '[proxy] Activated the CodeMie Claude Desktop config',
-      ...sanitizeLogArgs({ configId, previousAppliedId: target.appliedId ?? null })
-    );
-  }
-
-  const switchedFrom = activated ? target.previousAppliedName : undefined;
-  return switchedFrom === undefined ? { configPath, activated } : { configPath, activated, switchedFrom };
-}
-
 /**
  * Moves Claude Desktop's applied config from the shared key of the daemon of gateway key `gatewayKey` on `port` to
  * Desktop's named key, `<gatewayKey>.claude-desktop`: only `inferenceGatewayApiKey` of the applied entry changes;
@@ -1405,19 +1140,15 @@ export async function moveDesktopToNamedKey(
   port: number,
   baseDir?: string
 ): Promise<'moved' | 'unchanged'> {
-  let configPath: string;
-  let entry: Record<string, unknown>;
+  let applied: Awaited<ReturnType<typeof readAppliedProfile>>;
   try {
-    const libDir = join(baseDir ?? getDesktopBaseDir(), 'configLibrary');
-    const configId = appliedConfigId(JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8')));
-    if (!configId) return 'unchanged';
-    configPath = join(libDir, `${configId}.json`);
-    entry = JSON.parse(await readFile(configPath, 'utf-8')) as Record<string, unknown>;
+    applied = await readAppliedProfile(baseDir ?? getDesktopBaseDir());
   } catch (error) {
     logger.debug('[proxy] Claude Desktop config not readable for the named key', ...sanitizeLogArgs(error));
     return 'unchanged';
   }
-  const gateway = desktopGatewayOfEntry(entry);
+  if (applied.kind !== 'entry') return 'unchanged';
+  const gateway = desktopGatewayOfEntry(applied.raw);
   if (gateway?.port !== port) return 'unchanged';
   if (!gateway.sealed) {
     const named = gateway.apiKey === undefined ? null : clientOfGatewayKey(`Bearer ${gateway.apiKey}`, gatewayKey);
@@ -1425,13 +1156,37 @@ export async function moveDesktopToNamedKey(
   }
 
   const desktopKey = `${gatewayKey}.${CLAUDE_DESKTOP}`;
-  entry.inferenceGatewayApiKey = desktopKey;
-  await writeFileAtomic(configPath, JSON.stringify(entry, null, 2));
+  await writeFileAtomic(applied.path, JSON.stringify(withGatewayKey(applied.raw, desktopKey), null, 2));
   logger.info(
     '[proxy] Moved Claude Desktop to its named key',
-    ...sanitizeLogArgs({ configPath, inferenceGatewayApiKey: desktopKey })
+    ...sanitizeLogArgs({ configPath: applied.path, inferenceGatewayApiKey: desktopKey })
   );
   return 'moved';
+}
+
+function getNested(root: Record<string, unknown>, path: string): unknown {
+  let current: unknown = root;
+  for (const segment of path.split('.')) {
+    if (!isRecord(current)) return undefined;
+    current = current[segment];
+  }
+  return current;
+}
+
+/** Removes CodeMie's v2 settings in place: the `inference` and `models` subtrees, the egress hosts, and the managed servers except the user's own. */
+function stripV2CodemieSettings(profile: Record<string, unknown>, userServers: unknown[]): void {
+  for (const root of V2_KEYS.ownedRoots) delete profile[root];
+  const mcp = profile.mcp;
+  if (isRecord(mcp)) {
+    if (userServers.length > 0) mcp.managedServers = userServers;
+    else delete mcp.managedServers;
+    if (Object.keys(mcp).length === 0) delete profile.mcp;
+  }
+  const workspace = profile.workspace;
+  if (isRecord(workspace)) {
+    delete workspace.allowedEgressHosts;
+    if (Object.keys(workspace).length === 0) delete profile.workspace;
+  }
 }
 
 export interface RemoveDesktopConfigResult {
@@ -1482,7 +1237,7 @@ export async function readCodeMieDesktopGateway(baseDir?: string, stateFile?: st
 }
 
 /**
- * Reverse {@link writeDesktopConfig}: strip the CodeMie gateway settings and managed MCP
+ * Reverse of `connect` (the in-place form earlier versions wrote): strip the CodeMie gateway settings and managed MCP
  * servers from the CodeMie `configLibrary/<UUID>.json` ({@link resolveCodeMieDesktopConfig}),
  * whichever config is applied, so Claude Desktop returns to its normal login. Never creates an
  * entry and never touches another config; `appliedId` is dropped only when it named the deleted entry.
@@ -1546,33 +1301,42 @@ async function removeDesktopConfigLocked(baseDir: string, managedStatePath: stri
     return { removed: false, configPath, deletedConfigFile: false, reason: 'its local gateway is not CodeMie\'s' };
   }
 
-  for (const key of [...INFERENCE_KEYS, ...GATEWAY_SIGN_IN_KEYS]) {
-    delete existing[key];
-  }
-  delete existing.inferenceModels;
-  delete existing.modelDiscoveryEnabled;
-  delete existing.coworkEgressAllowedHosts;
-
   // Drop every server CodeMie manages (names recorded on earlier runs plus the bundled
   // defaults) but keep the ones the user added and the managed ones the user edited since
   // CodeMie wrote them. Passing the defaults as the "managed" set makes the partition also
   // match them by URL; what it writes back is dropped, what it preserves stays. The guard
   // above proved the entry is CodeMie's, so a marker of an earlier CLI counts for it.
   const history = await readManagedMcpState(managedStatePath, configId, true);
+  const isV2 = normalizeProfile(existing).layout === 'v2';
   const { preserved: userServers, retained } = partitionManagedMcpServers(
-    existing.managedMcpServers,
+    isV2 ? getNested(existing, V2_KEYS.mcp) : existing.managedMcpServers,
     [...DEFAULT_MANAGED_MCP_SERVERS],
     history.managedNames,
     history.fingerprints,
-    history.pendingFingerprints
+    history.pendingFingerprints,
+    DEFAULT_MANAGED_MCP_SERVERS.map((s) => s.name)
   );
-  if (userServers.length > 0) {
-    existing.managedMcpServers = JSON.stringify(userServers);
+
+  let nothingLeft: boolean;
+  if (isV2) {
+    stripV2CodemieSettings(existing, userServers);
+    nothingLeft = Object.keys(existing).every((key) => key === V2_KEYS.schemaVersion);
   } else {
-    delete existing.managedMcpServers;
+    for (const key of [...INFERENCE_KEYS, ...GATEWAY_SIGN_IN_KEYS]) {
+      delete existing[key];
+    }
+    delete existing.inferenceModels;
+    delete existing.modelDiscoveryEnabled;
+    delete existing.coworkEgressAllowedHosts;
+    if (userServers.length > 0) {
+      existing.managedMcpServers = JSON.stringify(userServers);
+    } else {
+      delete existing.managedMcpServers;
+    }
+    nothingLeft = Object.keys(existing).length === 0;
   }
 
-  const deletedConfigFile = Object.keys(existing).length === 0;
+  const deletedConfigFile = nothingLeft;
   if (deletedConfigFile) {
     // The next connect writes a new file under a new id, so a kept link would be read by nothing:
     // the target is emptied (a synced dotfile loses CodeMie's gateway too) and the link removed.
@@ -1592,9 +1356,9 @@ async function removeDesktopConfigLocked(baseDir: string, managedStatePath: stri
       entries: (Array.isArray(meta.entries) ? meta.entries : []).filter((entry) => entry?.id !== configId),
     };
     if (updatedMeta.appliedId === configId) delete updatedMeta.appliedId;
-    await writeFileAtomic(metaPath, JSON.stringify(updatedMeta, null, 2));
+    await writeJsonFileAtomic(metaPath, updatedMeta);
   } else {
-    await writeFileAtomic(configPath, JSON.stringify(existing, null, 2));
+    await writeJsonFileAtomic(configPath, existing);
   }
 
   // Only the record of this config goes, and not all of it: the baselines of the edited servers left in the

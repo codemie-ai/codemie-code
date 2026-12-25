@@ -65,6 +65,6 @@ export const BEDROCK: CloudProviderDescriptor = {
     list: ['availableModels'],
   },
   isModelId: (value: unknown): boolean => typeof value === 'string' && BEDROCK_MODEL_ID.test(value.trim()),
-  // Kept in step with DESKTOP_BEDROCK_KEY_PREFIX in src/cli/commands/proxy/connectors/desktop.ts, which cannot import it.
+  // Kept in step with DESKTOP_BEDROCK_KEY_PREFIX in src/telemetry/clients/claude-desktop/claude-desktop.profile.ts (pinned by its test).
   desktopKeyPrefix: 'inferenceBedrock',
 };

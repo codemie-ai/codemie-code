@@ -1,0 +1,592 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved with high confidence: CR-001..CR-007 resolved, no new findings. CR-008..CR-022 stay deferred as fix-later."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User accepted all recommended: fix-now for CR-001..CR-007 (blocking), fix-later for CR-008..CR-022 (advisory)."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved with high confidence: CR-001..CR-007 resolved, no new findings. CR-008..CR-022 stay deferred as fix-later."
+    }
+  ],
+  "reviewed_head": "de69de838aacad07becba0267351d55545b44e8c",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 7 fix-set findings (CR-001..CR-007, kind code) were checked against current source in the working tree, including the two new split files, and are resolved. No advisory ids were in the fix set; CR-008..CR-022 were deferred by the user and not re-checked. Accepted open items (UNCONFIRMED_KEYS merge gate, requiredEgressHosts placeholder) are unchanged and out of scope for this round.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api",
+    "data-contract",
+    "security"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 7,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 172,
+      "title": "Reconnect with several profiles fails when CodeMie's is applied",
+      "problem": "pickSource looks for the applied profile only among kind 'user' candidates. On a reconnect or refresh with 2+ user gateway profiles, CodeMie's own profile is applied, so none matches. Non-interactive runs throw 'several gateway profiles and none is applied' (a false statement, even with --import none); interactive runs re-prompt every time. record.previousAppliedId and record.sourceProfile are never consulted.",
+      "impact": "Hits --claude-otlp refreshes and daemon-restart reconnects for any user with two or more gateway profiles: the connect aborts or blocks on a prompt each time.",
+      "recommendation": "When the applied profile is CodeMie's (or options.import is 'none'), prefer record.sourceProfile.id if it is still a user candidate, else return source null; only prompt or throw when nothing identifies a source.",
+      "status": "resolved",
+      "check_notes": "pickSource (desktop-connect.ts:146-150) returns record.sourceProfile or previousAppliedId candidate, else null, when CodeMie's profile is applied or --import none; no throw, no prompt.",
+      "fix": {
+        "change": "pickSource takes the record's source (or the user profile CodeMie replaced) when CodeMie's profile is applied or --import none, else null; no throw, no prompt",
+        "test": "desktop-connect.test.ts: reconnect with several user profiles and CodeMie's applied; --import none with none applied"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 284,
+      "title": "New functions and file exceed structure limits",
+      "problem": "code-quality.md requires functions under 50 lines and files under 500 lines. New code exceeds both: connectDesktop (about 161 lines), compose in desktop-import.ts (about 75), applyCodemieProfile (about 68) and restoreUserProfile (about 66) in desktop-library.ts, and new claude-desktop.profile.ts (577 lines).",
+      "impact": "A documented project standard is broken by newly added code, and the oversize functions are where CR-001, CR-003 and CR-012 hide.",
+      "recommendation": "Split the four functions into step helpers under 50 lines each and split claude-desktop.profile.ts (read/validate helpers apart from shape and classify logic) below 500 lines, with no behaviour change.",
+      "status": "resolved",
+      "check_notes": "connectDesktop 48 lines, compose 40, applyCodemieProfile 32, restoreUserProfile 13; desktop-connect 471, desktop-library 494, claude-desktop.profile 458 lines; reading moved to claude-desktop.library.ts, report text to desktop-report.ts.",
+      "fix": {
+        "change": "connectDesktop, compose, applyCodemieProfile, restoreUserProfile split into step helpers under 50 lines; reading moved to claude-desktop.library.ts and report text to desktop-report.ts so every file is under 500 lines",
+        "test": "n/a (behaviour-preserving; existing proxy and claude-desktop suites unchanged and green)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 383,
+      "title": "Second reconcile's dropped servers are not reported",
+      "problem": "reconcileManagedMcpServers returns dropped (documented as read by the composer and the connect report) but connectDesktop ignores reconciled.dropped. On a reconnect, an imported user server whose name matches a managed or previously managed name (any case) is removed without being named, yet it stays in composed.imported.mcp, the report and the state record. Violates S-AC5 and S-AC13 (nothing dropped silently).",
+      "impact": "The user is told a server was imported when it was not written; disconnect later reports it as imported. Reachable on any reconnect after an org revocation or a case-variant name.",
+      "recommendation": "Read reconciled.dropped after the second reconcile: name each in the report as a collision or skipped item with its reason, and remove those names from composed.imported.mcp before reportLines and nextState are built.",
+      "status": "resolved",
+      "check_notes": "withoutDroppedImports (desktop-connect.ts:287) consumes reconciled.dropped, names lost imports as skipped with the reason and removes them from imported before buildProfile, nextRecord and reportLines.",
+      "fix": {
+        "change": "withoutDroppedImports reads the second reconcile's dropped list, names each lost import as skipped with its reason and removes it from imported before the report and record",
+        "test": "desktop-connect.test.ts: names an imported server the second reconcile drops and keeps it out of imported"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 133,
+      "title": "Unparseable host list becomes no host limit",
+      "problem": "readLists returns hosts: null for a present but unparseable coworkEgressAllowedHosts or workspace.allowedEgressHosts, the same value as an absent list. composeHosts treats null as 'no limit' and writes ['*']. Violates S-AC7 (never * when the user had a list).",
+      "impact": "A source profile that restricts egress but whose list cannot be parsed produces an unrestricted CodeMie profile: a security-relevant fail-open on a realistic malformed or hand-edited value.",
+      "recommendation": "Distinguish absent from unreadable in readLists; in composeHosts keep the existing profile's hosts (plus required hosts) for an unreadable list and name it as skipped, never write ['*'] for it.",
+      "status": "resolved",
+      "check_notes": "readLists sets hostsUnreadable; composeHosts (desktop-import.ts:150-160) keeps existing or required hosts for an unreadable list, names it as skipped, never writes *.",
+      "fix": {
+        "change": "readLists marks a present but unreadable host list (hostsUnreadable); composeHosts keeps the existing or required hosts, names it as skipped and never writes *",
+        "test": "desktop-import.test.ts: never writes * for a source host list that is present but unreadable"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 134,
+      "title": "Reconnect with nothing accepted narrows allowed hosts",
+      "problem": "composeHosts uses base = accepted.size > 0 ? list : []. A reconnect with nothing accepted (declined, --import none, or no terminal) resets a limited source host list to only 127.0.0.1, while previously imported MCP servers and settings stay in the profile (a declined category leaves existing content alone).",
+      "impact": "Servers imported earlier can lose the hosts they need to reach, silently, on any later reconnect that imports nothing.",
+      "recommendation": "When nothing is accepted and an existing CodeMie profile holds a host list, start from existing.hosts plus any required host missing from it; use the required-hosts-only list only for a first connect with no existing profile.",
+      "status": "resolved",
+      "check_notes": "composeHosts keeps existing.hosts plus any missing required host when existing is present and nothing is accepted.",
+      "fix": {
+        "change": "composeHosts keeps the existing CodeMie host list (plus any missing required host) when a reconnect accepts nothing",
+        "test": "desktop-import.test.ts: keeps the existing host list when a reconnect imports nothing; adds only a missing required host"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 141,
+      "title": "Cross-layout settings written as literal keys",
+      "problem": "composeLayout prefers the existing CodeMie profile's layout; other[] paths are copied as-is from the source layout. writeProfile flat does out[path] = value, so a v2-sourced setting such as workspace.egressProxyUrl becomes a literal dotted top-level key in a flat profile; a flat setting into a v2 profile lands at the root. The report lists them as imported. Violates S-AC7 and S-AC13 (items the layout cannot hold are skipped and named).",
+      "impact": "Desktop probably ignores or rejects the keys, so the imported settings are lost while the report claims success. Reachable whenever a reused CodeMie profile and the source differ in layout.",
+      "recommendation": "When the written layout differs from the source layout, translate each other[].path to the target layout or, where it cannot be placed, add it to result.skipped with a reason and leave it out of imported.settings.",
+      "status": "resolved",
+      "check_notes": "applySettings (desktop-import.ts:205-224) skips and names a setting whose source layout differs from the written layout instead of carrying it; it stays out of imported.settings.",
+      "fix": {
+        "change": "applySettings skips and names a source setting whose layout differs from the written profile's layout instead of writing a literal dotted key",
+        "test": "desktop-import.test.ts: names settings of the other layout as skipped instead of writing them as literal keys"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/desktop.ts",
+      "line": 731,
+      "title": "Config path falls back to the applied profile",
+      "problem": "getDesktopConfigPath returns the applied profile's path when no recorded CodeMie profile exists. The spec (S-AC11) says it returns the CodeMie profile's path when it exists, else a fresh one. It feeds the Bedrock conflict check in connect-orchestrator.ts:512 and the verbose Config line.",
+      "impact": "Before the first connect, the conflict check inspects and the verbose output names the user's own applied profile as CodeMie's config file.",
+      "recommendation": "Return the CodeMie profile's path when one exists, otherwise a fresh path; remove the fallback to the applied profile's file.",
+      "status": "resolved",
+      "check_notes": "getDesktopConfigPath (desktop.ts:718-730) returns the recorded CodeMie profile path if it exists, else a fresh UUID path; no applied-profile fallback.",
+      "fix": {
+        "change": "getDesktopConfigPath returns the recorded CodeMie profile's path or a fresh one, never the applied profile's",
+        "test": "desktop-library.test.ts and desktop.test.ts getDesktopConfigPath cases updated to the spec"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 236,
+      "title": "Switch hint removed from the Desktop skip line",
+      "problem": "skip-other-gateway still prints 'skipped — it uses another gateway.' for any non-gateway provider config (such as Bedrock), and the DESKTOP_SWITCH_HINT was removed.",
+      "impact": "Narrow trigger: a user with a Bedrock or other non-gateway applied profile is no longer told how to connect Desktop. Cheap workaround: read the docs.",
+      "recommendation": "Restore a hint line for the other-provider skip case.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 793,
+      "title": "Desktop wiring and cancel path untested",
+      "problem": "Every orchestrator test mocks connectDesktop wholesale, so interactive: canPromptForProject(), the prompts, fetchCatalog, fetchModels and print seams are never observed. The cancelled-import test asserts only the message and exit code 0; a cancelled Desktop-only connect returns ok:false skipped:true, so allFailed can be true and rollbackOwnDaemon run, which no test pins.",
+      "impact": "Test gap only: a regression in the seams (no prompts, no warning output) or in daemon and record handling on cancel would pass the suite. Behaviour today is unconfirmed either way.",
+      "recommendation": "Add an orchestrator test that runs the real connectDesktop with spies and asserts options.interactive, the prompts, and that listing and warn lines reach console.log; in the cancelled test assert the intended stopDaemon and writeConnectionRecord behaviour.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 402,
+      "title": "Record accumulation across reconnects untested",
+      "problem": "nextState unions record.imported and keeps sourceProfile across reconnects, but the only test of the state runs a single first connect; disconnect tests seed the record by hand.",
+      "impact": "Test gap only: dropping the merge would leave the profile holding earlier imports while disconnect says CodeMie imported nothing.",
+      "recommendation": "Add a connectDesktop test: connect --import mcp, reconnect --import settings, then --import none, asserting the record keeps the union and the original sourceProfile.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 409,
+      "title": "Record unions imports from a replaced profile",
+      "problem": "When the recorded CodeMie profile is gone or reclassified and a new one is made, nextState still unions record.imported with the new imports.",
+      "impact": "Narrow trigger (the edited-away CodeMie profile case): disconnect reports items the new profile never held.",
+      "recommendation": "Union record.imported only when the reused CodeMie profile (existing) is present; otherwise start from an empty record.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 423,
+      "title": "Managed-MCP state grown before abort checks",
+      "problem": "Inside withDesktopLock, writeManagedMcpState(union) runs before applyCodemieProfile, which can throw the source-changed or write error that says 'No file was changed'; nothing narrows the union back. previouslyManaged is also read before the lock is taken.",
+      "impact": "A failed run leaves a grown managed-names list (later reconcile removes same-named user servers) and the 'No file was changed' message is untrue; needs a source change or write failure between check and apply.",
+      "recommendation": "Read previouslyManaged under the lock and narrow the state back to the previous list when applyCodemieProfile throws, or word the error to name the state file.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 101,
+      "title": "Sealed values in MCP entries are copied",
+      "problem": "containsSealedValue is applied only to other settings. MCP server objects (OAuth secrets, headers) and marketplace entries are copied verbatim, and a __sealed__: value in them cannot be decrypted under the CodeMie profile. Docs say sealed values are listed as skipped.",
+      "impact": "Affected server fails auth in the CodeMie profile and is reported as imported; trigger needs a sealed value inside an MCP entry, not confirmed to occur in real profiles.",
+      "recommendation": "In importMcp skip a server for which containsSealedValue is true and add it to skipped with the sealed-value reason.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 174,
+      "title": "Nameless MCP servers collapse on import",
+      "problem": "mergeByKey(..., server => String(server.name)) gives every nameless server the key 'undefined', so a second replaces the first. Non-object entries in the source list are dropped silently and an unparseable list reads as empty, with no skipped line.",
+      "impact": "Narrow trigger: two or more nameless servers in the source, or a malformed list; entries are lost without a report.",
+      "recommendation": "Key nameless servers by their JSON text, and name dropped or unreadable entries in result.skipped.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-import.ts",
+      "line": 210,
+      "title": "Existing false plugin switch kept with no source",
+      "problem": "With no source profile, switches use switches.userMarketplaces ?? true, so an existing CodeMie profile's false value is kept instead of written on (S-AC10 says both switches on). Switch keys remain unconfirmed (accepted context).",
+      "impact": "Narrow trigger: a user turned a switch off in the CodeMie profile; workaround is to turn it on in Desktop.",
+      "recommendation": "Write both switches true when there is no source profile.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-library.ts",
+      "line": 185,
+      "title": "Lock reclaim and release are check-then-act",
+      "problem": "After lockIsStale is true, unlink is not atomic with the check, so two waiters can both reclaim and one can delete a lock the other just created. releaseLock reads then unlinks. PID-only identity is exposed to PID reuse.",
+      "impact": "Needs two concurrent connect or disconnect runs against a stale lock; a rare sequence in a single-user CLI.",
+      "recommendation": "Re-read and compare the lock content just before unlink, or reclaim by atomic rename of a unique temp lock.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-library.ts",
+      "line": 241,
+      "title": "Keyless legacy profile not recorded",
+      "problem": "discoverLegacy skips a legacy profile whose key kind is 'none', so it is warned about but never written to legacyProfiles (S-AC11).",
+      "impact": "Narrow trigger: a loopback gateway profile with no key; the warning is still shown and the profile is left unchanged.",
+      "recommendation": "Record keyless legacy profiles with keyKind 'none' (extend the record type), or drop the keyKind filter.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-library.ts",
+      "line": 407,
+      "title": "Unrelated profile file can block disconnect",
+      "problem": "restoreUserProfile uses the strict full-library readLibrary and rethrows when a record exists, so a missing or corrupt sibling profile (unrelated to CodeMie) stops disconnect. Previously only the applied file was read.",
+      "impact": "Narrow trigger: a corrupt or missing listed profile file; the user cannot disconnect until they repair it. The error names the file.",
+      "recommendation": "On the restore path read only _meta.json plus the recorded and previous profile files.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop.ts",
+      "line": 751,
+      "title": "writeDesktopConfig is exported but unused",
+      "problem": "connect no longer calls writeDesktopConfig; it remains exported and tested. A later caller would overwrite the applied profile in place without the lock or record.",
+      "impact": "No behaviour today (dead code); the risk is a future caller bypassing connectDesktop.",
+      "recommendation": "Remove writeDesktopConfig, or route it through connectDesktop and withDesktopLock.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/index.ts",
+      "line": 340,
+      "title": "--from and --import silently ignored",
+      "problem": "--from and --import are accepted on every proxy connect invocation and ignored when Desktop is not a routed target (for example --vscode alone, or a Desktop decision of skip or refresh), with no warning.",
+      "impact": "Narrow trigger: the user passes the option without Desktop routed and believes an import ran.",
+      "recommendation": "Warn when --from or --import is given and the Claude Desktop route is not active.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/telemetry/clients/claude-desktop/claude-desktop.gateway.ts",
+      "line": 101,
+      "title": "Unreadable applied entry now means no gateway",
+      "problem": "readDesktopAppliedState reports namesGateway: false for an entry that cannot be parsed, against the field's own comment ('what cannot be read is not taken for no gateway'). decideDesktopRoute handles it, but other readers of readDesktopGatewayState get the opposite answer for the same corrupt file than before.",
+      "impact": "Narrow trigger: a corrupt applied profile file; reachability of the other readers was not traced.",
+      "recommendation": "Return namesGateway: true for entry-unreadable, or document and test the new answer for each reader.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-022",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "unknown",
+      "title": "Ticket key in every commit subject",
+      "problem": "All 6 commits in the range use 'feat(proxy): EPMCDME-17807 ...'. git-workflow.md Anti-Patterns says to reference the ticket in the body footer, not the subject. commitlint does not catch it.",
+      "impact": "History noise only; the branch is squash-merged, so the PR title is what lands, and it should follow the same form.",
+      "recommendation": "Keep the ticket key out of the squash-merge PR title and put it in the body footer.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "S-AC1: connect lists MCP, plugins and other settings by category for applied or unapplied user gateway profiles, either layout; projects as a statement",
+      "status": "pass",
+      "notes": "desktop-connect.ts describeFound/categoryItems and PROJECTS_STATEMENT; both layouts and list forms read."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC2: with a terminal one prompt per category; cancel changes nothing and is not a failure",
+      "status": "pass",
+      "notes": "chooseCategories returns cancelled before any write; orchestrator maps it to ok:false skipped:true."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC3: several candidates and none applied: prompt or --from, never file date; no terminal lists names and writes nothing",
+      "status": "pass",
+      "notes": "pickSource; but see CR-001 for the reconnect case where CodeMie's own profile is applied."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC4: no terminal and no --import: nothing imported, found items and option printed, warning first, then profile applied",
+      "status": "pass",
+      "notes": "chooseCategories empty set when not interactive; warn before withDesktopLock; decideDesktopRoute returns route."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC5: MCP servers verbatim; case-insensitive collision with org/bundled named on connect and reconnect",
+      "status": "partial",
+      "notes": "Second reconcile discards its dropped list, so reconnect collisions are silent and imported.mcp can list names not written (CR-003)."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC6: marketplaces and both switches arrive together from either layout; keys from real-profile fixtures before merge",
+      "status": "partial",
+      "notes": "UNCONFIRMED_KEYS merge gate still open (accepted context); v2 fixture confirms plugins.marketplaces only; no flat fixture."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC7: other settings unchanged except CodeMie-owned; host list kept plus required hosts; items the layout cannot hold skipped and named",
+      "status": "partial",
+      "notes": "Unparseable host list written as * (CR-004); cross-layout settings written as dotted keys and reported imported (CR-006); decline-all reconnect narrows hosts (CR-005)."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC8: user profile file unchanged; other _meta.json fields and entries unchanged; CodeMie profile applied",
+      "status": "pass",
+      "notes": "applyCodemieProfile writes only the CodeMie profile, record, then _meta.json with library.meta spread."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC9: CodeMie profile found by record id and reused on every connect; name adoption only without a record",
+      "status": "pass",
+      "notes": "classify order and resolveCodemieId; reuse test present."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC10: no user gateway profile: both switches on plus account-plugins note; --claude-otlp runs the same flow",
+      "status": "partial",
+      "notes": "Switch keys unconfirmed (accepted context); an existing CodeMie profile's false switch is kept via ?? (CR-015)."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC11: disconnect re-points to the previous user profile; legacy never source or restore target and recorded in legacyProfiles",
+      "status": "partial",
+      "notes": "getDesktopConfigPath falls back to the applied profile instead of a fresh one (CR-007); legacy profile with no key is not recorded (CR-017)."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC12: any unreadable or unparseable profile or index, a missing listed file included, aborts connect with nothing changed and the file named",
+      "status": "pass",
+      "notes": "readLibrary/readJsonObject throw ConfigurationError naming the path before fetch or write."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC13: skipped items named with reasons; marketplace-loss warning before apply; decline-all leaves CodeMie settings only",
+      "status": "partial",
+      "notes": "Items dropped by the final reconcile and items a flat layout cannot hold are not named (CR-003, CR-006); plugin keys unconfirmed (accepted context)."
+    },
+    {
+      "kind": "spec",
+      "item": "S-AC14: connect and disconnect report applied profile, what was imported and from which profile, restart notice",
+      "status": "pass",
+      "notes": "reportLines and disconnect reportRestore read the record's imported and sourceProfile."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "6 subjects in range use allowed type feat and allowed scope proxy, all under 100 chars, imperative; but every subject embeds the ticket key EPMCDME-17807, which git-workflow.md Anti-Patterns lists as noise (reference the ticket in the body footer instead)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "naming, .js import extensions, explicit export return types and logger usage conform; Code Structure Guidelines (functions under 50 lines, files under 500 lines) are exceeded by new code: connectDesktop (about 161 lines), compose (about 75), applyCodemieProfile (about 68), restoreUserProfile (about 66) and new claude-desktop.profile.ts (577 lines)"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no hardcoded secrets; new log calls go through sanitizeLogArgs; profile ids validated by profilePath before any path is built; lock file created with mode 0o600 and flag wx; JSON writes use writeJsonFileAtomic; no X-CodeMie attribution header or user field touched"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Seven blocking findings: two lose or misreport imported data (unparseable host list widened to *, cross-layout settings written as dotted keys), reconnect and reconcile reporting gaps, and a structure-limit breach. The diff is oversized, so reachability was verified only at the sites the lenses cited (budget 30) and confidence is low. 15 advisory findings (none block), 0 deferred, 13 dismissed as noise or intended per spec; the UNCONFIRMED_KEYS merge gate and the requiredEgressHosts placeholder were accepted as known open items and the unrecognised-plugin warning does fire.",
+    "confidence": "low",
+    "risk_flags": [
+      "public-api",
+      "data-contract",
+      "security"
+    ]
+  }
+}

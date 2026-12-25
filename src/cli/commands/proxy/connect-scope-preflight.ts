@@ -15,6 +15,7 @@ import { ANALYTICS_AGGREGATES } from './analytics-clients.js';
 import { vendorFlag, vendorFlags } from './flag-list.js';
 import { buildScopeDropLines, promptScopeDropConfirmation } from './prompts/analytics-confirmation.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
+import type { Category } from './connectors/desktop-import.js';
 
 /** The targets `--scope` and `--yes` apply to, as named in their ignored-flag notes. */
 const ANALYTICS_TARGET_FLAGS = ANALYTICS_AGGREGATES.map((aggregate) => aggregate.flag).join(' / ');
@@ -36,6 +37,17 @@ export function warnIgnoredAnalyticsFlags(
   if (includePersonalSubscriptions && !targets.claudeCodeOtlp) {
     console.log(chalk.yellow('Note: --include-personal-subscriptions has no effect without --claude-otlp.'));
   }
+}
+
+/** `--from` and `--import` apply only to an active Claude Desktop route: say so when there is none. */
+export function warnIgnoredDesktopImportFlags(
+  active: ConnectTargets,
+  from: string | undefined,
+  importOption: Category[] | 'all' | 'none' | undefined,
+): void {
+  if (active.claudeDesktop) return;
+  if (from !== undefined) console.log(chalk.yellow('Note: --from has no effect without an active Claude Desktop route.'));
+  if (importOption !== undefined) console.log(chalk.yellow('Note: --import has no effect without an active Claude Desktop route.'));
 }
 
 export type AnalyticsTargetKey = 'claudeCodeOtlp' | 'copilotChatOtlp' | 'copilotCliOtlp';

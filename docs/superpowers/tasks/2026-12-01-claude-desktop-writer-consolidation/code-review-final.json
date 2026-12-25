@@ -1,0 +1,38 @@
+{
+  "decision": "request-changes",
+  "rationale": "One blocking standards finding: the new desktop-connect.profile.test.ts is 750 lines against the documented 500-line cap. Confidence is low because no spec existed (acceptance not run); no lens failed or was truncated, the standards audit had no gap, and 14 candidates were dismissed as noise (see code-review-dismissed.local.md). The deletion left no live reference to the removed symbols (grep, tsc and eslint clean), and both ported guarantees match the task. 1 advisory is included in the findings total, 0 deferred.",
+  "confidence": "low",
+  "risk_flags": [],
+  "business_review": [],
+  "standards_review": [
+    { "kind": "commit-format", "status": "pass", "notes": "4 subjects in range use allowed types (fix, test, refactor) and the allowed scope proxy, are imperative and well under 100 chars" },
+    { "kind": "code-quality", "status": "partial", "notes": "guide says files under 500 lines; new test file desktop-connect.profile.test.ts is 750 lines. desktop.ts and desktop-connect.ts were already over the limit; desktop.ts shrank by about 294 lines." },
+    { "kind": "security", "status": "pass", "notes": "no credential logging, path handling, header injection or attribution-header changes in the diff" }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connectors/__tests__/desktop-connect.profile.test.ts",
+      "title": "New test file exceeds 500-line limit",
+      "problem": "code-quality.md Code Structure Guidelines require files under 500 lines. This file, introduced by c6d459c6, is 750 lines. The standards audit flagged it as blocking.",
+      "impact": "Documented file-size limit exceeded by a file this change introduces; it blocks the workflow under the project's quality standards.",
+      "recommendation": "Split the profile tests into two files by concern so each stays under 500 lines, reusing desktop-connect.harness.ts and keeping every ported test so the covered-behaviour count does not drop."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 266,
+      "title": "Config-payload diagnostic log removed without replacement",
+      "problem": "The removed writeDesktopConfigLocked info log carried seededDefaultCount, displacedDefaults and written oauth shape counts. composeProfile now logs only oauthDowngradeCount, and the tests that guarded the old log payloads were dropped.",
+      "impact": "Diagnostic only. A defect would show in the daemon log less clearly: defaults displaced by org entries and written oauth shapes are no longer visible. No behaviour changes, and the old writer had no production caller.",
+      "recommendation": "Optionally log managedMcpServerCount and displacedDefaults in connectDesktop (for example in logApplied) if the diagnostic is wanted."
+    }
+  ],
+  "deferred": []
+}
