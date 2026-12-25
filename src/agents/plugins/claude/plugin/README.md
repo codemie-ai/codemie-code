@@ -64,11 +64,11 @@ claude --plugin-dir ./src/agents/plugins/claude/plugin "implement feature X"
 Copy the plugin to Claude's plugin directory:
 
 ```bash
-# Copy from CodeMie CLI installation
-cp -r ~/.codemie/node_modules/@codemieai/cli/src/agents/plugins/claude/plugin \
+# Copy from the installed package (the build ships the plugin under dist/, not src/)
+cp -r "$(npm root -g)/@codemieai/code/dist/agents/plugins/claude/plugin" \
      ~/.claude/plugins/codemie
 
-# Or if using npm link during development
+# Or from a source checkout (npm link during development)
 cp -r /path/to/codemie-code/src/agents/plugins/claude/plugin ~/.claude/plugins/codemie
 ```
 
