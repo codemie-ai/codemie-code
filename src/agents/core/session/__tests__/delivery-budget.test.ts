@@ -205,6 +205,18 @@ describe('delivery budget', () => {
       expect(await hasUndeliveredData(s)).toBe(true);
     });
 
+    it('a pending Claude record without a transcript holds no undelivered data; the same record matched does', async () => {
+      const { hasUndeliveredData } = await import('../delivery-budget.js');
+      writeDeltas('pending');
+      const pending = makeSession({ endMetricSentAt: NOW, correlation: { status: 'pending', agentSessionId: 'native-1', retryCount: 0 } });
+      expect(await hasUndeliveredData(pending)).toBe(false);
+      const matched = makeSession({
+        endMetricSentAt: NOW,
+        correlation: { status: 'matched', agentSessionId: 'native-1', agentSessionFile: '/tmp/transcript.jsonl', retryCount: 0 },
+      });
+      expect(await hasUndeliveredData(matched)).toBe(true);
+    });
+
     it('a syncing line is not counted: the metrics processor never resends it, so it cannot hold the record queued', async () => {
       const { hasUndeliveredData } = await import('../delivery-budget.js');
       writeDeltas('synced', 'syncing');

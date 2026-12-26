@@ -6,7 +6,9 @@ import type { SessionStore } from '@/agents/core/session/SessionStore.js';
 import type { Session } from '@/agents/core/session/types.js';
 import { reconcileLockPath } from '@/agents/core/session/stale-session-reconciliation.js';
 import { isSharedTranscriptStore } from '@/agents/core/session/session-origin-audit.js';
+import { transcriptExists } from '@/agents/core/session/no-transcript-correlation.js';
 import { logger } from '@/utils/logger.js';
+import { sanitizeLogArgs } from '@/utils/security.js';
 import type { SessionEndOptions } from './session-end-options.js';
 import { isOtherGeneration } from './own-generation.js';
 
@@ -37,16 +39,95 @@ export async function isCompletedRecord(sessionId: string, hookName: string): Pr
   return true;
 }
 
+/** Whether the transcript is there. Returns false only when the file is confirmed missing. */
+function claudeTranscriptPresent(transcriptPath: string): boolean {
+  try {
+    return transcriptExists(transcriptPath);
+  } catch {
+    // transcriptExists throws when it cannot tell (for example EACCES "permission denied" or EIO
+    // "disk error"). That is not the same as "the file is missing", so we assume it is there. We would
+    // rather match the session to a file that may exist than leave a healthy session unmatched
+    // because of a temporary read problem. Only a confirmed missing file keeps the record pending.
+    return true;
+  }
+}
+
 /**
  * Store the transcript a SessionEnd names on a record that has none, before the flush: a run killed
  * before its plugin's own session end never wrote the path, and pricing and the next-record bound
  * read it from the record. A record that already carries a path keeps it. Called by SessionEnd under the
  * record's reconcile lock (the handler holds it), so its save needs none of its own.
  */
-export async function recordLocatedTranscript(record: Session, transcriptPath: string | undefined): Promise<void> {
-  if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return;
+export async function recordLocatedTranscript(record: Session, transcriptPath: string | undefined): Promise<boolean> {
+  if (!transcriptPath || record.correlation?.agentSessionFile || isSharedTranscriptStore(transcriptPath)) return false;
+  // Claude's announced path may name a file it never wrote: match only a transcript that is on disk
+  if (record.agentName === 'claude' && !claudeTranscriptPresent(transcriptPath)) {
+    logger.warn('[hook:SessionEnd] Claude transcript is still absent; correlation stays pending and metrics may be missing');
+    return false;
+  }
   record.correlation = { ...record.correlation, status: 'matched', agentSessionFile: transcriptPath };
   await (await sessionStore()).saveSession(record);
+  return true;
+}
+
+/**
+ * Record the transcript on a Claude record whose correlation is still pending: SessionStart found no
+ * file yet (Claude writes it at the first prompt), so a later Stop or prompt matches it once it exists.
+ * The existence stat runs before any lock; the lock is try-only (a held lock means the next hook
+ * retries, never a wait); the record is re-read under it so a concurrent SessionEnd, start-id or
+ * reconcile write is kept. Never throws: a failure must not break Stop or a prompt.
+ */
+export async function recordPendingTranscript(
+  sessionId: string,
+  transcriptPath: string | undefined,
+  options: SessionEndOptions,
+  eventSessionId?: string
+): Promise<void> {
+  try {
+    if (!transcriptPath || isSharedTranscriptStore(transcriptPath)) return;
+    // One presence rule with recordLocatedTranscript: only a confirmed-missing file keeps the record
+    // pending; an unreadable-but-existing one (EACCES/EIO) counts as present.
+    if (!claudeTranscriptPresent(transcriptPath)) return;
+
+    let release: (() => Promise<void>) | undefined;
+    if (!options.holdsReconcileLock) {
+      const { acquirePidLock } = await import('@/utils/pid-lock.js');
+      const lock = await acquirePidLock(reconcileLockPath(sessionId), {
+        mode: 'try',
+        pidOnlyLiveness: options.hookProcess === true,
+        signal: options.abortSignal,
+      });
+      if (!lock) {
+        logger.debug(`[hook] transcript of ${sessionId} not recorded: record locked; the next hook retries`);
+        return;
+      }
+      release = () => lock.release();
+    }
+    try {
+      const record = await loadSessionRecord(sessionId);
+      if (
+        !record ||
+        record.agentName !== 'claude' ||
+        record.status !== 'active' ||
+        record.correlation?.status !== 'pending' ||
+        record.correlation.agentSessionFile ||
+        isOtherGeneration(record, eventSessionId)
+      ) {
+        return;
+      }
+      if (await recordLocatedTranscript(record, transcriptPath)) {
+        logger.debug(`[hook] Session ${sessionId} matched to its transcript`, ...sanitizeLogArgs({ transcriptPath }));
+      } else {
+        logger.debug(`[hook] Session ${sessionId} not matched: transcript not recorded`, ...sanitizeLogArgs({ transcriptPath }));
+      }
+    } finally {
+      await release?.().catch((error: unknown) => {
+        logger.warn(`[hook] lock of ${sessionId} not released: ${error instanceof Error ? error.message : String(error)}`);
+      });
+    }
+  } catch (error) {
+    logger.warn(`[hook] transcript not recorded for ${sessionId}: ${error instanceof Error ? error.message : String(error)}`);
+  }
 }
 
 /**

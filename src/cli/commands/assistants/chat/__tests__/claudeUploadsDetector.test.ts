@@ -103,6 +103,21 @@ describe('fileResolver', () => {
         expect(result).toEqual([]);
       });
 
+      it('skips a pending Claude record and reads the transcript once the same record is matched (strict gate)', async () => {
+        vi.mocked(existsSync).mockReturnValue(true);
+        vi.mocked(readJSONL).mockClear();
+        vi.mocked(readJSONL).mockResolvedValue([]);
+        const pending = { id: mockSessionId, agentName: 'claude', correlation: { status: 'pending', agentSessionId: 'native-1' } } as unknown as Session;
+        vi.mocked(readFileSync).mockReturnValue(JSON.stringify(pending));
+        expect(await detectFileUploadsFromSession(mockSessionId)).toEqual([]);
+        expect(readJSONL).not.toHaveBeenCalled();
+
+        const matched = { ...pending, correlation: { status: 'matched', agentSessionId: 'native-1', agentSessionFile: mockAgentSessionFile } } as unknown as Session;
+        vi.mocked(readFileSync).mockReturnValue(JSON.stringify(matched));
+        await detectFileUploadsFromSession(mockSessionId);
+        expect(readJSONL).toHaveBeenCalledWith(mockAgentSessionFile);
+      });
+
       it('should return empty array when agentSessionFile does not exist', async () => {
         vi.mocked(existsSync)
           .mockReturnValueOnce(true) // session metadata exists
