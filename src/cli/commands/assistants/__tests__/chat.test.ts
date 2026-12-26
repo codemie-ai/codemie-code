@@ -74,9 +74,18 @@ describe('Assistants Chat Command', () => {
   });
 
   describe('Command Options', () => {
-    it('should have verbose, conversation-id, load-history, file, and jwt-token options', () => {
+    it('should have verbose, conversation-id, load-history, file, jwt-token, and message-file options', () => {
       const command = createAssistantsChatCommand();
-      expect(command.options).toHaveLength(5);
+      expect(command.options).toHaveLength(6);
+    });
+
+    it('should accept --message-file option that supplies the message text', () => {
+      const command = createAssistantsChatCommand();
+      const messageFileOption = command.options.find(opt => opt.long === '--message-file');
+
+      expect(messageFileOption).toBeDefined();
+      expect(messageFileOption?.flags).toBe('--message-file <path>');
+      expect(messageFileOption?.description).toContain('-f/--file');
     });
 
     it('should accept --verbose flag', () => {
