@@ -115,6 +115,18 @@ const STREAM_EXT: Record<SpoolStream, string> = {
 };
 
 export const STATUS_EXT = '.status';
+/** Durable reduction decision of a session, beside its status. Not a listed artifact: only the sweep looks for orphans. */
+export const REDUCTION_MARKER_EXT = '.reduction';
+/**
+ * Suffix of native telemetry held until the session's reduction decision is known. Appended to the stream file name, so
+ * the result matches no suffix a CLI that predates it lists, forwards or sweeps.
+ */
+export const HELD_EXT = '.held';
+/**
+ * Suffix of the temporary copy a native stream's tail is rewritten through (appended to the stream file name). Not a
+ * listed suffix: a leftover of a crash is never a session or a stream, and `deleteSession` removes it.
+ */
+export const REDUCING_EXT = '.reducing';
 /** Not a spool artifact: `listSessionIds` and the sweep never see it. */
 export const DESTINATION_EXT = '.destination.json';
 
@@ -128,7 +140,30 @@ export function statusFile(sessionId: string): string {
   return join(spoolRoot(), sessionId + STATUS_EXT);
 }
 
-const ALL_SUFFIXES: readonly string[] = [STATUS_EXT, ...Object.values(STREAM_EXT)];
+/** The native telemetry streams: the ones whose data can hold command text and wait for the reduction decision. */
+export const OTEL_NATIVE_STREAMS: readonly (OtelStream | OtelJsonStream)[] = [...OTEL_STREAMS, ...OTEL_JSON_STREAMS];
+
+/** Held native telemetry of one stream of a session: `<id>.<stream-ext>.held`, never named like a stream file. */
+export function heldFile(sessionId: string, stream: OtelStream | OtelJsonStream): string {
+  return streamFile(sessionId, stream) + HELD_EXT;
+}
+
+/** The temporary rewrite copy of a JSON native stream: `<id>.<stream-ext>.reducing`. */
+export function reducingFile(sessionId: string, stream: OtelJsonStream): string {
+  return streamFile(sessionId, stream) + REDUCING_EXT;
+}
+
+/** The durable reduction marker of a session: `<id>.reduction`. */
+export function reductionMarkerFile(sessionId: string): string {
+  return join(spoolRoot(), sessionId + REDUCTION_MARKER_EXT);
+}
+
+// The held suffixes are listed so a session that has only held data is ticked and swept; older CLIs match none of them.
+const ALL_SUFFIXES: readonly string[] = [
+  STATUS_EXT,
+  ...Object.values(STREAM_EXT),
+  ...OTEL_NATIVE_STREAMS.map((stream) => STREAM_EXT[stream] + HELD_EXT),
+];
 
 /**
  * All session ids currently present in the spool root.
@@ -147,6 +182,18 @@ export async function listSessionIds(): Promise<string[]> {
 /** Like `listSessionIds`, but only a missing spool root is empty; any other read failure is thrown. */
 export async function listSessionIdsStrict(): Promise<string[]> {
   return sessionIdsOf(spoolRoot());
+}
+
+/** Session ids that have a reduction marker in the spool root (or the current segment), whatever else exists of them. */
+export async function listReductionMarkerIds(): Promise<string[]> {
+  try {
+    const entries = await readdir(spoolRoot(), { withFileTypes: true });
+    return entries
+      .filter((entry) => entry.isFile() && entry.name.length > REDUCTION_MARKER_EXT.length && entry.name.endsWith(REDUCTION_MARKER_EXT))
+      .map((entry) => entry.name.slice(0, -REDUCTION_MARKER_EXT.length));
+  } catch {
+    return [];
+  }
 }
 
 async function sessionIdsOf(root: string): Promise<string[]> {

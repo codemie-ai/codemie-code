@@ -1,0 +1,137 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18382_native-agent-install-reports-failure-when-the",
+  "head": "45e15ba510b0082bd856d52ff208548457af01b8",
+  "runner": "npm",
+  "started_at": "2026-12-23T22:29:20Z",
+  "completed_at": "2026-12-23T22:39:23Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1585,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2631,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3524,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7937,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 58529,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "905 files; 17697 passed, 15 skipped by the tests themselves"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 80482,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "87 files passed, 3 skipped; 785 tests passed, 37 skipped by the tests themselves. Re-run at HEAD 00d3f3e8, an artifacts-only commit on top of 45e15ba5 (no code change). The 4 earlier failures came from a listener git setting that has since been fixed."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "npm run validate:secrets",
+      "notes": "No usable container engine on this machine (per run rules); not run. Needs a running Docker, Podman or Apple Containers; CI secrets-detection runs it."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 474,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6617,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run ci",
+      "notes": "Forbidden by run rules (npm run ci*). Its license, lint, build, unit, cli and prices steps ran individually; test:orca-plugin did not."
+    },
+    {
+      "id": "prices",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 184,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "Part of the npm run ci script; no guide gate covers it."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx lint-staged",
+      "notes": "Not run: its vitest related step is not limited to the unit/cli projects. ESLint, license-check, unit and cli gates cover it."
+    },
+    {
+      "id": "orca-plugin-tests",
+      "source": "ci",
+      "status": "N/A",
+      "command": "npm run test:orca-plugin",
+      "notes": "Forbidden by run rules (npm run test*); CI runs it on Ubuntu and Windows. The diff does not touch orca-plugin/. Run locally in a session that allows it."
+    },
+    {
+      "id": "windows-tests",
+      "source": "ci",
+      "status": "N/A",
+      "command": "ci.yml test-windows",
+      "notes": "Needs a Windows runner; only CI can settle it."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "reusable-commit-lint.yml",
+      "notes": "No pull request yet; only CI can settle it."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codeql.yml",
+      "notes": "GitHub CodeQL; only CI can settle it."
+    }
+  ],
+  "failures": {}
+}

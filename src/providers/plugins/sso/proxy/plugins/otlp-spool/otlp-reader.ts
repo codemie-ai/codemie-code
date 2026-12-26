@@ -39,6 +39,7 @@ export const MAX_SNAPSHOT_BYTES = 5_242_880;
  * `query_source`, `tool_use_id`, `agent_id`) the backend pairs native records with transcript requests on, and the enums
  * `query_source_safe`, `speed` and `trigger`. Every other string attribute is replaced
  * by `REDACTED:<NAME>`; numeric and boolean values are kept. `tool_parameters` is a JSON string reduced by its nested list.
+ * `skill_name` and `subagent_type` are kept only when identifier-like (EPMCDME-19112).
  * In Claude Code's native `tool_parameters` the names are `skill_name`, `mcp_server_name` and `mcp_tool_name`.
  */
 export const OTLP_ATTRIBUTE_KEEP_LIST: KeepList = {
@@ -53,8 +54,14 @@ export const OTLP_ATTRIBUTE_KEEP_LIST: KeepList = {
     // Skill and agent type names in their dotted native spelling
     'skill.name', 'agent.name',
   ]),
+  // Copied from the model's tool input, and a native record does not prove them: sent only when identifier-like. The names
+  // of what really ran (`skill.name`, `agent.name`, `agent_type`) are written by Claude Code itself and stay as they are.
+  identifier: new Set(['skill_name', 'subagent_type']),
   nested: {
-    tool_parameters: { keep: new Set(['skill_name', 'mcp_server_name', 'mcp_tool_name']) },
+    tool_parameters: {
+      keep: new Set(['skill_name', 'mcp_server_name', 'mcp_tool_name']),
+      identifier: new Set(['skill_name']),
+    },
   },
 };
 export const MAX_ATTRIBUTES_PER_RECORD = 256;

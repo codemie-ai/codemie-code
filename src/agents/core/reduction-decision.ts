@@ -5,6 +5,7 @@
  */
 import { existsSync } from 'node:fs';
 import { reduceBranch } from './analytics-reduction.js';
+import type { ReductionScope } from './event-fields/identity-fields.js';
 import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
 
 /**
@@ -18,15 +19,15 @@ export async function isReductionOnForDirectory(workingDirectory: string): Promi
     const optedIn = await readOptedInProjects();
     return optedIn === 'unreadable' || optedIn.length > 0;
   }
-  let configDirs = [workingDirectory];
+  let scope: ReductionScope = { configDirs: [workingDirectory], projectUnknown: false };
   try {
     // Lazy: identity-fields pulls in ConfigLoader and the proxy graph
-    const { findAllConfigDirs } = await import('./event-fields/identity-fields.js');
-    configDirs = await findAllConfigDirs(workingDirectory);
+    const { findReductionScope } = await import('./event-fields/identity-fields.js');
+    scope = await findReductionScope(workingDirectory);
   } catch {
     // an unreadable directory falls back to the start directory; the global flag still applies
   }
-  return isReductionOn({ configDirs });
+  return isReductionOn(scope);
 }
 
 /** The branch as it is sent: cut to its ticket keys when reduction is on for `workingDirectory`. */

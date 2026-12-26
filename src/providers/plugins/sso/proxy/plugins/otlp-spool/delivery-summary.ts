@@ -4,7 +4,7 @@ import { liveDelivery } from './delivery-state.js';
 import { listSessionIdsStrict, SPOOL_STREAMS, type SpoolStream } from './spool-paths.js';
 import { createStatus, readStatus, type DeliveryFailure, type SessionStatus } from './session-status.js';
 import type { DeliveryLossReason, HoldReason } from './session-project.js';
-import { readSpoolState } from './spool-state.js';
+import { readSpoolState, type SpoolState } from './spool-state.js';
 
 /** How many sessions are inspected at once (bounds open file handles on a large spool). */
 const SESSION_CONCURRENCY = 16;
@@ -45,7 +45,7 @@ const NOT_REPORTED_AS_HELD = new Set(['analytics_endpoint_mismatch', 'stamp_pend
  * now-active profile's capability instead of its own, until it drains or is lost to retention.
  */
 export interface SpoolDeliverySummary {
-  /** Sum of unsent bytes (size - cursor) across all spool streams of all sessions. */
+  /** Sum of unsent bytes across all sessions (`unsentBytesOf`). */
   pendingBytes: number;
   /**
    * The part of `pendingBytes` that belongs to sessions held as a whole (a hold on one stream does not count) for a
@@ -116,13 +116,18 @@ function sessionDrop(status: SessionStatus): LatestDrop | undefined {
   return newer(discard, loss);
 }
 
+/**
+ * What is stored of a session and not sent: the bytes past the cursor of each stream, and the native telemetry held until
+ * its reduction decision is known (`SpoolState.heldBytes`, not the summary's `heldBytes` of sessions on hold).
+ */
+function unsentBytesOf(spool: SpoolState): number {
+  return SPOOL_STREAMS.reduce((sum, stream) => sum + Math.max(0, spool.streams[stream].size - spool.streams[stream].cursor), spool.heldBytes);
+}
+
 async function summarizeSession(sessionId: string): Promise<SpoolDeliverySummary> {
   const status = await readStatus(sessionId);
   const spool = await readSpoolState(sessionId, status ?? createStatus());
-  const pendingBytes = SPOOL_STREAMS.reduce((sum, stream) => {
-    const { size, cursor } = spool.streams[stream];
-    return sum + Math.max(0, size - cursor);
-  }, 0);
+  const pendingBytes = unsentBytesOf(spool);
   if (!status) {
     return { pendingBytes, mismatchHeld: false, classificationStalled: false, organizationEncodingStalled: false };
   }
@@ -161,7 +166,7 @@ function failureBefore(a: DeliveryFailure, b: DeliveryFailure): boolean {
 
 /** What one session's spool files and status say about its delivery (see {@link sessionDeliveryFacts}). */
 export interface SessionDeliveryFacts {
-  /** Sum of unsent bytes (size - cursor) across the session's streams. */
+  /** The session's unsent bytes (`unsentBytesOf`). */
   unsentBytes: number;
   /** The hold of the session as a whole. */
   holdReason?: HoldReason;
@@ -186,7 +191,7 @@ export interface SessionDeliveryFacts {
 export async function sessionDeliveryFacts(sessionId: string): Promise<SessionDeliveryFacts> {
   const status = await readStatus(sessionId);
   const spool = await readSpoolState(sessionId, status ?? createStatus());
-  const unsentBytes = SPOOL_STREAMS.reduce((sum, stream) => sum + Math.max(0, spool.streams[stream].size - spool.streams[stream].cursor), 0);
+  const unsentBytes = unsentBytesOf(spool);
   if (!status) return { unsentBytes };
   const holdReason = status.holds?.session?.reason;
   const live = holdReason ? [] : await Promise.all(SPOOL_STREAMS.map((stream) => liveDelivery(sessionId, status, stream)));
