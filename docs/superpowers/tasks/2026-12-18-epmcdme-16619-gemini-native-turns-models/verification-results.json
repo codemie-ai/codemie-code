@@ -1,0 +1,106 @@
+{
+  "schema": 1,
+  "head": "debdb3ae15d8706926d6f2555871b4bd05423718",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC7 (Codex, Pi and Agy part)",
+      "reason": "no Codex, Pi or Agy chat built here: the diff adds only an agentName === gemini dispatch, and their existing unit tests ran in the unit gate (unit-test criterion: covered by the unit gate)"
+    }
+  ],
+  "results": [
+    {
+      "id": "gemini-native-turns-models_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_008/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_009/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "gemini-native-turns-models_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/gemini-native-turns-models_TC_010/output.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}

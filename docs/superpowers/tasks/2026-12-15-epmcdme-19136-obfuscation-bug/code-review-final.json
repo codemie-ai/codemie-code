@@ -1,0 +1,370 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after fix-up; CR-001 and CR-003 waived (unrelated user edit; documented old-CLI limit)"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after fix-up; CR-001 and CR-003 waived (unrelated user edit; documented old-CLI limit)"
+    }
+  ],
+  "reviewed_head": "9ec8da629842ddc311b8aff82620ffb2c0fbf90a",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; the acceptance audit leaves AC10 partial (native records stored before the update stay readable by a running older CLI, which the docs accept), so one decision_needed remains and confidence is low. Three more blocking items: an unrelated tracked-config edit, existing intake tests that no longer match the new routing, and an unisolated held-file settle. 9 advisory (inside the 13 findings), 0 deferred, 3 dismissed; reachability was read for the settle, intake and test candidates and the sidecar brief is code-review-brief.local.md.",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 2
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": ".codemie/codemie-cli.config.json",
+      "title": "Unrelated edit to tracked CLI config",
+      "problem": "The tracked config switches activeProfile from epm-cdme to a new control-plane profile and changes workspace.codeMieProject from epm-cdme to a personal email address. Nothing in the obfuscation fix needs it.",
+      "impact": "A checked-in file now carries a user email and changes the project/user attribution the repo's CLI sends, with no link to EPMCDME-19136 and no security review.",
+      "recommendation": "Revert .codemie/codemie-cli.config.json to the base content and keep local profile or project overrides out of the committed file.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Unrelated pre-existing user edit to .codemie/codemie-cli.config.json; left untouched and kept out of the commit",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.otel-json.test.ts",
+      "line": 13,
+      "title": "Existing intake tests no longer match intake routing",
+      "problem": "The vi.mock factory for spool-io.js exports only appendSpool, but otlp-intake.ts:437 and :476 now call appendNativeTelemetry. The call fails inside the intake's catch, so the appendSpoolMock count assertions and the protobuf-drop cases (which seed readStatusMock) fail or pass for the wrong reason. otlp-intake.test.ts posts native logs with no status, which now lands in a .held file instead of the stream file it reads.",
+      "impact": "The existing suite breaks, and the pre-commit `vitest related --run` hook blocks the commit. Trigger: any run of these two suites. Not a request for new tests, only for the stale ones to match the change; repo policy needs the user's approval before test edits.",
+      "recommendation": "With the user's approval, update the mocks to include appendNativeTelemetry and adjust the readStatus-based protobuf cases and otlp-intake.test.ts:216-233 to the new routing.",
+      "status": "fixed",
+      "fix": {
+        "change": "Existing tests updated to the new intake routing: spool-io mock exports appendNativeTelemetry; intake and local-analytics tests read the .held file; completeness-gate fixture gets heldBytes: 0",
+        "test": "npx vitest run src/providers/plugins/sso/proxy/plugins (84 files, 1632 tests pass)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "title": "Pre-update native data stays readable by older CLIs",
+      "problem": "AC10 and leak way 1 are partial: only telemetry arriving after the update is reduced or held. Native records already stored unreduced in stream files before the update are not rewritten or moved. ARCHITECTURE-PROXY.md and PROXY-AND-ANALYTICS.md accept this as a known limit.",
+      "impact": "A still-running 0.17.5-0.17.7 CLI can forward command text of a reduced session that was stored before the update. An accepted limitation does not change the criterion.",
+      "recommendation": "Product owner decides: accept the transition window and change AC10, or require existing stream files of reduced sessions to be reduced or moved into .held on upgrade.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "Records stored before the update and tailed by a still-running old CLI cannot be rewritten from the new version; limit documented, AC10 decision left to the product owner",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.ts",
+      "line": 298,
+      "title": "Failing held-file settle blocks tick and move",
+      "problem": "settleHeldNativeLocked (readFile, appendNativeLocked, unlink) runs without any try/catch in processLockedTick, and again in analytics-folder.ts:284 startMove. A held file that cannot be read, appended or unlinked throws on every tick.",
+      "impact": "The session's hooks and native streams never forward and it is never moved to the analytics folder, until the file is fixed by hand. Trigger: permissions, a Windows file lock, or a full disk on a held file; reachability of the caller's own catch was not confirmed.",
+      "recommendation": "Catch and log (sanitizeLogArgs) around settleHeldNativeLocked in tick-processor.ts:298 and analytics-folder.ts:284 so a failing settle is retried next tick without stopping the rest of the session's work.",
+      "status": "fixed",
+      "fix": {
+        "change": "settleHeldNativeSafelyLocked catches and logs a failing settle; used in tick-processor, analytics-folder startMove, appendSpool and appendNativeTelemetry",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.ts",
+      "line": 443,
+      "title": "Off decision lost after older CLI rewrites status",
+      "problem": "The marker keeps only the on decision. An older CLI rewrite drops reductionScanned/reductionSettled, so nativeDecision for an off session returns unbound again.",
+      "impact": "Native data of that session is held until a hook decides or the retention bound passes: delayed, not leaked. Trigger: older CLI rewrite of an off session.",
+      "recommendation": "Persist an off marker too, or accept the delay and note it in the docs.",
+      "status": "fixed",
+      "fix": {
+        "change": "Accepted the delay for an off session whose status an older CLI rewrote and documented it in ARCHITECTURE-PROXY.md",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.ts",
+      "line": 487,
+      "title": "Reduction marker created late and fails silently",
+      "problem": "The marker is created only on the next writeStatus with reduction true, so a status already reduced before this version has none until rewritten. A write failure is logged at debug only, a crash between the status write and the marker leaves no marker, and readStatusState returns unreadable without consulting the marker. Each readStatus with reduction false also stats the marker.",
+      "impact": "Narrow window where an older CLI rewrite can still drop the decision. Trigger: an older rewrite before the first new-version status write, or a marker write failure; extra stat per read is negligible.",
+      "recommendation": "Create the marker in applyReductionMarker's counterpart when status.reduction is already true and surface a marker write failure above debug level.",
+      "status": "fixed",
+      "fix": {
+        "change": "writeStatus creates the reduction marker before the status and retries after; marker write failure logs at warn; appendNativeTelemetry ensures the marker when the decision is on",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "line": 343,
+      "title": "Hold bookkeeping starts late or is discarded",
+      "problem": "The first held write does not set unboundSince, so the hold clock starts at the next settle. When there is no existing status, a mutation settleHeldNativeLocked makes to the not-yet-persisted createStatus() is discarded by the on and off branches, which re-read the disk status.",
+      "impact": "The bounded hold begins up to one tick late and a lost reductionSettled is recomputed next time. Reachability unconfirmed; no data loss today.",
+      "recommendation": "Set unboundSince and persist the status in the same step as the first held write, and pass the same status object to appendNativeLocked.",
+      "status": "fixed",
+      "fix": {
+        "change": "First held write persists unboundSince before the bytes; a new status is written up front and the same status object is passed to appendNativeLocked",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "line": 358,
+      "title": "Settle failure reported as hook append failure",
+      "problem": "settleHeldNativeLocked runs after the hook bytes are appended in both hook branches of appendSpool, so a settle throw makes appendSpool reject although the hook data is on disk. Settle is append then unlink, so a failed unlink duplicates native data on retry and counts the same protobuf drop again.",
+      "impact": "The hook client may retry the batch and duplicate hook events; native metrics may be double counted. Trigger: a filesystem failure on a held file.",
+      "recommendation": "Catch and log the settle failure inside appendSpool so the hook append still succeeds, and make the settle idempotent across a failed unlink.",
+      "status": "fixed",
+      "fix": {
+        "change": "Settle failure no longer fails appendSpool; a held file whose unlink fails is emptied so a retry cannot duplicate it; protobuf is unlinked before the drop is counted",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "line": 400,
+      "title": "Held files have no size cap",
+      "problem": "A session whose hook never comes accumulates every export in .held files for up to heldRetentionMs (24h by default) and settle reads each file whole inside the session lock.",
+      "impact": "Disk growth and a large allocation under the lock. Trigger: a long native-only session; a cheap cap or streaming read avoids it.",
+      "recommendation": "Cap held bytes per session or stream the settle instead of reading whole files.",
+      "status": "fixed",
+      "fix": {
+        "change": "Held native telemetry capped at MAX_HELD_NATIVE_BYTES (32 MiB) per session; later exports are dropped with a warning",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "line": 400,
+      "title": "No tests for hold, settle and marker state machine",
+      "problem": "Verification gap: no test covers the on/off/unbound routing, the hold-and-release path, fail-closed settle, the reduction marker, sweep and heldBytes handling. The send-time and intake reduction both rely on reducing an already reduced record being idempotent, which nothing asserts.",
+      "impact": "An inverted branch would write unreduced text to a stream-named file with no failing test. Tests were deliberately not written (repo policy); noted as a non-blocking observation.",
+      "recommendation": "Question for the owner: add tests for the new state machine when test work is next requested?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "title": "Spool files exceed the 500-line guideline",
+      "problem": "spool-io.ts grows from 588 to 709 lines and session-status.ts is 585 lines; code-quality.md lists files under 500 lines as a structure guideline, and spool-io.ts was already over it.",
+      "impact": "Maintainability only; the guideline is not enforced by a gate and the overrun predates this change.",
+      "recommendation": "Move appendNativeTelemetry, settleHeldNativeLocked, nativeDecision and reduceNdjson into a sibling module and the marker helpers out of session-status.ts.",
+      "status": "fixed",
+      "fix": {
+        "change": "Hold/settle/decision helpers moved to otlp-spool/native-telemetry.ts and marker helpers to otlp-spool/reduction-marker.ts; spool-io.ts re-exports the moved names",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.ts",
+      "line": 119,
+      "title": "Orphan reduction marker never swept",
+      "problem": "REDUCTION_MARKER_EXT is not a listed suffix, so a marker whose status and streams were removed by an older CLI's sweep, or left when deleteSession removes the marker last and fails, is never cleaned. applyReductionMarker then forces reduction on for a session that reuses the id.",
+      "impact": "Fails closed (extra reduction) and needs an id reuse; session ids are UUIDs, so the trigger is rare.",
+      "recommendation": "Sweep marker files with no status or stream after the idle limit, and remove the marker before the status in deleteSession.",
+      "status": "fixed",
+      "fix": {
+        "change": "deleteSession removes the marker before the status; the sweep removes orphan markers (no status, no data) after the abandonment grace",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-state.ts",
+      "title": "Optional heldBytes can read as drained",
+      "problem": "hasPendingData and isSessionDrained count heldBytes, which is optional and defaults to 0 for a SpoolState built without readSpoolState.",
+      "impact": "A hand-built SpoolState would treat held data as drained and could reach deleteSession. Reachability unconfirmed; no such constructor was found in the diff.",
+      "recommendation": "Make heldBytes required, or default it where SpoolState is built.",
+      "status": "fixed",
+      "fix": {
+        "change": "SpoolState.heldBytes is now required",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC10: no command text of a reduced session is sent, also while an older CLI (0.17.5-0.17.7) is running and sharing the spool",
+      "status": "partial",
+      "notes": "New writes are covered; native records stored unreduced before the update stay readable by a running older CLI (accepted in the docs)."
+    },
+    {
+      "kind": "spec",
+      "item": "Leak way 1: an old process must not take stored unreduced native telemetry from the spool and send it",
+      "status": "partial",
+      "notes": "Intake now reduces, drops or holds in .held files; data already in stream files before the update is not rewritten."
+    },
+    {
+      "kind": "spec",
+      "item": "Leak way 2: an old process rewriting .status without reduction/reductionScanned must not make the new proxy treat reduction as off",
+      "status": "pass",
+      "notes": "Durable .reduction marker restores status.reduction in readStatus/readStatusState."
+    },
+    {
+      "kind": "spec",
+      "item": "Keep native telemetry of a reduced or undecided session out of files older versions read until reduced",
+      "status": "pass",
+      "notes": "appendNativeTelemetry: on reduces or drops, off stores, unbound holds in .held files."
+    },
+    {
+      "kind": "spec",
+      "item": "Make the reduction decision durable against old-version status rewrites",
+      "status": "pass",
+      "notes": "Marker file beside the status, not a suffix older CLIs list."
+    },
+    {
+      "kind": "spec",
+      "item": "Send-time reduction in the forwarder stays as a final safeguard",
+      "status": "pass",
+      "notes": "forwarder.ts unchanged."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "git log diff_base..HEAD lists no commits: the change is an uncommitted working-tree diff, so there are no commit subjects to check against git-workflow.md"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md says files under 500 lines: spool-io.ts grows from 588 to 709 lines and session-status.ts is 585 lines after +39 in this change. Imports use .js, exported functions carry explicit return types, no console.log, and new functions stay under 50 lines"
+    },
+    {
+      "kind": "security",
+      "status": "partial",
+      "notes": "New spool code is consistent with security-practices.md: held and marker files are created with mode 0o600, log calls go through sanitizeLogArgs, and no secrets or new header injection were found. The tracked .codemie/codemie-cli.config.json is modified so that workspace.codeMieProject changes from epm-cdme to a personal email address and activeProfile switches to a new control-plane profile. That rewrites the project/user attribution source and adds a PII value to a checked-in file, with no security-review sign-off in the change"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; the acceptance audit leaves AC10 partial (native records stored before the update stay readable by a running older CLI, which the docs accept), so one decision_needed remains and confidence is low. Three more blocking items: an unrelated tracked-config edit, existing intake tests that no longer match the new routing, and an unisolated held-file settle. 9 advisory (inside the 13 findings), 0 deferred, 3 dismissed; reachability was read for the settle, intake and test candidates and the sidecar brief is code-review-brief.local.md.",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

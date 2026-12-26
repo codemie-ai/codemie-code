@@ -9,6 +9,7 @@ import { logger } from '../../utils/logger.js';
 import * as npm from '../../utils/processes.js';
 import { restoreCliBinLink } from '../../utils/cli-bin.js';
 import { CLI_PACKAGE_NAME, CODEMIE_CONNECT_UPDATE_MESSAGE } from '../../utils/cli-updater.js';
+import { installCliVersion } from '../../utils/cli-install.js';
 import { compareVersions, isValidSemanticVersion } from '../../utils/version-utils.js';
 import ora from 'ora';
 import chalk from 'chalk';
@@ -258,7 +259,7 @@ async function updateAgent(agent: AgentAdapter, latestVersion: string): Promise<
     if (await isCodemieConnectInstall()) {
       throw new AgentInstallationError(agent.name, CODEMIE_CONNECT_UPDATE_MESSAGE);
     }
-    await npm.installGlobal(CLI_PACKAGE_NAME, { version: latestVersion, force: true });
+    await installCliVersion(latestVersion);
   } else {
     // Standard npm-based agents
     const npmPackage = agent.metadata.npmPackage;

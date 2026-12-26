@@ -24,6 +24,7 @@ import type { PidLock } from '@/utils/pid-lock.js';
 import { isSessionFileLockTimeout } from '@/utils/errors.js';
 import { buildProcessingContext } from './hook/processing-context.js';
 import { loadAnalyticsAuth } from './hook/analytics-auth.js';
+import { forwardSwitchRequest } from './hook/switch-prompt.js';
 import { analyticsAuthFields, hasAnalyticsAuth } from '@/providers/plugins/sso/session/analytics-auth.js';
 import { deliverSessionRecord, liveWrapperDelivering, nativeSessionId } from './hook/delivery.js';
 import { closeUnclosedLocally, GENERATION_CLOSE_BUDGET_MS, markIfBudgetSpent, moveUnclosedGeneration, runCloseAttempt, sendsThroughThisLaunch, setGenerationAside } from './hook/generation-close.js';
@@ -643,6 +644,8 @@ async function accumulateActiveDuration(sessionId: string, upTo?: number): Promi
  */
 async function handleUserPromptSubmit(event: BaseHookEvent, sessionId: string, config?: HookProcessingConfig, options: SessionEndOptions = {}): Promise<void> {
   logger.info(`[hook:UserPromptSubmit] ${JSON.stringify(event)}`);
+  // A profile switch request is answered first: it never waits on, or races, the sign-in gate below.
+  if (!config && await forwardSwitchRequest(event, process.env.CODEMIE_CLAUDE_SWITCH_SOCKET)) return;
   await enforceAnalyticsAuthGate(config);
   // A prompt never waits on the reconcile lock: the next Stop establishes this generation's record
   const { SessionStore } = await import('../../agents/core/session/SessionStore.js');

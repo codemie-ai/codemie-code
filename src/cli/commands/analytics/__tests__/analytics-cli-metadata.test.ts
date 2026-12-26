@@ -174,7 +174,7 @@ describe('runAnalytics CLI metadata wiring', () => {
   it('invokes buildPayload for --project + --branch with no --from/--to', async () => {
     const { runAnalytics } = await import('../index.js');
     await runAnalytics(
-      { export: 'json', project: 'my-proj', branch: 'feature/x' } as never,
+      { export: 'json', project: ['my-proj'], branch: 'feature/x' } as never,
       mockSource() as never
     );
     expect(buildPayloadMock).toHaveBeenCalledTimes(1);

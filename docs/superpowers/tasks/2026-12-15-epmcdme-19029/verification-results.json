@@ -1,0 +1,151 @@
+{
+ "schema": 1,
+ "head": "b68de83ecf5fbdd2e818dd2a01e0061f878c092b",
+ "app": null,
+ "services": [],
+ "guide_gates": [],
+ "over_cap_reason": null,
+ "uncovered_criteria": [
+  {
+   "item": "AC6",
+   "reason": "unit-test criterion: covered by the unit gate"
+  },
+  {
+   "item": "connect side effects after the profile choice (daemon start, client config, destination save)",
+   "reason": "non-local dependency: needs a real SSO login"
+  }
+ ],
+ "results": [
+  {
+   "id": "proxy-connect-recorded-profile_TC_001",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "list 'Which profile should connect use?', 2 choices, profile-a preselected; default -> profile-a, source active, no note; CODEMIE_HOME unchanged",
+   "evidence": [
+    "evidence.local/ask/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_002",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "labels 'profile-a \u2014 active profile, reports to proj-a' and 'profile-b \u2014 last connect, reports to proj-b'; values are profile names",
+   "evidence": [
+    "evidence.local/ask/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_003",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "pick profile-b -> source record, keptAtPrompt; hint names --profile profile-a and 'codemie profile switch profile-b'",
+   "evidence": [
+    "evidence.local/pickRecorded/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_004",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "ConfigurationError 'No profile was chosen. Nothing was changed.'; CODEMIE_HOME unchanged",
+   "evidence": [
+    "evidence.local/ctrlc/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_005",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "no prompt; profile-b source record, note active=profile-a; hint has --profile profile-a, no switch advice",
+   "evidence": [
+    "evidence.local/yes/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_006",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "non-TTY: no prompt, no error; profile-b source record with note",
+   "evidence": [
+    "evidence.local/notty/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_007",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "stored destination: no prompt; profile-b source record; hint adds saved-destination sentence",
+   "evidence": [
+    "evidence.local/stored/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_008",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "CLI exit 1 at credential check as expected; non-verbose line 'Using profile: profile-b (from the existing proxy connection; the active profile is \"profile-a\". To use it: codemie proxy connect --profile profile-a)'; no daemon; repo unchanged",
+   "evidence": [
+    "evidence.local/cli-yes/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_009",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "daemon state on profile-a with a live owned pid: no prompt; profile-a source active",
+   "evidence": [
+    "evidence.local/running/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_010",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "litellm active: no prompt; profile-b source record, no note",
+   "evidence": [
+    "evidence.local/nonsso/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_011",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "active == record: no prompt; profile-b source record, no note",
+   "evidence": [
+    "evidence.local/equal/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_012",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "original list message and plain names, profile-a preselected; non-TTY -> 'Several SSO-backed profiles...' error",
+   "evidence": [
+    "evidence.local/norecord/output.txt",
+    "evidence.local/norecordNotty/output.txt"
+   ],
+   "screenshot": null
+  },
+  {
+   "id": "proxy-connect-recorded-profile_TC_013",
+   "layer": "e2e_cli",
+   "result": "passed",
+   "observed": "keepRecordedProfile in TTY: no prompt; profile-b source record with note",
+   "evidence": [
+    "evidence.local/setup/output.txt"
+   ],
+   "screenshot": null
+  }
+ ]
+}

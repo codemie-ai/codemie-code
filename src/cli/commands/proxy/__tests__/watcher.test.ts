@@ -222,6 +222,23 @@ describe('ProxyWatcher', () => {
     await vi.advanceTimersByTimeAsync(1000);
     watcher.stop();
 
-    expect(mockedHealth).toHaveBeenCalledWith({ port: 4001, gatewayKey: 'k', deep });
+    expect(mockedHealth).toHaveBeenCalledWith({ port: 4001, gatewayKey: 'k', deep, noSignIn: true });
+  });
+
+  it('marks its checks so an expired session starts no browser sign-in', async () => {
+    mockedHealth.mockResolvedValue(UNAUTHORIZED);
+    const watcher = new ProxyWatcher(
+      { port: 4001, gatewayKey: 'k', intervalMs: 1000 },
+      { ...makeCallbacks(), onUnauthorized: vi.fn().mockResolvedValue(undefined) }
+    );
+
+    watcher.start();
+    await vi.advanceTimersByTimeAsync(2000);
+    watcher.stop();
+
+    expect(mockedHealth).toHaveBeenCalledTimes(2);
+    for (const [opts] of mockedHealth.mock.calls) {
+      expect(opts).toMatchObject({ noSignIn: true });
+    }
   });
 });

@@ -5,7 +5,6 @@
  * written by the replacement (`local-replacement.ts`), which `proxy start | restart --profile` run too.
  */
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import { ConfigLoader } from '@/utils/config.js';
 import { ProviderRegistry } from '@/providers/index.js';
 import { resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
@@ -32,8 +31,15 @@ import { recordedProfileDir, type ProfileFoundIn } from './profile-scope.js';
 import { ANALYTICS_AGGREGATES, type AnalyticsMember } from './analytics-clients.js';
 import type { ConnectTargets, TargetResult } from './connect-orchestrator.js';
 import { checkProjectAccess } from './project-access.js';
+import {
+  activeSsoProfile,
+  chooseOverRecordedProfile,
+  promptForProfile,
+  type RecordedProfileNote,
+} from './recorded-profile-choice.js';
 
 export { checkProjectAccess } from './project-access.js';
+export { recordedProfileHint, type RecordedProfileNote } from './recorded-profile-choice.js';
 
 export type LoadedProfileConfig = Awaited<ReturnType<typeof ConfigLoader.load>>;
 
@@ -82,6 +88,11 @@ export interface ConnectDestinationOptions {
   /** Client label and base command echoed in remediation messages. */
   clientLabel?: string;
   commandExample?: string;
+  /**
+   * Never ask on the record branch: the recorded profile is kept, also over a proxy running on the active profile (the
+   * `codemie setup` reconnect).
+   */
+  keepRecordedProfile?: boolean;
 }
 
 export interface ConnectProfileChoice {
@@ -96,6 +107,8 @@ export interface ConnectProfileChoice {
   profileDir?: string;
   /** Where the recorded profile was found (`recordedProfileDir`); absent for a profile built from the record. */
   foundIn?: ProfileFoundIn;
+  /** Set when the recorded profile was used while another SSO-backed profile is active. */
+  recordNote?: RecordedProfileNote;
 }
 
 export interface ConnectDestination {
@@ -196,35 +209,6 @@ export async function resolveSsoProxyConfig(
     : activeSsoProxyConfig(clientLabel, commandExample);
 }
 
-/** The SSO-backed profile picked from a list (the active one preselected); throws when no prompt can be shown. */
-async function promptForProfile(names: string[], commandExample: string): Promise<string> {
-  if (isNonInteractiveEnvironment()) {
-    throw new ConfigurationError(
-      `Several SSO-backed profiles can report background analytics: ${names.join(', ')}.\n` +
-      renderHint({ reason: 'Choose one', command: `${commandExample} --profile <name>` })
-    );
-  }
-  const active = await ConfigLoader.getActiveProfileName(process.cwd()).catch(() => null);
-  try {
-    const { profile } = await inquirer.prompt<{ profile: string }>([
-      {
-        type: 'list',
-        name: 'profile',
-        message: 'Which profile should background sessions be reported with?',
-        default: active && names.includes(active) ? active : names[0],
-        choices: names.map((name) => ({ name, value: name })),
-      },
-    ]);
-    return profile;
-  } catch (error) {
-    // A closed prompt (Ctrl+C) chooses nothing: connect stops before any side effect, as a declined confirmation does.
-    if (error instanceof Error && (error.name === 'ExitPromptError' || error.name === 'AbortPromptError')) {
-      throw new ConfigurationError('No profile was chosen. Nothing was changed.');
-    }
-    throw error;
-  }
-}
-
 /**
  * With no SSO-backed profile on the machine, in a terminal: asks to create one and, on yes, runs the SSO provider
  * set-up `codemie setup` runs, for a global profile. Whether the set-up ran. A set-up that fails or is cancelled has
@@ -275,12 +259,19 @@ export async function chooseConnectProfile(opts: ConnectDestinationOptions): Pro
   }
   const record = (await readBackgroundChoice()).kind === 'local-folder' ? null : await readConnectionRecord();
   if (record?.profile) {
-    const found = await recordedProfileDir(record.profile);
-    if (stored && !found) {
-      return { config: profileConfigOfRecord(record.profile, stored), profileSource: 'record', stored };
-    }
-    const { config } = await resolveSsoProxyConfig(record.profile, label, example, found?.profileDir);
-    return { config, profileSource: 'record', stored, ...found };
+    const recorded = record.profile;
+    const fromRecord = async (): Promise<ConnectProfileChoice> => {
+      const found = await recordedProfileDir(recorded);
+      if (stored && !found) {
+        return { config: profileConfigOfRecord(recorded, stored), profileSource: 'record', stored };
+      }
+      const { config } = await resolveSsoProxyConfig(recorded, label, example, found?.profileDir);
+      return { config, profileSource: 'record', stored, ...found };
+    };
+    const active = await activeSsoProfile();
+    if (!active?.isSso || active.name === recorded) return fromRecord();
+    const fromProfile = async (name: string): Promise<LoadedProfileConfig> => (await resolveSsoProxyConfig(name, label, example)).config;
+    return chooseOverRecordedProfile({ recorded, active, stored, opts, example, fromRecord, fromProfile });
   }
   if (stored) {
     if (!opts.yes && (await listSsoProfileNames()).length === 0 && (await offerSsoProfileSetup())) {
@@ -386,6 +377,7 @@ function withoutSavedAt(stored: StoredDestination): DestinationValue {
 /** A Confirm / Decline list asking `message`; a closed prompt (Ctrl+C) counts as Decline. */
 export async function confirmReplace(message: string): Promise<boolean> {
   try {
+    const inquirer = (await import('inquirer')).default;
     const { confirm } = await inquirer.prompt<{ confirm: boolean }>([
       {
         type: 'list',
@@ -477,3 +469,6 @@ export function destinationSaver(connect: ConnectDestination | null | undefined,
     }
   };
 }
+
+/** Internals reached by the unit tests only. */
+export const __testing = { activeSsoProfile };

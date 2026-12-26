@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "branch": "worktree-epmcdme-19139",
+  "head": "e35885f5b4b08a42856190a2142066c910636b4f",
+  "runner": "npm",
+  "started_at": "2026-12-15T18:00:15Z",
+  "completed_at": "2026-12-15T18:01:17Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 1336, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 2873, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 3161, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 7063, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "SKIPPED", "command": "npx vitest run --project unit", "notes": "AGENTS.md: tests run only on explicit user request; pre-commit hook already ran related tests green on this commit. CI re-runs the full unit suite."},
+    {"id": "integration", "source": "guide", "status": "SKIPPED", "command": "npx vitest run --project cli", "notes": "AGENTS.md: tests run only on explicit user request. CI re-runs the integration suite."},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 275, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Self-skip: script printed 'No staged changes to scan' (it scans only the staged diff and the work is already committed), so no Gitleaks scan ran. Enable locally by running it with the change staged; the pre-commit hook and CI gitleaks-action cover it. An extra range scan via docker was attempted and denied by the permission system."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 379, "command": "npm run commitlint:last", "exit_code": 0, "notes": "found 0 problems, 0 warnings"},
+    {"id": "lint-staged", "source": "hook", "status": "N/A", "command": "npx lint-staged", "notes": "Pre-commit hook operates on staged files; nothing staged. Lint and typecheck gates cover the same checks repo-wide."}
+  ],
+  "failures": {}
+}
