@@ -241,6 +241,14 @@ describe('readUsageByModel', () => {
       expect(keys(turn('m1', EU), turn('m2', EU), turn('m3', US), turn('m3', US), turn('m3', US), result(MODEL))).toEqual([EU]);
     });
 
+    it.each([
+      'bedrock/arn:aws:bedrock:eu-west-1:123456789012:application-inference-profile/abc123',
+      'my-sonnet-deployment',
+    ])('ignores the backend id %s, which has no price', (unpriced) => {
+      expect(keys(turn('m1', unpriced), result(MODEL))).toEqual([MODEL]);
+      expect(keys(turn('m1', EU), turn('m2', unpriced), turn('m3', unpriced), result(MODEL))).toEqual([EU]);
+    });
+
     it('picks the latest backend on a tie', () => {
       expect(keys(turn('m1', EU), turn('m2', US), result(MODEL))).toEqual([US]);
     });

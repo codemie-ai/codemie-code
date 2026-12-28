@@ -22,6 +22,7 @@ import { logger } from '@/utils/logger.js';
 import { parseRoutingHeaders, type RoutingDecision, type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
 import { normalizeModelName } from '@/utils/model-normalizer.js';
+import { resolvePrice } from '@/utils/pricing.js';
 import { resolveKimiModelId } from '@/agents/plugins/kimi/kimi.env-model.js';
 import { stepTime, type AgyParsedSession, type AgyStep } from '@/agents/plugins/agy/session/agy-transcript.js';
 
@@ -382,7 +383,8 @@ function findByModelName<T>(byName: Map<string, T>, model: string): T | undefine
  * Comparable model name -> the backend id (`x-litellm-model-name`) that served it. The rollup
  * names models without their region, which regional pricing needs; the assistant lines carry it.
  * A model served by several backends gets the one with the most distinct requests, and the one
- * read last on a tie.
+ * read last on a tie. A backend id without a price (an inference-profile ARN, a custom deployment
+ * alias) is left out, so the model keeps the rollup's own name, which can be priced.
  */
 function backendModelIds(parsed: ParsedSession): Map<string, string> {
   const requestsByModel = new Map<string, Map<string, Set<string>>>();
@@ -409,7 +411,7 @@ function backendModelIds(parsed: ParsedSession): Map<string, string> {
   for (const [model, byBackend] of requestsByModel) {
     let most = 0;
     for (const [backendId, requests] of byBackend) {
-      if (requests.size >= most) {
+      if (requests.size >= most && resolvePrice(backendId)) {
         most = requests.size;
         out.set(model, backendId);
       }
