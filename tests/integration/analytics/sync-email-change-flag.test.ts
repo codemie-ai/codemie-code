@@ -36,6 +36,7 @@ let codemieHome: string;
 let userHome: string;
 let project: string;
 let gitEnv: Record<string, string>;
+let clientHomes: Record<string, string>;
 
 const hookLine = (event: Record<string, unknown>): string => JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(event) }) + '\n';
 
@@ -103,6 +104,14 @@ describe('analytics sync email change', () => {
     sandbox = realDir(mkdtempSync(join(tmpdir(), 'codemie-sync-email-change-')));
     userHome = realDir(join(sandbox, 'user-home'));
     codemieHome = realDir(join(sandbox, 'codemie-home'));
+    // Every home a client writer of `sync install` reads is the test's own, also when the developer has these set.
+    clientHomes = {
+      APPDATA: userHome,
+      LOCALAPPDATA: userHome,
+      XDG_CONFIG_HOME: userHome,
+      COPILOT_HOME: join(userHome, '.copilot'),
+      CODEX_HOME: join(userHome, '.codex'),
+    };
     project = realDir(join(sandbox, 'project'));
     shimDir = realDir(join(sandbox, 'shims'));
     for (const name of ['launchctl', 'systemctl', 'loginctl']) {
@@ -121,8 +130,9 @@ describe('analytics sync email change', () => {
     rmSync(sandbox, { recursive: true, force: true });
   });
 
-  it('tells the developer, in sync status and in the next sync run, that the sync email changed', async () => {
-    const options = { cwd: project, pathPrefix: shimDir, env: { ...gitEnv, XDG_CONFIG_HOME: userHome }, timeoutMs: 120_000 };
+  // The stand-ins are POSIX shell scripts: on Windows the install would reach the real `schtasks`.
+  it.skipIf(process.platform === 'win32')('tells the developer, in sync status and in the next sync run, that the sync email changed', async () => {
+    const options = { cwd: project, pathPrefix: shimDir, env: { ...gitEnv, ...clientHomes }, timeoutMs: 120_000 };
     const cli = (args: string[]) => runIsolatedCli({ codemieHome, userHome }, ['analytics', 'sync', ...args], options);
 
     expectExit(cli(['install', '--git-repo', `file://${remote}`, '--include-external', 'always']), 0);

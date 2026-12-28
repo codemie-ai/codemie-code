@@ -60,15 +60,6 @@ function hooksRequest(agentName: string, sessionId: string): ProxyContext {
 
 const exists = (path: string): Promise<boolean> => access(path).then(() => true, () => false);
 
-/** Poll a real signal (not the clock) until a tick has been gated or has forwarded. */
-async function until(condition: () => Promise<boolean> | boolean): Promise<void> {
-  for (let i = 0; i < 400; i++) {
-    if (await condition()) return;
-    await new Promise((resolve) => setTimeout(resolve, 5));
-  }
-  throw new Error('the tick did not settle');
-}
-
 describe('OtlpPlugin first send cycle for a hooks-only session', () => {
   let home = '';
   let stopInterceptor: (() => Promise<void>) | undefined;
@@ -79,7 +70,7 @@ describe('OtlpPlugin first send cycle for a hooks-only session', () => {
     vi.stubEnv('OTLP_ALLOW_HOOKS_ONLY_FORWARD', 'true');
     delete process.env.OTLP_SEND_MAX_ATTEMPTS;
     forwardSessionMock.mockClear();
-    // Only the send interval is faked: file I/O and the polling above keep the real timers.
+    // Only the send interval is faked: file I/O keeps the real timers.
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     // Sessions that predate the upgrade take the legacy path (no evidence record needed); this test is about the gate.
     await (await import('node:fs/promises')).mkdir(spoolRoot(), { recursive: true });
@@ -95,22 +86,36 @@ describe('OtlpPlugin first send cycle for a hooks-only session', () => {
   });
 
   /** Start the plugin as the proxy does, post one hook batch for a fresh session, and return its id. */
-  async function startAndPost(agentName: string): Promise<{ sessionId: string; tick: (cycles: number) => Promise<void> }> {
+  async function startAndPost(agentName: string): Promise<{ sessionId: string; tick: () => Promise<void> }> {
     const interceptor = new OtlpPlugin().createInterceptor({
       credentialRefresher: refresher,
       config: { targetApiUrl: 'https://api.invalid' },
     } as unknown as PluginContext);
+    // The plugin starts its ticks without awaiting them and drops one that fires while another still runs, so every
+    // tick, the startup one included, is waited for to its end before anything else happens.
+    const runTick = vi.spyOn(interceptor as unknown as { runTick: (label: string) => Promise<void> }, 'runTick');
+    const ticksDone = async (count: number): Promise<void> => {
+      expect(runTick).toHaveBeenCalledTimes(count);
+      await Promise.all(runTick.mock.results.map(({ value }) => value));
+    };
     await interceptor.onProxyStart?.();
     stopInterceptor = async () => {
       // The final flush is not part of what is checked here.
       await interceptor.onProxyStop?.().catch(() => undefined);
     };
 
+    await ticksDone(1);
+
     const sessionId = randomUUID();
     const res = fakeResponse();
     await interceptor.handleRequest(hooksRequest(agentName, sessionId), {} as IncomingMessage, res, {} as ProxyHTTPClient);
     expect(res.statusCode).toBe(202);
-    return { sessionId, tick: async (cycles) => void (await vi.advanceTimersByTimeAsync(cycles * sendIntervalMs())) };
+    let ticks = 1;
+    const tick = async (): Promise<void> => {
+      await vi.advanceTimersByTimeAsync(sendIntervalMs());
+      await ticksDone(++ticks);
+    };
+    return { sessionId, tick };
   }
 
   describe.each([
@@ -130,9 +135,7 @@ describe('OtlpPlugin first send cycle for a hooks-only session', () => {
         expect(await exists(streamFile(sessionId, 'logs')) || await exists(streamFile(sessionId, 'logsJson'))).toBe(false);
         expect(forwardSessionMock).not.toHaveBeenCalled();
 
-        await tick(1);
-        // The cycle is over once the session was forwarded or gated (a held tick spends a wait tick).
-        await until(async () => forwardSessionMock.mock.calls.length > 0 || ((await readStatus(sessionId))?.waitTicks ?? 0) > 0);
+        await tick();
 
         expect(forwardSessionMock).toHaveBeenCalledTimes(1); // repro:symptom
         expect(forwardSessionMock.mock.calls[0]?.[0]).toBe(sessionId);
@@ -149,13 +152,12 @@ describe('OtlpPlugin first send cycle for a hooks-only session', () => {
       expect(limit).toBeGreaterThan(0);
 
       for (let cycle = 1; cycle <= limit; cycle++) {
-        await tick(1);
-        await until(async () => (await readStatus(sessionId))?.waitTicks === cycle);
+        await tick();
+        expect((await readStatus(sessionId))?.waitTicks).toBe(cycle);
         expect(forwardSessionMock).not.toHaveBeenCalled(); // repro:symptom
       }
 
-      await tick(1);
-      await until(() => forwardSessionMock.mock.calls.length > 0);
+      await tick();
       expect(forwardSessionMock).toHaveBeenCalledTimes(1);
       expect(forwardSessionMock.mock.calls[0]?.[1]).toBe(true);
     });

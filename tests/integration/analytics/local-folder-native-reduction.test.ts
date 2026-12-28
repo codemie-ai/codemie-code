@@ -33,6 +33,7 @@ let codemieHome: string;
 let userHome: string;
 let project: string;
 let gitEnv: Record<string, string>;
+let clientHomes: Record<string, string>;
 
 const attr = (key: string, value: string): { key: string; value: { stringValue: string } } => ({ key, value: { stringValue: value } });
 const hookLine = (event: Record<string, unknown>): string => JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(event) }) + '\n';
@@ -119,6 +120,14 @@ describe('local folder destination with prompt reduction', () => {
     sandbox = realDir(mkdtempSync(join(tmpdir(), 'codemie-local-native-reduction-')));
     userHome = realDir(join(sandbox, 'user-home'));
     codemieHome = realDir(join(sandbox, 'codemie-home'));
+    // Every home a client writer of `sync install` reads is the test's own, also when the developer has these set.
+    clientHomes = {
+      APPDATA: userHome,
+      LOCALAPPDATA: userHome,
+      XDG_CONFIG_HOME: userHome,
+      COPILOT_HOME: join(userHome, '.copilot'),
+      CODEX_HOME: join(userHome, '.codex'),
+    };
     project = realDir(join(sandbox, 'project'));
     shimDir = realDir(join(sandbox, 'shims'));
     for (const name of ['launchctl', 'systemctl', 'loginctl']) {
@@ -137,8 +146,9 @@ describe('local folder destination with prompt reduction', () => {
     rmSync(sandbox, { recursive: true, force: true });
   });
 
-  it('delivers the native telemetry of a reduced session without its command text, and a session without reduction whole', async () => {
-    const options = { cwd: project, pathPrefix: shimDir, env: { ...gitEnv, XDG_CONFIG_HOME: userHome }, timeoutMs: 120_000 };
+  // The stand-ins are POSIX shell scripts: on Windows the install would reach the real `schtasks`.
+  it.skipIf(process.platform === 'win32')('delivers the native telemetry of a reduced session without its command text, and a session without reduction whole', async () => {
+    const options = { cwd: project, pathPrefix: shimDir, env: { ...gitEnv, ...clientHomes }, timeoutMs: 120_000 };
     const install = runIsolatedCli({ codemieHome, userHome }, ['analytics', 'sync', 'install', '--git-repo', `file://${remote}`, '--include-external', 'always'], options);
     expectExit(install, 0);
     await stopLocalDaemon();
