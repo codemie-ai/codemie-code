@@ -288,6 +288,11 @@ describe('readUsageByModel', () => {
       expect(keys(turn('m1', EU), turn('m2', unpriced), turn('m3', unpriced), result(MODEL))).toEqual([EU]);
     });
 
+    it.each([undefined, 'my-sonnet-deployment'])('drops [1m], which has no price, with the backend id %s', (backend) => {
+      const m = readUsageByModel('claude-desktop', { messages: [turn('m1', backend), result(MODEL, `${MODEL}[1m]`)] } as never);
+      expect([...m].map(([model, u]) => [model, u.input])).toEqual([[MODEL, 200]]);
+    });
+
     it('picks the latest backend on a tie', () => {
       expect(keys(turn('m1', EU), turn('m2', US), result(MODEL))).toEqual([US]);
     });

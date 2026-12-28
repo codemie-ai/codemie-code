@@ -364,9 +364,14 @@ function isSdkTotalReset(previous: UsageMap, next: UsageMap): boolean {
   return false;
 }
 
+/** Model name without Claude Code's `[1m]` context suffix, which the price table does not know. */
+function withoutContextSuffix(model: string): string {
+  return model.replace(/\[1m\]$/i, '');
+}
+
 /** Model name without provider prefixes and Claude Code's `[1m]` context suffix, for matching only. */
 function comparableModelName(model: string): string {
-  return normalizeModelName(model.replace(/\[1m\]$/i, ''));
+  return normalizeModelName(withoutContextSuffix(model));
 }
 
 /**
@@ -388,7 +393,7 @@ function findByModelName<T>(byName: Map<string, T>, model: string): T | undefine
  * names models without their region, which regional pricing needs; the assistant lines carry it.
  * A model served by several backends gets the one with the most distinct requests, and the one
  * read last on a tie. A backend id without a price (an inference-profile ARN, a custom deployment
- * alias) is left out, so the model keeps the rollup's own name, which can be priced.
+ * alias) is left out, so the model keeps the rollup's own name (less `[1m]`), which can be priced.
  */
 function backendModelIds(parsed: ParsedSession): Map<string, string> {
   const requestsByModel = new Map<string, Map<string, Set<string>>>();
@@ -509,7 +514,7 @@ function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
   const out: UsageMap = new Map();
   const backendIds = backendModelIds(parsed);
   for (const [model, usage] of totals) {
-    accumulate(out, findByModelName(backendIds, model) ?? model, usage);
+    accumulate(out, findByModelName(backendIds, model) ?? withoutContextSuffix(model), usage);
   }
   return out;
 }
