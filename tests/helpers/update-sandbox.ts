@@ -71,6 +71,7 @@ interface Manifest {
   name: string;
   version: string;
   dependencies?: Record<string, string>;
+  scripts?: Record<string, string>;
 }
 
 interface Tarball {
@@ -88,6 +89,19 @@ export interface UpdatePackages {
   /** npm's download cache, shared by the sandboxes of one test file. */
   readonly cache: string;
   cleanup(): void;
+}
+
+/**
+ * The network settings of the machine, which npm needs behind a proxy. `tests/setup/clean-env.ts` keeps them under
+ * these names. The registry of the tests is local and is never proxied.
+ */
+function networkEnv(): NodeJS.ProcessEnv {
+  const prefix = 'HOST_NETWORK_';
+  const network = Object.fromEntries(
+    Object.entries(process.env).filter(([key]) => key.startsWith(prefix)).map(([key, value]) => [key.slice(prefix.length), value])
+  );
+  const noProxy = [network.NO_PROXY ?? network.no_proxy, '127.0.0.1'].filter(Boolean).join(',');
+  return { ...network, NO_PROXY: noProxy, no_proxy: noProxy };
 }
 
 function readManifest(dir: string): Manifest {
@@ -135,6 +149,8 @@ export async function packVersions(): Promise<UpdatePackages> {
   const manifest = readManifest(nextDir);
   manifest.version = NEXT_VERSION;
   manifest.dependencies = { ...manifest.dependencies, [GATE_PACKAGE]: '1.0.0' };
+  // `npm pack` would run husky, and the copy has no node_modules to find it in
+  delete manifest.scripts?.prepare;
   writeFileSync(join(nextDir, 'package.json'), JSON.stringify(manifest, null, 2));
 
   const next = await pack(nextDir, root);
@@ -160,7 +176,10 @@ export async function packVersions(): Promise<UpdatePackages> {
 /** A version from npmjs.org, to start an update from what users have installed. */
 export async function packPublished(version: string, packages: UpdatePackages): Promise<Tarball> {
   const destination = mkdtempSync(join(dirname(packages.current.file), 'published-'));
-  await run('npm', ['pack', `${CLI_PACKAGE}@${version}`, '--pack-destination', destination], { cwd: destination });
+  await run('npm', ['pack', `${CLI_PACKAGE}@${version}`, '--pack-destination', destination], {
+    cwd: destination,
+    env: { ...process.env, ...networkEnv() },
+  });
   const [filename] = readdirSync(destination);
   const file = join(destination, filename);
   await run('tar', ['-xzf', file, '-C', destination]);
@@ -300,6 +319,7 @@ export class UpdateSandbox {
   private readonly registry: HoldingRegistry;
   private readonly children = new Set<ChildProcess>();
   private readonly hooks = new Map<Client, RegisteredHook>();
+  private load: { stop: () => Promise<HookLoad> } | undefined;
 
   private readonly installed: Tarball;
 
@@ -407,7 +427,10 @@ export class UpdateSandbox {
     return Promise.all(CLIENTS.map((client) => this.fireHook(client)));
   }
 
-  /** Fire the hooks of all clients one after another until `stop`, and note when the installed files change. */
+  /**
+   * Fire the hooks of all clients one after another until `stop`, and note when the installed files change.
+   * `dispose` stops them too, for a test that fails first.
+   */
   keepFiringHooks(): { stop: () => Promise<HookLoad> } {
     const manifest = join(this.prefix, 'lib', 'node_modules', ...CLI_PACKAGE.split('/'), 'package.json');
     const inode = (): number | undefined => statSync(manifest, { throwIfNoEntry: false })?.ino;
@@ -425,7 +448,7 @@ export class UpdateSandbox {
     const loops = CLIENTS.map(async (client) => {
       while (!stopping) hooks.push(await this.fireHook(client));
     });
-    return {
+    this.load = {
       stop: async () => {
         stopping = true;
         await Promise.all(loops);
@@ -433,6 +456,7 @@ export class UpdateSandbox {
         return { hooks, replaced };
       },
     };
+    return this.load;
   }
 
   /** The hooks whose event is missing from the local analytics folder, after waiting for late ones. */
@@ -447,7 +471,10 @@ export class UpdateSandbox {
   }
 
   async dispose(): Promise<void> {
+    // Before the kill, or each loop would start another hook, which can start a new daemon
+    const loadStopped = this.load?.stop();
     for (const child of this.children) this.killTree(child);
+    await loadStopped;
     const daemon = join(this.home, '.codemie', 'proxy-daemon.json');
     if (existsSync(daemon)) {
       const { pid } = JSON.parse(readFileSync(daemon, 'utf-8')) as { pid: number };
@@ -540,9 +567,8 @@ export class UpdateSandbox {
 
   /** A user's shell: nothing is inherited but the network settings, so no test flag turns the update check off. */
   private env(): NodeJS.ProcessEnv {
-    const network = Object.entries(process.env).filter(([key]) => /^(https?_proxy|no_proxy|NODE_EXTRA_CA_CERTS)$/i.test(key));
     return {
-      ...Object.fromEntries(network),
+      ...networkEnv(),
       HOME: this.home,
       TMPDIR: join(this.home, 'tmp'),
       PATH: [join(this.prefix, 'bin'), this.standIns, '/usr/bin', '/bin'].join(delimiter),
@@ -570,10 +596,16 @@ export class UpdateSandbox {
       this.killTree(child);
     }, COMMAND_TIMEOUT_MS);
     const done = new Promise<CommandResult>((finish) => {
-      child.on('close', (code) => {
+      const settle = (code: number | null): void => {
         clearTimeout(timer);
         this.children.delete(child);
         finish({ code, stdout, stderr });
+      };
+      child.on('close', settle);
+      // The command could not be started, for example because the sandbox is gone
+      child.on('error', (error) => {
+        stderr += error.message;
+        settle(null);
       });
     });
     return { child, done };
