@@ -1,0 +1,384 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved, CR-001..CR-007 resolved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix all chosen: CR-001..CR-007 fix-now, CR-008 accept"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved, CR-001..CR-007 resolved"
+    }
+  ],
+  "reviewed_head": "550e07948208bf14de6f293670298d8b0342d320",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "No blocking findings in the prior verdict; all 7 fix-set advisory findings (CR-001..CR-007) were checked against current source and are resolved. CR-008 (process question) was outside the fix set and is carried unchanged.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "data-contract"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/decode-body.ts",
+      "title": "Multi-value content-encoding rejected",
+      "problem": "decodeBody rejects any encoding other than a single br, deflate, gzip or x-gzip token, so a list such as 'gzip, identity' is unsupported and the safety-check usage row is dropped, logged only at debug.",
+      "impact": "Narrow trigger: a upstream or gateway sending a multi-token content-encoding on a safety-check response, which is uncommon. The routing-header injector is unaffected because it gates on its own decodable set first. Reachability unconfirmed.",
+      "recommendation": "Normalise the header (split on comma, drop identity) before decoding, or log the drop above debug level.",
+      "status": "resolved",
+      "check_notes": "decodeBody splits the list, drops identity, decodes last to first; x-gzip kept; test added",
+      "fix": {
+        "change": "decodeBody splits a content-encoding list, drops identity, undoes last to first",
+        "test": "classifier-response.test.ts decodeBody list case"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classifier-response.ts",
+      "line": 82,
+      "title": "SSE message_delta usage may overwrite counts",
+      "problem": "The message_delta usage is spread over the message_start usage, so a null or 0 input or cache field in the delta replaces the real count from message_start.",
+      "impact": "Needs a gateway that translates streams and emits zero or null input/cache fields in message_delta; native Anthropic streams carry cumulative values. Reachability unconfirmed, so the row would under-count tokens only in that case.",
+      "recommendation": "Merge only non-null delta fields, or keep the larger of the two values for the input and cache counters.",
+      "status": "resolved",
+      "check_notes": "parseSse merges only non-null delta fields and keeps a nonzero start count over 0; test added",
+      "fix": {
+        "change": "SSE message_delta merge skips null and 0-over-nonzero counts",
+        "test": "classifier-response.test.ts SSE usage merge"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classifier-usage.ts",
+      "line": 98,
+      "title": "Rows lost when stamped hook line is gone",
+      "problem": "writeSession returns when no stamped hook record is listed. A session whose hook file was already sent and swept, or that is no longer in the tick listing, keeps its held rows until stop, where they are discarded and logged.",
+      "impact": "Trigger: a safety-check response arriving after the session's hook data was delivered and swept. The loss is logged at stop; it is not silent. Reachability unconfirmed.",
+      "recommendation": "Cache the last stamped template per session while the proxy runs and fall back to it, or confirm with a test that a late row on a delivered session is forwarded.",
+      "status": "resolved",
+      "check_notes": "writeSession caches the last stamped template per session and falls back to it",
+      "fix": {
+        "change": "store caches the last stamped template per session as fallback",
+        "test": "n/a (existing usage tests pass)"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classifier-usage.ts",
+      "line": 111,
+      "title": "Unbuildable row is retried every tick",
+      "problem": "A row for which buildRow throws (for example 'safety-check usage not parseable') is put back after each failure, with no retry limit and only a debug log, and it keeps counting against the held caps until stop.",
+      "impact": "Trigger: usage the transcript parser cannot read. It is bounded by the held caps and discarded at stop, so impact is wasted work and one capped slot.",
+      "recommendation": "Separate build failures from append failures and drop a row that cannot be built, logging the reason once.",
+      "status": "resolved",
+      "check_notes": "unbuildable rows are dropped once with a warn log; no retry",
+      "fix": {
+        "change": "unbuildable rows are dropped with one warn instead of retried",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classifier-usage.ts",
+      "line": 122,
+      "title": "Held-cap warning logged per dropped row",
+      "problem": "Past the held caps every further row logs a warn line with no per-session rate limit.",
+      "impact": "Trigger: more than 500 held rows for one session or 2000 overall, which needs a long stretch with no stamped hook line. The result is log noise; the client is unaffected.",
+      "recommendation": "Warn once per session and count the remaining drops.",
+      "status": "resolved",
+      "check_notes": "held-cap warning logged once per session via capWarned",
+      "fix": {
+        "change": "held-cap warning logged once per session",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/classifier-usage.ts",
+      "line": 164,
+      "title": "Stop-time discard scans files without a bound",
+      "problem": "discard calls hasHeldOwnerBatch for every held session at stop, which reads and parses the pending-owner files each time, with no limit or timeout, after the flush timeouts.",
+      "impact": "Trigger: stop with many held sessions and many pending-owner files; it could delay proxy shutdown. Reachability unconfirmed.",
+      "recommendation": "Bound the scan, or run it under the same stop timeout as the flush.",
+      "status": "resolved",
+      "check_notes": "hasHeldOwnerBatch at stop is raced against a 2s unref'd timer",
+      "fix": {
+        "change": "stop-time hasHeldOwnerBatch scan bounded to 2s",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 122,
+      "title": "Base lifecycle failure skips the classifier flush",
+      "problem": "beforeSessionTicks awaits the base lifecycle step before the store flush, so a throw there means classifier rows are not flushed on that tick; pendingWork has the same ordering.",
+      "impact": "Trigger: a Copilot lifecycle step that throws. The rows stay held and are flushed on a later tick, so the cost is a delay. Reachability unconfirmed.",
+      "recommendation": "Run the classifier flush in a finally block or independently of the base step.",
+      "status": "resolved",
+      "check_notes": "base lifecycle step wrapped in try/finally so the store flush and settle always run",
+      "fix": {
+        "change": "classifier flush and settle run in finally after the base lifecycle step",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "unknown",
+      "title": "Who runs the live checks and when",
+      "problem": "AC10 (post-release measurement), the pre-approval live 2.1.281 run and release checks 1-5 need a person on live sessions; nothing in the diff satisfies them.",
+      "impact": "No code consequence today; the spec makes the live run a condition of plan approval and the checks a condition of release.",
+      "recommendation": "Confirm who owns these checks and record the result before release.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: one usage record per safety-check call with the session's next delivery, incl. cache writes, marker; redacted when reduced",
+      "status": "pass",
+      "notes": "buildRow/flush via beforeSessionTicks; unit and plugin tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: denied tool or unfinished turn still delivered on next delivery or proxy stop",
+      "status": "pass",
+      "notes": "final tick in onProxyStop"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: compressed response usage recorded, client body unchanged",
+      "status": "pass",
+      "notes": "chunk returned unchanged; copy decoded by decodeBody"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: failed call (error status, error body, mid-stream error) records nothing",
+      "status": "pass",
+      "notes": "not_2xx and parse rejections"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: token login / no owner records nothing; unwritten record discarded and logged with reason",
+      "status": "pass",
+      "notes": "discard() logs reason at onProxyStop"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: same call delivered twice counted once",
+      "status": "pass",
+      "notes": "clock-independent event id; dedup on hold and write"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: safety-check model never changed; title-generation forcing unchanged",
+      "status": "pass",
+      "notes": "normalizer rule excludes safety-check body"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: session without safety-check calls sends identical data",
+      "status": "pass",
+      "notes": "nothing held, flush skipped"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC9: safety-check record never merged into an ordinary request",
+      "status": "pass",
+      "notes": "is_classifier_call, empty agent_id, own event id; pairing is backend"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC10 (post-release): totals match on a real auto-mode session",
+      "status": "na",
+      "notes": "process step: post-release measurement"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC11: regression tests cover recognition, usage shapes, failed calls, stamping, stable id",
+      "status": "pass",
+      "notes": "three test files cover each item"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC12: non-safety-check responses pass through unchanged, not buffered",
+      "status": "pass",
+      "notes": "only marked requests are buffered; chunk returned as is"
+    },
+    {
+      "kind": "spec",
+      "item": "Recognise: system block starts with the sentence and no tools; request never altered",
+      "status": "pass",
+      "notes": "isSafetyCheckBody"
+    },
+    {
+      "kind": "spec",
+      "item": "Bounds: 1 MiB on collected and decoded bytes, held rows capped, drop and log",
+      "status": "pass",
+      "notes": "MAX_CLASSIFIER_BODY_BYTES, maxOutputLength, held caps"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5a: records follow session even if folder excluded or analytics disabled",
+      "status": "pass",
+      "notes": "no exclusion check on classifier path"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5b: with consent not yet given, records wait with session data",
+      "status": "pass",
+      "notes": "rows ride the session's spool hooks stream"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: oversized response or too many held records drop and log without affecting client",
+      "status": "pass",
+      "notes": "too_large and held_cap"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: missing session header or message id records nothing, logs reason and request id only",
+      "status": "pass",
+      "notes": "no_session_header, no_message_id"
+    },
+    {
+      "kind": "spec",
+      "item": "Hold and write: own segment only, once a stamped hook line is spooled; lifecycle composed; failed write keeps record held",
+      "status": "pass",
+      "notes": "store.flush; lifecycle composition in constructor"
+    },
+    {
+      "kind": "spec",
+      "item": "Record: agent.usage.request with is_classifier_call, message id, stop_reason, empty agent_id, fixed timestamp",
+      "status": "pass",
+      "notes": "buildRow; observedAt fixed at observation"
+    },
+    {
+      "kind": "spec",
+      "item": "Required before plan approval: live 2.1.281 recognition and resumed-session id match",
+      "status": "na",
+      "notes": "process step: live capture by a person"
+    },
+    {
+      "kind": "spec",
+      "item": "Required before release checks 1-5",
+      "status": "na",
+      "notes": "process step: live checks outside the code change"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "3 subjects in the review range use feat(proxy): <imperative subject>; type and scope are in the allowed lists and subjects are under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "New files are kebab-case with .js import extensions; exported functions have explicit return types; no console.log, require() or any added; new files are under 500 lines (otlp.plugin.ts is 482); comments explain why"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "New log paths in otlp.plugin.ts go through sanitizeLogArgs and log reason/ids only, not bodies; decodeBody keeps maxOutputLength bounds; no X-CodeMie attribution header is added, removed or rewritten; no secrets or paths built from user input"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "All four lenses and standards ran; no blocking defects survived verification. 8 advisory findings (7 minor, 1 process question), 0 deferred, 10 dismissed as noise. Reachability was checked for the main candidates but not every one, so confidence is medium.",
+    "confidence": "medium",
+    "risk_flags": [
+      "data-contract"
+    ]
+  }
+}

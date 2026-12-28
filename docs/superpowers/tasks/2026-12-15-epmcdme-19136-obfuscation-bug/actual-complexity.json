@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 18,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the otlp-spool subsystem as a whole: a new reduction-marker module and held-file path in spool-paths, native-telemetry (reduce-before-store, settle), spool-io, spool-state, session-status, sweep, tick-processor, analytics-folder move, plus the otlp-intake plugin handler. One subsystem, several cooperating components, new abstractions (held files, durable marker)." },
+    { "dimension": "technical_risk", "reason": "Privacy-sensitive fix: prompt-reduced command text must never sit unreduced in a file an older CLI forwards. Needs fail-closed settling, crash-safe append-then-remove ordering, per-session locking, and backward compatibility with released CLIs (held-file suffix matches no listed suffix, marker survives status rewrites). No exact precedent, and the spec enumerates many edge cases (unbound, settled, protobuf drop, size cap, unremovable held file). Base L bumped to XL for the security/compliance flag." },
+    { "dimension": "file_change_estimate", "reason": "18 files changed (3 docs, 5 test files, 10 source files), which maps to XXL by file count, though the diff is only 419 insertions and 83 deletions and most files get small edits." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: the work prevents leakage of reduced prompt content to analytics (security/privacy), is fail-closed, and must stay compatible with older CLIs"
+  ],
+  "split_recommendation": null
+}

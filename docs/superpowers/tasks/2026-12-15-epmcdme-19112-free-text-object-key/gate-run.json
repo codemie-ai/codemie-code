@@ -1,0 +1,21 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19112_free-text-object-key",
+  "head": "1f65f08c3952edcfc99b1b07410930dc9fe51b66",
+  "runner": "npm",
+  "started_at": "2026-12-15T00:00:00Z",
+  "completed_at": "2026-12-15T00:01:00Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 2000, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 4000, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 3000, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 7000, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "SKIPPED", "command": "npx vitest run --project unit", "notes": "repo policy: tests only on explicit user request"},
+    {"id": "integration", "source": "guide", "status": "SKIPPED", "command": "npx vitest run --project cli", "notes": "repo policy: tests only on explicit user request"},
+    {"id": "secrets", "source": "hook", "status": "SKIPPED", "duration_ms": 0, "command": "npm run validate:secrets", "exit_code": 0, "notes": "Exited 0 but scanned nothing: 'No staged changes to scan'. It scans staged changes only and needs Docker; CI runs the Gitleaks scan unconditionally, so this is still owed. To run locally, stage the changes with Docker running."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 1000, "command": "npm run commitlint:last", "exit_code": 0, "notes": "covers HEAD~1..HEAD only"}
+  ],
+  "failures": {}
+}

@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Apply the existing per-session prompt-reduction step to the automatic session-end report written by generateSessionReport, with a content test and an optional docs line (EPMCDME-19195).",
+  "generated": "2026-12-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 1, "label": "XS" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 8,
+  "size": "XS",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "redactPayloadPerSession already exists, is tested and is used by three other routes, so the pattern is copied directly. Raised one step from XS because the change is privacy-sensitive: the decision must hold for both the global and project flags, and a throw in the step would leave no report file." },
+    { "dimension": "file_change_estimate", "reason": "session-report source and its test, plus an optional analytics report doc line and changelog entry; no new files expected." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from XS to S: security/privacy requirement (prompt, user path and branch must not reach the stored report)"
+  ],
+  "split_recommendation": null
+}

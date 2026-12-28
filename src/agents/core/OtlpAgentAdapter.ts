@@ -4,7 +4,7 @@ import { AnalyticsSourceError, CodeMieError } from '@/utils/errors.js';
 import { boundedText, maskAndBoundFields, MAX_PROMPT_CHARS } from './otlp-field-limits.js';
 import { AgentAdapterType, type CollectionPolicy, type OtlpAdapterDeps } from './types.js';
 import { resolveRepoFields, type RepoFields } from './event-fields/repo-fields.js';
-import { findAllConfigDirs, resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy } from './event-fields/identity-fields.js';
+import { findReductionScope, resolveIdentityFields, resolveProjectAtCwd, type IdentityFields, type ProjectPolicy, type ReductionScope } from './event-fields/identity-fields.js';
 import { resolveBranchStory } from './story-resolver.js';
 import { PROJECT_UNRESOLVED, stampEvidence, type EvidenceInputs } from './evidence/stamp.js';
 import { frozenProfileOf, isProxyOrigin, type EvidenceRecord } from './evidence/record-store.js';
@@ -14,6 +14,7 @@ import { clearUnresolvedStart, holdUnresolvedStart, readUnresolvedStart } from '
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { reducePrompt } from './analytics-reduction.js';
 import { reduceHookEvent } from './hook-event-keep-list.js';
+import type { ConfirmedNames } from './confirmed-names.js';
 import { isReductionOn } from '@/utils/analytics-reduction-setting.js';
 import { isReducedSession, markReducedSession } from './reduced-session.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
@@ -587,17 +588,20 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
    * once a hook of the session reduced, every later one does too, so a cwd that leaves the project cannot turn it off.
    */
   private async decideReduction(cwd: string, sessionId: string | undefined): Promise<boolean> {
-    const allDirs = async (start: string | undefined): Promise<string[]> => {
-      if (!start) return [];
+    const scopeOf = async (start: string | undefined): Promise<ReductionScope> => {
+      if (!start) return { configDirs: [], projectUnknown: false };
       try {
-        return await findAllConfigDirs(start);
+        return await findReductionScope(start);
       } catch (error) {
         logger.debug(`[${this.name}] project lookup for the reduction setting failed (${error instanceof Error ? error.name : 'error'})`);
-        return [start];
+        return { configDirs: [start], projectUnknown: false };
       }
     };
-    const [pinnedDirs, cwdDirs] = await Promise.all([allDirs(process.env['CLAUDE_PROJECT_DIR']?.trim()), allDirs(cwd)]);
-    const on = await isReductionOn({ configDirs: [...pinnedDirs, ...cwdDirs] });
+    const [pinned, atCwd] = await Promise.all([scopeOf(process.env['CLAUDE_PROJECT_DIR']?.trim()), scopeOf(cwd)]);
+    const on = await isReductionOn({
+      configDirs: [...pinned.configDirs, ...atCwd.configDirs],
+      projectUnknown: pinned.projectUnknown || atCwd.projectUnknown
+    });
     if (!sessionId) return on;
     if (on) {
       await markReducedSession(this.name, sessionId);
@@ -641,12 +645,20 @@ export abstract class OtlpAgentAdapter<TInput = unknown, TBlockOutput = Record<s
     };
     // The one event_id call site: over the pre-reduction payload.
     event['event_id'] = this.buildEventId(event, limited, String(event['timestamp']), { reduced: ctx.reduced });
-    return ctx.reduced ? this.reduceEvent(event) : event;
+    return ctx.reduced ? this.reduceEvent(event, this.confirmedNames(event['type'], hookEvent)) : event;
   }
 
   /** Last step with reduction on: stamp the decision, then reduce the event as every other producer does. */
-  private reduceEvent(event: Record<string, unknown>): Record<string, unknown> {
-    return reduceHookEvent({ ...event, analytics_reduction: true });
+  private reduceEvent(event: Record<string, unknown>, confirmed?: ConfirmedNames): Record<string, unknown> {
+    return reduceHookEvent({ ...event, analytics_reduction: true }, confirmed);
+  }
+
+  /**
+   * The skill and agent names of an event the subclass can prove real, so reduction keeps them even with a space in
+   * them. `type` is the resolved wire type, `hookEvent` the payload as the subclass returned it. Default: none.
+   */
+  protected confirmedNames(_type: unknown, _hookEvent: Record<string, unknown>): ConfirmedNames | undefined {
+    return undefined;
   }
 
   /**
