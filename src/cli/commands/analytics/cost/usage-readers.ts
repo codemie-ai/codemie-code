@@ -433,6 +433,16 @@ function oneHourWrites(parsed: ParsedSession): Map<string, number> {
 }
 
 /**
+ * True when a `result` line carries non-zero usage, i.e. when {@link readClaudeSdkResult} returns a
+ * rollup. Stops at the first such line, so callers that need only this answer skip the full read.
+ */
+function hasSdkRollup(parsed: ParsedSession): boolean {
+  return (messagesOf(parsed) as ClaudeSdkResult[]).some(
+    (raw) => raw.type === 'result' && !!raw.modelUsage && sdkUsageSnapshot(raw.modelUsage).size > 0
+  );
+}
+
+/**
  * Claude-3p / Agent SDK transcripts (Claude Desktop local-agent mode, audit.jsonl)
  * emit `result` lines carrying an authoritative `modelUsage` rollup. Summing the
  * streamed assistant turns over-counts cache reads (and some turns carry no usage at
@@ -443,6 +453,9 @@ function oneHourWrites(parsed: ParsedSession): Map<string, number> {
  * assistant lines (see {@link oneHourWrites}). Returns null when no `result` line has non-zero usage.
  */
 function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
+  if (!hasSdkRollup(parsed)) {
+    return null;
+  }
   const out: UsageMap = new Map();
   const backendIds = backendModelIds(parsed);
   // Rename only here: reset detection has to compare the original keys.
@@ -466,9 +479,6 @@ function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
     current = snapshot;
   }
   addSegment(current);
-  if (out.size === 0) {
-    return null;
-  }
   const writes1h = oneHourWrites(parsed);
   for (const [model, usage] of out) {
     const cacheCreation1h = Math.max(usage.cacheCreation1h, findByModelName(writes1h, model) ?? 0);
@@ -1114,8 +1124,8 @@ export function gatherUsageDeduped(
     // session's own slice.
     // Only trust it when this session is the sole owner of its log file (allowRollup); when
     // unsafe, fall through to the windowed per-message path below instead.
-    const sdkRollup = readClaudeSdkResult(parsed);
-    if (allowRollup && sdkRollup) {
+    const sdkRollup = allowRollup ? readClaudeSdkResult(parsed) : null;
+    if (sdkRollup) {
       return sdkRollup; // authoritative SDK rollup
     }
     const out: UsageMap = new Map();
@@ -1126,7 +1136,7 @@ export function gatherUsageDeduped(
     // per-message records to fall back to, reports 0 usage here rather than double-counting
     // the rollup across its siblings — the safer of two wrong answers (CR-002), but previously
     // silent. Surface it so a real loss of billed usage isn't invisible.
-    if (!allowRollup && sdkRollup && out.size === 0) {
+    if (!allowRollup && out.size === 0 && hasSdkRollup(parsed)) {
       // logger.warn, not debug: this is a real loss of billed usage for this session (reported
       // as $0), not a routine/expected condition — it must be visible without debug logging on.
       logger.warn(
@@ -1169,7 +1179,7 @@ export function gatherDedupedUsageRecords(
   if (a !== 'claude' && a !== 'claude-acp' && a !== 'claude-desktop') {
     return []; // gemini/opencode/etc — no per-turn series
   }
-  if (allowRollup && readClaudeSdkResult(parsed)) {
+  if (allowRollup && hasSdkRollup(parsed)) {
     return []; // authoritative rollup carries no per-message order
   }
   return takeUnseenRecords(withinWindow(extractClaudeUsageRecords(parsed), windowEnd), seen);
