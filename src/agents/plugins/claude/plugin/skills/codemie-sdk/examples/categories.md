@@ -1,6 +1,6 @@
 # Categories Examples
 
-> **Note:** Categories can only be used for **assistants**. Set a category on an assistant via the `categories` field (array of category IDs) when creating or updating.
+> **Note:** Set a category on an assistant or a skill via the `categories` field (array of category IDs) when creating or updating. For skills, `codemie sdk skills list-categories` returns the same ids.
 
 ## List
 
@@ -66,7 +66,7 @@ codemie sdk assistant-categories get <id>
 codemie sdk assistant-categories delete <id>
 ```
 
-Admin access required. Fails with **409** if any assistants are still assigned to this category — reassign or remove those assistants first.
+Admin access required. Fails with **409** if any assistants, workflows, hosted apps or skills (private ones included) still use this category — reassign or remove them first.
 
 ## Using Categories with Assistants
 

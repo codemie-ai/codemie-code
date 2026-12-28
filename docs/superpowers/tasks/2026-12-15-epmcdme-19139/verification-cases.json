@@ -1,0 +1,356 @@
+{
+  "schema": 1,
+  "ticket": "worktree-reduction",
+  "generated": "2026-12-15T18:07:19.572Z",
+  "budget": {
+    "cap": 15,
+    "planned": 11,
+    "candidates": 13
+  },
+  "cases": [
+    {
+      "id": "worktree-reduction_TC_001",
+      "title": "Nested worktree follows main checkout reduction setting (reported steps)",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has analytics.promptReduction true, uncommitted"
+      ],
+      "steps": [
+        {
+          "action": "add a nested linked worktree under .claude/worktrees/feat; confirm .codemie is absent in it",
+          "expected": "worktree has no project config of its own"
+        },
+        {
+          "action": "evaluate the hook reduction decision from the main checkout and from the nested worktree",
+          "expected": "both resolve reduction on"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist: findAllConfigDirs + isReductionOn with the hook inputs (cwd and CLAUDE_PROJECT_DIR)",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_002",
+      "title": "Sibling worktree follows main checkout reduction setting",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has reduction on"
+      ],
+      "steps": [
+        {
+          "action": "add a sibling linked worktree next to the repo",
+          "expected": "sibling has no project config"
+        },
+        {
+          "action": "evaluate the reduction decision from the sibling worktree",
+          "expected": "reduction on"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_003",
+      "title": "Subfolder of a nested worktree is reduced too",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has reduction on"
+      ],
+      "steps": [
+        {
+          "action": "evaluate the reduction decision from a subfolder of the nested worktree",
+          "expected": "reduction on"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_004",
+      "title": "Main checkout without a project config keeps worktrees off",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "isolated HOME with no global config",
+        "main checkout has no .codemie directory"
+      ],
+      "steps": [
+        {
+          "action": "create nested and sibling worktrees",
+          "expected": "worktrees created"
+        },
+        {
+          "action": "evaluate the reduction decision from main, nested and sibling",
+          "expected": "all three off; no extra config dir appended"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_005",
+      "title": "Main checkout config with reduction explicitly off keeps worktrees off",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has analytics.promptReduction false"
+      ],
+      "steps": [
+        {
+          "action": "evaluate the reduction decision from nested and sibling",
+          "expected": "both off"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_006",
+      "title": "Plain repository without a worktree is unchanged",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME",
+        "plain git repo with no linked worktree"
+      ],
+      "steps": [
+        {
+          "action": "with the project config on, evaluate from root and a subfolder",
+          "expected": "on, config dirs hold only the repo"
+        },
+        {
+          "action": "with the project config off or absent, evaluate",
+          "expected": "off"
+        },
+        {
+          "action": "resolve the main checkout of a plain repo and of a submodule checkout",
+          "expected": "undefined for both"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist; config dirs list compared with the repo root",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_007",
+      "title": "Unreadable main checkout config fails closed in a worktree",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config is malformed JSON"
+      ],
+      "steps": [
+        {
+          "action": "evaluate the reduction decision from the nested worktree",
+          "expected": "reduction on (unreadable counts as on), no throw"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_008",
+      "title": "Non-git directory stays fail-safe",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME",
+        "directory outside any git repository"
+      ],
+      "steps": [
+        {
+          "action": "evaluate with no config",
+          "expected": "off, no throw"
+        },
+        {
+          "action": "evaluate with a project config on in the directory",
+          "expected": "on, no throw"
+        },
+        {
+          "action": "resolve the main checkout of the directory",
+          "expected": "undefined"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_009",
+      "title": "Git failure leaves a worktree exactly as before the fix",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has reduction on"
+      ],
+      "steps": [
+        {
+          "action": "run the probe in the nested worktree with a PATH holding no git",
+          "expected": "no throw, off (as before the fix), no main checkout dir"
+        },
+        {
+          "action": "break the worktree gitdir pointer (point .git at a missing directory) and run the probe",
+          "expected": "no throw, off"
+        }
+      ],
+      "verification": {
+        "approach": "node probe against dist; main checkout resolver returns undefined",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_010",
+      "title": "codemie setup reduction step in a worktree reports the main checkout setting",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has reduction on, global config absent"
+      ],
+      "steps": [
+        {
+          "action": "run the setup reduction step in the nested worktree",
+          "expected": "Current line ends with \"main checkout on\" and the \"already hidden here through the main checkout\" note"
+        },
+        {
+          "action": "run it in the sibling worktree",
+          "expected": "same note"
+        },
+        {
+          "action": "run it in the main checkout",
+          "expected": "no \"main checkout\" wording"
+        }
+      ],
+      "verification": {
+        "approach": "dist runAnalyticsReductionStep with closed stdin, stdout captured",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "worktree-reduction_TC_011",
+      "title": "codemie setup in a worktree whose main checkout is off says so",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "isolated HOME and CODEMIE_HOME in a temp dir",
+        "git repo whose .gitignore lists .codemie/",
+        "main checkout project config has reduction off"
+      ],
+      "steps": [
+        {
+          "action": "run the setup reduction step in the nested worktree",
+          "expected": "\"main checkout off\" shown, no \"already hidden\" note"
+        }
+      ],
+      "verification": {
+        "approach": "dist runAnalyticsReductionStep",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}
