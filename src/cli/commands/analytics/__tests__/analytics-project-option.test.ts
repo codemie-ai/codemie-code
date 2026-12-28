@@ -35,6 +35,24 @@ describe('analytics --project option', () => {
     expect(projectFilterLabel(options.project)).toBe('all');
   });
 
+  // @case analytics-repeated-project-option_TC_006
+  it('keeps analytics view --project single-valued', () => {
+    const view = createAnalyticsCommand().commands.find((command) => command.name() === 'view');
+    expect(view).toBeDefined();
+
+    const help = view!.helpInformation();
+    const entry = help.slice(help.indexOf('--project'), help.indexOf('--branch')).replace(/\s+/g, ' ');
+    expect(entry).toContain('--project <path>');
+    expect(entry).not.toContain('(repeatable)');
+
+    // Parse a repeated --project through the real command: the later value replaces the earlier one.
+    view!.exitOverride();
+    view!.action(() => undefined);
+    view!.parse(['--input', 'export.json', '--project', '/a', '--project', '/b'], { from: 'user' });
+    expect(view!.opts().project).toBe('/b');
+    expect(Array.isArray(view!.opts().project)).toBe(false);
+  });
+
   it('redacts a multi-pattern project filter label', async () => {
     const payload = {
       meta: { projectFilter: projectFilterLabel(['/a', '/b']) },

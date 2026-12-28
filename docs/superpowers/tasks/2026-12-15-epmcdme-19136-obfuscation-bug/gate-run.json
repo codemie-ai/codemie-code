@@ -1,0 +1,87 @@
+{
+  "schema": 1,
+  "branch": "fix/EPMCDME-19136-obfuscation-bug",
+  "head": "dd3dd89f48b0583fb0847cbee5c2abfdba12bc7b",
+  "runner": "npm",
+  "started_at": "2026-12-15T17:34:54Z",
+  "completed_at": "2026-12-15T17:39:26Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1360,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3133,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3624,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7590,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "prices-check",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 367,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "Not in the guide gate list but run by npm run ci (package.json); added from CI/package scripts."
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 169015,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 62881,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 641,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output 'No staged changes to scan' (script scans staged changes only; the committed range was not scanned). CI runs the secrets-detection workflow unconditionally; to run locally, stage changes then run npm run validate:secrets (needs Docker)."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 406,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    }
+  ],
+  "failures": {}
+}

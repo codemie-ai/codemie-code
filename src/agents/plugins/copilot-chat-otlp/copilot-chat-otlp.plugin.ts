@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { keyedDigest } from '@/agents/core/analytics-event-key.js';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
+import type { ConfirmedNames } from '@/agents/core/confirmed-names.js';
 import { reducePrompt } from '@/agents/core/analytics-reduction.js';
 import { ensureCodeMieSsoAuth, type AuthGateResult } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { describeLogin, type DetachedLoginOutcome } from '@/providers/plugins/sso/sso.detached-login.js';
@@ -131,6 +132,11 @@ export class CopilotChatOtlpPlugin extends OtlpAgentAdapter<CopilotChatHookInput
     const prompt = hookEvent['prompt'];
     // No prompt is no prompt body, as in the base class: never the fixed phrase, which the backend would take as one.
     return typeof prompt === 'string' && prompt !== '' ? reducePrompt(prompt, { commandName: '' }) : '';
+  }
+
+  /** `agent_type` is written by VS Code itself, the type of an agent that runs or ran; no event carries a skill name. */
+  protected override confirmedNames(): ConfirmedNames {
+    return { fields: new Set(['agent_type']) };
   }
 
   protected resolveEventType(event: Record<string, unknown>): string {
