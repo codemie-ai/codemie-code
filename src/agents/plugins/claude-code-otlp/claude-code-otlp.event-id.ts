@@ -84,3 +84,11 @@ export function buildClaudeEventId(
     EVENT_ID_TEMPLATES[type]?.(payload, options.reduced) ?? contentKey({ ...payload, timestamp }, options.reduced);
   return `${type}:${str(event['session_id'])}:${discriminator}`;
 }
+
+/**
+ * The `event_id` of a safety-check usage row recorded by the proxy: one per upstream message, independent of time and
+ * content, so a row written again (a retry after a failed append) dedups instead of counting twice.
+ */
+export function buildClassifierEventId(sessionId: string, messageId: string): string {
+  return `agent.usage.request:${sessionId}:classifier:${messageId}`;
+}

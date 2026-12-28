@@ -38,6 +38,7 @@ import { ProxyPlugin, PluginContext, ProxyInterceptor } from './types.js';
 import { ProxyContext } from '../proxy-types.js';
 import { logger } from '../../../../../utils/logger.js';
 import { CLAUDE_DESKTOP, VSCODE_CLAUDE_CODE } from '../proxy-clients.js';
+import { isSafetyCheckBody } from './otlp-spool/classifier-response.js';
 
 interface BackgroundRequestRule {
   /** Short identifier for logging — not user-facing. */
@@ -76,7 +77,7 @@ function systemPromptText(body: Record<string, unknown>): string {
 const BACKGROUND_REQUEST_RULES: readonly BackgroundRequestRule[] = [
   {
     name: 'claude-code-title-gen',
-    matches: (body) => systemPromptText(body).includes('sentence-case title'),
+    matches: (body) => !isSafetyCheckBody(body) && systemPromptText(body).includes('sentence-case title'),
     resolveForcedModel: resolveHaikuModel,
   },
 ];

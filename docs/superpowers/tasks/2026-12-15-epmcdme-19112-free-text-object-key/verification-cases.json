@@ -1,0 +1,134 @@
+{
+  "schema": 1,
+  "ticket": "EPMCDME-19112",
+  "generated": "2026-12-15T14:30:00Z",
+  "budget": { "cap": 15, "planned": 9, "candidates": 9 },
+  "cases": [
+    {
+      "id": "EPMCDME-19112_TC_001",
+      "title": "Free-text keys in skills, tools and agents become REDACTED:<FIELD>",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC10"],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce an agent.session.summary with a free-text key in skills, tools and agents (one upper-cased) through the built hook-event reducer", "expected": "keys become REDACTED:SKILLS, REDACTED:TOOLS, REDACTED:AGENTS with counts kept, the identifier key Read is kept, and no fragment of the free text (any case) appears anywhere in the output" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, assert on the reduced output", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_002",
+      "title": "Plugin-namespaced real names stay verbatim",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC4"],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce an agent.session.summary whose skills, tools and agents hold codemie:msgraph, superpowers:brainstorming, a/b@1.2+x, an MCP tool name and general-purpose", "expected": "the three maps are returned unchanged" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, compare maps with the input", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_003",
+      "title": "Colliding free-text keys sum their counts",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce skills holding two different free-text keys (counts 2 and 5) and one real name", "expected": "one REDACTED:SKILLS key with count 7, the real name unchanged, no key text" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, assert on the reduced output", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_004",
+      "title": "Colliding free-text keys merge objects and concatenate arrays",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce tools with two free-text keys holding objects and models with two free-text keys holding arrays", "expected": "objects merge with numbers summed, arrays concatenate, nested free-text keys are redacted and no key text remains" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, assert on the reduced output", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_005",
+      "title": "__proto__ and constructor keys stay own entries",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce a JSON-parsed skills map with an own __proto__ key and a constructor key", "expected": "both stay own properties of the reduced map and Object.prototype is not polluted" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, check own properties and a clean prototype", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_006",
+      "title": "Free-text top-level key of tool_parameters JSON is redacted through the OTLP JSON reduction",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC10"],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce an OTLP JSON log record whose tool_parameters attribute holds a JSON object with a free-text key, a skill_name and prose values", "expected": "the key becomes REDACTED:KEY, skill_name is kept, no key or value text remains" }
+      ],
+      "verification": { "approach": "node script over reduceOtlpJsonRecord, parse the inner JSON and assert", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_007",
+      "title": "Top-level free-text key of a record becomes REDACTED:KEY",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduceRecord a record with two free-text keys and a kept session_id", "expected": "one REDACTED:KEY entry, session_id kept, no key text" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, assert on the reduced output", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_008",
+      "title": "Identifier key length boundary and punctuation",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce skills keys of 128 characters, 129 characters, a name with spaces, a Cyrillic key, a,b and an empty key", "expected": "the 128-character key is kept, the other five collapse into REDACTED:SKILLS with a summed count" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, assert on the reduced output", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "EPMCDME-19112_TC_009",
+      "title": "Placeholders for values under rejected keys do not embed the key",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC10"],
+      "preconditions": ["dist built at HEAD"],
+      "steps": [
+        { "action": "reduce nested objects and arrays under free-text keys, a string value under a free-text key and a free-text title", "expected": "no fragment of the key appears in the output and a real nested identifier key is kept" }
+      ],
+      "verification": { "approach": "node script over the dist reducers, search the serialised output for key fragments", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    }
+  ]
+}

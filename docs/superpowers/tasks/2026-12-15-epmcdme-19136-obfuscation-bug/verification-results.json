@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "head": "dd3dd89f48b0583fb0847cbee5c2abfdba12bc7b",
+  "app": {
+    "started_by_step": true,
+    "start_command": "node dist/bin/proxy-daemon.js --mode local --gateway-key <redacted> --state-file <isolated home>/proxy-daemon.json --port <free port>",
+    "base_url": "http://127.0.0.1:59533",
+    "pid": 56252,
+    "pgid": 56252,
+    "port": 59533,
+    "compose_services": [],
+    "stopped": true
+  },
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    {
+      "id": "obfuscation-bug_TC_001",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "hook=202 logs=200 traces=200; files: <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.otel_traces.ndjson, <id>.reduction, <id>.status; old-named stream files: .otel_logs.ndjson,.otel_traces.ndjson; files in home containing the command text: 0",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_001/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_002",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "before hook: <id>.otel_logs.ndjson.held, <id>.status (old-named stream files readable: 0, listed by old CLI via status: true); after reduced hook: <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.reduction, <id>.status; stream has 1 reduced line(s), raw text in home: 0 file(s)",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_002/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_003",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "protobuf before hook -> <id>.otel_traces.bin.held, <id>.status; after reduced hook -> <id>.hooks.ndjson, <id>.reduction, <id>.status; protobuf after decision -> <id>.hooks.ndjson, <id>.reduction, <id>.status (no .bin, no .held expected)",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_003/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_004",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "held before hook: <id>.otel_logs.ndjson.held, <id>.status; after unstamped hook: <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.status (released unchanged: true); after post-hook exports: <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.otel_traces.bin, <id>.status; JSON stored raw: true, protobuf stored raw: true",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_004/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_005",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "status before: reduction=true; after old-CLI rewrite: reduction=undefined, reductionScanned=undefined, projectScanned=true; marker kept: true; exports then -> files: <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.reduction, <id>.status; raw text in home: 0",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_005/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_006",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "held first: true; stream lines=2; time order=1000<2000; raw text in home: 0",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_006/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_007",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "snapshots: [0] <id>.otel_logs.ndjson.held,<id>.otel_traces.bin.held,<id>.status -> [1] <id>.otel_logs.ndjson,<id>.reduction,<id>.status -> [2] ; released reduced: true; raw text in any old-named file at any poll: false; protobuf became .bin: false; session gone: true",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_007/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_008",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "snapshots: <id>.otel_logs.ndjson.held,<id>.status -> <id>.otel_logs.ndjson,<id>.status; released unchanged: true",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_008/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_009",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "moved: true; analytics/sessions files: <id>.hooks.jsonl, <id>.otel_logs.jsonl; logs reduced: true; files in home containing the command text: 0; spool leftovers: none",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_009/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_010",
+      "layer": "e2e_api",
+      "result": "passed",
+      "observed": "A(reduced): <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.reduction, <id>.status; stored reduced=true; B(off): <id>.hooks.ndjson, <id>.otel_logs.ndjson, <id>.status; stored raw=true; C(undecided): <id>.otel_logs.ndjson.held, <id>.status; A's text anywhere in spool: 0",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_010/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "results: json=stored, protobuf=dropped; status after old-CLI rewrite: reduction=undefined, readStatus restores reduction=true; later json=stored, protobuf=dropped; old-readable streams: .otel_logs.ndjson (raw text: none); undecided session: held, old-readable streams: 0; orphan marker listed as session: old=false new=false; spool=<home>/proxy/otlp-spool",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_011/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "after 1st settle: held data appended 1x, held file size 0; after 2nd settle: 1x (existing record kept: true)",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_012/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "first 17 MB export: held; second: dropped; held file 17.0 MiB (cap 32 MiB)",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_013/observed.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "obfuscation-bug_TC_014",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "tick before the bound: still held=true; tick after the bound with reduction on: files [<id>.otel_logs.ndjson, <id>.reduction, <id>.status], stream reduced=true, protobuf dropped=true; reduction off: released unchanged=true",
+      "evidence": [
+        "evidence.local/obfuscation-bug_TC_014/observed.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}

@@ -2,6 +2,7 @@ import type { CopilotEvent, CopilotShutdownData } from '@/agents/plugins/copilot
 import { extractCopilotToolActivity, type OpenToolCall } from '@/agents/plugins/copilot-cli/copilot-cli.tool-activity.js';
 import { extractSlashCommand, isSubagentPrompt } from '@/agents/plugins/copilot-cli/copilot-cli.constants.js';
 import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
+import { copilotCliConfirmedNames } from './copilot-cli-otlp.confirmed-names.js';
 import { buildUsageRows, stableEventId, USAGE_REQUEST_EVENT_TYPE, type PendingMessage } from './copilot-cli-otlp.request-usage.js';
 import { buildUnhookedToolEvents } from './copilot-cli-otlp.unhooked-tools.js';
 import { priceMetaDiscriminator, type PriceMeta } from '@/utils/price-meta.js';
@@ -283,6 +284,6 @@ export function buildDeferredUsageEvents(
 
   const merged = outgoing.map((event) => ({ ...common, ...event }));
   return reduced
-    ? merged.map((event) => reduceHookEvent({ ...event, analytics_reduction: true }))
+    ? merged.map((event) => reduceHookEvent({ ...event, analytics_reduction: true }, copilotCliConfirmedNames((event as Record<string, unknown>)['type'])))
     : merged;
 }

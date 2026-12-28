@@ -212,11 +212,13 @@ async function verifyInstallation(
 			);
 
 			// Run version check command (e.g., 'claude --version')
-			// If verifyCommand is a path, use shell to resolve ~ and execute
-			const useShell = verifyCommand.includes('/') || verifyCommand.includes('\\');
+			// Only non-absolute paths (~, relative) need a shell; an absolute path must not
+			// use one, because the shell would split it at spaces
+			const isPath = verifyCommand.includes('/') || verifyCommand.includes('\\');
+			const useShell = isPath && !(isWindows ? path.win32 : path.posix).isAbsolute(verifyCommand);
 			const result = await exec(verifyCommand, ['--version'], {
 				timeout: 5000, // 5 second timeout for version check
-				shell: useShell, // Use shell for path-based commands to resolve ~
+				shell: useShell, // Shell only for non-absolute paths, to resolve ~
 			});
 
 			if (result.code === 0 && result.stdout) {
