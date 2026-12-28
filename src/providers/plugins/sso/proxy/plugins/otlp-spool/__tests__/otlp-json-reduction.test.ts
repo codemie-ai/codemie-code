@@ -85,3 +85,34 @@ describe('native attributes keep the ids the backend joins on', () => {
     expect(out).not.toContain('REDACTED');
   });
 });
+
+describe('native names the model writes (EPMCDME-19112)', () => {
+  const reduceAttrs = (attrs: Record<string, string>): Record<string, string> => {
+    const attributes = Object.entries(attrs).map(([key, v]) => ({ key, value: { stringValue: v } }));
+    const out = JSON.parse(reduceOtlpJsonRecord(JSON.stringify({ spans: [{ attributes }] })) as string) as {
+      spans: { attributes: { key: string; value: { stringValue: string } }[] }[];
+    };
+    return Object.fromEntries(out.spans[0].attributes.map((a) => [a.key, a.value.stringValue]));
+  };
+
+  it('replaces free text in subagent_type and skill_name, also inside tool_parameters', () => {
+    const out = reduceAttrs({
+      subagent_type: 'inspect the HIDDEN budget',
+      skill_name: 'review the HIDDEN contract',
+      tool_parameters: JSON.stringify({ skill_name: 'review the HIDDEN contract', mcp_tool_name: 'search' }),
+    });
+    expect(out).toEqual({
+      subagent_type: 'REDACTED:SUBAGENT-TYPE',
+      skill_name: 'REDACTED:SKILL-NAME',
+      tool_parameters: JSON.stringify({ skill_name: 'REDACTED:SKILL-NAME', mcp_tool_name: 'search' }),
+    });
+  });
+
+  it('keeps identifier-like names, and the names Claude Code writes for what really ran', () => {
+    const attrs = {
+      subagent_type: 'sdlc-factory:plan-writer', skill_name: '', tool_parameters: JSON.stringify({ skill_name: 'codemie:msgraph' }),
+      'skill.name': 'my skill', 'agent.name': 'my reviewer', agent_type: 'my reviewer',
+    };
+    expect(reduceAttrs(attrs)).toEqual(attrs);
+  });
+});
