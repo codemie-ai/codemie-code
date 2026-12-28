@@ -1,0 +1,91 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18320_fix-local-profile-overwrite-on-global-profile-update",
+  "head": "85c2b37cd0badfb7d58d5fc67fb28ac52ca650f8",
+  "runner": "npm",
+  "started_at": "2026-12-24T11:06:12.430253Z",
+  "completed_at": "2026-12-24T11:06:12.430253Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1334,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 25887,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8449,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 14150,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 165483,
+      "command": "npx vitest run --project unit --maxWorkers=4",
+      "exit_code": 1,
+      "notes": "1 failed of 17713: hook.session-delivery.test.ts (2 s budget log assertion). Passes in isolation (199/199); likely load-sensitive timing, file not in diff."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 87680,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "1 failed: tests/integration/completion/documented-setup.test.ts expects '_python_argcomplete_global'; fails in isolation too; local bash-completion env, file not in diff. Reported by user: same failure reproduced on upstream/main in EPMCDME-18529, pre-existing WSL2 env issue (not verified by this run); status left FAIL."
+    },
+    {
+      "id": "orca-plugin",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 670,
+      "command": "npm run test:orca-plugin",
+      "exit_code": 0
+    },
+    {
+      "id": "secrets",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 777,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Output: 'No staged changes to scan'; nothing scanned. Stage changes or run gitleaks over the range; CI scans unconditionally."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 259,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    }
+  ],
+  "failures": {
+    "unit": "FAIL hook.session-delivery.test.ts > SessionStart source=clear closes the previous generation > a delivery slower than the 2 s budget is cut...\nAssertionError: expected false to be true (hook.session-delivery.test.ts:2550)\nTest Files 1 failed | 904 passed (905); Tests 1 failed | 17677 passed",
+    "integration": "FAIL documented-setup.test.ts > documented bash completion setup > a new shell loads the file on first completion...\nAssertionError: expected [ '_comp_complete_load', ... ] to include '_python_argcomplete_global' (documented-setup.test.ts:234)\nTest Files 1 failed | 85 passed (90); Tests 1 failed | 762 passed"
+  }
+}

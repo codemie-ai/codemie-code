@@ -1,0 +1,202 @@
+{
+  "schema": 1,
+  "ticket": "setup-update-profile-scope",
+  "generated": "2026-12-24T12:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 6,
+    "candidates": 6
+  },
+  "cases": [
+    {
+      "id": "setup-update-profile-scope_TC_001",
+      "title": "Updating a global profile leaves the project's local config unchanged",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1",
+        "AC2"
+      ],
+      "preconditions": [
+        "isolated HOME and temp project dir with fabricated profiles",
+        "built dist used",
+        "global profile g; local profiles p and q with assistants, workspace and analytics keys"
+      ],
+      "steps": [
+        {
+          "action": "resolve the save location for g from the project dir",
+          "expected": "global"
+        },
+        {
+          "action": "save the updated g",
+          "expected": "g is updated in the global config"
+        },
+        {
+          "action": "compare the local file with its pre-update bytes",
+          "expected": "identical"
+        }
+      ],
+      "verification": {
+        "approach": "byte-compare local file, read global profile model",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs the built CLI code against fabricated config in an isolated HOME"
+      }
+    },
+    {
+      "id": "setup-update-profile-scope_TC_002",
+      "title": "Updating the local profile saves locally and leaves global config unchanged",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "isolated HOME and temp project dir with fabricated profiles",
+        "built dist used",
+        "local profiles p and q; global profile g"
+      ],
+      "steps": [
+        {
+          "action": "resolve the save location for p",
+          "expected": "local"
+        },
+        {
+          "action": "save the updated p to the project config",
+          "expected": "p updated locally"
+        },
+        {
+          "action": "compare the global file with its pre-update bytes",
+          "expected": "identical"
+        }
+      ],
+      "verification": {
+        "approach": "byte-compare global file, read local profile model",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs the built CLI code against fabricated config in an isolated HOME"
+      }
+    },
+    {
+      "id": "setup-update-profile-scope_TC_003",
+      "title": "Updating one of several local profiles keeps the others and unrelated keys",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "isolated HOME and temp project dir with fabricated profiles",
+        "built dist used",
+        "local profiles p and q plus assistants, skills, analytics keys"
+      ],
+      "steps": [
+        {
+          "action": "update p through the project save",
+          "expected": "q still present, assistants, skills and analytics unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "compare keys of local file before and after",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs the built CLI code against fabricated config in an isolated HOME"
+      }
+    },
+    {
+      "id": "setup-update-profile-scope_TC_004",
+      "title": "Local file with no profiles never receives a global profile",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC5"
+      ],
+      "preconditions": [
+        "isolated HOME and temp project dir with fabricated profiles",
+        "built dist used",
+        "local file holds only analytics and assistants; global profile g"
+      ],
+      "steps": [
+        {
+          "action": "resolve the save location for g",
+          "expected": "global"
+        },
+        {
+          "action": "save the updated g",
+          "expected": "local file bytes identical, no profiles key gains an entry"
+        }
+      ],
+      "verification": {
+        "approach": "byte-compare local file",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs the built CLI code against fabricated config in an isolated HOME"
+      }
+    },
+    {
+      "id": "setup-update-profile-scope_TC_005",
+      "title": "Same name in both scopes resolves to local",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated HOME and temp project dir with fabricated profiles",
+        "built dist used",
+        "profile g exists in both scopes"
+      ],
+      "steps": [
+        {
+          "action": "resolve the save location for g",
+          "expected": "local"
+        }
+      ],
+      "verification": {
+        "approach": "compare returned location",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs the built CLI code against fabricated config in an isolated HOME"
+      }
+    },
+    {
+      "id": "setup-update-profile-scope_TC_006",
+      "title": "Setup command still loads and exposes its options from the built CLI",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "built dist used",
+        "isolated HOME"
+      ],
+      "steps": [
+        {
+          "action": "run the CLI setup command with --help",
+          "expected": "exit code 0 and usage printed"
+        }
+      ],
+      "verification": {
+        "approach": "exit code and output",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "runs the built CLI code against fabricated config in an isolated HOME"
+      }
+    }
+  ]
+}

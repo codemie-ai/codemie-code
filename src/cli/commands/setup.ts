@@ -138,7 +138,7 @@ async function runSetupWizard(force?: boolean): Promise<void> {
         isUpdate = true;
         console.log(chalk.white(`\nUpdating profile: ${chalk.cyan(profileName)}\n`));
 
-        storageLocation = await updateStorageLocation(process.cwd());
+        storageLocation = await updateStorageLocation(process.cwd(), selectedProfile);
       } else {
         // Adding new profile - ask where to store it
         console.log(chalk.white('\nConfiguring new profile...\n'));
@@ -516,14 +516,14 @@ interface ReductionContext {
 }
 
 /**
- * Where "Update an existing profile" saves: the project config when it holds at least one profile, else the global
- * config. A project file without profiles (only the analytics setting, or only registered assistants) never receives
- * a global profile (EPMCDME-17748).
+ * Where "Update an existing profile" saves: the scope where the selected profile lives (local wins when the name is
+ * in both scopes). A project file without profiles (only the analytics setting, or only registered assistants) never
+ * receives a global profile (EPMCDME-17748).
  */
-export async function updateStorageLocation(workingDir: string): Promise<'local' | 'global'> {
+export async function updateStorageLocation(workingDir: string, profileName: string): Promise<'local' | 'global'> {
   if (!(await ConfigLoader.hasLocalProfileStore(workingDir))) return 'global';
   const profiles = await ConfigLoader.listProfiles(workingDir);
-  return profiles.some((p) => p.source === 'local') ? 'local' : 'global';
+  return profiles.some((p) => p.name === profileName && p.source === 'local') ? 'local' : 'global';
 }
 
 interface ReductionProgress {
