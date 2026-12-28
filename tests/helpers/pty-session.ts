@@ -17,6 +17,8 @@ export interface PtySession {
   exit(timeoutMs?: number): Promise<void>;
   /** Return a snapshot of all lines received from the PTY so far. */
   lines(): string[];
+  /** The exit code once the process has exited, else null. */
+  exitCode(): number | null;
 }
 
 interface Waiter {
@@ -42,6 +44,10 @@ export function spawnPty(
   const allLines: string[] = [];
   const waiters: Waiter[] = [];
   let tail = '';
+  let exitCode: number | null = null;
+  proc.onExit((event) => {
+    exitCode = event.exitCode;
+  });
 
   proc.onData((raw) => {
     const chunk = stripAnsi(raw);
@@ -133,6 +139,10 @@ export function spawnPty(
 
     lines(): string[] {
       return [...allLines];
+    },
+
+    exitCode(): number | null {
+      return exitCode;
     },
   };
 }
