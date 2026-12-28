@@ -25,6 +25,8 @@ export interface IsolatedRunOptions {
   env?: Record<string, string>;
   /** Directory put in front of PATH, e.g. to stand in for a CLI the machine may not have. */
   pathPrefix?: string;
+  /** The bin script to run, default `./bin/codemie.js`; e.g. `./bin/codemie-claude.js` for a per-agent shortcut. */
+  entry?: string;
 }
 
 export interface IsolatedHomes {
@@ -69,7 +71,7 @@ export function runIsolatedCli(
     const pathKey = Object.keys(env).find((key) => key.toUpperCase() === 'PATH') ?? 'PATH';
     env[pathKey] = `${options.pathPrefix}${delimiter}${env[pathKey] ?? ''}`;
   }
-  const result = spawnSync(process.execPath, [resolve('./bin/codemie.js'), ...args], {
+  const result = spawnSync(process.execPath, [resolve(options.entry ?? './bin/codemie.js'), ...args], {
     cwd: options.cwd,
     input: options.input ?? '',
     encoding: 'utf-8',
