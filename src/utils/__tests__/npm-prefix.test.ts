@@ -153,6 +153,59 @@ describe('npm-prefix', () => {
     });
   });
 
+  describe('getNpmGlobalConfigArgs', () => {
+    beforeEach(() => {
+      vi.resetModules();
+      vi.clearAllMocks();
+    });
+
+    const codemiePrefix = isWin ? 'C:\\CodeMiePrefix' : '/codemie/prefix';
+
+    /** CodeMie runs from its own prefix, npm on PATH from another one; both name their global config file. */
+    async function setUpPrefixes(existing: string[]): Promise<void> {
+      const { getDirname } = await import('@/utils/paths.js');
+      vi.mocked(getDirname).mockReturnValue(
+        nativePath.join(codemiePrefix, ...(isWin ? [] : ['lib']), 'node_modules', '@codemieai', 'code')
+      );
+      const fs = await import('fs');
+      vi.mocked(fs.existsSync).mockImplementation(file => !String(file).endsWith('npmrc') || existing.includes(String(file)));
+      const { exec } = await import('@/utils/exec.js');
+      vi.mocked(exec).mockImplementation(async (_command, args = []) => ({
+        code: 0,
+        stdout: args.includes('--prefix') ? '/codemie/npmrc\n' : '/path/npmrc\n',
+        stderr: ''
+      }));
+    }
+
+    it('names the file of the prefix CodeMie runs from, as an install into that prefix reads it', async () => {
+      await setUpPrefixes(['/codemie/npmrc', '/path/npmrc']);
+      const { exec } = await import('@/utils/exec.js');
+      const { getNpmGlobalConfigArgs } = await import('../npm-prefix.js');
+
+      await expect(getNpmGlobalConfigArgs()).resolves.toEqual(['--globalconfig', '/codemie/npmrc']);
+      expect(exec).toHaveBeenCalledExactlyOnceWith(
+        'npm',
+        ['config', 'get', 'globalconfig', '--prefix', codemiePrefix],
+        expect.objectContaining({ timeout: 30_000 })
+      );
+    });
+
+    it('names the file of the npm on PATH when the prefix of CodeMie has none', async () => {
+      await setUpPrefixes(['/path/npmrc']);
+      const { getNpmGlobalConfigArgs } = await import('../npm-prefix.js');
+
+      await expect(getNpmGlobalConfigArgs()).resolves.toEqual(['--globalconfig', '/path/npmrc']);
+    });
+
+    it('fails instead of dropping the registry and proxy settings when npm does not answer', async () => {
+      const { exec } = await import('@/utils/exec.js');
+      vi.mocked(exec).mockRejectedValue(new Error('Command timed out after 30000ms'));
+      const { getNpmGlobalConfigArgs } = await import('../npm-prefix.js');
+
+      await expect(getNpmGlobalConfigArgs()).rejects.toThrow('global config file');
+    });
+  });
+
   describe('getNpmPrefixArgs', () => {
     const fakePrefix = isWin ? 'C:\\FakePrefix' : '/fake/prefix';
     const fakePackageDir = isWin

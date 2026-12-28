@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 14,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 4,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "New shared util git-main-checkout.ts (resolveMainCheckoutRoot) consumed by two components: findAllConfigDirs in identity-fields.ts (runtime reduction lookup) and readReductionContext/printCurrentReduction in setup.ts (CLI), plus a docs update." },
+    { "dimension": "technical_risk", "reason": "Spawns git rev-parse with a 2s timeout, memoizes only definite answers, distinguishes linked worktree vs submodule vs bare repo, and fails soft (undefined). Touches the privacy-relevant prompt-reduction path, but it can only add reduction, never weaken it, so risk stays moderate." },
+    { "dimension": "file_change_estimate", "reason": "4 files per diffstat (3 modified, 1 new) across src/utils, src/agents/core/event-fields, src/cli/commands and docs." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

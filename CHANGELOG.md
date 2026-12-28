@@ -4,6 +4,14 @@ All notable changes to this project are documented in this file, following [Keep
 
 ## [Unreleased]
 
+### Changed
+
+- A JWT launch (`--jwt-token`, `CODEMIE_JWT_TOKEN`, or a bearer-auth profile whose token is in its environment variable or profile file) whose token names an owner reports its analytics through its own session proxy, as the token's `email` claim (its `preferred_username` when it has no email) and to the launch's project, so service accounts in CI appear in AI Attribution; its proxy and hooks send with the launch token, and the session counts as routed through CodeMie (`api_based`) even when the profile file names no auth method; a token that names neither, or a bearer-auth token kept only in the credential store, still prints that its analytics are not reported, and session sync is unchanged in every case
+
+### Fixed
+
+- The automatic per-session report written when an agent session exits is now reduced when prompt reduction is on, globally or for the session's project; it has no unreduced opt-in. Exit files written before this fix are not rewritten and may hold the raw prompt, project path and branch. Delete them. To get a reduced copy afterwards, you can optionally re-export with `codemie analytics --session <id> --export json` while prompt reduction is still on and the session's records still exist; if the project directory no longer exists, turn reduction on globally first.
+
 ## [0.17.10] - 2026-12-22
 
 ### Added
@@ -34,6 +42,7 @@ All notable changes to this project are documented in this file, following [Keep
 - `codemie analytics` and its sync report list every model of a native Codex session that switched models, in first-use order, so the report's model of such a session is now the first one it used, each model an equal share
 - `codemie analytics --project` and `codemie analytics view --project` match Windows working directories written with `\` when the pattern uses `/`, and the other way round
 - `codemie log list-sessions`, `debug`, `session` and `follow` apply the options typed after them (`--from`, `--to`, `--last`, `--format`, `--level`, `--agent` and the rest) instead of the parent command taking them, and an option a subcommand does not have (such as `codemie log follow --from …`) now stops with an unknown-option error instead of being ignored; `codemie log` (and `list-sessions`, `debug`) stops with an error and exit 1 for an invalid or impossible `--from`, `--to` or `--last` instead of ignoring the filter, and `codemie log` and `codemie analytics view` reject a timestamp on an impossible day such as `2026-02-30T10:00`
+- The automatic update, `codemie self-update` and `codemie update` install the new CLI version next to the running one and switch to it only after it is complete and starts, so `codemie` and the hooks of open agent sessions keep working during an update, and a failed or interrupted install leaves the installed version in place; the install also gets 3 minutes instead of 1
 
 ## [0.17.9] - 2026-12-16
 

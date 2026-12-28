@@ -11,6 +11,7 @@ import { SessionsSource } from '../sources/sessions-source.js';
 import { enrichCosts } from '../cost/cost-enricher.js';
 import { AnalyticsAggregator } from '../aggregator.js';
 import { buildPayload } from './payload-builder.js';
+import { redactPayloadPerSession } from './redact.js';
 import { emailSlug, generateReportJson, writeReportWithFallback } from './report-generator.js';
 
 export interface SessionReportOptions {
@@ -54,7 +55,7 @@ export async function generateSessionReport(options: SessionReportOptions): Prom
     ? new Date(session.endEvent.data.endTime).toISOString()
     : undefined;
 
-  const payload = buildPayload(analytics, index, summary, {
+  const built = buildPayload(analytics, index, summary, {
     rangeLabel: 'all',
     projectFilter: 'all',
     generatedAt: new Date().toISOString(),
@@ -62,6 +63,7 @@ export async function generateSessionReport(options: SessionReportOptions): Prom
     ...(periodStart !== undefined && { periodStart }),
     ...(periodEnd !== undefined && { periodEnd }),
   });
+  const payload = await redactPayloadPerSession(built, {});
 
   const emailPrefix = options.userEmail ? `${emailSlug(options.userEmail)}-` : '';
   const outputPath =

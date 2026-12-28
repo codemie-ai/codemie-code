@@ -3,7 +3,7 @@ import { chmodSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync
 import { rename } from 'fs/promises';
 import os from 'node:os';
 import { join } from 'node:path';
-import { writeFileAtomic, writeJsonFileAtomic } from '../atomic-write.js';
+import { renameWithRetry, writeFileAtomic, writeJsonFileAtomic } from '../atomic-write.js';
 
 vi.mock('fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs/promises')>();
@@ -70,6 +70,16 @@ describe('writeJsonFileAtomic rename retry', () => {
 
     expect(content()).toEqual({ v: 'old' });
     expect(tempFiles()).toEqual([]);
+  });
+
+  it('win32: a caller can ask for more attempts', async () => {
+    setPlatform('win32');
+    failRenames('EBUSY', 10);
+
+    await renameWithRetry(target, join(dir, 'moved.json'), 11);
+
+    expect(rename).toHaveBeenCalledTimes(11);
+    expect(readdirSync(dir)).toEqual(['moved.json']);
   });
 
   it('win32: a code outside the retry set fails on the first rename', async () => {
