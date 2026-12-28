@@ -13,6 +13,12 @@ import { pathToFileURL } from 'url';
 import { compareVersions } from '@/utils/version-utils.js';
 import { describeRun, expectExit, realDir, runIsolatedCli } from '../helpers/isolated-cli.js';
 
+// A git hook (lint-staged under pre-commit) exports GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, … which would point the
+// git calls of this file, the test's own and the CLI's test push, at the outer repository instead of the temp one.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
+  delete process.env[key];
+}
+
 const TEST_TIMEOUT_MS = 60_000;
 /** The first release that carries the local folder as a background destination. */
 const FIRST_RELEASE_WITH_LOCAL_FOLDER = '0.17.8';
