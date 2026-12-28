@@ -32,6 +32,7 @@ import { extractRepository } from '../../../../../../utils/paths.js';
 import { encodeAttributionHeader, rawProjectHeader } from '../../../../../../utils/header-value.js';
 import { reduceBranch, reduceRecord } from '@/agents/core/analytics-reduction.js';
 import { keyedDigest } from '@/agents/core/analytics-event-key.js';
+import type { ReductionScope } from '@/agents/core/event-fields/identity-fields.js';
 import { isReductionOn, readOptedInProjects } from '@/utils/analytics-reduction-setting.js';
 import { clearAnalyticsAuthStatus } from '@/utils/analytics-auth-status.js';
 import { CODEMIE_ENDPOINTS } from '../../../sso.http-client.js';
@@ -47,17 +48,17 @@ import type { CredentialsSupersededCheck } from '../../cookie-auth.js';
  * Returns the given metric untouched when reduction is off. Never mutates its input.
  */
 async function reduceMetric(metric: SessionMetric, workingDirectory?: string): Promise<SessionMetric> {
-  let configDirs: string[] = [];
+  let scope: ReductionScope = { configDirs: [], projectUnknown: false };
   if (workingDirectory) {
     try {
       // Lazy: identity-fields pulls in ConfigLoader and the proxy graph, which cycles back to the plugin registry
-      const { findAllConfigDirs } = await import('@/agents/core/event-fields/identity-fields.js');
-      configDirs = await findAllConfigDirs(workingDirectory);
+      const { findReductionScope } = await import('@/agents/core/event-fields/identity-fields.js');
+      scope = await findReductionScope(workingDirectory);
     } catch {
-      configDirs = [workingDirectory];
+      scope = { configDirs: [workingDirectory], projectUnknown: false };
     }
   }
-  let reduce = await isReductionOn({ configDirs });
+  let reduce = await isReductionOn(scope);
   if (!reduce && (!workingDirectory || !existsSync(workingDirectory))) {
     // No project to read (none given, or its directory is gone): reduce when any project opted in, rather than
     // sending that project's session unreduced.

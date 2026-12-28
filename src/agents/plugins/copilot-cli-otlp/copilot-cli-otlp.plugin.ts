@@ -3,6 +3,8 @@ import { keyedDigest } from '@/agents/core/analytics-event-key.js';
 import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 import { OtlpAgentAdapter, type OtlpHookContext } from '@/agents/core/OtlpAgentAdapter.js';
+import type { ConfirmedNames } from '@/agents/core/confirmed-names.js';
+import { copilotCliConfirmedNames } from './copilot-cli-otlp.confirmed-names.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
 import { whereToLook } from '@/agents/core/copilot-where-to-look.js';
 import { ensureCodeMieSsoAuth, type AuthGateResult } from '@/providers/plugins/sso/sso.auth-gate.js';
@@ -231,6 +233,10 @@ export class CopilotCliOtlpPlugin extends OtlpAgentAdapter<CopilotCliHookInput, 
     if (start.context?.repository) gitFallback.repo_remote = start.context.repository;
     await updateSessionState(input.sessionId, { clientVersion: start.copilotVersion, gitFallback });
     return { clientVersion: start.copilotVersion, gitFallback };
+  }
+
+  protected override confirmedNames(type: unknown): ConfirmedNames {
+    return copilotCliConfirmedNames(type);
   }
 
   protected resolveEventType(event: Record<string, unknown>): string {
