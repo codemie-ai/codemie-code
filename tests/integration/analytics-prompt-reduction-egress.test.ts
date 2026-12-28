@@ -330,6 +330,8 @@ describe('analytics prompt reduction: what leaves the machine', () => {
     // 1. Hooks, in the order that keeps each decision independent: nothing is on anywhere, then one project, then an
     //    unflagged project while the first is flagged, then the global setting.
     await runSession(SESSIONS.off, plain.path);
+    // The protobuf control: its hooks bind the decision to off. With none bound, its export would be held, not spooled.
+    await runSession(SESSIONS.proto, plain.path);
     await runSession(SESSIONS.project, flagged.path, unflagged.path);
     await runSession(SESSIONS.other, unflagged.path);
     const globalConfig = join(getTestHome(), 'codemie-cli.config.json');
