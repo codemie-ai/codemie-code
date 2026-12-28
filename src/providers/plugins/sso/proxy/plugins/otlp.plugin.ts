@@ -428,7 +428,10 @@ class OtlpInterceptor implements ProxyInterceptor {
     const destination = await segmentDestination(this.config, replaySegment);
     if (replaySegment && destination && !this.config?.analyticsDestination) await recordMissingDestinations(replaySegment, destination);
 
-    // The spool root, then this proxy's own destination segment; no other segment is walked.
+    // The spool root, then this proxy's own destination segment; no other segment is walked. A JWT session proxy sends
+    // with its launch token, so it skips the root: the root holds sessions of whichever account spooled them, which
+    // the background sender delivers under their own login. Its own sessions are always in its segment.
+    const jwtSessionProxy = this.config?.authMethod === 'jwt' && Boolean(this.config.analyticsDestination);
     await walkSpool(await this.ownSegment(creds), async (sessionIds) => {
       await this.hookLifecycle?.beforeSessionTicks(sessionIds);
 
@@ -445,7 +448,7 @@ class OtlpInterceptor implements ProxyInterceptor {
           })
         )
       );
-    });
+    }, { root: !jwtSessionProxy });
 
     // Hook events held for a login whose owner was unknown, or by a session proxy for its destination's owner: replay
     // under this login, expire past retention (no hook needed). After the walk, so a replayed session is sent by the
@@ -496,8 +499,14 @@ export class OtlpPlugin implements ProxyPlugin {
   constructor(private readonly hookLifecycle?: OtlpHookLifecycle) {}
 
   createInterceptor(context: PluginContext): ProxyInterceptor {
+    // A JWT launch's session proxy reports as its own token's owner (its destination's), so it forwards analytics with
+    // that token, never with a stored sync login of whatever account is signed in. Session sync keeps its own
+    // credential.
+    const jwtSessionProxy = context.config?.authMethod === 'jwt' && Boolean(context.config?.analyticsDestination);
     return new OtlpInterceptor(
-      context.syncCredentialRefresher ?? context.credentialRefresher,
+      jwtSessionProxy
+        ? context.credentialRefresher
+        : context.syncCredentialRefresher ?? context.credentialRefresher,
       context.config,
       this.hookLifecycle
     );
