@@ -66,6 +66,12 @@ import type { ProxyHTTPClient } from '../../src/providers/plugins/sso/proxy/prox
 // The price table as shipped, never the drifted one.
 const actualPricing = await vi.importActual<typeof import('../../src/utils/pricing.js')>('../../src/utils/pricing.js');
 
+// A git hook (lint-staged under pre-commit) exports GIT_DIR, GIT_INDEX_FILE, GIT_WORK_TREE, … which would point the
+// git calls of this file at the outer repository instead of the temp one.
+for (const key of ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_COMMON_DIR', 'GIT_PREFIX']) {
+  delete process.env[key];
+}
+
 const PROJECT = 'integration-project';
 const PROXY_URL = 'http://proxy.local.test';
 const BACKEND_URL = 'https://backend.example.test';
