@@ -16,6 +16,7 @@ import { stripPastedContentTags } from '@/agents/core/pasted-content.js';
 import { stripInjectedContext } from '@/agents/plugins/claude-code-otlp/event-fields/prompt-fields.js';
 import { isCountedTranscriptLine, keepFirstByUuid } from '@/agents/plugins/claude/session/transcript-lines.js';
 import { buildClaudeEventId } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.event-id.js';
+import { claudeConfirmedNames } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.confirmed-names.js';
 import { resolveForkAgentFields, resolveToolContextFields } from '@/agents/plugins/claude-code-otlp/event-fields/tool-fields.js';
 import {
   collectEditLineStats,
@@ -417,5 +418,5 @@ export function stampCoworkEvent(
   const reducedBranch = branch ? (reduceBranch(branch) ?? '') : '';
   masked['git_branch'] = reducedBranch;
   if (typeof masked['branch_dominant'] === 'string') masked['branch_dominant'] = reducedBranch;
-  return reduceRecord(masked, HOOK_EVENT_KEEP_LIST) as WireEvent;
+  return reduceRecord(masked, HOOK_EVENT_KEEP_LIST, claudeConfirmedNames(own['type'], event)) as WireEvent;
 }
