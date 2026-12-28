@@ -165,6 +165,45 @@ describe('readUsageByModel', () => {
         expect(u.cacheCreation1h).toBe(expected);
       });
 
+      it('adds up one model served by a dated and an undated backend id', () => {
+        const model = 'claude-haiku-4-5-20251001';
+        const m = read(
+          turn('m1', 100_000, 100_000, model, 'bedrock/eu.anthropic.claude-haiku-4-5-20251001-v1:0'),
+          turn('m2', 100_000, 100_000, model, 'bedrock/us.anthropic.claude-haiku-4-5'),
+          result({ [model]: { cacheCreationInputTokens: 200_000 } })
+        );
+        expect([...m.values()].map((u) => u.cacheCreation1h)).toEqual([200_000]);
+      });
+
+      it('adds up dated and undated names of one model', () => {
+        const m = read(
+          turn('m1', 100, 100, 'claude-haiku-4-5-20251001'),
+          turn('m2', 100, 100, 'claude-haiku-4-5'),
+          result({ 'claude-haiku-4-5': { cacheCreationInputTokens: 200 } })
+        );
+        expect(m.get('claude-haiku-4-5')!.cacheCreation1h).toBe(200);
+      });
+
+      it.each([
+        ['no split at all', 0, 0, 100],
+        ['a split on the second name only', 0, 80, 100],
+        ['a split that already covers the lines', 60, 60, 120],
+      ])('assigns the writes of M and M[1m] once, with %s', (_name, first1h, second1h, expected) => {
+        const m = read(
+          turn('m1', 100, 100),
+          result({
+            [MODEL]: { cacheCreationInputTokens: 100, cacheCreationEphemeral1hInputTokens: first1h },
+            [`${MODEL}[1m]`]: { cacheCreationInputTokens: 100, cacheCreationEphemeral1hInputTokens: second1h },
+          })
+        );
+        expect([...m.values()].reduce((sum, u) => sum + u.cacheCreation1h, 0)).toBe(expected);
+      });
+
+      it('finds the writes of a model whose backend id has no price', () => {
+        const u = read(turn('m1', 100, 100, MODEL, 'my-sonnet-deployment'), result({ [MODEL]: { cacheCreationInputTokens: 100 } })).get(MODEL)!;
+        expect(u.cacheCreation1h).toBe(100);
+      });
+
       it('keeps the models apart', () => {
         const m = read(
           turn('m1', 100, 100),
