@@ -9,9 +9,11 @@
  * This setup file runs inside each test worker before its test file, so the
  * deletions affect only that worker's copy of process.env, never the invoking
  * shell. Variables set by the project's `test.env` (see vitest.config.ts) are kept:
- * the config lists their names in VITEST_PRESERVE_ENV.
+ * the config lists their names in VITEST_PRESERVE_ENV. So are CODEMIE_IT_* variables: they opt in to integration tests
+ * that need a real environment, and no wrapper sets them.
  */
 const ISOLATED_PREFIXES = ['CODEMIE_', 'ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'AWS_'];
+const OPT_IN_PREFIX = 'CODEMIE_IT_';
 const ISOLATED_NAMES = new Set([
   'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS',
   // Set with the project's FORCE_COLOR, it makes every child Node print a warning on stderr.
@@ -32,7 +34,7 @@ for (const key of Object.keys(process.env)) {
   // process.env is case-insensitive on Windows and keeps the key's actual case, so compare upper-cased.
   const name = key.toUpperCase();
   const isolated = ISOLATED_NAMES.has(name) || ISOLATED_PREFIXES.some((prefix) => name.startsWith(prefix));
-  if (isolated && !preserved.has(name)) {
+  if (isolated && !preserved.has(name) && !name.startsWith(OPT_IN_PREFIX)) {
     delete process.env[key];
   }
 }

@@ -7,13 +7,14 @@
  * The stand-ins are POSIX shell scripts: on Windows the install would reach the real `schtasks`, so the suite skips.
  */
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { existsSync, mkdtempSync, readdirSync, readFileSync } from 'fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, utimesSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { describeRun, expectExit, realDir, runIsolatedCli } from '../helpers/isolated-cli.js';
-import { cleanUpHomes, DAEMON_DIST, fastTimers, freeLoopbackPort } from '../helpers/local-daemon.js';
+import { cleanUpHomes, DAEMON_DIST, freeLoopbackPort } from '../helpers/local-daemon.js';
 import { localFolderHome, type LocalClientName, type LocalFolderHome } from '../helpers/local-folder-home.js';
 import { playSession, playStep } from '../helpers/client-events.js';
+import { waitForMoves } from '../helpers/team-repo.js';
 import { schedulerStandIns, type SchedulerStandIns } from '../helpers/scheduler-stand-ins.js';
 
 const CASE_TIMEOUT_MS = 60_000;
@@ -92,15 +93,20 @@ describe.skipIf(process.platform === 'win32' || !existsSync(DAEMON_DIST))('what 
   // @case local-folder_TC_013
   it('a tracked session, partly moved, sends one event from an excluded folder: marked, its moved part kept, its spool part not moved', async () => {
     const SESSION = '44444444-2222-4333-8444-000000000031';
-    const { h, scheduler, env } = await installed('l1-31', 'claude-code', 'always', fastTimers());
+    const { h, scheduler, env } = await installed('l1-31', 'claude-code', 'always', { OTLP_SWEEP_INTERVAL_MINUTES: '0.005' });
     const work = realDir(join(h.root, 'work'));
     const excluded = realDir(join(h.root, 'excluded-project'));
     expectExit(runIsolatedCli(h, ['proxy', 'analytics', 'exclude', excluded], { cwd: h.cwd, env, pathPrefix: scheduler.dir }), 0);
     const moved = join(h.codemieHome, 'analytics', 'sessions', `${SESSION}.hooks.jsonl`);
 
     await playSession(h, 'claude-code', SESSION, work, env);
-    // Not ended: moved once the abandoned grace (~3 s) has passed.
-    await vi.waitFor(() => expect(existsSync(moved)).toBe(true), { timeout: 15_000, interval: 200 });
+    // Not ended: moved once nothing was written for the abandoned grace, an hour by default. Its files are dated back past
+    // it, so this part moves at the next sweep, and the prompt below stays in the spool however slow its hooks are.
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+    for (const name of ofSession(folder(h, 'spool'), SESSION).filter((file) => file.endsWith('.ndjson'))) {
+      utimesSync(join(h.codemieHome, 'analytics', 'spool', name), twoHoursAgo, twoHoursAgo);
+    }
+    await waitForMoves(h, [`${SESSION}.hooks.jsonl`], [SESSION]);
     const movedBefore = readFileSync(moved, 'utf-8');
 
     expect((await playStep(h, 'claude-code', 'prompt', SESSION, work, env)).code).toBe(0);

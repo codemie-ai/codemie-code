@@ -19,6 +19,8 @@ import { localFolderHome, type LocalFolderHome } from '../helpers/local-folder-h
 import { hasOpenssl, startHttpsReceiver, type HttpsReceiver } from '../helpers/https-receiver.js';
 import { hooksLine, lineIdOf, seedTrackedSession, storeSession, telemetryLogsLine } from '../helpers/stored-sessions.js';
 
+/** Above the 45 s each CLI run may take: a case makes up to four runs in a row. */
+const CASE_TIMEOUT_MS = 120_000;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SESSION = '11111111-2222-4333-8444-000000000019';
 
@@ -110,7 +112,7 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
     const lines = gunzipLines(readFileSync(join(dir, 'dev-example-com', `${base}.otlp.jsonl.gz`)));
     expect(lines).toHaveLength(1);
     expect(resourceValues(lines[0], 'codemie.line_id')).toEqual([lineIdOf(`${SESSION}.hooks.jsonl`, `${SESSION}-0`)]);
-  });
+  }, CASE_TIMEOUT_MS);
 
   describe.skipIf(!hasOpenssl())('webhook target', () => {
     let receiver: HttpsReceiver;
@@ -146,7 +148,7 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
       expect(gunzipLines(bytes)).toHaveLength(1);
       expect(report.name).toBe(otlp.name.replace(/\.otlp\.jsonl\.gz$/, '.report.json'));
       expect(report.contentType).toBe('application/json');
-    });
+    }, CASE_TIMEOUT_MS);
 
     // @case local-folder_TC_021
     it('the sync email is the user.email of every resource, replacing one a client sent; the slug is lowercased', () => {
@@ -173,7 +175,7 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
           expect(attributes.filter((a) => a.key === 'user.email').map((a) => a.value.stringValue)).toEqual([EMAIL]);
         }
       }
-    });
+    }, CASE_TIMEOUT_MS);
 
     // @case local-folder_TC_022
     it('two runs over overlapping windows send the same lines with the same ids and leave the stored sessions unchanged', () => {
@@ -198,7 +200,7 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
       expect(sentIds(first).slice(0, 3)).toEqual([0, 1, 2].map((i) => lineIdOf(name, String(i))));
       expect(sentIds(second)).toEqual(sentIds(first).slice(0, 3));
       expect(stored()).toEqual(storedBefore);
-    });
+    }, CASE_TIMEOUT_MS);
 
     // @case local-folder_TC_023
     it.each([
@@ -220,7 +222,7 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
       const sessionsSent = gunzipLines(Buffer.from(otlp.contentBytes, 'base64')).map((line) => resourceValues(line, 'codemie.line_id')[0].split('.')[0]);
       expect(sessionsSent.includes(NEW)).toBe(true);
       expect(sessionsSent.includes(OLD), describeRun(run)).toBe(sent);
-    });
+    }, CASE_TIMEOUT_MS);
 
     // @case local-folder_TC_024
     it('no stored session sends the report alone; nothing at all is a skip with no POST', () => {
@@ -239,7 +241,7 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
       expectExit(reportOnly, 0);
       expect(reportOnly.stdout).toMatch(/ ok sent \S+\.report\.json \d+ target=webhook\n$/);
       expect(attachmentsSince(before).flat().map((attachment) => attachment.contentType)).toEqual(['application/json']);
-    });
+    }, CASE_TIMEOUT_MS);
 
     // @case local-folder_TC_025
     // An installed machine (the stand-in scheduler holds its job, its daemon runs): the doctor's every local row is ok.
@@ -266,6 +268,6 @@ describe('the delivery of the local folder (sync run, no daemon)', () => {
 
       expectExit(exported, 0);
       expect(`${exported.stdout}${exported.stderr}`).not.toMatch(/deprecat/i);
-    });
+    }, CASE_TIMEOUT_MS);
   });
 });

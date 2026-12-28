@@ -23,7 +23,7 @@ import { claudeExport, playSession, postOtlp, type Signal } from '../helpers/cli
 import { hasOpenssl, startHttpsReceiver, type HttpsReceiver } from '../helpers/https-receiver.js';
 import { loadedName, schedulerStandIns } from '../helpers/scheduler-stand-ins.js';
 import { lineIdOf } from '../helpers/stored-sessions.js';
-import { gunzipLines, lineIds, movedLineIds, SHORT_MOVE_TIMERS, teamRepo, waitForMoves } from '../helpers/team-repo.js';
+import { gunzipLines, lineIds, movedLineIds, teamRepo, waitForMoves } from '../helpers/team-repo.js';
 
 const TASK = 'com.example.codemie-journey';
 const SESSIONS: Record<LocalClientName, string> = {
@@ -32,6 +32,15 @@ const SESSIONS: Record<LocalClientName, string> = {
   'copilot-chat': '88888888-2222-4333-8444-000000000003',
 };
 const SIGNALS: Signal[] = ['logs', 'metrics', 'traces'];
+/**
+ * A sweep every ~1.2 s, as the other journeys, but an ended session moved after 9 s and an open one after 15 s: each
+ * session's spool is read before its move, also when a hook process is slow to start or to exit.
+ */
+const SPOOL_READ_TIMERS = {
+  OTLP_SWEEP_INTERVAL_MINUTES: '0.005',
+  OTLP_ENDED_SESSION_GRACE_MINUTES: '0.15',
+  OTLP_ABANDONED_SESSION_GRACE_MINUTES: '0.25',
+};
 const WAIT = { timeout: 5_000, interval: 50 };
 
 type Attribute = { key: string; value: { stringValue?: string } };
@@ -70,8 +79,7 @@ describe.skipIf(process.platform === 'win32' || !existsSync(DAEMON_DIST))('the l
     const h = localFolderHome(sandbox, 'journey', { clients, port: await freeLoopbackPort() });
     homes.push(h.codemieHome);
     const scheduler = schedulerStandIns(join(h.root, 'scheduler'));
-    // The ended grace (1.2 s) and the abandoned grace (3 s) leave time to read each session's spool before its move.
-    Object.assign(h.env, { GIT_ALLOW_PROTOCOL: 'file', ...SHORT_MOVE_TIMERS, ...receiver?.env });
+    Object.assign(h.env, { GIT_ALLOW_PROTOCOL: 'file', ...SPOOL_READ_TIMERS, ...receiver?.env });
     const cli = (args: string[]) => runIsolatedCli(h, args, { cwd: h.cwd, env: h.env, pathPrefix: scheduler.dir, timeoutMs: 60_000 });
     const team = teamRepo(h);
     const claudeSettings = claudeSettingsPath(h.userHome);

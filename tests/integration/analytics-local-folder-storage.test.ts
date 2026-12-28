@@ -55,15 +55,17 @@ describe.skipIf(process.platform === 'win32' || !existsSync(DAEMON_DIST))('the m
   // @case local-folder_TC_018
   it('a Copilot Chat session with no end moves only once the abandoned grace has passed', async () => {
     const SESSION = '66666666-2222-4333-8444-000000000002';
-    // Ended grace ~1.2 s, abandoned grace ~3 s: a move before ~3 s would be the ended grace taken for an open session.
-    const h = await installed('l2-02', 'copilot-chat', { ended: '0.02', abandoned: '0.05' });
+    // Ended grace 1.2 s, abandoned grace 6 s: a move before 6 s would be the ended grace taken for an open session.
+    const h = await installed('l2-02', 'copilot-chat', { ended: '0.02', abandoned: '0.1' });
     const moved = join(h.codemieHome, 'analytics', 'sessions', `${SESSION}.hooks.jsonl`);
 
-    for (const run of await playSession(h, 'copilot-chat', SESSION, h.cwd, h.env, ['start', 'prompt'])) expect(run.code, run.stderr).toBe(0);
-    const lastEvent = Date.now();
+    for (const run of await playSession(h, 'copilot-chat', SESSION, h.cwd, h.env, ['start'])) expect(run.code, run.stderr).toBe(0);
+    // Taken before the last hook starts, so never later than the write the daemon counts the grace from.
+    const beforeLastEvent = Date.now();
+    for (const run of await playSession(h, 'copilot-chat', SESSION, h.cwd, h.env, ['prompt'])) expect(run.code, run.stderr).toBe(0);
 
     await vi.waitFor(() => expect(existsSync(moved)).toBe(true), WAIT);
 
-    expect(Date.now() - lastEvent).toBeGreaterThanOrEqual(2_500);
+    expect(Date.now() - beforeLastEvent).toBeGreaterThanOrEqual(6_000);
   }, CASE_TIMEOUT_MS);
 });

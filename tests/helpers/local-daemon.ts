@@ -65,18 +65,6 @@ export async function cleanUpHomes(root: string, codemieHomes: string[]): Promis
   rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 }
 
-/**
- * The spool timers at a fraction of a minute, for the env of the command that starts the daemon: the sweep every
- * ~1.2 s, an ended session moved after ~1.2 s, an abandoned one after ~3 s.
- */
-export function fastTimers(): Record<string, string> {
-  return {
-    OTLP_SWEEP_INTERVAL_MINUTES: '0.005',
-    OTLP_ENDED_SESSION_GRACE_MINUTES: '0.02',
-    OTLP_ABANDONED_SESSION_GRACE_MINUTES: '0.05',
-  };
-}
-
 export interface HookRun {
   code: number | null;
   stdout: string;
