@@ -20,7 +20,10 @@ describe('unit test environment isolation', () => {
   });
 
   afterEach(() => {
-    for (const key of SET_BY_TEST) delete process.env[key];
+    for (const key of SET_BY_TEST) {
+      delete process.env[key];
+      delete process.env[`HOST_NETWORK_${key}`];
+    }
     if (home === undefined) delete process.env.CODEMIE_HOME;
     else process.env.CODEMIE_HOME = home;
   });
@@ -31,6 +34,15 @@ describe('unit test environment isolation', () => {
     await import('../../../tests/setup/clean-env.js');
 
     for (const key of SET_BY_TEST) expect(process.env[key]).toBeUndefined();
+  });
+
+  it('keeps the network settings, and only them, under the HOST_NETWORK_ prefix', async () => {
+    for (const key of SET_BY_TEST) process.env[key] = `value of ${key}`;
+
+    await import('../../../tests/setup/clean-env.js');
+
+    const kept = SET_BY_TEST.filter((key) => process.env[`HOST_NETWORK_${key}`] === `value of ${key}`);
+    expect(kept).toEqual(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS']);
   });
 
   it('keeps every variable the config lists in VITEST_PRESERVE_ENV', async () => {
