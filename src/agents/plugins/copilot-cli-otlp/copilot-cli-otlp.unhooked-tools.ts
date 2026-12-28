@@ -5,6 +5,7 @@ import type {
   CopilotToolCompleteData,
   CopilotToolStartData,
 } from '@/agents/plugins/copilot-cli/copilot-cli-event-types.js';
+import { copilotCliConfirmedNames } from './copilot-cli-otlp.confirmed-names.js';
 import { stableEventId } from './copilot-cli-otlp.request-usage.js';
 import { buildToolEvent, parseArgs, type ToolEndCall } from './copilot-cli-otlp.tool-payload.js';
 
@@ -69,7 +70,7 @@ export function buildUnhookedToolEvents(
 ): Record<string, unknown>[] {
   const finish = (event: Record<string, unknown>): Record<string, unknown> => {
     const limited = maskAndBoundFields(event);
-    return opts.reduced ? reduceHookEvent({ ...limited, analytics_reduction: true }) : limited;
+    return opts.reduced ? reduceHookEvent({ ...limited, analytics_reduction: true }, copilotCliConfirmedNames(limited['type'])) : limited;
   };
   const hooked = hookedToolCallIds(events);
   if (hooked.size === 0) return [];

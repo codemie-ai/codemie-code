@@ -1,0 +1,221 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved the check round"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001, CR-002 fix-now"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved the check round"
+    }
+  ],
+  "reviewed_head": "c43c166d2cf0c28709a08ee84ab587e8d155ac93",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "The prior round had no blocking findings; both advisory items in the fix set (CR-001, CR-002) are resolved in the current source. Tests were not run by this check.",
+  "confidence": "high",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "docs/ANALYTICS-REPORT.md",
+      "line": 314,
+      "title": "Re-export advice leaves old raw file",
+      "problem": "The note on pre-fix exit files offers re-export as an alternative to deleting them, but `codemie analytics --session <id> --export json` without `-o` writes a new file in the current directory and does not overwrite the old one. It also does not say the re-export is reduced only while prompt reduction is still on. CHANGELOG.md under Unreleased has the same wording.",
+      "impact": "A user who takes the re-export branch alone keeps the unreduced exit file, with raw prompt, project path and branch, under ~/.codemie/analytics. The workaround is to delete the old file.",
+      "recommendation": "In both docs/ANALYTICS-REPORT.md and CHANGELOG.md, say to delete the old exit files in all cases, and present re-export (with reduction still on) only as an optional way to get a reduced copy afterwards.",
+      "status": "resolved",
+      "check_notes": "docs/ANALYTICS-REPORT.md:314 and CHANGELOG.md:9 say to delete old files; re-export is optional, with reduction on",
+      "fix": {
+        "change": "Docs and CHANGELOG now say to delete old exit files in all cases; re-export with reduction on is only an optional reduced copy",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/report/__tests__/session-report-reduction.test.ts",
+      "line": 77,
+      "title": "Test checks only four session fields",
+      "problem": "`expectReducedLikeExport` asserts only title, project, branch and agentSessionFile of the first session. It never asserts that the raw prompt, project path or full branch are absent from the whole written JSON, and comparing with the export cannot catch a leak both share.",
+      "impact": "No leak today: the reduction is shared and allow-list based. A later change that adds raw text to another payload field would pass this test.",
+      "recommendation": "Also assert that the written file's text contains neither the raw prompt, \"Acme\", the project path (as JSON-escaped) nor the full branch name.",
+      "status": "resolved",
+      "check_notes": "Test lines 84-87 assert prompt, 'Acme', escaped project path and branch are absent from the written file",
+      "fix": {
+        "change": "Test asserts the whole written exit JSON has no raw prompt, Acme, project path or full branch",
+        "test": "session-report-reduction.test.ts"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "generateSessionReport passes its payload through redactPayloadPerSession before writing; rules, per-session decision and file name unchanged",
+      "status": "pass",
+      "notes": "session-report.ts:66 redacts before the write; redact.ts and file name code unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: global promptReduction on gives reduced title and branch, folder name as project, no agentSessionFile",
+      "status": "pass",
+      "notes": "reduceSession applied; global-setting test case"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: same when only the session project's config turns reduction on, decided by the session's project directory",
+      "status": "pass",
+      "notes": "redact.ts decides by session.project; both directions tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: with reduction off the exit file content is raw, as today",
+      "status": "pass",
+      "notes": "Payload returned unchanged when no session has a mode; tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: fields match --export json without --unreduced for the same session and settings",
+      "status": "pass",
+      "notes": "Same redactPayloadPerSession; test compares four fields"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: tests seed a session and assert the written file for criteria 1-3 with real payload build and reduction",
+      "status": "pass",
+      "notes": "session-report-reduction.test.ts, build and reduction not mocked"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: docs/ANALYTICS-REPORT.md states the exit file is reduced when reduction is on and has no unreduced opt-in",
+      "status": "pass",
+      "notes": "Bullet added at docs/ANALYTICS-REPORT.md:313"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: CHANGELOG.md notes the fix under Unreleased",
+      "status": "pass",
+      "notes": "Fixed entry added"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no --unreduced flag, env var or setting for the exit file",
+      "status": "pass",
+      "notes": "Options passed as literal {}"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no rewriting or deleting exit files already on disk",
+      "status": "pass",
+      "notes": "No code touches existing files"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to reduction rules, keep-list, buildPayload, generateReportJson or other report routes",
+      "status": "pass",
+      "notes": "Only production source change is session-report.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to when the report is written or how failures are handled",
+      "status": "pass",
+      "notes": "A reduction error propagates before any write"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "The one subject in the range matches the documented <type>(<scope>): <subject> format, with an allowed type and scope and a length under 100 characters"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "The changed source and test files meet the guide's naming, import, return-type and structure rules in the hunks reviewed; lint and typecheck were not run by this audit"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "The exit report payload now goes through redactPayloadPerSession before it is written; no attribution header, credential logging, secret fixture or new path input is introduced"
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "No blocking defect: all four lenses ran, every acceptance and standards row passes, and reachability was checked with no gap. 2 findings, both advisory (remediation wording for old exit files, narrow test assertions); 0 deferred, 1 dismissed.",
+    "confidence": "high",
+    "risk_flags": []
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "analytics session report",
+        "level": "critical",
+        "why": "`generateSessionReport` passes its payload through `redactPayloadPerSession` before writing; this is the privacy control that keeps the first prompt, full project path and branch out of the exit file.",
+        "files": 2
+      },
+      {
+        "name": "docs",
+        "level": "minor",
+        "why": "The exit report section states that the file is reduced when prompt reduction is on and has no unreduced opt-in.",
+        "files": 1
+      },
+      {
+        "name": "changelog",
+        "level": "minor",
+        "why": "The fix is noted under Unreleased.",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "analytics session report"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [],
+    "outside_plan": [],
+    "confirmed": true,
+    "effect": "raise: critical area analytics session report touched"
+  }
+}

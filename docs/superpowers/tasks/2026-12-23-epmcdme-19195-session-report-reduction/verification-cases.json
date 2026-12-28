@@ -1,0 +1,194 @@
+{
+  "schema": 1,
+  "ticket": "session-report-reduction",
+  "generated": "2026-12-23T12:30:59Z",
+  "budget": {
+    "cap": 15,
+    "planned": 6,
+    "candidates": 8
+  },
+  "cases": [
+    {
+      "id": "session-report-reduction_TC_001",
+      "title": "Exit report is reduced after a managed session when the global setting is on",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1"
+      ],
+      "preconditions": [
+        "isolated home directories; a stand-in copilot binary; no network model calls",
+        "prompt reduction on in the global config"
+      ],
+      "steps": [
+        {
+          "action": "run a managed copilot session with a free-text prompt, ticket-style branch and a named project folder, then let it exit",
+          "expected": "the automatic report file is written under the CodeMie home"
+        },
+        {
+          "action": "read the session record in the file",
+          "expected": "title and branch are reduced, project is the folder name, no agentSessionFile"
+        },
+        {
+          "action": "search the whole file for the raw prompt words, full project path and full branch",
+          "expected": "none of them is present: the reported leak is gone"
+        }
+      ],
+      "verification": {
+        "approach": "bug steps run through the codemie-copilot launcher",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "session-report-reduction_TC_002",
+      "title": "Exit report is reduced when only the session project turns reduction on",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "isolated home directories; a stand-in copilot binary; no network model calls",
+        "prompt reduction on only in the session project config"
+      ],
+      "steps": [
+        {
+          "action": "run a managed session from the project folder and let it exit",
+          "expected": "the written record is reduced as with the global setting"
+        }
+      ],
+      "verification": {
+        "approach": "spec acceptance criterion 2",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "session-report-reduction_TC_003",
+      "title": "Exit report stays raw when reduction is off",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "isolated home directories; a stand-in copilot binary; no network model calls",
+        "prompt reduction not set anywhere"
+      ],
+      "steps": [
+        {
+          "action": "run a managed session and let it exit",
+          "expected": "title holds the raw prompt, project the full path, branch the full branch, agentSessionFile is present"
+        }
+      ],
+      "verification": {
+        "approach": "spec acceptance criterion 3",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "session-report-reduction_TC_004",
+      "title": "Exit report fields match the reduced JSON export of the same session",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "isolated home directories; a stand-in copilot binary; no network model calls",
+        "reports written by the earlier reduced and raw sessions"
+      ],
+      "steps": [
+        {
+          "action": "run the analytics JSON export for the same session without the unreduced flag, from the same settings",
+          "expected": "title, project, branch and agentSessionFile equal those in the exit file"
+        }
+      ],
+      "verification": {
+        "approach": "spec acceptance criterion 4",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "session-report-reduction_TC_005",
+      "title": "The session project decides reduction, not the current directory",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "isolated home directories; a stand-in copilot binary; no network model calls",
+        "session records left by earlier runs"
+      ],
+      "steps": [
+        {
+          "action": "build the exit report for a reduction-on session while the current directory is an unrelated project",
+          "expected": "the file is reduced"
+        },
+        {
+          "action": "build the exit report for a reduction-off session while the current directory has reduction on",
+          "expected": "the file stays raw"
+        }
+      ],
+      "verification": {
+        "approach": "spec acceptance criterion 2 and plan review focus; report function of the built package called from another directory",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "session-report-reduction_TC_006",
+      "title": "An old raw exit file is not rewritten and a re-export gives a reduced copy",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "isolated home directories; a stand-in copilot binary; no network model calls",
+        "a raw exit file from a session run with reduction off"
+      ],
+      "steps": [
+        {
+          "action": "turn reduction on, run another session, then check the old file",
+          "expected": "the old file is byte-identical"
+        },
+        {
+          "action": "re-export the old session as JSON with the documented command",
+          "expected": "the new file is reduced and the old file is unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "spec non-goal on stored data and the documented remediation in the analytics report doc",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

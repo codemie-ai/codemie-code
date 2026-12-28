@@ -13,6 +13,7 @@
  * `file_path` stay redacted.
  */
 import { reduceBranch, reduceRecord, type KeepList } from './analytics-reduction.js';
+import type { ConfirmedNames } from './confirmed-names.js';
 
 export const HOOK_EVENT_KEEP_LIST: KeepList = {
   keep: new Set<string>([
@@ -62,7 +63,8 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'price_meta',
     'usage',
     // Session summary: timestamps, model names, and name lists/maps of tools, skills, agents and commands
-    // (a kept container keeps scalars and identifier-like strings only). `title`, `compactions` and
+    // (a kept container keeps scalars and identifier-like strings and keys only; any other key becomes the parent's
+    // `REDACTED:<FIELD>`, and entries that land on one key are merged). `title`, `compactions` and
     // `branch_counts` stay redacted; `branch_dominant` is cut like `git_branch`.
     'started_at',
     'ended_at',
@@ -86,6 +88,10 @@ export const HOOK_EVENT_KEEP_LIST: KeepList = {
     'git_branch',
     'branch_dominant',
   ]),
+  // Names the model writes into a tool call (the Skill and Agent tools' input), and `scope_name`, which can be copied
+  // from one: free text there must not leave as a name,
+  // so a value that is not identifier-like is sent only when the producer confirmed it (`ConfirmedNames`).
+  identifier: new Set<string>(['skill_name', 'subagent_type', 'agent_type', 'scope_name']),
 };
 
 /** The branch fields the keep-list keeps on the promise that they were already cut to their ticket keys. */
@@ -96,12 +102,14 @@ const BRANCH_FIELDS = ['git_branch', 'branch_dominant'] as const;
  * that they were already cut), then apply the keep-list. Every producer of a reduced hook event goes through this, so
  * a caller that only learned "reduced" from a session binding still never sends the full branch. Cutting twice
  * is harmless.
+ *
+ * `confirmed` lists the skill and agent names the producer proved real; without it every name follows the identifier rule.
  */
-export function reduceHookEvent<T extends Record<string, unknown>>(event: T): T {
+export function reduceHookEvent<T extends Record<string, unknown>>(event: T, confirmed?: ConfirmedNames): T {
   const cut: Record<string, unknown> = { ...event };
   for (const field of BRANCH_FIELDS) {
     const branch = cut[field];
     if (typeof branch === 'string') cut[field] = reduceBranch(branch);
   }
-  return reduceRecord(cut, HOOK_EVENT_KEEP_LIST) as T;
+  return reduceRecord(cut, HOOK_EVENT_KEEP_LIST, confirmed) as T;
 }

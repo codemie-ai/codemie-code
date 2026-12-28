@@ -19,6 +19,7 @@ function spool(data: { hooks?: number; logs?: number; logsJson?: number }): Spoo
       tracesJson: stream(0),
     },
     latestWriteMs: null,
+    heldBytes: 0,
   };
 }
 
