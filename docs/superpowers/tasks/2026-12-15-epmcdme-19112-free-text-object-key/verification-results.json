@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "head": "1f65f08c3952edcfc99b1b07410930dc9fe51b66",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    { "id": "EPMCDME-19112_TC_001", "layer": "e2e_cli", "result": "passed", "observed": "output has REDACTED:SKILLS/TOOLS/AGENTS with counts, Read kept, no key fragment", "evidence": ["evidence.local/TC_001/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_002", "layer": "e2e_cli", "result": "passed", "observed": "identifier-shaped names returned unchanged", "evidence": ["evidence.local/TC_002/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_003", "layer": "e2e_cli", "result": "passed", "observed": "single REDACTED:SKILLS key with count 7", "evidence": ["evidence.local/TC_003/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_004", "layer": "e2e_cli", "result": "passed", "observed": "objects merged and summed, arrays concatenated, no key text", "evidence": ["evidence.local/TC_004/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_005", "layer": "e2e_cli", "result": "passed", "observed": "__proto__ and constructor own entries, no pollution", "evidence": ["evidence.local/TC_005/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_006", "layer": "e2e_cli", "result": "passed", "observed": "tool_parameters key became REDACTED:KEY, skill_name kept, no text left", "evidence": ["evidence.local/TC_006/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_007", "layer": "e2e_cli", "result": "passed", "observed": "single REDACTED:KEY, session_id kept", "evidence": ["evidence.local/TC_007/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_008", "layer": "e2e_cli", "result": "passed", "observed": "128-char key kept, five others summed into REDACTED:SKILLS", "evidence": ["evidence.local/TC_008/output.json"], "screenshot": null },
+    { "id": "EPMCDME-19112_TC_009", "layer": "e2e_cli", "result": "passed", "observed": "no key fragment in nested placeholders or title, real nested key kept", "evidence": ["evidence.local/TC_009/output.json"], "screenshot": null }
+  ]
+}

@@ -356,7 +356,9 @@ describe('delivery retention', () => {
       expect(sent).not.toContain('echo private');
       expect(sent).toContain('REDACTED:USER.EMAIL');
       expect(sent).toContain('review');
-      expect((await readStatus(SESSION))?.cursors.logsJson).toBe(Buffer.byteLength(nativeLine));
+      // The unforwarded tail was reduced in place when the stamped hook arrived: the cursor reaches the end of the reduced file.
+      const { stat } = await import('node:fs/promises');
+      expect((await readStatus(SESSION))?.cursors.logsJson).toBe((await stat(join(state.root, SESSION + '.otel_logs.ndjson'))).size);
     });
 
     it('forwards an unstamped session exactly as on main', async () => {
@@ -402,7 +404,8 @@ describe('delivery retention', () => {
       await forwardSession(SESSION, false, credentials as never);
 
       expect(fetchMock.mock.calls.some(([url]) => String(url).endsWith('/logs'))).toBe(false);
-      expect((await readStatus(SESSION))?.cursors.logs).toBe(8);
+      // The unforwarded protobuf is dropped when the stamped hook arrives, so nothing is left past the cursor.
+      expect((await readStatus(SESSION))?.cursors.logs).toBe(0);
     });
   });
 });

@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "generated": "2026-12-15T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 5,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Privacy-sensitive redaction in the shared reduction core (analytics-reduction.ts reduceRecord/reduceNested). Free-text object keys are replaced by REDACTED:<FIELD>, colliding keys are merged through setReducedEntry, and keys such as __proto__ are kept as own entries with defineProperty. The nearest pattern (reduceNested value reduction) did not cover keys, so this diverges from it. The acceptance criteria list specific edge cases (collisions, __proto__, non-identifier keys), and the diff changes no test files." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk raised from M to L: security-sensitive redaction (analytics data leaking free text) with enumerated edge cases and no test changes in the diff",
+    "Component Scope kept at M: touches a shared core utility (analytics-reduction) consumed by hook-event-keep-list and otlp-json-reduction"
+  ],
+  "split_recommendation": null
+}

@@ -1,5 +1,5 @@
 /**
- * EPMCDME-17748: the reduction lookup (`findAllConfigDirs`) sees an opted-in project from its subfolders even
+ * EPMCDME-17748: the reduction lookup (`findReductionScope`) sees an opted-in project from its subfolders even
  * outside a git worktree, while profile lookups (`findNearestConfigDir`) keep stopping at the launch dir there.
  * Real temp directories (outside any worktree) and the real ConfigLoader.
  * @group unit
@@ -8,9 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { findAllConfigDirs, findNearestConfigDir } from '../identity-fields.js';
+import { findReductionScope, findNearestConfigDir } from '../identity-fields.js';
 
-describe('findAllConfigDirs outside a git worktree', () => {
+describe('findReductionScope outside a git worktree', () => {
   let root = '';
   let project = '';
   let subfolder = '';
@@ -28,11 +28,11 @@ describe('findAllConfigDirs outside a git worktree', () => {
   });
 
   it('finds the project config of a non-git project from a subfolder', async () => {
-    expect(await findAllConfigDirs(subfolder)).toContain(project);
+    expect((await findReductionScope(subfolder)).configDirs).toContain(project);
   });
 
   it('lists the project itself first when started there', async () => {
-    expect((await findAllConfigDirs(project))[0]).toBe(project);
+    expect(((await findReductionScope(project)).configDirs)[0]).toBe(project);
   });
 
   it('leaves profile lookups at the launch dir outside a worktree', async () => {

@@ -1,0 +1,26 @@
+{
+  "schema": 1,
+  "generated": "2026-12-23T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 10,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 4,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "4 files per diffstat (session report generator, one new content test, analytics report doc, changelog), which maps to M; only one of them is production code" },
+    { "dimension": "technical_risk", "reason": "The existing per-session reduction step is reused in the session-exit report generator; base XS, bumped to S because the change is privacy-sensitive. The reusable helper covers the surface, so the sanitization floor does not apply" },
+    { "dimension": "requirements_clarity", "reason": "Behaviour is fully settled in code, tests and docs (reduction follows the global or session-project setting, no unreduced opt-in, older files not rewritten). Scored S for those policy details. Total 10 sits on the XS/S boundary and is above the nearest XS bundle example (epmcdme-10101, total 6) and below the S example (epmcdme-10102, total 11)" }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from XS to S: security/privacy requirement (redaction of prompts, paths and branch names)"
+  ],
+  "split_recommendation": null
+}
