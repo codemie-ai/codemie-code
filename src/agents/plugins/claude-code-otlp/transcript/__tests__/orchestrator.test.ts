@@ -21,6 +21,9 @@ import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { logger } from '@/utils/logger.js';
+import { stampCoworkEvent } from '@/telemetry/runtime/cowork/cowork-events.js';
+import { reduceHookEvent } from '@/agents/core/hook-event-keep-list.js';
+import { claudeConfirmedNames } from '../../claude-code-otlp.confirmed-names.js';
 
 const { resolveSessionEnvFieldsMock, resolveVolatileSessionEnvFieldsMock } = vi.hoisted(() => ({
   resolveSessionEnvFieldsMock: vi.fn(),
@@ -4563,5 +4566,98 @@ describe('price_meta on usage requests and session summaries', () => {
 
     expect(events.find((e) => e.type === 'agent.session.summary')).not.toHaveProperty('price_meta');
     expect(usageOf(events)[0]).not.toHaveProperty('price_meta');
+  });
+});
+
+describe('names with a space in a reduced session (EPMCDME-19112)', () => {
+  const call = (id: string, name: string, input: object): string =>
+    JSON.stringify({ type: 'assistant', uuid: `u-${id}`, timestamp: '2026-12-01T10:00:00.000Z', message: { role: 'assistant', content: [{ type: 'tool_use', id, name, input }] } });
+  const result = (id: string, isError: boolean): string =>
+    JSON.stringify({ type: 'user', uuid: `r-${id}`, timestamp: '2026-12-01T10:00:01.000Z', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: id, is_error: isError, content: 'x' }] } });
+  const LINES = [
+    call('s1', 'Skill', { skill: 'review the SECRET contract' }), result('s1', true),
+    call('s2', 'Skill', { skill: 'my skill' }), result('s2', false),
+    call('s3', 'Skill', { skill: 'unanswered SECRET text' }),
+    call('a1', 'Agent', { subagent_type: 'my reviewer' }), result('a1', false),
+    call('a2', 'Agent', { subagent_type: 'SECRET agent text' }), result('a2', true),
+  ];
+  const write = (name: string): string => {
+    const path = join(transcriptDir, name);
+    writeFileSync(path, LINES.join('\n') + '\n');
+    return path;
+  };
+  const reduce = (event: Record<string, unknown>): Record<string, unknown> =>
+    reduceHookEvent({ ...event }, claudeConfirmedNames(event['type'], event));
+
+  it('keeps names whose call succeeded and replaces the others in the session summary', async () => {
+    const events = await mainEvents('names-main', write('names-main.jsonl'), 'Stop');
+    const summary = events.find((e) => e['type'] === 'agent.session.summary') as Record<string, unknown>;
+    const envelope = { sessionId: 'names-main', project: 'p', repository: 'r', cliVersion: '0', entrypoint: 'e', clientVersion: '1' };
+
+    for (const reduced of [reduce(summary), stampCoworkEvent(summary, envelope, '', { reduced: true })]) {
+      expect(reduced['skills']).toEqual({ 'my skill': 1, 'REDACTED:SKILLS': 2 });
+      expect(reduced['agents']).toEqual({ 'my reviewer': 1 });
+      expect(JSON.stringify(reduced)).not.toContain('SECRET');
+    }
+  });
+
+  it('does the same for the skills of a subagent and keeps its own type', async () => {
+    const events = await subagentEvents('names-sub', { agentId: 'sub-1', filePath: write('agent-sub-1.jsonl'), agentType: 'my reviewer' });
+    const usage = events.find((e) => e['type'] === 'agent.subagent.usage') as Record<string, unknown>;
+    expect(reduce(usage)).toMatchObject({ agent_type: 'my reviewer', skills: { 'my skill': 1, 'REDACTED:SKILLS': 2 } });
+  });
+
+  describe('scope_name of a usage request', () => {
+    const usageLine = (id: string, extra: object = {}): string =>
+      JSON.stringify({
+        type: 'assistant', uuid: `m-${id}`, timestamp: '2026-12-01T10:00:02.000Z', ...extra,
+        message: { id, role: 'assistant', model: 'claude-sonnet-5-5', content: [], usage: { input_tokens: 1, output_tokens: 1 } },
+      });
+    const scopes = async (session: string, path: string): Promise<Record<string, unknown>> =>
+      Object.fromEntries(
+        (await mainEvents(session, path, 'Stop'))
+          .filter((e) => e['type'] === 'agent.usage.request')
+          .map((e) => [e['message_id'], reduce(e)['scope_name']])
+      );
+    const save = (name: string, lines: string[], flag = 'w'): string => {
+      const path = join(transcriptDir, name);
+      writeFileSync(path, lines.join('\n') + '\n', { flag });
+      return path;
+    };
+
+    it('replaces the name of a failed or unanswered call and keeps a real one', async () => {
+      const path = save('scope-main.jsonl', [
+        call('s1', 'Skill', { skill: 'review the SECRET contract' }), result('s1', true), usageLine('failed'),
+        call('s2', 'Skill', { skill: 'my skill' }), result('s2', false), usageLine('real'),
+        call('s3', 'Skill', { skill: 'unanswered SECRET text' }), usageLine('unanswered'),
+        usageLine('attributed', { attributionSkill: 'marked skill' }),
+      ]);
+      expect(await scopes('scope-main', path)).toEqual({
+        failed: 'REDACTED:SCOPE-NAME', real: 'my skill', unanswered: 'REDACTED:SCOPE-NAME', attributed: 'marked skill',
+      });
+    });
+
+    it('matches a result to a call read by an earlier hook', async () => {
+      const path = save('scope-split.jsonl', [call('s1', 'Skill', { skill: 'my skill' })]);
+      await scopes('scope-split', path);
+      save('scope-split.jsonl', [result('s1', false), usageLine('later')], 'a');
+      expect(await scopes('scope-split', path)).toEqual({ later: 'my skill' });
+    });
+
+    it('keeps the type of the subagent that ran', async () => {
+      const filePath = save('agent-scope-1.jsonl', [usageLine('sub')]);
+      const events = await subagentEvents('scope-sub', { agentId: 'scope-1', filePath, agentType: 'my reviewer' });
+      const usage = events.find((e) => e['type'] === 'agent.usage.request') as Record<string, unknown>;
+      expect(reduce(usage)['scope_name']).toBe('my reviewer');
+      const totals = reduce(events.find((e) => e['type'] === 'agent.subagent.usage') as Record<string, unknown>);
+      expect(totals['usage']).toEqual([expect.objectContaining({ scope_kind: 'agent', scope_name: 'my reviewer' })]);
+    });
+  });
+
+  it('never puts the proof on the event itself', async () => {
+    const events = await mainEvents('names-wire', write('names-wire.jsonl'), 'Stop');
+    const summary = events.find((e) => e['type'] === 'agent.session.summary') as Record<string, unknown>;
+    expect(Reflect.ownKeys(summary).filter((key) => /confirm/i.test(String(key)))).toEqual([]);
+    expect(reduceHookEvent({ ...summary })['skills']).toEqual({ 'REDACTED:SKILLS': 3 });
   });
 });

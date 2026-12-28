@@ -245,3 +245,19 @@ export async function processPendingOwner(
     logger.debug(`[owner-pending] pass failed: ${error instanceof Error ? error.name : 'error'}`);
   }
 }
+
+/** Whether any hook batch of the session is still held for an owner (not yet replayed into the spool). Never throws. */
+export async function hasHeldOwnerBatch(sessionId: string): Promise<boolean> {
+  try {
+    const root = pendingOwnerDir();
+    for (const dirName of await list(root)) {
+      const dir = join(root, dirName);
+      for (const file of (await list(dir)).filter((f) => f.endsWith('.json'))) {
+        if ((await sessionOf(join(dir, file))) === sessionId) return true;
+      }
+    }
+  } catch (error) {
+    logger.debug(`[owner-pending] held batch lookup failed: ${error instanceof Error ? error.name : 'error'}`);
+  }
+  return false;
+}
