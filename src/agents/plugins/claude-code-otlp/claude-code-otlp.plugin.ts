@@ -42,6 +42,8 @@ import {
 import { CLAUDE_CODE_OTLP_AGENT_NAME } from './claude-code-otlp.constants.js';
 import { type ClaudeForwardDecision, isClaudeCodeHookInput } from './claude-code-otlp.types.js';
 import { buildClaudeEventId } from './claude-code-otlp.event-id.js';
+import { claudeConfirmedNames } from './claude-code-otlp.confirmed-names.js';
+import type { ConfirmedNames } from '@/agents/core/confirmed-names.js';
 import { readPromptHookTimeoutSeconds } from './claude-code-otlp.allowlist.js';
 import { evaluateClaudeAnalyticsGate, type ClaudeAnalyticsGateReason } from './claude-code-otlp.gate.js';
 import { readClaudeAnalyticsPreferences } from './claude-code-otlp.preferences.js';
@@ -71,6 +73,7 @@ import { ProviderRegistry } from '@/providers/index.js';
 import type { EvidenceInputs } from '@/agents/core/evidence/stamp.js';
 import {
   fundingRoute,
+  launchMode,
   localProxyCandidate,
   oauthAccountPays,
   routedViaCodemie,
@@ -135,7 +138,11 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
       ]);
       const config = hookConfig?.config;
       const authType = config?.provider ? ProviderRegistry.getProvider(config.provider)?.authType : undefined;
-      const codemieProvider = authType !== 'none' && (authType === 'sso' || config?.authMethod === 'jwt');
+      // The launcher's own rule (BaseAgentAdapter.shouldUseProxy): an SSO provider, or a JWT launch. A launch's
+      // `--jwt-token` never reaches the config file, so inside a managed launch its exported auth method counts too;
+      // the managed proof still requires the launch's loopback proxy and the profile's upstream.
+      const jwtLaunch = launchMode(process.env) === 'managed' && process.env.CODEMIE_AUTH_METHOD?.trim() === 'jwt';
+      const codemieProvider = authType !== 'none' && (authType === 'sso' || config?.authMethod === 'jwt' || jwtLaunch);
       const routingInput: RoutingInput = {
         env: process.env,
         settingsEnv: settings.env,
@@ -888,6 +895,10 @@ export class ClaudeCodeOtlpPlugin extends OtlpAgentAdapter<HookInput, UserPrompt
     return hookEvent['hook_event_name'] === 'Notification'
       ? [...ALWAYS_DROPPED_FIELDS, 'message', 'title']
       : ALWAYS_DROPPED_FIELDS;
+  }
+
+  protected confirmedNames(type: unknown, hookEvent: Record<string, unknown>): ConfirmedNames {
+    return claudeConfirmedNames(type, hookEvent);
   }
 }
 
