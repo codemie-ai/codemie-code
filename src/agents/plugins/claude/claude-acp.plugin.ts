@@ -42,6 +42,7 @@ async function processLocatedTranscripts(record: Session | null, sessionId: stri
     return;
   }
   await recordTranscriptCorrelation(sessionId, transcripts[0]);
+  const recorded: string[] = [];
   for (const transcript of transcripts) {
     try {
       const result = await adapter.processSession(transcript, sessionId, {
@@ -56,6 +57,8 @@ async function processLocatedTranscripts(record: Session | null, sessionId: stri
         dryRun: false,
         finalPass: true,
       });
+      // Recorded: the metrics processor succeeded, or had nothing to do (a failed baseline skips the whole run)
+      if (result.processors.metrics?.success ?? !result.processors.baseline) recorded.push(transcript);
       if (!result.success) {
         logger.warn(`[claude-acp] Metrics processing had failures: ${result.failedProcessors.join(', ')}`);
       }
@@ -63,10 +66,10 @@ async function processLocatedTranscripts(record: Session | null, sessionId: stri
       logger.error(`[claude-acp] Transcript processing failed (non-blocking): ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  // Every transcript of the run is CodeMie's, not only the correlated first one; an external-resume
+  // Every recorded transcript of the run is CodeMie's, not only the correlated first one; an external-resume
   // record never stamps its transcripts (they would be re-adopted into the analytics ownership index)
   if (!isExternalOrigin(record)) {
-    for (const transcript of transcripts) writeOwnershipMarker(transcript, sessionId, env.CODEMIE_AGENT || 'claude-acp');
+    for (const transcript of recorded) writeOwnershipMarker(transcript, sessionId, env.CODEMIE_AGENT || 'claude-acp');
   }
 }
 

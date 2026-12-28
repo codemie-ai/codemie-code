@@ -168,4 +168,85 @@ describe('claude-acp lifecycle', () => {
     expect(lineTotals()).toEqual({ added: 7, removed: 2 });
     expect(hook.processEvent.mock.calls.map(([event]) => event.hook_event_name)).toEqual(['SessionEnd']);
   });
+
+  /** Two chats of the run, `one` the older: they are processed in that order. */
+  function placeTwoChats(): { one: string; two: string } {
+    const second = join(root, 'second.jsonl');
+    writeFileSync(second, readFileSync(FIXTURE, 'utf-8').replace(/uuid-/g, 'uuid-b-').replace(/msg_bdrk_/g, 'msg_bdrk_b').replace(/toolu_bdrk_/g, 'toolu_bdrk_b'));
+    return { one: placeTranscript('one.jsonl', FIXTURE, Date.now() - 60_000), two: placeTranscript('two.jsonl', second, Date.now()) };
+  }
+
+  function markedTranscripts(): string[] {
+    const sessionsDir = join(root, 'codemie', 'sessions');
+    return readdirSync(sessionsDir)
+      .filter((name) => name.endsWith('-codemie-marker.json'))
+      .map((name) => (JSON.parse(readFileSync(join(sessionsDir, name), 'utf-8')) as { transcriptPath: string }).transcriptPath)
+      .sort();
+  }
+
+  it('does not mark a chat whose processing threw', async () => {
+    const { two } = placeTwoChats();
+    const { ClaudeSessionAdapter } = await import('../claude.session.js');
+    const failing = vi.spyOn(ClaudeSessionAdapter.prototype, 'processSession').mockImplementationOnce(async () => {
+      throw new Error('EIO');
+    });
+    try {
+      await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+    } finally {
+      failing.mockRestore();
+    }
+    expect(markedTranscripts()).toEqual([two]);
+  });
+
+  it('does not mark a chat whose run was skipped before the processors (failed baseline)', async () => {
+    const { two } = placeTwoChats();
+    const { ClaudeSessionAdapter } = await import('../claude.session.js');
+    const failing = vi.spyOn(ClaudeSessionAdapter.prototype, 'processSession').mockImplementationOnce(async () => ({
+      success: false, processors: { baseline: { success: false, message: 'Run skipped' } }, totalRecords: 0, failedProcessors: ['baseline'],
+    }));
+    try {
+      await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+    } finally {
+      failing.mockRestore();
+    }
+    expect(markedTranscripts()).toEqual([two]);
+  });
+
+  it('does not mark a chat whose metrics processor failed', async () => {
+    const { two } = placeTwoChats();
+    const { MetricsProcessor } = await import('../session/processors/claude.metrics-processor.js');
+    const failing = vi.spyOn(MetricsProcessor.prototype, 'process').mockResolvedValueOnce({ success: false, message: 'disk full' });
+    try {
+      await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+    } finally {
+      failing.mockRestore();
+    }
+    expect(markedTranscripts()).toEqual([two]);
+  });
+
+  it('marks a chat whose lines were recorded although its conversation sync failed', async () => {
+    const { one, two } = placeTwoChats();
+    const { ConversationsProcessor } = await import('../session/processors/claude.conversations-processor.js');
+    const failing = vi.spyOn(ConversationsProcessor.prototype, 'process').mockResolvedValue({ success: false, message: 'queue failed' });
+    try {
+      await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+      expect(failing).toHaveBeenCalled();
+    } finally {
+      failing.mockRestore();
+    }
+    expect(lineTotals()).toEqual({ added: 14, removed: 4 });
+    expect(markedTranscripts()).toEqual([one, two]);
+  });
+
+  it('marks a chat the metrics processor had nothing to do for', async () => {
+    const { one, two } = placeTwoChats();
+    const { MetricsProcessor } = await import('../session/processors/claude.metrics-processor.js');
+    const idle = vi.spyOn(MetricsProcessor.prototype, 'shouldProcess').mockReturnValueOnce(false);
+    try {
+      await ClaudeAcpPluginMetadata.lifecycle!.onSessionEnd!(0, env());
+    } finally {
+      idle.mockRestore();
+    }
+    expect(markedTranscripts()).toEqual([one, two]);
+  });
 });
