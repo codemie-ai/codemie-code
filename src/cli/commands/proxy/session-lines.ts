@@ -8,6 +8,7 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { sanitizeDisplayText } from '@/utils/project-binding.js';
 import { renderHint } from '@/utils/hint.js';
 import { currentEvidenceIdentity } from '@/agents/core/evidence/hook-identity.js';
+import { resolveHookCredentials } from '@/agents/core/hook-credentials.js';
 import { fpDirName, listPendingOwnerEntries, type PendingOwnerEntry } from '@/agents/core/evidence/owner-pending.js';
 import { readRecord, recordKey } from '@/agents/core/evidence/record-store.js';
 import { stopReason } from '@/agents/core/evidence/stop-marker.js';
@@ -19,8 +20,11 @@ import { NO_DESTINATION_HOLD, isSpoolSegmentBinding, spoolSegment } from '@/cli/
 import { readStoredDestination, type StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { isOlderVersionDaemon, readDaemonStatus } from './daemon-manager.js';
 import { codeMieUrlFromApiBase } from '@/providers/core/codemie-auth-helpers.js';
+import { apiIdentity } from '@/agents/core/evidence/api-identity.js';
+import { ConfigLoader } from '@/utils/config.js';
+import { ProviderRegistry } from '@/providers/index.js';
 import type { SessionAnalyticsDestination } from '@/providers/plugins/sso/proxy/proxy-types.js';
-import { isoTime, sessionState, type PendingBinding, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
+import { isoTime, sessionState, type PendingBinding, type SessionFacts, type SessionLine, type SessionReport, type SessionStateId } from './session-state.js';
 
 /** Text output prints at most this many session lines, then how many more there are. */
 export const SESSION_LINE_LIMIT = 50;
@@ -78,6 +82,14 @@ interface DaemonFacts {
 const reportedWindow = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value) && value > 0;
 
 /**
+ * The held-retention window the running daemon enforces (it reports it), else this shell's own setting: the one every
+ * surface names, so a summary and a session line never give two drop times for the same hold.
+ */
+export async function effectiveHeldRetentionMs(): Promise<number> {
+  return (await daemonFacts(true)).heldRetentionMs;
+}
+
+/**
  * With `askDaemon` false the running daemon is not looked up at all (a single session's line reads local files only):
  * `olderDaemon` stays false and the window is this shell's own setting.
  */
@@ -120,18 +132,47 @@ const BINDING_RANK: Record<PendingBinding, number> = {
   earlier_destination: 4,
 };
 
-/** The session's held entry to report, with its binding: the best-ranked of them, the first in queue order on a tie. */
+const recordsOwner = (entry: HeldEntry): boolean => named(entry.owner) !== undefined;
+
+const sameAccount = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+/** A batch held under the stored destination owner's own login (its fingerprint), not under a destination. */
+function heldUnderOwnerLogin(entry: HeldEntry, binding: PendingBinding, storedOwner: string | undefined): boolean {
+  const owner = named(entry.owner);
+  return binding === 'other' && owner !== undefined && storedOwner !== undefined && sameAccount(owner, storedOwner);
+}
+
+/**
+ * {@link BINDING_RANK}, except that a batch held under a login nothing the user runs can bring back ranks last — another
+ * account's than the stored destination's owner, or the owner's own once no login of it is signed in — so a batch of
+ * the session that a command can release is shown.
+ */
+function rankOf(entry: HeldEntry, binding: PendingBinding, storedOwner: string | undefined, storedLoginSignedIn: boolean | undefined): number {
+  const owner = named(entry.owner);
+  const otherAccount = binding === 'other' && owner !== undefined && storedOwner !== undefined && !sameAccount(owner, storedOwner);
+  const ownLoginGone = storedLoginSignedIn === false && heldUnderOwnerLogin(entry, binding, storedOwner);
+  return otherAccount || ownLoginGone ? BINDING_RANK.earlier_destination + 1 : BINDING_RANK[binding];
+}
+
+/**
+ * The session's held entry to report, with its binding: the best-ranked of them; on a tie the first in queue order that
+ * records its owner (a batch held before the owner was recorded does not hide a later one that names it), else the first.
+ */
 function reportedHold(
   entries: readonly HeldEntry[] | undefined,
   storedSegment: string | undefined,
-  record: SessionAnalyticsDestination | null
+  record: SessionAnalyticsDestination | null,
+  storedOwner: string | undefined,
+  storedLoginSignedIn: boolean | undefined
 ): { entry: HeldEntry; binding: PendingBinding } | undefined {
-  let best: { entry: HeldEntry; binding: PendingBinding } | undefined;
+  let best: { entry: HeldEntry; binding: PendingBinding; rank: number } | undefined;
   for (const entry of entries ?? []) {
     const binding = bindingOf(entry, storedSegment, record);
-    if (!best || BINDING_RANK[binding] < BINDING_RANK[best.binding]) best = { entry, binding };
+    const rank = rankOf(entry, binding, storedOwner, storedLoginSignedIn);
+    const better = !best || rank < best.rank || (rank === best.rank && !recordsOwner(best.entry) && recordsOwner(entry));
+    if (better) best = { entry, binding, rank };
   }
-  return best;
+  return best && { entry: best.entry, binding: best.binding };
 }
 
 /**
@@ -152,6 +193,75 @@ function loginUrlOf(environmentUrl: string): string | undefined {
 /** A name read from a file: a non-blank string, else nothing (a damaged file may carry any JSON value). */
 const named = (value: unknown): string | undefined => (typeof value === 'string' && value.trim() ? value : undefined);
 
+/** {@link named}, made safe to print: an account or profile read from a file reaches the terminal and `--json`. */
+const displayName = (value: unknown): string | undefined => {
+  const name = named(value);
+  return name === undefined ? undefined : sanitizeDisplayText(name);
+};
+
+/** The login address of an API or login address, normalized for comparison; `undefined` for one that is not a URL. */
+function loginIdentity(url: string): string | undefined {
+  try {
+    return apiIdentity(codeMieUrlFromApiBase(url.trim()));
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * The entry's hook-time profile when `proxy connect --profile` run from this folder would reach the environment the
+ * batch was held for, checked on the configuration connect itself loads (`ConfigLoader.load`, so an inherited CodeMie
+ * address counts): a profile this folder sees, SSO-backed (connect refuses any other), with a CodeMie project (connect
+ * stops without one), whose login address is that environment's. `undefined` otherwise (a native session's active
+ * profile may be any profile), so no command guesses it.
+ */
+async function releaseProfile(entry: HeldEntry, environmentUrl: string): Promise<string | undefined> {
+  const name = named(entry.fields.profile);
+  const held = loginIdentity(environmentUrl);
+  if (name === undefined || held === undefined) return undefined;
+  try {
+    if (!(await ConfigLoader.listProfiles(process.cwd())).some((p) => p.name === name)) return undefined;
+    const config = await ConfigLoader.load(process.cwd(), { name });
+    if (ProviderRegistry.getProvider(config.provider ?? '')?.authType !== 'sso') return undefined;
+    const project = (await ConfigLoader.analyticsProjectOf(name))?.trim() || config.codeMieProject?.trim();
+    if (!project) return undefined;
+    const loginUrl = (config.codeMieUrl || config.baseUrl || '').trim();
+    return loginUrl && loginIdentity(loginUrl) === held ? name : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * What a held entry not bound to the stored destination records about whose it is: absent fields stay absent (entries
+ * from before they existed). For `other_destination` the record naming the segment gives the owner when the entry has
+ * none (the binding is that record's segment, so it is that record's owner). A batch of an earlier or another
+ * destination also names its environment, the profile that restores that destination (when one is checked) and the
+ * agent that held it.
+ */
+async function heldOwnerFacts(
+  entry: HeldEntry,
+  binding: PendingBinding,
+  record: SessionAnalyticsDestination | null
+): Promise<Pick<SessionFacts, 'heldOwner' | 'heldEnvironment' | 'heldProfile' | 'heldAgentName'>> {
+  const heldOwner = displayName(entry.owner) ?? (binding === 'other_destination' ? displayName(record?.owner) : undefined);
+  const restorable = binding === 'earlier_destination' || binding === 'other_destination';
+  if (!restorable || heldOwner === undefined) return heldOwner !== undefined ? { heldOwner } : {};
+  // The environment the batch was held for: the record's when it names the segment, else the entry's own.
+  const environmentUrl = binding === 'other_destination' && record ? record.environmentUrl : entry.api_identity;
+  const heldEnvironment = displayName(environmentUrl);
+  const profile = await releaseProfile(entry, environmentUrl);
+  // A profile whose display form differs from its name cannot be printed as a copyable argument: named in prose instead.
+  const heldProfile = profile === undefined ? undefined : profile === sanitizeDisplayText(profile) ? profile : undefined;
+  const heldAgentName = named(entry.agentName);
+  return {
+    heldOwner,
+    ...(heldEnvironment !== undefined && { heldEnvironment }),
+    ...(heldProfile !== undefined && { heldProfile }),
+    ...(heldAgentName !== undefined && { heldAgentName }),
+  };
+}
+
 async function evidenceProject(key: string | undefined): Promise<string | undefined> {
   if (!key) return undefined;
   try {
@@ -171,6 +281,7 @@ interface LineInputs {
   identity: Identity | null;
   olderDaemon: boolean;
   heldRetentionMs: number;
+  storedLoginSignedIn?: boolean;
 }
 
 async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDetail?: string }> {
@@ -179,7 +290,8 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
   const record = await readSessionDestination(id);
   const key = identity ? recordKey(identity.api_identity, identity.owner_hash, id) : undefined;
   const stopCode = facts?.holdReason === 'publication_stopped' && key ? await stopReason(key).catch(() => undefined) : undefined;
-  const hold = reportedHold(pending, storedSegment, record);
+  const storedOwner = displayName(stored?.owner);
+  const hold = reportedHold(pending, storedSegment, record, storedOwner, input.storedLoginSignedIn);
   const project =
     named(record?.project) ?? named(facts?.project) ?? (await evidenceProject(key)) ?? named(hold?.entry.fields.project) ?? null;
 
@@ -210,7 +322,10 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     hasUnsent: (facts?.unsentBytes ?? 0) > 0,
     project,
     ...(stored && { storedLoginUrl: stored.loginUrl }),
+    ...(storedOwner !== undefined && { storedOwner }),
+    ...(input.storedLoginSignedIn !== undefined && { storedLoginSignedIn: input.storedLoginSignedIn }),
     ...(pendingBinding === 'other_destination' && record && { otherLoginUrl: loginUrlOf(record.environmentUrl) }),
+    ...(hold && hold.binding !== 'stored_segment' && hold.binding !== 'no_destination' && (await heldOwnerFacts(hold.entry, hold.binding, record))),
     heldRetentionMs: input.heldRetentionMs,
   });
   const lastDeliveryAt = (!input.olderDaemon && facts?.lastDeliveryAt !== undefined ? isoTime(facts.lastDeliveryAt) : undefined) ?? null;
@@ -225,6 +340,7 @@ async function lineOf(input: LineInputs): Promise<{ line: SessionLine; doctorDet
     ...(verdict.reason !== undefined && { reason: verdict.reason }),
     ...(verdict.command !== undefined && { command: verdict.command }),
     ...(verdict.action !== undefined && { action: verdict.action }),
+    ...(verdict.owner !== undefined && { owner: verdict.owner }),
   };
   return { line, ...(verdict.doctorDetail !== undefined && { doctorDetail: verdict.doctorDetail }) };
 }
@@ -273,10 +389,22 @@ async function collect(only?: string): Promise<SessionReport> {
     if (all || entry.session_id === only) pending.set(entry.session_id, [...(pending.get(entry.session_id) ?? []), entry]);
   }
 
+  // Whether the stored destination's login is signed in: only for a batch whose fix depends on it — one held with no
+  // destination (sign in, or start the proxy that sends it) or under the owner's own login (start the proxy, or nothing
+  // brings it back). Not looked up for a single session: it may verify over the network.
+  const noDestination = fpDirName(NO_DESTINATION_HOLD);
+  const storedOwner = displayName(stored?.owner);
+  const needsLoginCheck = (entry: HeldEntry): boolean =>
+    entry.binding === noDestination || heldUnderOwnerLogin(entry, bindingOf(entry, storedSegment, null), storedOwner);
+  const storedLoginSignedIn =
+    all && stored && [...pending.values()].some((held) => held.some(needsLoginCheck))
+      ? (await resolveHookCredentials()) !== null
+      : undefined;
+
   const lines: SessionLine[] = [];
   const doctorDetails: Record<string, string> = {};
   for (const id of new Set([...pending.keys(), ...spool.keys()])) {
-    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, ...daemon });
+    const { line, doctorDetail } = await guardedLineOf({ id, spool: spool.get(id), pending: pending.get(id), stored, storedSegment, identity, ...daemon, ...(storedLoginSignedIn !== undefined && { storedLoginSignedIn }) });
     lines.push(line);
     if (doctorDetail !== undefined) doctorDetails[id] = doctorDetail;
   }

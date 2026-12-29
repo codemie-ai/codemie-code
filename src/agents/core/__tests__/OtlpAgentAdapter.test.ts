@@ -1383,6 +1383,10 @@ describe('OtlpAgentAdapter.processOtlpEvent', () => {
         const stamping = (await resolveHookCredentialsMock.mock.results[0].value) as import('@/providers/plugins/sso/auth/types.js').SSOAuth;
         expect(entry.fp).toBe(credentialFingerprint(stamping));
         expect(entry.undelivered).toBe(true);
+        // the account of that login, so status and doctor can name whose batch it is (EPMCDME-18451)
+        const { resolveEmailFromCredentials } = await import('@/agents/core/identity-resolver.js');
+        expect(resolveEmailFromCredentials(stamping)).not.toBe('');
+        expect(entry.owner).toBe(resolveEmailFromCredentials(stamping));
         // the options keep the evidence marker the daemon needs and ask the transport to report an unreceived batch
         expect(forwardToSpool.mock.calls[0][2]).toMatchObject({ evidenceV: 1, undelivered: { value: expect.any(Boolean) } });
       });

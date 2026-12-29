@@ -10,7 +10,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const backendPolicy = new BackendPolicy();
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 
 const m = vi.hoisted(() => ({
   stored: undefined as unknown as import('@/providers/plugins/sso/auth/types.js').SSOAuth | null | undefined,
@@ -376,6 +376,24 @@ describe('unchanged paths', () => {
     await hook(new HookAdapter());
     expect(pendingFiles()).toHaveLength(1);
     expect(sent).not.toHaveBeenCalled();
+    expect(JSON.parse(readFileSync(pendingFiles()[0], 'utf8'))).not.toHaveProperty('owner');
+  });
+
+  it('no credentials, stored background destination: the held entry records its owner, the folder name stays the segment (EPMCDME-18451)', async () => {
+    m.stored = null;
+    const { writeStoredDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
+    const destination = { project: 'Stored-P', environmentUrl: API, owner: 'u1@example.test', source: 'background' as const };
+    await writeStoredDestination({ project: destination.project, environmentUrl: API, owner: destination.owner, loginUrl: 'https://codemie.example.com' });
+    await new HookAdapter().processOtlpEvent(
+      JSON.stringify({ cwd: home, payload: [{ session_id: SESSION, n: 1, timestamp: '2026-11-03T10:00:00.000Z' }] }),
+      { ...deps, destination } as never
+    );
+    const files = pendingFiles();
+    expect(files).toHaveLength(1);
+    expect(JSON.parse(readFileSync(files[0], 'utf8'))).toMatchObject({ owner: 'u1@example.test' });
+    expect(basename(dirname(files[0]))).toBe(fpDirName(spoolSegment(destination)));
+    expect(files[0]).not.toContain('u1@example.test');
   });
 });
 

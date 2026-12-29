@@ -1,0 +1,127 @@
+{
+  "schema": 1,
+  "branch": "fix/analytics-held-session-owner-account",
+  "head": "f90af1b21d7e0e16c74a32ea77313ce8f3d92951",
+  "runner": "npm",
+  "started_at": "2026-12-21T09:43:43Z",
+  "completed_at": "2026-12-21T09:53:22Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1870,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4955,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6021,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 13693,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 156830,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "2 failed in src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts (desktop prompt preamble); file is outside this branch diff"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 178060,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "4 failed: cli-startup-update-relaunch.test.ts, hook-stdout.test.ts (2, what's-new notice), relaunch.test.ts; files are outside this branch diff"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 698,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: \"No staged changes to scan\" (script scans only the staged diff). Branch diff scanned by secrets-branch instead; CI runs reusable-secrets-detection unconditionally."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 578,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "covers HEAD~1..HEAD only; full branch range checked by commitlint-range"
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 11449,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 166547,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "stopped at the unit step (same 2 copilot-cli-otlp failures); integration step not reached by this command"
+    },
+    {
+      "id": "commitlint-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 777,
+      "command": "npx --no -- commitlint --from 1a2e09bb4cabdb90f85f97ba8357cc0dbc9d541a --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": ".husky/commit-msg enforces commitlint on every commit; guide gate only checks the last commit"
+    },
+    {
+      "id": "secrets-branch",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 670,
+      "command": "git diff 1a2e09bb4cabdb90f85f97ba8357cc0dbc9d541a...HEAD | docker run --rm -i -v /Users/Sviatoslav_Likhtarchyk/mdtu_gpt/codemie-code/.gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "local stand-in for CI secrets-detection job (reusable workflow); \"no leaks found\""
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codemie-ai/ci-workflows reusable-commit-lint.yml (PR title)",
+      "notes": "needs an open PR title on GitHub; only CI can settle. Locally: run commitlint against the intended PR title."
+    }
+  ],
+  "failures": {
+    "unit": "(node:41697) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n- Fetching user integrations...\n- Fetching user integrations...\n⚠️  CodeMie profile \"g\" has no project of its own; this session uses project \"profile-project\" (last saved by setup, possibly for another profile). To fix: launch this profile once in a terminal, or run `codemie setup`.\n\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > does not take a story id from a trailing desktop-app block\nAssertionError: expected 'EPMCDME-18451' to be falsy\n\n- Expected:\nfalse\n\n+ Received:\n\"EPMCDME-18451\"\n\n ❯ src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:499:28\n    497|\n    498|     expect(event.prompt).toBe('reply with ok');\n    499|     expect(event.story_id).toBeFalsy();\n       |                            ^\n    500|   });\n    501|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > keeps a story id the user wrote before the trailing block\nAssertionError: expected 'EPMCDME-18451' to be 'EPMCDME-16523' // Object.is equality\n\nExpected: \"EPMCDME-16523\"\nReceived: \"EPMCDME-18451\"\n\n ❯ src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:506:28\n    504|\n    505|     expect(event.prompt).toBe('EPMCDME-16523 check: reply with ok');\n    506|     expect(event.story_id).toBe('EPMCDME-16523');\n       |                            ^\n    507|   });\n    508|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯\n\n\n Test Files  1 failed | 880 passed (881)\n      Tests  2 failed | 17261 passed | 1 skipped (17264)\n   Start at  11:44:31\n   Duration  155.26s (transform 39.83s, setup 5.92s, import 279.33s, tests 607.12s, environment 114ms)\n\n",
+    "integration": "+ Received:\nnull\n\n ❯ tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/4]⎯\n\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal the notice shows the installed version's own entry and writes the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal, no entry for the installed version prints no notes and still writes the marker\nError: codemie list did not exit within 20000ms\nstderr: \n ❯ Timeout._onTimeout tests/integration/hook-stdout.test.ts:140:14\n    138|       const timer = setTimeout(() => {\n    139|         child.kill('SIGKILL');\n    140|         fail(new Error(`codemie ${args.join(' ')} did not exit within …\n       |              ^\n    141|       }, RUN_TIMEOUT_MS);\n    142|       child.on('error', fail);\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/4]⎯\n\n FAIL  |cli| tests/integration/relaunch.test.ts > bin/relaunch.js > hands argv, cwd and the re-entry marker to the child and keeps the rest of the env\nAssertionError: expected '/private/var/folders/v_/bhncj9t54m92q…' to be '/var/folders/v_/bhncj9t54m92qzz5f8zms…' // Object.is equality\n\nExpected: \"/var/folders/v_/bhncj9t54m92qzz5f8zmshv80000gn/t/codemie-relaunch-2bzc9f/cwd-jjqhhd\"\nReceived: \"/private/var/folders/v_/bhncj9t54m92qzz5f8zmshv80000gn/t/codemie-relaunch-2bzc9f/cwd-jjqhhd\"\n\n ❯ tests/integration/relaunch.test.ts:143:36\n    141|     const seen = JSON.parse(readFileSync(out, 'utf-8'));\n    142|     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);\n    143|     expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());\n       |                                    ^\n    144|     expect(seen.marker).toBe('1');\n    145|     expect(seen.probe).toBe('kept');\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[3/4]⎯\n\n\n Test Files  3 failed | 85 passed | 2 skipped (90)\n      Tests  4 failed | 804 passed | 14 skipped (822)\n   Start at  11:47:08\n   Duration  176.55s (transform 23.22s, setup 885ms, import 54.04s, tests 951.29s, environment 13ms)\n\n",
+    "full-ci": "- Fetching user integrations...\n(node:81427) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nAnalytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.\n⚠️  CodeMie profile \"g\" has no project of its own; this session uses project \"profile-project\" (last saved by setup, possibly for another profile). To fix: launch this profile once in a terminal, or run `codemie setup`.\n\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\u001b[1A\u001b[2K\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > does not take a story id from a trailing desktop-app block\nAssertionError: expected 'EPMCDME-18451' to be falsy\n\n- Expected:\nfalse\n\n+ Received:\n\"EPMCDME-18451\"\n\n ❯ src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:499:28\n    497|\n    498|     expect(event.prompt).toBe('reply with ok');\n    499|     expect(event.story_id).toBeFalsy();\n       |                            ^\n    500|   });\n    501|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[1/2]⎯\n\n FAIL  |unit| src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts > CopilotCliOtlpPlugin desktop prompt preamble > keeps a story id the user wrote before the trailing block\nAssertionError: expected 'EPMCDME-18451' to be 'EPMCDME-16523' // Object.is equality\n\nExpected: \"EPMCDME-16523\"\nReceived: \"EPMCDME-18451\"\n\n ❯ src/agents/plugins/copilot-cli-otlp/__tests__/copilot-cli-otlp.plugin.test.ts:506:28\n    504|\n    505|     expect(event.prompt).toBe('EPMCDME-16523 check: reply with ok');\n    506|     expect(event.story_id).toBe('EPMCDME-16523');\n       |                            ^\n    507|   });\n    508|\n\n⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯⎯[2/2]⎯\n\n\n Test Files  1 failed | 880 passed (881)\n      Tests  2 failed | 17261 passed | 1 skipped (17264)\n   Start at  11:50:24\n   Duration  146.82s (transform 37.28s, setup 5.70s, import 252.89s, tests 572.96s, environment 91ms)\n\n"
+  }
+}

@@ -1,0 +1,104 @@
+{
+  "schema": 1,
+  "head": "f90af1b21d7e0e16c74a32ea77313ce8f3d92951",
+  "app": {
+    "started_by_step": true,
+    "start_command": "node /tmp/epmcdme-18451/standin.mjs 47181 /tmp/epmcdme-18451 (stand-in backend) + codemie proxy start --port 47182 --profile p1 (isolated HOME)",
+    "base_url": "http://127.0.0.1:47181",
+    "pid": null,
+    "pgid": null,
+    "port": 47181,
+    "compose_services": [],
+    "stopped": true
+  },
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC-4",
+      "reason": "unit tests; covered by the qa-gates unit run, not an end-to-end behaviour"
+    }
+  ],
+  "results": [
+    {
+      "id": "remaining-issues_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "restart, status, doctor text and doctor --json finding+hint name u1@example.test, 24h drop window and the same codemie profile login --url command",
+      "evidence": [
+        "evidence.local/run/03-restart-held.txt",
+        "evidence.local/run/04-status-held.txt",
+        "evidence.local/run/05-doctor-held.txt",
+        "evidence.local/run/06-doctor-held-json.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "remaining-issues_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "doctor session line names u1 and the window; analytics status --json session has state waiting_login and owner u1@example.test",
+      "evidence": [
+        "evidence.local/run/05-doctor-held.txt",
+        "evidence.local/run/07-analytics-status-held-json.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "remaining-issues_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "4 held entries from a real hook run each carry owner u1@example.test; folder and file names hold no email",
+      "evidence": [
+        "evidence.local/run/held-files.txt",
+        "evidence.local/run/hooks.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "remaining-issues_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "after connect as u2 the session line reads Not sent yet - run: codemie proxy connect --claude-otlp --profile p1 (held for u1@example.test ... 24h); JSON has reason earlier_destination, owner and command",
+      "evidence": [
+        "evidence.local/run/08-connect-u2.txt",
+        "evidence.local/run/11-doctor-after.txt",
+        "evidence.local/run/13-analytics-status-after-json.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "remaining-issues_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "with owner stripped from the entries, doctor and JSON keep the generic earlier account or destination wording, no owner field, no email",
+      "evidence": [
+        "evidence.local/run/20-doctor-noowner.txt",
+        "evidence.local/run/21-analytics-noowner-json.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "remaining-issues_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "after login as u1 and the suggested connect, the daemon's first send pass (2 min) replayed all 4 entries; session moved to waiting_consent, then after consent grant + resend to publication_contract_unavailable (stand-in has no contract endpoint)",
+      "evidence": [
+        "evidence.local/run/31-connect-u1.txt",
+        "evidence.local/run/36-held-files-final.txt",
+        "evidence.local/run/37-analytics-final-json.txt",
+        "evidence.local/run/42-analytics-after-resend-json.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "remaining-issues_TC_007",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "over cap: disposition skip, covered by unit tests",
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}

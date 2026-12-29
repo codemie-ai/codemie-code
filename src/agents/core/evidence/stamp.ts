@@ -40,7 +40,14 @@ export interface EvidenceInputs {
 export type StampResult =
   /** `fp`: fingerprint of the login the record was keyed with, so held events can be bound to it; `credentials`: that login, for the event identity. */
   | { ok: true; record: EvidenceRecord; fp: string; credentials: SSOAuth }
-  | { ok: false; reason: string; detail?: string; pending?: { fp: string; fields: PendingFields } };
+  | { ok: false; reason: string; detail?: string; pending?: PendingHold };
+
+/** A batch's hold: its binding, its hook-time facts and, for a destination hold, the owner it is held for (display only). */
+export interface PendingHold {
+  fp: string;
+  fields: PendingFields;
+  owner?: string;
+}
 
 /** `detail` of a stamp refused because the proxy profile's analytics project could not be looked up (no record is made). */
 export const PROJECT_UNRESOLVED = 'project_unresolved';
@@ -98,7 +105,7 @@ async function pendingFor(
   inputs: EvidenceInputs,
   sessionId: string,
   policy: ProjectPolicy
-): Promise<{ pending: { fp: string; fields: PendingFields } } | Record<string, never>> {
+): Promise<{ pending: PendingHold } | Record<string, never>> {
   if (!auth) return {};
   try {
     const api = apiIdentity(auth.apiUrl);
@@ -123,12 +130,13 @@ async function pendingForDestination(
   inputs: EvidenceInputs,
   sessionId: string,
   policy: ProjectPolicy
-): Promise<{ pending: { fp: string; fields: PendingFields } } | Record<string, never>> {
+): Promise<{ pending: PendingHold } | Record<string, never>> {
   try {
     const binding = await holdBinding(context.destination);
     if (!binding) return {};
     const api = binding.environmentUrl ? apiIdentity(binding.environmentUrl) : '';
-    return { pending: { fp: binding.fp, fields: await hookTimeFields(context, inputs, sessionId, api, policy) } };
+    const fields = await hookTimeFields(context, inputs, sessionId, api, policy);
+    return { pending: { fp: binding.fp, fields, ...(binding.owner ? { owner: binding.owner } : {}) } };
   } catch {
     return {};
   }
@@ -137,9 +145,9 @@ async function pendingForDestination(
 /** The destination a login-less batch is held for, with its binding; `null` when it is not held (see {@link pendingForDestination}). */
 async function holdBinding(
   destination: AnalyticsDestination | null | undefined
-): Promise<{ fp: string; environmentUrl: string } | null> {
-  const bound = (d: AnalyticsDestination): { fp: string; environmentUrl: string } | null =>
-    d.environmentUrl && d.owner ? { fp: spoolSegment(d), environmentUrl: d.environmentUrl } : null;
+): Promise<{ fp: string; environmentUrl: string; owner?: string } | null> {
+  const bound = (d: AnalyticsDestination): { fp: string; environmentUrl: string; owner?: string } | null =>
+    d.environmentUrl && d.owner ? { fp: spoolSegment(d), environmentUrl: d.environmentUrl, owner: d.owner } : null;
   if (destination?.source === 'session-proxy') return bound(destination);
   if (destination?.source === 'none') return null;
   const stored = await readStoredDestination();

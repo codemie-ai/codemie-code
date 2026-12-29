@@ -3,6 +3,10 @@
  * `proxy doctor` and the held totals share, and the shapes of the per-session lines (the `sessions` of `--json`).
  */
 import { shellArg } from '@/utils/hint.js';
+import { CLAUDE_CODE_OTLP_AGENT_NAME } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.constants.js';
+import { COPILOT_CHAT_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-chat-otlp/copilot-chat-otlp.constants.js';
+import { COPILOT_CLI_OTLP_AGENT_NAME } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.constants.js';
+import { CLAUDE_OTLP_FLAG, COPILOT_OTLP_FLAG } from './flag-list.js';
 import type { StopReason } from '@/agents/core/evidence/stop-marker.js';
 import type { DeliveryLossReason, HoldReason } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.js';
 
@@ -28,6 +32,12 @@ export interface SessionFacts {
   storedLoginUrl?: string;
   otherLoginUrl?: string; // the login address of an `other_destination` binding's environment
   heldRetentionMs?: number; // how long a held batch is kept before it is deleted
+  storedOwner?: string; // the stored destination's owner (display text), for a `stored_segment` hold
+  storedLoginSignedIn?: boolean; // a login usable for the stored destination is signed in (undefined = not checked)
+  heldOwner?: string; // the account a batch not held for the stored destination belongs to (its entry, else the record naming it)
+  heldEnvironment?: string; // the environment an `earlier_destination` batch was held for (display text)
+  heldProfile?: string; // a profile of this folder that connect can run on for that environment (SSO-backed, same login address)
+  heldAgentName?: string; // the agent that held that entry
 }
 
 /** The state of one session with the command that fixes it, as {@link sessionState} answers it. */
@@ -37,6 +47,7 @@ export interface SessionVerdict {
   command?: string; // printed by status and doctor
   action?: string; // prose remedy, printed by status and doctor when no single command fixes it
   doctorDetail?: string; // printed by doctor only
+  owner?: string; // the account a held batch belongs to, when known
 }
 
 /** One session line of status and doctor, and one element of `sessions` in `proxy analytics status --json`. */
@@ -51,6 +62,7 @@ export interface SessionLine {
   reason?: string; // hold reason, stop code, HTTP code or backend text
   command?: string;
   action?: string; // prose remedy when no single command fixes it
+  owner?: string; // the account a held batch belongs to, when known
 }
 
 /** What `projectSessionLines()` answers. `olderDaemon`: the running daemon is older than the CLI. */
@@ -76,6 +88,9 @@ const CONNECT_COMMAND = 'codemie proxy connect';
 const CONSENT_COMMAND = 'codemie proxy analytics consent grant';
 const RESEND_COMMAND = 'codemie proxy analytics resend';
 const RESTART_COMMAND = 'codemie proxy restart';
+// `proxy connect` with no target flag only lists the targets: a held batch whose destination is stored waits for a
+// running proxy, which `proxy start` starts on the stored destination.
+const START_COMMAND = 'codemie proxy start';
 
 /**
  * The work-consent fix, shared by the session lines, doctor's `On hold` row and `analytics health`. `text` carries the
@@ -110,6 +125,45 @@ function retentionText(ms: number): string {
 
 /** The held-retention window when the caller names none: the spool's default, 24 hours. */
 const DEFAULT_HELD_RETENTION_MS = 24 * 3_600_000;
+
+/**
+ * Why held data waits and whose it is, in one sentence: restart, start and connect print only a finding's message and
+ * command, so the cause, the account to sign in as and the retention all live here.
+ */
+export function ownerHoldMessage(owner: string, environmentUrl: string, retentionMs?: number): string {
+  const retention = retentionText(retentionMs ?? DEFAULT_HELD_RETENTION_MS);
+  return `no login for environment ${environmentUrl} is signed in as ${owner}, the destination's owner, so they wait for ${owner}'s sign-in and are dropped ${retention} after they were held`;
+}
+
+/**
+ * Sessions held under `owner`'s own login that started them, once no login of it is signed in: the binding is that
+ * login's fingerprint, so a new sign-in does not send them, and nothing else does.
+ */
+export function ownerLoginGoneMessage(count: number, owner: string, retentionMs?: number): string {
+  const retention = retentionText(retentionMs ?? DEFAULT_HELD_RETENTION_MS);
+  return `${count} background session(s) were held under ${owner}'s login that started them, which is no longer signed in: a new sign-in does not send them, and they are dropped ${retention} after they were held`;
+}
+
+/** The sign-in a batch held for `owner` needs. */
+export function ownerSignInReason(owner: string): string {
+  return `sign in as ${owner}`;
+}
+
+/** The vendor flag of `proxy connect` for the agent that held a batch; none for an agent it has no flag for. */
+const CONNECT_FLAG_OF: Readonly<Record<string, string>> = {
+  [CLAUDE_CODE_OTLP_AGENT_NAME]: CLAUDE_OTLP_FLAG,
+  [COPILOT_CLI_OTLP_AGENT_NAME]: COPILOT_OTLP_FLAG,
+  [COPILOT_CHAT_OTLP_AGENT_NAME]: COPILOT_OTLP_FLAG,
+};
+
+/** `proxy connect` with the vendor flag of the agent that held a batch (left out for an agent connect has no flag for). */
+function heldConnectBase(agentName: string | undefined): string {
+  const flag = agentName === undefined ? undefined : CONNECT_FLAG_OF[agentName];
+  return flag ? `${CONNECT_COMMAND} ${flag}` : CONNECT_COMMAND;
+}
+
+/** Whether two account names are the same account (owners are compared as {@link spoolSegment} keys them). */
+const sameAccount = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 type HoldRow = (facts: SessionFacts) => SessionVerdict;
 
@@ -160,11 +214,6 @@ const FAILURE_ROWS: Record<DeliveryLossReason, FailureRow> = {
 };
 
 /**
- * One session's state and the command that fixes it. Pure; first matching row wins, in the order of the spec's table.
- * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
- * with that reason.
- */
-/**
  * The sign-in for a login address: the `codemie profile login` command, or — for an address this platform's shell
  * cannot take unchanged (`shellArg`) — the same step in prose, naming the address.
  */
@@ -175,34 +224,149 @@ export function loginRemedy(loginUrl: string): { command: string } | { action: s
     : { action: `sign in at ${loginUrl} with codemie profile login --url and that address` };
 }
 
-export function sessionState(facts: SessionFacts): SessionVerdict {
-  if (facts.pending) {
-    if (facts.pending.binding === 'stored_segment' && facts.storedLoginUrl) {
-      return { state: 'waiting_login', ...loginRemedy(facts.storedLoginUrl) };
-    }
-    const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
-    // The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
-    // destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
-    // the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
-    if (facts.pending.binding === 'other_destination' && facts.otherLoginUrl) {
-      const signIn = loginRemedy(facts.otherLoginUrl);
-      const how = `held for another destination: a running CodeMie launch of it sends it once signed in as its owner; the current background destination cannot, unless that destination is restored; deleted ${retention} after it was held otherwise`;
-      return {
-        state: 'not_sent',
-        reason: 'other_destination',
-        ...('command' in signIn ? { command: signIn.command, action: how } : { action: `${signIn.action}; ${how}` }),
-      };
-    }
-    // No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
-    if (facts.pending.binding === 'earlier_destination' || facts.pending.binding === 'other_destination') {
+/** A `stored_segment` hold: the stored destination's sign-in, naming its owner when known. */
+function storedSegmentVerdict(loginUrl: string, owner: string | undefined, retention: string): SessionVerdict {
+  const signIn = loginRemedy(loginUrl);
+  if (!owner) return { state: 'waiting_login', ...signIn };
+  const held = `held for ${owner}: ${ownerSignInReason(owner)}; dropped ${retention} after it was held otherwise`;
+  return {
+    state: 'waiting_login',
+    ...('command' in signIn ? { command: signIn.command, action: held } : { action: `${signIn.action}; ${held}` }),
+    owner,
+  };
+}
+
+/** A batch held before any destination was saved, while the stored destination's login is signed in (or unchecked). */
+function noDestinationVerdict(owner: string | undefined, retention: string): SessionVerdict {
+  if (!owner) return { state: 'waiting_login', command: START_COMMAND };
+  return {
+    state: 'waiting_login',
+    command: START_COMMAND,
+    action: `held for ${owner}: the proxy sends it once it runs on ${owner}'s login; the command starts it, and it is deleted ${retention} after it was held otherwise`,
+    owner,
+  };
+}
+
+// The record names the destination, not who holds it: a launch's session proxy (sends it once its login is that
+// destination's owner) or an earlier background destination (sends it only once restored). Both are said, with
+// the sign-in, on every surface. Not counted as waiting for the current destination's login: it does not release it.
+function otherDestinationVerdict(loginUrl: string, facts: SessionFacts, retention: string): SessionVerdict {
+  const owner = facts.heldOwner;
+  const signIn = loginRemedy(loginUrl);
+  const whose = owner
+    ? `held for ${owner}, another destination's owner: a running CodeMie launch of it sends it once signed in as ${owner}`
+    : 'held for another destination: a running CodeMie launch of it sends it once signed in as its owner';
+  // Signing in alone does not restore an earlier background destination: the step that does is named too.
+  const restore = owner ? ` (${restoreStep(facts, owner).text})` : '';
+  const how = `${whose}; the current background destination cannot, unless that destination is restored${restore}; deleted ${retention} after it was held otherwise`;
+  return {
+    state: 'not_sent',
+    reason: 'other_destination',
+    ...('command' in signIn ? { command: signIn.command, action: how } : { action: `${signIn.action}; ${how}` }),
+    ...(owner && { owner }),
+  };
+}
+
+/**
+ * How `owner`'s earlier destination is restored: `proxy connect --profile` with a profile checked to reach it (without
+ * --profile connect keeps the stored destination, and a guessed profile — the hook's, of another environment or not
+ * SSO-backed — cannot), as a copyable `command` when the shell takes it; otherwise the same step in prose.
+ */
+function restoreStep(facts: SessionFacts, owner: string): { command?: string; text: string } {
+  const base = heldConnectBase(facts.heldAgentName);
+  const profileArg = facts.heldProfile === undefined ? undefined : shellArg(facts.heldProfile);
+  if (profileArg !== undefined) {
+    const command = `${base} --profile ${profileArg}`;
+    return { command, text: `${ownerSignInReason(owner)} and run ${command}` };
+  }
+  const which = facts.heldProfile !== undefined ? `profile ${facts.heldProfile}` : `a profile signed in to ${facts.heldEnvironment ?? 'that environment'}`;
+  return { text: `${ownerSignInReason(owner)} and run ${base} --profile with ${which}` };
+}
+
+// No login releases it, so it is not counted as waiting for one: only restoring that destination can send it.
+function earlierDestinationVerdict(facts: SessionFacts, retention: string): SessionVerdict {
+  const owner = facts.heldOwner;
+  if (owner) {
+    const dropped = `or it is deleted ${retention} after it was held`;
+    const step = restoreStep(facts, owner);
+    if (step.command !== undefined) {
       return {
         state: 'not_sent',
         reason: 'earlier_destination',
-        action: `held for an earlier account or destination: the current destination cannot send it; deleted ${retention} after it was held unless that account's destination is restored`,
+        command: step.command,
+        action: `held for ${owner}: ${ownerSignInReason(owner)} and run the command, ${dropped}`,
+        owner,
       };
     }
-    return { state: 'waiting_login', command: CONNECT_COMMAND };
+    const where = facts.heldEnvironment ? ` on ${facts.heldEnvironment}` : '';
+    return { state: 'not_sent', reason: 'earlier_destination', action: `held for ${owner}${where}: ${step.text}, ${dropped}`, owner };
   }
+  return {
+    state: 'not_sent',
+    reason: 'earlier_destination',
+    action: `held for an earlier account or destination: the current destination cannot send it; deleted ${retention} after it was held unless that account's destination is restored`,
+  };
+}
+
+/** The verdict of a held batch, by its binding. */
+function pendingVerdict(facts: SessionFacts, binding: PendingBinding): SessionVerdict {
+  const retention = retentionText(facts.heldRetentionMs ?? DEFAULT_HELD_RETENTION_MS);
+  // A batch held with no destination is sent by the daemon that owns the stored destination, to its project, as soon
+  // as it runs on the owner's login (`owner-pending-replay.ts`): released by the same sign-in as the stored segment's.
+  if (binding === 'stored_segment' && facts.storedLoginUrl) {
+    return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
+  }
+  if (binding === 'no_destination' && facts.storedLoginUrl) {
+    if (facts.storedLoginSignedIn === false) return storedSegmentVerdict(facts.storedLoginUrl, facts.storedOwner, retention);
+    // The owner is signed in (or it was not checked): what is missing is a proxy running on that login, which
+    // `proxy start` starts — the sign-in step would leave it stopped.
+    return noDestinationVerdict(facts.storedOwner, retention);
+  }
+  if (binding === 'other_destination' && facts.otherLoginUrl) {
+    return otherDestinationVerdict(facts.otherLoginUrl, facts, retention);
+  }
+  if (binding === 'earlier_destination' || binding === 'other_destination') return earlierDestinationVerdict(facts, retention);
+  // A batch held under the login that stamped it is sent only by a proxy running on that very login: once the stored
+  // destination is another account's, connect cannot release it, so it is not counted as waiting for a login.
+  if (binding === 'other' && facts.heldOwner && facts.storedOwner && !sameAccount(facts.heldOwner, facts.storedOwner)) {
+    const owner = facts.heldOwner;
+    return {
+      state: 'not_sent',
+      reason: 'earlier_login',
+      action: `held for ${owner}'s login: only a proxy running on that login sends it, not the current destination's; deleted ${retention} after it was held otherwise`,
+      owner,
+    };
+  }
+  // The destination owner's own login: a proxy running on that very login sends it (the binding is the login's
+  // fingerprint, which a new sign-in replaces). With no usable login signed in it is gone, so no sign-in releases it and
+  // it is not counted as waiting for one; otherwise `proxy start` starts the proxy that sends it.
+  if (binding === 'other' && facts.heldOwner && facts.storedOwner) {
+    const owner = facts.heldOwner;
+    if (facts.storedLoginSignedIn === false) {
+      return {
+        state: 'not_sent',
+        reason: 'earlier_login',
+        action: `held for ${owner}'s login that started it, which is no longer signed in: a new sign-in does not send it; deleted ${retention} after it was held`,
+        owner,
+      };
+    }
+    return {
+      state: 'waiting_login',
+      command: START_COMMAND,
+      action: `held for ${owner}'s login that started it: the proxy sends it while that login is still signed in, a new sign-in does not; the command starts it, and it is deleted ${retention} after it was held otherwise`,
+      owner,
+    };
+  }
+  return { state: 'waiting_login', command: CONNECT_COMMAND };
+}
+
+/**
+ * One session's state and the command that fixes it. Pure; first matching row wins, in the order of the spec's table.
+ * A hold or failure reason this build does not know (a status file written by another version) reads as not sent yet
+ * with that reason.
+ */
+export function sessionState(facts: SessionFacts): SessionVerdict {
+  if (facts.pending) return pendingVerdict(facts, facts.pending.binding);
   if (facts.holdReason) {
     const row: HoldRow | undefined = HOLD_ROWS[facts.holdReason];
     return row ? row(facts) : notSent(facts.holdReason);
