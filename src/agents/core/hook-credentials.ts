@@ -1,7 +1,7 @@
 import { readState } from '@/cli/commands/proxy/daemon-manager.js';
 import { afterState } from '@/cli/commands/proxy/cold-start-target.js';
 import { withVerifiedOwner } from '@/providers/core/credential-owner.js';
-import { resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
+import { explicitJwtAuth, resolveSSOAuthForUrl } from '@/providers/plugins/sso/auth/index.js';
 import type { SSOAuth } from '@/providers/plugins/sso/auth/types.js';
 import { logger } from '@/utils/logger.js';
 import type { AnalyticsDestination } from '@/cli/commands/shared/analytics-collection/destination.js';
@@ -37,8 +37,8 @@ import { resolveEmailFromCredentials } from './identity-resolver.js';
  * Carries the signed-in email (`withVerifiedOwner`) so oauth2-proxy logins have an owner.
  *
  * A hook whose `destination` is not the background daemon's reads no daemon state: a session-proxy destination names the
- * stored login of its environment when that login's verified email is its owner, and a do-not-send destination (`none`)
- * names none.
+ * stored login of its environment when that login's verified email is its owner (inside a JWT launch: the launch's own
+ * token, when its email claim is the owner), and a do-not-send destination (`none`) names none.
  *
  * Never throws; `null` makes identity fall through to the git, codemie_cli and os tiers.
  */
@@ -78,6 +78,8 @@ async function credentialsOfStoredDestination(stored: StoredDestination): Promis
  */
 async function credentialsOfDestination(destination: AnalyticsDestination | null | undefined): Promise<SSOAuth | null> {
   if (destination?.source !== 'session-proxy' || !destination.environmentUrl || !destination.owner) return null;
+  // A JWT launch's proxy forwards with the launch's own token, so the hook names that token and never a stored login.
+  if (launchAuthIsJwt()) return launchJwtOfDestination(destination);
   const launchCodeMieUrl = process.env.CODEMIE_URL?.trim();
   const stored =
     (await resolveSSOAuthForUrl(destination.environmentUrl)) ??
@@ -87,6 +89,29 @@ async function credentialsOfDestination(destination: AnalyticsDestination | null
   const email = resolveEmailFromCredentials(credentials);
   if (!email || ownerHash(email) !== ownerHash(destination.owner)) {
     logger.debug('[hook-credentials] the stored login is not the destination owner; no login named');
+    return null;
+  }
+  return credentials;
+}
+
+/** The hook runs inside a JWT launch: the launcher exports its auth method and token to the agent and its hooks. */
+function launchAuthIsJwt(): boolean {
+  return process.env.CODEMIE_AUTH_METHOD?.trim() === 'jwt' && Boolean(process.env.CODEMIE_JWT_TOKEN?.trim());
+}
+
+/**
+ * The login of a JWT launch's session-proxy destination: the launch's own token on the destination's environment, the
+ * same credential the session proxy forwards with (so the stamp's fingerprint is the forwarder's). Taken only when the
+ * token's email claim is the destination's owner; otherwise no login is named and the session is held for its owner,
+ * as for a stored login of another account.
+ */
+function launchJwtOfDestination(destination: AnalyticsDestination): SSOAuth | null {
+  const token = process.env.CODEMIE_JWT_TOKEN?.trim();
+  if (!token || !destination.environmentUrl || !destination.owner) return null;
+  const credentials = explicitJwtAuth(token, destination.environmentUrl);
+  const email = resolveEmailFromCredentials(credentials);
+  if (!email || ownerHash(email) !== ownerHash(destination.owner)) {
+    logger.debug('[hook-credentials] the launch token is not the destination owner; no login named');
     return null;
   }
   return credentials;
