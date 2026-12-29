@@ -7,8 +7,9 @@
 
 import { join, dirname, basename, resolve } from 'path';
 import { homedir } from 'os';
-import { existsSync } from 'fs';
-import { readdir, readFile, stat } from 'fs/promises';
+import { createReadStream, existsSync, realpathSync } from 'fs';
+import { createInterface } from 'readline';
+import { open, readdir, readFile, stat } from 'fs/promises';
 import { latestRecordTime, type SessionAdapter, type ParsedSession, type AggregatedResult } from '../../core/session/BaseSessionAdapter.js';
 import type { SessionDiscoveryOptions, SessionDescriptor } from '../../core/session/discovery-types.js';
 import type { SessionProcessor, ProcessingContext } from '../../core/session/BaseProcessor.js';
@@ -19,18 +20,172 @@ import { logger } from '../../../utils/logger.js';
 import { MetricsProcessor } from './session/processors/claude.metrics-processor.js';
 import { ConversationsProcessor } from './session/processors/claude.conversations-processor.js';
 import { SessionStore } from '../../core/session/SessionStore.js';
+import type { Session } from '../../core/session/types.js';
+import { nextRecordStartInDirectory } from '../../core/session/next-record-start.js';
+import { getCodemiePath } from '../../../utils/paths.js';
 import { applyClaudeBaseline } from './session/claude-baseline.js';
 import { extractClaudeFileOperation, type ClaudeFileOperation } from './session/claude-file-operation.js';
 import { collectToolOutcomes, extractNamedInvocations } from './session/claude-named-invocations.js';
 import { isCountedTranscriptLine, keepFirstAcrossCompaction } from './session/transcript-lines.js';
+
+/** When a transcript began: its first event's timestamp, else the file's last-write time. */
+async function transcriptStartTime(path: string, fallbackMs: number): Promise<number> {
+  let handle;
+  try {
+    handle = await open(path, 'r');
+    const buffer = Buffer.alloc(16384);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    const firstLine = buffer.toString('utf-8', 0, bytesRead).split('\n')[0];
+    const match = /"timestamp"\s*:\s*"([^"]+)"/.exec(firstLine);
+    const parsed = match ? Date.parse(match[1]) : NaN;
+    return Number.isNaN(parsed) ? fallbackMs : parsed;
+  } catch {
+    return fallbackMs;
+  } finally {
+    await handle?.close();
+  }
+}
+
+/** The `entrypoint` values an ACP run's transcripts carry; other Claude clients ('cli', 'claude-vscode', 'claude-desktop', ...) write to the same projects directory. */
+const ACP_ENTRYPOINTS: ReadonlySet<string> = new Set(['sdk-cli', 'sdk-ts']);
+
+/**
+ * The top-level `entrypoint` of the first event that carries one ('sdk-cli' / 'sdk-ts' ACP, 'cli'
+ * terminal, 'claude-vscode', ...); undefined when no event does. It is not on the first line (a
+ * queue-operation line comes first) and follows `message` on a line, so the file is read line by
+ * line, however long a prompt is, and the stream is closed as soon as one is found.
+ */
+async function transcriptEntrypoint(path: string): Promise<string | undefined> {
+  const stream = createReadStream(path, { encoding: 'utf-8' });
+  const lines = createInterface({ input: stream, crlfDelay: Infinity });
+  try {
+    for await (const line of lines) {
+      if (!line.includes('"entrypoint"')) continue;
+      try {
+        const entrypoint = (JSON.parse(line) as { entrypoint?: unknown }).entrypoint;
+        if (typeof entrypoint === 'string') return entrypoint;
+      } catch {
+        // an unparsable (torn) line carries no entrypoint
+      }
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  } finally {
+    lines.close();
+    stream.destroy();
+  }
+}
+
+/**
+ * The transcript paths named by CodeMie records and ownership markers of sessions other than
+ * `sessionId`, read from the files last written at or after `since` (the run's start).
+ *
+ * Skipping the older files is safe: SessionStart names a transcript before Claude creates it, but the
+ * UserPromptSubmit hook saves the record again when the first prompt is sent, so a record whose
+ * transcript began in the window was written in the window. The next-record scan applies the same
+ * rule. (It would not hold if the system clock were set back after the write.)
+ */
+async function claimedTranscripts(sessionId: string, since: number): Promise<Set<string>> {
+  const claimed = new Set<string>();
+  const sessionsDir = getCodemiePath('sessions');
+  let names: string[];
+  try {
+    names = (await readdir(sessionsDir)).filter((name) => name.endsWith('.json'));
+  } catch {
+    return claimed;
+  }
+  for (const name of names) {
+    try {
+      const info = await stat(join(sessionsDir, name));
+      if (info.mtimeMs < since) continue;
+      if (name.endsWith('-codemie-marker.json')) {
+        const marker = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as { transcriptPath?: string; codemieSessionId?: string };
+        if (marker.transcriptPath && marker.codemieSessionId !== sessionId) claimed.add(marker.transcriptPath);
+        continue;
+      }
+      const other = JSON.parse(await readFile(join(sessionsDir, name), 'utf-8')) as Session;
+      const file = other.correlation?.agentSessionFile;
+      if (file && other.sessionId !== sessionId) claimed.add(file);
+    } catch {
+      // An unreadable record claims nothing
+    }
+  }
+  return claimed;
+}
+
+/**
+ * Where a record's run window ends (exclusive), or undefined when nothing bounds it. A run ends at
+ * the next claude-acp record in its directory, live or stranded alike: another agent starting
+ * meanwhile does not end it, and its hooks may have gone quiet before a later chat. A stranded
+ * (hard-killed) run has no end of its own, so it also ends at its last recorded activity when it
+ * has any beyond its start.
+ */
+async function windowEnd(record: Session, stranded: boolean): Promise<number | undefined> {
+  const nextStart = await nextRecordStartInDirectory(record);
+  let activityBound: number | undefined;
+  if (stranded) {
+    const { lastRecordedActivityAt } = await import('../../core/session/stale-session-reconciliation.js');
+    const lastActivity = await lastRecordedActivityAt(record);
+    activityBound = lastActivity > record.startTime ? lastActivity + 1 : undefined;
+  }
+  return nextStart === undefined ? activityBound : activityBound === undefined ? nextStart : Math.min(nextStart, activityBound);
+}
+
+/**
+ * The transcripts of `names` that began in the window [start, until) and were written by an ACP
+ * client. Every file is opened to read its start time and entrypoint; the counts feed the log line.
+ */
+async function selectInWindow(
+  dir: string,
+  names: string[],
+  start: number,
+  until: number | undefined
+): Promise<{ inWindow: Array<{ path: string; time: number }>; outside: number; otherClientSkipped: number }> {
+  const inWindow: Array<{ path: string; time: number }> = [];
+  let outside = 0;
+  let otherClientSkipped = 0;
+  for (const name of names) {
+    const path = join(dir, name);
+    const info = await stat(path).catch(() => null);
+    if (!info) continue;
+    const time = await transcriptStartTime(path, info.mtimeMs);
+    if (time < start || (until !== undefined && time >= until)) {
+      outside++;
+      continue;
+    }
+    // Other Claude clients share the project directory; only an ACP entrypoint (or none, for older transcripts) is a run's
+    const entrypoint = await transcriptEntrypoint(path);
+    if (entrypoint !== undefined && !ACP_ENTRYPOINTS.has(entrypoint)) {
+      otherClientSkipped++;
+      continue;
+    }
+    inWindow.push({ path, time });
+  }
+  return { inWindow, outside, otherClientSkipped };
+}
 
 /**
  * Best-effort decode of a Claude Code project directory name back to a filesystem path.
  * Claude encodes the cwd by replacing every '/' with '-'; the encoding is lossy when the
  * original path contains '-', so this is only a hint (exact cwd is read from session messages).
  */
-function decodeClaudeProjectDir(encoded: string): string {
+export function decodeClaudeProjectDir(encoded: string): string {
   return '/' + encoded.replace(/^-+/, '').replace(/-/g, '/');
+}
+
+/**
+ * The directory name Claude Code uses under projects/ for a cwd: the realpath (the input when it
+ * does not exist) with every non-alphanumeric character replaced by '-'.
+ */
+export function encodeClaudeProjectDir(cwd: string): string {
+  let resolved = cwd;
+  try {
+    resolved = realpathSync(cwd);
+  } catch {
+    // A cwd that no longer exists is encoded as given
+  }
+  return resolved.replace(/[^a-zA-Z0-9]/g, '-');
 }
 
 /**
@@ -84,6 +239,46 @@ export class ClaudeSessionAdapter implements SessionAdapter {
       return null;
     }
     return join(homedir(), home, 'projects');
+  }
+
+  /**
+   * Find the transcripts of a record that names none, read-only: the `*.jsonl` files of the projects
+   * directory of the record's working directory that began within its run window (at or after
+   * its start, before the next claude-acp record in that directory, and for a stranded run also before its last
+   * recorded activity), minus files another record already names. Sorted by time; empty when none.
+   */
+  async locateTranscript(record: Session, options: { stranded?: boolean } = {}): Promise<string[]> {
+    // Only an ACP run has no hook to name its transcript; a plain claude record keeps its hook-driven path
+    if (record.agentName !== 'claude-acp') return [];
+    const projectsDir = this.getProjectsDir();
+    const encoded = encodeClaudeProjectDir(record.workingDirectory);
+    const dir = projectsDir ? join(projectsDir, encoded) : undefined;
+    logger.debug(`[claude-locate] cwd=${record.workingDirectory} encoded=${encoded} dir=${dir ?? 'n/a'}`);
+    if (!dir || !existsSync(dir)) {
+      logger.debug('[claude-locate] project directory does not exist');
+      return [];
+    }
+
+    let names: string[];
+    try {
+      names = (await readdir(dir)).filter((name) => name.endsWith('.jsonl'));
+    } catch {
+      return [];
+    }
+
+    const until = await windowEnd(record, options.stranded === true);
+    const { inWindow, outside, otherClientSkipped } = await selectInWindow(dir, names, record.startTime, until);
+
+    // Nothing in the window: nothing to exclude, so no record is read
+    const claimed = inWindow.length === 0 ? new Set<string>() : await claimedTranscripts(record.sessionId, record.startTime);
+    const found = inWindow
+      .filter(({ path }) => !claimed.has(path))
+      .sort((a, b) => a.time - b.time || a.path.localeCompare(b.path))
+      .map(({ path }) => path);
+    logger.debug(
+      `[claude-locate] files=${names.length} found=${found.length} outsideWindow=${outside} otherClientSkipped=${otherClientSkipped} claimed=${inWindow.length - found.length}`
+    );
+    return found;
   }
 
   /**
