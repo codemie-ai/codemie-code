@@ -48,6 +48,8 @@ import type { BaseExtensionInstaller } from '../../core/extension/BaseExtensionI
 import type { HookProcessingConfig } from '../../../cli/commands/hook.js';
 import { sendPathApiUrl } from '../../core/session/send-path.js';
 import { commandExists, exec, wrapperOwnerFromEnv } from '../../../utils/processes.js';
+// Tests mock processes.js only, so VERSION_PROBE_OPTIONS stays real by living in exec.js.
+import { VERSION_PROBE_OPTIONS } from '../../../utils/exec.js';
 import { logger } from '../../../utils/logger.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { CodexSessionAdapter, resolveParentRollout } from './codex.session.js';
@@ -485,7 +487,7 @@ export class CodexPlugin extends BaseAgentAdapter {
     const cliCommand = this.metadata.cliCommand;
     if (!cliCommand) return false;
 
-    const installed = await commandExists(cliCommand);
+    const installed = await commandExists(cliCommand) && await this.commandStarts(cliCommand);
 
     if (!installed) {
       logger.debug('[codex-plugin] Codex not installed. Install with:');
@@ -494,6 +496,29 @@ export class CodexPlugin extends BaseAgentAdapter {
     }
 
     return installed;
+  }
+
+  /**
+   * `codex` on PATH is a Node wrapper that spawns a platform binary from the
+   * npm package's `vendor/` folder. When that binary is missing (an interrupted
+   * update or partial uninstall), the wrapper is still found but every run dies
+   * with a raw `spawn ... ENOENT` trace. Only a definite non-zero exit counts as
+   * broken: a timeout or spawn error says nothing reliable, so it keeps today's
+   * behaviour and treats the command as present.
+   */
+  private async commandStarts(cliCommand: string): Promise<boolean> {
+    try {
+      const result = await exec(cliCommand, ['--version'], VERSION_PROBE_OPTIONS);
+      if (result.code === 0) return true;
+      logger.debug(
+        `[codex-plugin] '${cliCommand} --version' exited with code ${result.code}; treating Codex as not installed. ` +
+        `stderr: ${result.stderr.split('\n')[0] ?? ''}`
+      );
+      return false;
+    } catch (error) {
+      logger.debug(`[codex-plugin] Codex start probe inconclusive: ${error instanceof Error ? error.message : String(error)}`);
+      return true;
+    }
   }
 
   /**
