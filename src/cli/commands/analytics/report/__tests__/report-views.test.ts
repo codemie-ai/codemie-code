@@ -36,7 +36,7 @@ function costBannerHarness(): (meta: unknown) => string {
 }
 
 /** app.js's number formatters and `tdNum`, run in isolation (see the harness above). */
-function numberFormattersHarness(): { fmtNum: (n: unknown) => string; fmtTokens: (n: unknown) => string; tdNum: (v: unknown) => string } {
+function numberFormattersHarness(): { fmtNum: (n: unknown) => string; fmtTokens: (n: unknown) => string; tdNum: (v: unknown) => string; truncStr: (s: unknown, n: number) => string } {
   const appPath = fileURLToPath(new URL('../client/app.js', import.meta.url));
   const source = readFileSync(appPath, 'utf-8');
   const slice = (from: string, to: string): string => {
@@ -47,7 +47,7 @@ function numberFormattersHarness(): { fmtNum: (n: unknown) => string; fmtTokens:
   };
   const helpers = slice('function fmtNum(n) {', '// ---- aggregation helpers');
   const tdNum = slice('function tdNum(v) {', '// numericCols:');
-  return runInNewContext(`${helpers}${tdNum} ({ fmtNum: fmtNum, fmtTokens: fmtTokens, tdNum: tdNum })`, {}) as never;
+  return runInNewContext(`${helpers}${tdNum} ({ fmtNum: fmtNum, fmtTokens: fmtTokens, tdNum: tdNum, truncStr: truncStr })`, {}) as never;
 }
 
 const template = `<style>/* __CODEMIE_CSS__ */</style>
@@ -108,6 +108,29 @@ describe('number formatters', () => {
       '<span class="td-number">97.5%</span>',
       '<span class="td-number">$1.20</span>',
     ]);
+  });
+});
+
+describe('report text truncation', () => {
+  it('does not split a surrogate pair at a truncation boundary', () => {
+    const { truncStr } = numberFormattersHarness();
+
+    expect(truncStr('ab😀😀😀cd😀😀ef', 4)).toBe('ab…');
+    expect(truncStr('a'.repeat(26) + '😀bc', 28)).toBe('a'.repeat(26) + '…');
+    expect(truncStr('a'.repeat(25) + '😀bc', 28)).toBe('a'.repeat(25) + '😀…');
+    expect(truncStr('a'.repeat(118) + '😀bc', 120)).toBe('a'.repeat(118) + '…');
+  });
+
+  it('keeps untruncated text and previous ASCII and number results', () => {
+    const { truncStr } = numberFormattersHarness();
+    const exact = 'a'.repeat(26) + '😀';
+
+    expect(truncStr(exact, 28)).toBe(exact);
+    expect(truncStr('abcdef', 4)).toBe('abc…');
+    expect(truncStr('abcdef', -1)).toBe('abcd…');
+    expect(truncStr(-123456, 4)).toBe('-12…');
+    expect(truncStr(1000001, 4)).toBe('100…');
+    expect(truncStr('abcdef', NaN)).toBe('abcdef');
   });
 });
 
