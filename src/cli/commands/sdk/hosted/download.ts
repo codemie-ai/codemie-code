@@ -36,6 +36,8 @@ function isMissingDownloadRoute(error: unknown): boolean {
 const ORIGINAL_EXTENSIONS = new Set(['.html', '.htm', '.zip']);
 const WINDOWS_DEVICE = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i;
 const EXIT_INTERRUPTED = 130;
+/** Longer than the server's worst-case queue (about 15 s), so a busy server answers before the client gives up. */
+const DOWNLOAD_FIRST_BYTE_WAIT_SECONDS = 30;
 
 /** The server sent a different number of bytes than its content length. */
 export class DownloadSizeMismatchError extends CodeMieError {
@@ -353,7 +355,9 @@ async function downloadTo(
   signal: AbortSignal,
   created: Set<CreatedFile>,
 ): Promise<SavedDownload> {
-  const dl = await client.hostedApplications.downloadOriginal(appId, opts.version);
+  const dl = await client.hostedApplications.downloadOriginal(appId, opts.version, {
+    connect_timeout: DOWNLOAD_FIRST_BYTE_WAIT_SECONDS,
+  });
   let target: string;
   try {
     target = await resolveDownloadTarget(opts.output, dl.filename, dl.content_type, appId, process.cwd());

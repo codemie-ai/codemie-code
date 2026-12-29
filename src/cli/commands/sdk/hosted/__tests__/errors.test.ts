@@ -45,8 +45,12 @@ describe('describeHostedRefusal', () => {
       'refuses hosted-app changes from CodeMie Code (CSRF_REJECTED)',
     ],
     ['not a manager', new NotManagerError('x'), undefined, 'Only a manager of this app can do this: its creator, an admin of its project or a platform admin'],
-    ['not downloadable', new VersionNotDownloadableError('x'), undefined, 'cannot be downloaded'],
-    ['no live version', new NoLiveVersionError('x'), undefined, 'no live version'],
+    ['not downloadable', new VersionNotDownloadableError('x'), undefined, 'no stored artifact (VERSION_NOT_DOWNLOADABLE)'],
+    ['no live version', new NoLiveVersionError('x'), undefined, 'no live version yet. Pass a version id to download a specific version (NO_LIVE_VERSION)'],
+    ['no live version by code', new HostedAppError('x', { statusCode: 404, code: 'NO_LIVE_VERSION' }), undefined, '(NO_LIVE_VERSION)'],
+    ['not downloadable by code', new HostedAppError('x', { statusCode: 404, code: 'VERSION_NOT_DOWNLOADABLE' }), undefined, '(VERSION_NOT_DOWNLOADABLE)'],
+    ['original missing', new HostedAppError('x', { statusCode: 404, code: 'ORIGINAL_MISSING' }), undefined, '(ORIGINAL_MISSING)'],
+    ['downloads busy', new HostedAppError('x', { statusCode: 503, code: 'DOWNLOADS_BUSY' }), undefined, '(DOWNLOADS_BUSY). Try again later'],
     [
       'validation concurrency',
       new HostedAppError('x', { code: 'VALIDATION_CONCURRENCY_LIMIT' }),
@@ -80,6 +84,12 @@ describe('describeHostedRefusal', () => {
 
   it.each(cases)('%s', (_name, error, ctx, phrase) => {
     expect(describeHostedRefusal(error, ctx)).toContain(phrase);
+  });
+
+  it('tells the user to try again later for DOWNLOADS_BUSY only', () => {
+    const missing = describeHostedRefusal(new HostedAppError('x', { statusCode: 404, code: 'ORIGINAL_MISSING' }));
+    expect(missing).not.toMatch(/try again/i);
+    expect(describeHostedRefusal(new HostedAppError('x', { statusCode: 503 }))).toBeNull();
   });
 
   it('keeps the creator wording out of the creator case', () => {
