@@ -72,7 +72,14 @@
   function shortPath(p) { var parts = String(p || '').split('/'); return parts[parts.length - 1] || p; }
   // Human-readable session label: AI-generated name when available, else cleaned first-prompt title, else short id.
   function sessTitle(s) { var t = (s && s.title && s.title.trim()) ? s.title.trim() : ''; if (t && t.charAt(0) === '/') { var m = t.match(/^\/\S+\s+([\s\S]+)/); if (m) t = m[1].trim(); } return t || ('#' + String((s && s.sessionId) || '').slice(0, 8)); }
-  function truncStr(s, n) { s = String(s == null ? '' : s); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+  function truncStr(s, n) {
+    s = String(s == null ? '' : s);
+    if (!(s.length > n)) return s;
+    var prefix = s.slice(0, n - 1);
+    var last = prefix.charCodeAt(prefix.length - 1), next = s.charCodeAt(prefix.length);
+    if (last >= 0xD800 && last <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF) prefix = prefix.slice(0, -1);
+    return prefix + '…';
+  }
   // First n whitespace-delimited words (the "starting message" preview), '…' when truncated.
   function firstWords(s, n) { s = String(s == null ? '' : s).trim(); var w = s.split(/\s+/); return w.length > n ? w.slice(0, n).join(' ') + '…' : s; }
 
