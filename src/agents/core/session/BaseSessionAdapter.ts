@@ -230,6 +230,7 @@ export interface SessionAdapter {
   /**
    * Find the transcript(s) of a CodeMie session record that names none (`correlation.agentSessionFile`
    * empty), read-only. Empty when none was found; an implementation may throw when it could not conclude.
+   * `stranded` marks a record whose owner is gone (reconcile), so its run has no end of its own to read.
    */
-  locateTranscript?(record: Session): Promise<string[]>;
+  locateTranscript?(record: Session, options?: { stranded?: boolean }): Promise<string[]>;
 }

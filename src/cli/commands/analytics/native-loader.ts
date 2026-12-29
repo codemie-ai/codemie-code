@@ -12,7 +12,7 @@
  * real path) so they are not double-counted.
  */
 
-import { realpathSync, readdirSync, readFileSync, openSync, readSync, closeSync } from 'node:fs';
+import { realpathSync, existsSync, readdirSync, readFileSync, openSync, readSync, closeSync } from 'node:fs';
 import { basename, dirname, join, win32 } from 'node:path';
 import { INTERNAL_PARSED_FAMILY, type RawSessionData } from './data-loader.js';
 import type { AnalyticsFilter } from './types.js';
@@ -158,7 +158,46 @@ function readTrackedLogPaths(): Set<string> {
       // skip unreadable / malformed metadata
     }
   }
+  addClaudeAcpMarkedTranscripts(dir, out);
   return out;
+}
+
+/** Whether `dir` holds a session record of `id`: live, or renamed to `completed_` (also with a generation suffix). */
+function hasSessionRecord(dir: string, id: string): boolean {
+  if (existsSync(join(dir, `${id}.json`)) || existsSync(join(dir, `completed_${id}.json`))) return true;
+  try {
+    return readdirSync(dir).some((f) => f.startsWith(`completed_${id}-`) && f.endsWith('.json') && !f.endsWith('_metrics.json'));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Adds the transcripts a claude-acp run marked as its own to the tracked set, when the run's record
+ * exists. The record names only the first transcript and its metrics cover every chat of the run, so
+ * the later chats must not be loaded again as `claude` sessions. Markers of other agents (pi writes
+ * one per transcript too) are left alone, as is a marker whose record is gone.
+ */
+function addClaudeAcpMarkedTranscripts(dir: string, tracked: Set<string>): void {
+  let files: string[];
+  try {
+    files = readdirSync(dir).filter((f) => f.endsWith('-codemie-marker.json'));
+  } catch {
+    return;
+  }
+  for (const f of files) {
+    try {
+      const marker = JSON.parse(readFileSync(join(dir, f), 'utf-8')) as {
+        transcriptPath?: string;
+        codemieSessionId?: string;
+        codemieAgent?: string;
+      };
+      if (marker.codemieAgent !== 'claude-acp' || !marker.transcriptPath || !marker.codemieSessionId) continue;
+      if (hasSessionRecord(dir, marker.codemieSessionId)) tracked.add(safeRealPath(marker.transcriptPath));
+    } catch {
+      // skip unreadable / malformed markers
+    }
+  }
 }
 
 /**
