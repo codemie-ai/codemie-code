@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-01T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 29,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Touches the connect and disconnect orchestrators, the claude-client-config-state route decision, the proxy CLI index, four connector modules (desktop-connect, desktop-import, desktop-library, desktop-report, plus desktop.ts), a new prompts module and the telemetry claude-desktop gateway, library and profile modules. That is several subsystems and new abstractions (a pure import/compose module, a restore flow)." },
+    { "dimension": "technical_risk", "reason": "The change rewrites and restores a user's own Claude Desktop gateway profile, so a mistake loses user configuration. It handles sealed secret values, strips control and bidi characters from profile-derived names shown in the terminal, and relies on a hand-written name-collision rule for managed MCP servers. There is no exact precedent for the per-category import and restore flow. The requiredEgressHosts function is still a placeholder (127.0.0.1) pending a check against Desktop's Egress page. Several edge and error cases are enumerated in the tests." },
+    { "dimension": "file_change_estimate", "reason": "29 files changed (5248 insertions, 276 deletions). The diffstat mapping of 16 or more files gives XXL. About 15 of them are tests and fixtures." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk held at L: the sanitization of display names (control and bidi characters) has no existing reusable util, and the secret-handling aspect (sealed values) is only partly covered by existing patterns.",
+    "Component Scope held at XL: it touches shared telemetry client modules (claude-desktop gateway, library, profile) as well as the CLI proxy commands."
+  ],
+  "split_recommendation": null
+}

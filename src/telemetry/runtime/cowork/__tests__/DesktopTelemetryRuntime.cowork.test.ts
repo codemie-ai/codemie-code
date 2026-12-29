@@ -41,12 +41,15 @@ function spoolPath(): string {
   return join(codemieHome, 'proxy', 'otlp-spool', `${CLI}.hooks.ndjson`);
 }
 
+/** One poll and the producer run it starts: the run is never awaited by the poll, so a test that deletes its folders must wait for it. */
+async function pollAndSettle(runtime: DesktopTelemetryRuntime): Promise<void> {
+  await runtime.triggerPoll();
+  await (runtime as unknown as { cowork?: { inFlight?: Promise<void> } }).cowork?.inFlight;
+}
+
 /** Polls as often as the producer's quiet rule needs (it sees the files, then reads them), each run awaited. */
 async function pollTwice(runtime: DesktopTelemetryRuntime): Promise<void> {
-  for (let poll = 0; poll < 2; poll++) {
-    await runtime.triggerPoll();
-    await (runtime as unknown as { cowork?: { inFlight?: Promise<void> } }).cowork?.inFlight;
-  }
+  for (let poll = 0; poll < 2; poll++) await pollAndSettle(runtime);
 }
 
 beforeEach(() => {
@@ -149,7 +152,7 @@ describe('DesktopTelemetryRuntime and the Cowork producer', () => {
     vi.setSystemTime(LAST_LINE_MS - 60_000);
     const runtime = new DesktopTelemetryRuntime(new ClaudeDesktopTelemetryAdapter(), { ...config, repositoryResolver: resolver });
     vi.setSystemTime(LAST_LINE_MS + 20_000);
-    await runtime.triggerPoll();
+    await pollAndSettle(runtime);
     const request: ProxyContext = {
       requestId: 'r1', sessionId: 'unknown', agentName: 'codemie-daemon', method: 'POST', url: '/v1/messages',
       headers: { 'x-claude-code-session-id': CLI }, requestBody: null, requestStartTime: 0,

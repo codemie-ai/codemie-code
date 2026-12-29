@@ -1,0 +1,54 @@
+{
+  "$schemaVersion": 2,
+  "inference": {
+    "provider": "gateway",
+    "baseUrl": "http://127.0.0.1:50272",
+    "credential": {
+      "kind": "static",
+      "apiKey": "codemie-proxy.claude-desktop"
+    }
+  },
+  "models": {
+    "discoveryEnabled": true
+  },
+  "mcp": {
+    "managedServers": [
+      {
+        "name": "Notion",
+        "transport": "http",
+        "url": "https://mcp.notion.com/mcp",
+        "oauth": {
+          "mode": "dcr"
+        }
+      },
+      {
+        "name": "expertise_search",
+        "transport": "http",
+        "url": "https://codemie.lab.epam.com/mcp/mcp-proxy/expertise_search",
+        "oauth": {
+          "mode": "byo",
+          "clientId": "codemie-mcp-proxy",
+          "authorizationServer": [
+            "https://auth.codemie.lab.epam.com/realms/codemie-prod"
+          ],
+          "authorizationUrl": "https://auth.codemie.lab.epam.com/realms/codemie-prod/protocol/openid-connect/auth?kc_idp_hint=epam-oidc&prompt=login",
+          "tokenUrl": "https://auth.codemie.lab.epam.com/realms/codemie-prod/protocol/openid-connect/token",
+          "scope": "openid profile email",
+          "callbackHost": "localhost",
+          "callbackPort": 3118,
+          "asSelection": {
+            "via": "issuer",
+            "authorizationServer": [
+              "https://auth.codemie.lab.epam.com/realms/codemie-prod"
+            ]
+          }
+        }
+      }
+    ]
+  },
+  "workspace": {
+    "allowedEgressHosts": [
+      "*"
+    ]
+  }
+}

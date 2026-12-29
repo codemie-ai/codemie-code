@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-17807_claude-desktop-gateway-import",
+  "head": "16cb24261a507f5b024e98a2f43312ab7a0ee439",
+  "runner": "npm",
+  "started_at": "2026-12-01T12:53:58+00:00",
+  "completed_at": "2026-12-01T13:08:03+00:00",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3924,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 70150,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 29164,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 37375,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 443104,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "741 files passed, 14122 tests passed, 7 skipped."
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 212335,
+      "command": "E=$(mktemp -d); unshare -rm sh -c \"mount --bind $E /etc/bash_completion.d && npx vitest run --project cli\"",
+      "exit_code": 0,
+      "notes": "60 files passed, 3 skipped; 517 tests passed, 14 skipped. Run with /etc/bash_completion.d hidden via unshare/bind mount (known env issue: _python_argcomplete_global default handler breaks tests/integration/completion/documented-setup.test.ts on this machine; file identical to origin/main). Not the verbatim guide command."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4093,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Verifies HEAD~1..HEAD only (guide definition)."
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 300,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: prints 'No staged changes to scan' (scans staged diff only, tree is clean). Substituted by range scan, see secrets-range."
+    },
+    {
+      "id": "secrets-range",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 1295,
+      "command": "git diff origin/main...HEAD | docker run --rm -i -v .gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "Same gitleaks image/config as validate-secrets.js, applied to origin/main...HEAD (576512 bytes): 'no leaks found'."
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx lint-staged",
+      "exit_code": null,
+      "notes": "Pre-commit hook step operates on staged files; nothing staged. Lint and typecheck were run over the whole tree."
+    },
+    {
+      "id": "ci-secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml@main",
+      "exit_code": null,
+      "notes": "Remote reusable workflow, not runnable locally; covered locally by secrets-range gitleaks scan."
+    },
+    {
+      "id": "ci-test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx vitest run --project unit / --project cli on windows-latest",
+      "exit_code": null,
+      "notes": "Needs a Windows runner; only CI can settle this."
+    }
+  ],
+  "failures": {}
+}

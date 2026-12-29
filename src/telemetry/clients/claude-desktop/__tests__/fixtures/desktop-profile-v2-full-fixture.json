@@ -1,0 +1,66 @@
+{
+  "$schemaVersion": 2,
+  "inference": {
+    "provider": "gateway",
+    "baseUrl": "http://127.0.0.1:50272",
+    "credential": {
+      "kind": "static",
+      "apiKey": "<redacted>"
+    }
+  },
+  "models": {
+    "discoveryEnabled": true
+  },
+  "plugins": {
+    "marketplaces": [
+      {
+        "source": "github",
+        "repo": "anthropics/claude-plugins-official"
+      },
+      {
+        "source": "github",
+        "repo": "anthropics/claude-for-legal"
+      }
+    ]
+  },
+  "mcp": {
+    "managedServers": [
+      {
+        "name": "Notion",
+        "transport": "http",
+        "url": "https://mcp.notion.com/mcp",
+        "oauth": {
+          "mode": "dcr"
+        }
+      },
+      {
+        "name": "Linear",
+        "transport": "http",
+        "url": "https://mcp.linear.app/mcp",
+        "oauth": {
+          "mode": "dcr"
+        }
+      }
+    ]
+  },
+  "workspace": {
+    "disabledBuiltinTools": [
+      "SetGoal"
+    ],
+    "builtinToolPolicy": {
+      "Agent": "allow",
+      "EnterPlanMode": "ask"
+    },
+    "allowedFolders": [
+      {
+        "path": "C:\\ai",
+        "mode": "ro"
+      }
+    ],
+    "allowedEgressHosts": [
+      "*.corp.example.com"
+    ],
+    "egressProxyUrl": "http://proxy.example:80",
+    "organizationInstructions": "Always answer in british english"
+  }
+}

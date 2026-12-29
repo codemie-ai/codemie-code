@@ -9,10 +9,10 @@ import { existsSync } from 'node:fs';
 import { readFile, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import {
-  appliedConfigId,
   isDesktopPointedAtLocalProxy,
-  readDesktopGatewayState,
+  readDesktopAppliedState,
 } from '@/telemetry/clients/claude-desktop/claude-desktop.gateway.js';
+import { readAppliedProfile } from '@/telemetry/clients/claude-desktop/claude-desktop.library.js';
 import {
   getClaudeDesktopBaseDir,
   getClaudeDesktopFirstPartyDir,
@@ -28,7 +28,7 @@ import { getVsCodeProductDir } from './connectors/vscode.js';
 
 export type ClaudeLoginState = 'logged-out' | 'configured';
 export type VsCodeRouteDecision = 'route' | 'refresh' | 'skip' | 'skip-other-gateway' | 'not-installed';
-export type DesktopRouteDecision = 'route' | 'refresh' | 'skip-other-gateway' | 'skip-1p';
+export type DesktopRouteDecision = 'route' | 'refresh' | 'skip-other-gateway' | 'skip-unreadable' | 'skip-1p';
 
 export interface ClaudeClientConfigSeams {
   exec?: typeof exec;
@@ -173,40 +173,46 @@ export async function decideVsCodeRoute(insiders: boolean, seams: ClaudeClientCo
  * count. No `_meta.json` or no `appliedId` is no applied config.
  */
 async function hasAppliedProviderConfig(desktop3pDir: string): Promise<boolean> {
-  const libDir = join(desktop3pDir, 'configLibrary');
-  let meta: unknown;
-  try {
-    meta = JSON.parse(await readFile(join(libDir, '_meta.json'), 'utf-8'));
-  } catch {
-    return false;
+  const applied = await readAppliedProfile(desktop3pDir);
+  switch (applied.kind) {
+    case 'no-meta':
+    case 'meta-unreadable':
+    case 'no-applied':
+      return false;
+    case 'unsafe-id':
+    case 'entry-missing':
+    case 'entry-unreadable':
+      return true;
+    case 'entry':
+      return applied.shape.provider !== undefined;
   }
-  if (!isRecord(meta) || meta.appliedId === undefined) return false;
-  const appliedId = appliedConfigId(meta);
-  if (!appliedId) return true;
-  try {
-    const entry: unknown = JSON.parse(await readFile(join(libDir, `${appliedId}.json`), 'utf-8'));
-    return !isRecord(entry) || entry.inferenceProvider !== undefined;
-  } catch {
-    return true;
-  }
+}
+
+/** The file behind a `skip-unreadable` decision, so the skip line can name it; null when it reads fine now. */
+export async function unreadableDesktopConfigPath(seams: ClaudeClientConfigSeams = {}): Promise<string | null> {
+  const applied = await readAppliedProfile(seams.desktop3pDir ?? getClaudeDesktopBaseDir());
+  return applied.kind === 'meta-unreadable' || applied.kind === 'unsafe-id' || applied.kind === 'entry-unreadable' ? applied.path : null;
 }
 
 /**
  * What `--claude-otlp` does to Claude Desktop's model route: a config that points at the local proxy with the daemon's
- * key is refreshed, another applied config of a model provider (a loopback gateway with another key included) is left
- * alone, and with none applied (an applied entry with no provider included) Desktop is routed only when it has no
- * first-party data directory. With no applied provider config Desktop cannot run on a gateway, so a first-party
- * directory means its own Claude account. `deploymentMode` in
+ * key is refreshed; a gateway profile of the user's own, or one an earlier connect left (a loopback gateway with another
+ * key), is routed through the same detect-and-import flow as `--claude-desktop`; another applied config of a model
+ * provider is left alone, and so is an applied entry that cannot be read (`skip-unreadable`, so the skip line can name the file). With none applied (an applied entry with no
+ * provider included) Desktop is routed only when it has no first-party data directory. With no applied provider config
+ * Desktop cannot run on a gateway, so a first-party directory means its own Claude account. `deploymentMode` in
  * `Claude-3p/claude_desktop_config.json` is not read: Desktop writes it while it runs on a gateway and keeps it after
  * the user goes back to their own account.
  */
 export async function decideDesktopRoute(seams: ClaudeClientConfigSeams = {}): Promise<DesktopRouteDecision> {
   const desktop3pDir = seams.desktop3pDir ?? getClaudeDesktopBaseDir();
-  const state = await readDesktopGatewayState(desktop3pDir);
+  const state = await readDesktopAppliedState(desktop3pDir);
   if (state.gateway) {
     const key = seams.gatewayKey ?? (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
-    return isDesktopPointedAtLocalProxy(state.gateway, key) ? 'refresh' : 'skip-other-gateway';
+    return isDesktopPointedAtLocalProxy(state.gateway, key) ? 'refresh' : 'route';
   }
+  if (state.applied === 'loopback-gateway' || state.applied === 'foreign-gateway') return 'route';
+  if (state.applied === 'unreadable') return 'skip-unreadable';
   if (state.namesGateway || (await hasAppliedProviderConfig(desktop3pDir))) return 'skip-other-gateway';
 
   const desktop1pDir = seams.desktop1pDir ?? getClaudeDesktopFirstPartyDir();

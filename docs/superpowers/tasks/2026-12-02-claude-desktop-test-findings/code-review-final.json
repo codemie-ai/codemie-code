@@ -1,0 +1,63 @@
+{
+  "decision": "request-changes",
+  "rationale": "No spec reached the round, so acceptance did not run (confidence low). One blocking finding: the flat marketplace key is read only as an array, unconfirmed against a real profile; 3 advisory findings (in the findings total); 0 deferred; 13 dismissed as noise (see code-review-dismissed.local.md).",
+  "confidence": "low",
+  "risk_flags": ["public-api"],
+  "business_review": [],
+  "standards_review": [
+    { "kind": "commit-format", "status": "pass", "notes": "7 subjects in the range all match <type>(<scope>): <subject> with allowed types (fix, refactor) and the allowed scope proxy; all under 100 chars and imperative" },
+    { "kind": "code-quality", "status": "pass", "notes": "changed non-test sources use .js import extensions, explicit return types on exports, interface for shapes, logger instead of console in new code; desktop-connect.ts is 432 lines and the new desktop-source.ts 102, under the 500-line cap" },
+    { "kind": "security", "status": "pass", "notes": "no credentials, header-injection, path-from-input or raw logging changes; the only log call touched stays on sanitizeLogArgs; no X-CodeMie attribution header or user field touched" }
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/telemetry/clients/claude-desktop/claude-desktop.profile.ts",
+      "line": 305,
+      "title": "allowedPluginMarketplaces read only as a real array",
+      "problem": "normalizeFlat accepts allowedPluginMarketplaces only when it is an array; any other defined value goes to unrecognisedPlugin and is not copied. The sibling flat lists (hosts, managedMcpServers) are parsed through readLists/parseListValue and CodeMie itself writes them as JSON strings unless the existing value is an array, while writeProfile emits the marketplace list as a raw array. The real Full profile's value form was never captured as a fixture.",
+      "impact": "If a real flat profile stores the list as a JSON string, F2 is not fixed: the marketplaces are named as unrecognised, not imported, and the user's plugins are removed by Desktop at the next sync (the F1 loss). Reachability of that form is unconfirmed, so severity is capped at major.",
+      "recommendation": "Accept the JSON-string form of allowedPluginMarketplaces on read (reuse the list parsing used for managedMcpServers and hosts) and write it back in the form the source used, so a string-stored list is copied rather than named unrecognised."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/__tests__/desktop-connect.test.ts",
+      "line": 476,
+      "title": "Silent-reconnect test never reaches no-source branch",
+      "problem": "The test seeds one user profile with no plugin keys and reconnects; with a single user profile the source is still that profile, so appliedProfileShape is never called, and the profile carries nothing to warn about, so the assertion holds even if the CodeMie-kind guard in appliedProfileShape is dropped. appliedProfileShape has no direct test.",
+      "impact": "Narrow trigger: a regression of the guard would only add or remove a plugin-loss warning on a no-source connect; no data is changed by the code itself.",
+      "recommendation": "Seed a profile with an unrecognised plugin setting or marketplace, force no source (import none with several profiles) and assert silence when CodeMie's profile is applied; or add a direct appliedProfileShape test for codemie, legacy and other kinds."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connectors/desktop-connect.ts",
+      "line": 407,
+      "title": "Applied profile's marketplaces unnamed when a source is picked",
+      "problem": "lostPlugins is computed over the source's shape when a source exists and over the applied profile's shape only when there is none. With --from <other> or a remembered source (import none, several profiles, none applied) while a legacy or other profile holding marketplaces is applied, only the source is checked. Same-root-cause sibling of the no-source branch.",
+      "impact": "Trigger is an uncommon combination (a source differing from the applied profile, the applied one holding marketplaces); the warning is also what the task defines, so this is a gap in coverage not a deviation. A user with a workaround of reading the report still sees the profile switch.",
+      "recommendation": "Also run lostPlugins over appliedProfileShape(library, kinds) when it is not the source, and merge the names into the one warning."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/telemetry/clients/claude-desktop/claude-desktop.profile.ts",
+      "line": 107,
+      "title": "v2 marketplace and switch keys still unconfirmed",
+      "problem": "A v2 source's plugins.marketplaces entries are copied verbatim into the flat allowedPluginMarketplaces, and the v2 switch keys (plugins.allowUserMarketplaces, plugins.allowUserPlugins) remain guesses under the UNCONFIRMED merge-gate comment, in the same naming style as the flat guesses that proved wrong. No test checks v2 entry fields against the flat entry shape.",
+      "impact": "Trigger is a v2-layout source with marketplaces or switches; reachability unconfirmed, so a wrong key would only mean plugin settings are named as unrecognised or not applied.",
+      "recommendation": "Confirm the v2 keys and entry shape against a real v2 profile fixture, or add a test pinning the v2-to-flat entry mapping, before removing the UNCONFIRMED gate."
+    }
+  ],
+  "deferred": []
+}
