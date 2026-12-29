@@ -12,6 +12,12 @@ vi.mock('../../../../providers/plugins/sso/sso.catalog.js', () => ({
   fetchCodeMieCatalogForEnv: fetchCatalogMock,
 }));
 
+const azureDeploymentsMock = vi.hoisted(() => vi.fn<() => Promise<Array<{ id: string; name: string }>>>());
+vi.mock('@/providers/plugins/azure-openai/azure-deployment-catalog.js', () => ({
+  fetchAzureDeploymentModels: azureDeploymentsMock,
+  getAzureConnectionConfig: () => ({ endpoint: 'https://gateway.example' }),
+}));
+
 const { getAgyModelIds, resolveAgyGatewayModels } = await import('../agy.models.js');
 
 /** Minimal LlmModel factory (only the fields the reader touches). */
@@ -116,5 +122,17 @@ describe('resolveAgyGatewayModels', () => {
     fetchCatalogMock.mockResolvedValue(undefined);
 
     await expect(resolveAgyGatewayModels({})).resolves.toEqual([]);
+  });
+
+  it('lists the gateway deployments for an azure-openai profile and skips the CodeMie catalog', async () => {
+    azureDeploymentsMock.mockResolvedValue([
+      { id: 'gemini-3.7-flash', name: 'gemini-3.7-flash' },
+      { id: 'gpt-5.6-luna-2026-07-09', name: 'gpt-5.6-luna-2026-07-09' },
+    ]);
+
+    const models = await resolveAgyGatewayModels({ CODEMIE_PROVIDER: 'azure-openai', CODEMIE_MODEL: 'gpt-5.6-luna-2026-07-09' });
+
+    expect(models).toEqual(['gpt-5.6-luna-2026-07-09', 'gemini-3.7-flash']);
+    expect(fetchCatalogMock).not.toHaveBeenCalled();
   });
 });

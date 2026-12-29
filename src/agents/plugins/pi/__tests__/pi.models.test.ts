@@ -27,6 +27,11 @@ vi.mock('../../../../utils/pricing.js', () => ({
 }));
 
 const fetchMock = vi.hoisted(() => vi.fn<() => Promise<unknown[]>>());
+const azureModelsMock = vi.hoisted(() => vi.fn());
+vi.mock('@/providers/plugins/azure-openai/azure-deployment-catalog.js', () => ({
+  fetchAzureDeploymentModels: azureModelsMock,
+  getAzureConnectionConfig: vi.fn(() => ({})),
+}));
 vi.mock('../../../../providers/plugins/sso/sso.http-client.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../providers/plugins/sso/sso.http-client.js')>();
   return { ...actual, fetchCodeMieLlmModels: fetchMock };
@@ -52,7 +57,7 @@ vi.mock('../../../../providers/plugins/ollama/ollama.models.js', () => ({
 
 import { lookupPrice } from '../../../../utils/pricing.js';
 import { convertLlmModelToPiEntry, fetchAndBuildPiModels } from '../pi.models.js';
-import { mkdtempSync, rmSync } from 'fs';
+import { mkdtempSync, readFileSync, rmSync } from 'fs';
 import { tmpdir } from 'os';
 import { join } from 'path';
 import { getPiModelsPath } from '../pi.paths.js';
@@ -428,5 +433,62 @@ describe('fetchAndBuildPiModels — provider compat accepted by Pi', () => {
 
     expect(providers).toHaveProperty('ollama');
     expectAcceptedCompat(providers);
+  });
+
+  it('omits the obsolete thinkingFormat from the Azure provider catalog', async () => {
+    azureModelsMock.mockResolvedValue([{ id: 'deployment-a', name: 'Deployment A' }]);
+    await fetchAndBuildPiModels({
+      CODEMIE_PROVIDER: 'azure-openai',
+      CODEMIE_MODEL: 'deployment-a',
+      CODEMIE_BASE_URL: 'http://127.0.0.1:4321',
+    }, cwd);
+    const config = JSON.parse(readFileSync(join(cwd, '.pi', 'codemie', 'agent', 'models.json'), 'utf-8'));
+
+    expect(config.providers['codemie-proxy'].compat).toEqual({ supportsReasoningEffort: true });
+    expect(config.providers['codemie-proxy'].models[0].id).toBe('deployment-a');
+  });
+
+  it('takes the Azure output limit from the gateway descriptor or a case-insensitive family, never 4096', async () => {
+    azureModelsMock.mockResolvedValue([
+      { id: 'Foundry.FW-GLM-5.3-Flash', name: 'GLM', metadata: { descriptor: { limits: { maxOutputTokens: 131072 } } } },
+      { id: 'DeepSeek-V4.1-Flash-2026-09-10', name: 'DeepSeek' },
+      { id: 'some-unknown-model', name: 'Unknown' },
+      { id: 'gpt-5.6-luna-2026-07-09', name: 'Luna' },
+    ]);
+    await fetchAndBuildPiModels({
+      CODEMIE_PROVIDER: 'azure-openai',
+      CODEMIE_MODEL: 'some-unknown-model',
+      CODEMIE_BASE_URL: 'http://127.0.0.1:4321',
+    }, cwd);
+    const config = JSON.parse(readFileSync(join(cwd, '.pi', 'codemie', 'agent', 'models.json'), 'utf-8'));
+    const limits = Object.fromEntries(
+      config.providers['codemie-proxy'].models.map((m: { id: string; maxTokens: number }) => [m.id, m.maxTokens]),
+    );
+
+    expect(limits['Foundry.FW-GLM-5.3-Flash']).toBe(131072);
+    expect(limits['DeepSeek-V4.1-Flash-2026-09-10']).toBe(65536);
+    expect(limits['some-unknown-model']).toBe(32768);
+    expect(limits['gpt-5.6-luna-2026-07-09']).toBe(128000);
+  });
+
+  it('takes image input for Azure deployments from the gateway-published attachment types', async () => {
+    azureModelsMock.mockResolvedValue([
+      { id: 'vision-model', name: 'Vision', metadata: { descriptor: { inputModalities: ['text', 'image'] } } },
+      { id: 'text-model', name: 'Text', metadata: { descriptor: { inputModalities: ['text'] } } },
+      { id: 'unknown-model', name: 'Unknown' },
+    ]);
+    await fetchAndBuildPiModels({
+      CODEMIE_PROVIDER: 'azure-openai',
+      CODEMIE_MODEL: 'unknown-model',
+      CODEMIE_BASE_URL: 'http://127.0.0.1:4321',
+    }, cwd);
+    const config = JSON.parse(readFileSync(join(cwd, '.pi', 'codemie', 'agent', 'models.json'), 'utf-8'));
+    const input = Object.fromEntries(
+      config.providers['codemie-proxy'].models.map((m: { id: string; input: string[] }) => [m.id, m.input]),
+    );
+
+    expect(input['vision-model']).toEqual(['text', 'image']);
+    expect(input['text-model']).toEqual(['text']);
+    expect(input['unknown-model']).toEqual(['text']);
   });
 });

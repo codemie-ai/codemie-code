@@ -10,6 +10,7 @@
 
 import type { LlmModel } from '../../../providers/plugins/sso/sso.http-client.js';
 import { fetchCodeMieCatalogForEnv } from '../../../providers/plugins/sso/sso.catalog.js';
+import { fetchAzureDeploymentModels, getAzureConnectionConfig } from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
 import { getErrorMessage } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
@@ -33,6 +34,15 @@ export function getAgyModelIds(models: LlmModel[]): string[] {
 
 /** Best effort: an unreachable catalog only narrows the list to the profile model. */
 async function fetchCatalogModelIds(env: NodeJS.ProcessEnv): Promise<string[]> {
+  if (env.CODEMIE_PROVIDER === 'azure-openai') {
+    // No CodeMie backend: the gateway's own deployment list is the catalog.
+    const deployments = await fetchAzureDeploymentModels(
+      getAzureConnectionConfig(env),
+      env.CODEMIE_MODEL ?? '',
+    );
+    return deployments.map((deployment) => deployment.id).filter(Boolean);
+  }
+
   try {
     const models = await fetchCodeMieCatalogForEnv(env, { logPrefix: LOG_PREFIX, requireCredentials: false });
     return models ? getAgyModelIds(models) : [];

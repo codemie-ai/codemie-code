@@ -57,7 +57,9 @@ import {
   assertExplicitCodexModelAllowed,
   isCodexCompatibleModelName,
   resolveCodexModel,
+  resolveAzureCodexModel,
 } from './codex-models.js';
+import { assertExplicitAzureDeploymentAllowed } from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
 import { resolveHomeDir } from '../../../utils/paths.js';
 import {
   startCodexIncrementalSync,
@@ -149,7 +151,7 @@ export const CodexPluginMetadata: AgentMetadata = {
     apiKey: ['OPENAI_API_KEY'],
     model: [],
   },
-  supportedProviders: ['ai-run-sso', 'bearer-auth', 'litellm', 'ollama'],
+  supportedProviders: ['ai-run-sso', 'bearer-auth', 'litellm', 'ollama', 'azure-openai'],
   blockedModelPatterns: [],
   recommendedModels: ['gpt-5.5', 'gpt-5.4', 'gpt-5.3-codex', 'gpt-5.2-codex'],
 
@@ -289,7 +291,11 @@ export const CodexPluginMetadata: AgentMetadata = {
         .filter(Boolean);
 
       if (explicitModel) {
-        assertExplicitCodexModelAllowed(explicitModel, availableModels);
+        if (config?.provider === 'azure-openai') {
+          assertExplicitAzureDeploymentAllowed(explicitModel, availableModels, 'codemie-codex');
+        } else {
+          assertExplicitCodexModelAllowed(explicitModel, availableModels);
+        }
       } else if (config?.model) {
         enriched = ['--model', config.model, ...enriched];
       }
@@ -316,7 +322,7 @@ export const CodexPluginMetadata: AgentMetadata = {
           '--config', 'model_providers.codemie.stream_max_retries=40',
           '--config', 'model_providers.codemie.request_max_retries=40',
           ...(process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON
-            ? ['--config', `model_catalog_json="${process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON}"`]
+            ? ['--config', `model_catalog_json=${JSON.stringify(process.env.CODEMIE_CODEX_MODEL_CATALOG_JSON)}`]
             : []),
           ...enriched,
         ];
@@ -567,6 +573,19 @@ export class CodexPlugin extends BaseAgentAdapter {
       }
 
       env.CODEMIE_CODEX_AVAILABLE_MODELS = env.CODEMIE_MODEL;
+      await super.setupProxy(env);
+      return;
+    }
+
+    if (env.CODEMIE_PROVIDER === 'azure-openai') {
+      const resolution = await resolveAzureCodexModel(env);
+
+      env.CODEMIE_MODEL = resolution.selectedModel;
+      env.CODEMIE_CODEX_AVAILABLE_MODELS = resolution.availableModels.join(',');
+      if (resolution.catalogPath) {
+        env.CODEMIE_CODEX_MODEL_CATALOG_JSON = resolution.catalogPath;
+      }
+
       await super.setupProxy(env);
       return;
     }

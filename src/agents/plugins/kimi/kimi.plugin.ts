@@ -9,7 +9,10 @@ import { join } from 'path';
 import { KimiSessionAdapter } from './kimi.session.js';
 import { KimiExtensionInstaller } from './kimi.extension-installer.js';
 import { KimiHookTransformer } from './kimi.hook-transformer.js';
-import { assertExplicitKimiModelAllowed, resolveKimiModel } from './kimi.models.js';
+import {
+  assertExplicitKimiModelAllowed,
+  resolveKimiModel,
+} from './kimi.models.js';
 import { installNativeAgent } from '../../../utils/native-installer.js';
 import {
   AgentInstallationError,
@@ -21,6 +24,11 @@ import { logger } from '../../../utils/logger.js';
 import { sanitizeLogArgs } from '../../../utils/security.js';
 import { commandExists, exec, getCommandPath } from '../../../utils/processes.js';
 import { resolveHomeDir } from '../../../utils/paths.js';
+import {
+  assertExplicitAzureDeploymentAllowed,
+  fetchAzureDeploymentModels,
+  getAzureConnectionConfig,
+} from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
 
 // Recommended version (one non-blocking notice on mismatch) and the hard gate
 // below which the agent refuses to launch. Rule: the minimum is the previously
@@ -59,7 +67,7 @@ export const KimiPluginMetadata: AgentMetadata = {
     apiKey: ['KIMI_MODEL_API_KEY'],
     model: ['KIMI_MODEL_NAME'],
   },
-  supportedProviders: ['moonshot-subscription', 'ai-run-sso'],
+  supportedProviders: ['moonshot-subscription', 'ai-run-sso', 'azure-openai'],
   blockedModelPatterns: [],
   recommendedModels: ['kimi-k2.6', 'kimi-for-coding', 'kimi-k2'],
   ssoConfig: { enabled: true, clientType: 'codemie-kimi' },
@@ -91,7 +99,11 @@ export const KimiPluginMetadata: AgentMetadata = {
         .map(model => model.trim())
         .filter(Boolean);
 
-      assertExplicitKimiModelAllowed(explicitModel, availableModels);
+      if (process.env.CODEMIE_PROVIDER === 'azure-openai') {
+        assertExplicitAzureDeploymentAllowed(explicitModel, availableModels, 'codemie-kimi');
+      } else {
+        assertExplicitKimiModelAllowed(explicitModel, availableModels);
+      }
       return args;
     },
   },
@@ -386,6 +398,18 @@ export class KimiPlugin extends BaseAgentAdapter {
   }
 
   protected override async setupProxy(env: NodeJS.ProcessEnv): Promise<void> {
+    if (env.CODEMIE_PROVIDER === 'azure-openai') {
+      if (env.CODEMIE_MODEL) {
+        const models = await fetchAzureDeploymentModels(
+          getAzureConnectionConfig(env),
+          env.CODEMIE_MODEL,
+        );
+        env.CODEMIE_KIMI_AVAILABLE_MODELS = models.map(model => model.id).join(',');
+      }
+      await super.setupProxy(env);
+      return;
+    }
+
     if (env.CODEMIE_PROVIDER === 'ai-run-sso' || env.CODEMIE_AUTH_METHOD === 'jwt') {
       // Resolve before BaseAgentAdapter builds the proxy config because CODEMIE_MODEL
       // is part of the proxy startup contract.

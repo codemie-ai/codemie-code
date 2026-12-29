@@ -1256,11 +1256,12 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
 
     const isSSOProvider = provider?.authType === 'sso';
     const isJWTAuth = env.CODEMIE_AUTH_METHOD === 'jwt';
+    const isAzureOpenAIProvider = providerName === 'azure-openai';
     const isProxyEnabled = this.metadata.ssoConfig?.enabled ?? false;
 
     // Proxy is only for model API authentication/forwarding. Analytics sync can
     // be configured independently and must not force native providers through it.
-    return (isSSOProvider || isJWTAuth) && isProxyEnabled;
+    return (isSSOProvider || isJWTAuth || isAzureOpenAIProvider) && isProxyEnabled;
   }
 
   /**
@@ -1287,6 +1288,15 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       }
     }
 
+    // Azure OpenAI bearer profiles keep the token in the profile (or an env var it names); other
+    // providers keep their existing source of the token.
+    const profileJwtEnvVar = profileConfig?.jwtConfig?.tokenEnvVar;
+    const profileJwtToken = env.CODEMIE_PROVIDER !== 'azure-openai'
+      ? undefined
+      : profileJwtEnvVar
+      ? env[profileJwtEnvVar] || profileConfig?.jwtConfig?.token
+      : profileConfig?.jwtConfig?.token;
+
     // Repository and branch are computed once at session start in run() and
     // propagated via env to avoid redundant detectGitBranch() calls
     const repository = env.CODEMIE_REPOSITORY || 'unknown';
@@ -1306,7 +1316,7 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
     const isSsoLaunch = provider?.authType === 'sso' && (!authMethod || authMethod === 'sso');
     // A JWT launch reports with its own token (the proxy forwards with it): the owner is the token's email claim,
     // filled in by setupProxy(). A JWT launch with no token starts no proxy, so it never gets here.
-    const isJwtLaunch = authMethod === 'jwt' && Boolean(env.CODEMIE_JWT_TOKEN?.trim());
+    const isJwtLaunch = env.CODEMIE_PROVIDER !== 'azure-openai' && authMethod === 'jwt' && Boolean(env.CODEMIE_JWT_TOKEN?.trim());
     const sessionAnalytics = !isSsoLaunch && !isJwtLaunch
       ? {}
       : {
@@ -1332,12 +1342,12 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       version: env.CODEMIE_CLI_VERSION,
       profileConfig,
       authMethod: (env.CODEMIE_AUTH_METHOD === 'sso' || env.CODEMIE_AUTH_METHOD === 'jwt') ? env.CODEMIE_AUTH_METHOD : undefined,
-      jwtToken: env.CODEMIE_JWT_TOKEN || undefined,
+      jwtToken: env.CODEMIE_JWT_TOKEN || profileJwtToken || undefined,
       repository,
       branch: branch || undefined,
       project: env.CODEMIE_PROJECT || undefined,
-      syncApiUrl: env.CODEMIE_SYNC_API_URL || undefined,
-      syncCodeMieUrl: env.CODEMIE_URL || undefined,
+      syncApiUrl: env.CODEMIE_PROVIDER === 'azure-openai' ? undefined : (env.CODEMIE_SYNC_API_URL || undefined),
+      syncCodeMieUrl: env.CODEMIE_PROVIDER === 'azure-openai' ? undefined : (env.CODEMIE_URL || undefined),
     };
   }
 

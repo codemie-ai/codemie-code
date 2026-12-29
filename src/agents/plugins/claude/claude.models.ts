@@ -11,6 +11,10 @@ import {
   isServableCatalogModel as isServableModel,
 } from '../../../providers/plugins/sso/sso.claude-extra-models.js';
 import { getPlatformUrlFromEnv } from '../../../providers/core/codemie-auth-helpers.js';
+import {
+  fetchAzureDeploymentModels,
+  getAzureConnectionConfig,
+} from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
 import { ConfigurationError } from '../../../utils/errors.js';
 import { logger } from '../../../utils/logger.js';
 
@@ -134,14 +138,35 @@ function compareRankedModels(a: RankedClaudeModel, b: RankedClaudeModel): number
 const CATALOG_TTL_MS = 5 * 60 * 1000;
 let cachedCatalog: { key: string; fetchedAt: number; models: LlmModel[] } | null = null;
 
+async function fetchAzureCatalog(env: NodeJS.ProcessEnv): Promise<LlmModel[]> {
+  const connection = getAzureConnectionConfig(env);
+  if (!connection.endpoint) return [];
+  const deployments = await fetchAzureDeploymentModels(connection, env.CODEMIE_MODEL || '');
+  return deployments.map((deployment): LlmModel => {
+    const underlyingModel = typeof deployment.metadata?.model === 'string'
+      ? deployment.metadata.model
+      : undefined;
+    return {
+      deployment_name: deployment.id,
+      base_name: underlyingModel || deployment.id,
+      label: deployment.name || deployment.id,
+      enabled: true,
+      // Omit max_input_tokens: Azure deployment IDs must stay verbatim without `[1m]` suffix.
+    };
+  });
+}
+
 async function fetchCatalog(env: NodeJS.ProcessEnv): Promise<LlmModel[]> {
+  const isAzure = env.CODEMIE_PROVIDER === 'azure-openai';
   const jwtToken = env.CODEMIE_JWT_TOKEN;
   const baseUrl = env.CODEMIE_BASE_URL;
   const platformUrl = getPlatformUrlFromEnv(env);
   const projectKey = projectFromEnv(env) ?? '';
-  const cacheKey = jwtToken && baseUrl
-    ? `jwt:${baseUrl}:${projectKey}`
-    : `sso:${platformUrl ?? ''}:${projectKey}`;
+  const cacheKey = isAzure
+    ? `azure:${getAzureConnectionConfig(env).endpoint ?? ''}`
+    : jwtToken && baseUrl
+      ? `jwt:${baseUrl}:${projectKey}`
+      : `sso:${platformUrl ?? ''}:${projectKey}`;
 
   if (
     cachedCatalog &&
@@ -151,7 +176,9 @@ async function fetchCatalog(env: NodeJS.ProcessEnv): Promise<LlmModel[]> {
     return cachedCatalog.models;
   }
 
-  const models = (await fetchCodeMieCatalogForEnv(env, { logPrefix: '[claude-models]' })) ?? [];
+  const models = isAzure
+    ? await fetchAzureCatalog(env)
+    : (await fetchCodeMieCatalogForEnv(env, { logPrefix: '[claude-models]' })) ?? [];
 
   cachedCatalog = { key: cacheKey, fetchedAt: Date.now(), models };
   return models;

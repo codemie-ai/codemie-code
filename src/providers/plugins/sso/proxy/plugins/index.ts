@@ -23,6 +23,7 @@ import { CodexRequestNormalizerPlugin } from './codex-request-normalizer.plugin.
 import { CodexEncryptedContentSanitizerPlugin } from './codex-encrypted-content-sanitizer.plugin.js';
 import { CopilotEncryptedContentSanitizerPlugin } from './copilot-encrypted-content-sanitizer.plugin.js';
 import { VsCodeRequestNormalizerPlugin } from './vscode-request-normalizer.plugin.js';
+import { AzureOpenAIProxyPlugin } from './azure-openai.plugin.js';
 import { LoggingPlugin } from './logging.plugin.js';
 import { RoutingHeaderInjectorPlugin } from './routing-header-injector.plugin.js';
 import { SSOSessionSyncPlugin } from './sso.session-sync.plugin.js';
@@ -56,6 +57,7 @@ export function registerCorePlugins(): void {
   registry.register(new CodexEncryptedContentSanitizerPlugin()); // Priority 16 - forwards Responses reasoning state; strips it only after upstream rejects a replay
   registry.register(new CopilotEncryptedContentSanitizerPlugin()); // Priority 16 - retries Copilot once after encrypted reasoning replay rejection
   registry.register(new VsCodeRequestNormalizerPlugin()); // Priority 17 - constrains VS Code user identifiers
+  registry.register(new AzureOpenAIProxyPlugin()); // Priority 18 - routes Azure OpenAI requests and bridges Chat/Responses
   registry.register(new HeaderInjectionPlugin());
   registry.register(new LoggingPlugin()); // Always enabled - logs to log files at INFO level
   registry.register(new RoutingHeaderInjectorPlugin()); // Priority 55 - copies router decision headers onto the response body so agents persist them
@@ -88,6 +90,7 @@ export {
   CodexEncryptedContentSanitizerPlugin,
   CopilotEncryptedContentSanitizerPlugin,
   VsCodeRequestNormalizerPlugin,
+  AzureOpenAIProxyPlugin,
   LoggingPlugin,
   RoutingHeaderInjectorPlugin,
   VersionGatePlugin,

@@ -23,6 +23,7 @@
 import { ProxyPlugin, PluginContext, ProxyInterceptor, ResponseMetadata } from './types.js';
 import { ProxyContext } from '../proxy-types.js';
 import { logger } from '../../../../../utils/logger.js';
+import { pickAzureDiagnostics } from '@/providers/plugins/azure-openai/azure-diagnostics.js';
 
 export class LoggingPlugin implements ProxyPlugin {
   id = '@codemie/proxy-logging';
@@ -92,7 +93,8 @@ class LoggingInterceptor implements ProxyInterceptor {
           contentType,
           bodySize: context.requestBody?.length || 0,
           headers: this.sanitizeHeaders(context.headers),
-          requestBody: isSessionSyncEndpoint ? '[omitted: session sync payload]' : requestBodyParsed
+          requestBody: isSessionSyncEndpoint ? '[omitted: session sync payload]' : requestBodyParsed,
+          azureDiagnostics: getAzureDiagnostics(context)
         }
       );
     } catch (error) {
@@ -238,7 +240,8 @@ class LoggingInterceptor implements ProxyInterceptor {
               totalChunks: chunkCount,
               totalBytesStreamed: totalBytes,
               responseBody: responseBodyParsed
-                ?? (isSessionSyncEndpoint ? '[omitted: session sync payload]' : null)
+                ?? (isSessionSyncEndpoint ? '[omitted: session sync payload]' : null),
+              azureDiagnostics: getAzureDiagnostics(context)
             }
           );
 
@@ -309,4 +312,8 @@ class LoggingInterceptor implements ProxyInterceptor {
     return /^\/v1\/metrics(?:[/?#]|$)/i.test(url) ||
       /^\/v1\/conversations(?:[/?#]|$)/i.test(url);
   }
+}
+
+function getAzureDiagnostics(context: ProxyContext): Record<string, unknown> | undefined {
+  return pickAzureDiagnostics(context.metadata);
 }

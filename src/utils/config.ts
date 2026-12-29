@@ -133,6 +133,11 @@ const ENV_LAYER: Record<string, EnvLayerField> = {
   baseUrl: { vars: ['CODEMIE_BASE_URL'], read: envText },
   apiKey: { vars: ['CODEMIE_API_KEY'], read: envText },
   model: { vars: ['CODEMIE_MODEL'], read: envText },
+  azureApiVersion: { vars: ['CODEMIE_AZURE_OPENAI_API_VERSION'], read: envText },
+  azureApiMode: {
+    vars: ['CODEMIE_AZURE_OPENAI_API_MODE'],
+    read: ([value]) => (value === 'auto' || value === 'classic' || value === 'v1' ? value : undefined)
+  },
   timeout: { vars: ['CODEMIE_TIMEOUT'], read: ([value]) => (value ? parseInt(value, 10) : undefined) },
   debug: { vars: ['CODEMIE_DEBUG'], read: ([value]) => (value ? value === 'true' : undefined) },
   allowedDirs: { vars: ['CODEMIE_ALLOWED_DIRS'], read: envList },
@@ -147,7 +152,8 @@ const ENV_LAYER: Record<string, EnvLayerField> = {
 
 /** Keys an explicit `--profile` keeps from the env layer unless the CLI sets them too. */
 const PROFILE_PROTECTED_ENV_KEYS: readonly (keyof CodeMieConfigOptions)[] = [
-  'baseUrl', 'apiKey', 'model', 'provider', 'codeMieUrl', 'authMethod', 'codeMieIntegration'
+  'baseUrl', 'apiKey', 'model', 'provider', 'codeMieUrl', 'authMethod', 'codeMieIntegration',
+  'azureApiVersion', 'azureApiMode'
 ];
 
 /** `dotenv` when every variable feeding the key still holds the value `.env` set, else `env`. */

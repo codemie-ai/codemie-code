@@ -31,6 +31,7 @@ import { AuthMethod } from '../../../core/types.js';
 import { logger } from '../../../../utils/logger.js';
 import { isTlsVerificationEnabled } from '../../../../utils/system-proxy.js';
 import { resolveLoginUrl } from '../../../core/login-url.js';
+import { pickAzureDiagnostics } from '@/providers/plugins/azure-openai/azure-diagnostics.js';
 import { loadStoredJwtToken } from '../../jwt/jwt.utils.js';
 import { explicitJwtAuth, resolveSSOAuth, resolveSSOAuthForUrl, type SSOAuth } from '../auth/index.js';
 import { ProxyHTTPClient } from './proxy-http-client.js';
@@ -40,6 +41,23 @@ import { getPluginRegistry } from './plugins/registry.js';
 import { PluginContext, ProxyInterceptor, ResponseMetadata, UpstreamResponseTools } from './plugins/types.js';
 import { CredentialRefresher } from './plugins/credential-refresh.js';
 import './plugins/index.js'; // Auto-register core plugins
+
+export function buildForwardingLogMetadata(context: ProxyContext): Record<string, unknown> {
+  const metadata: Record<string, unknown> = {
+    requestId: context.requestId,
+    url: context.url,
+    targetUrl: context.targetUrl,
+    hasAuthorizationHeader: Boolean(
+      context.headers['authorization'] ?? context.headers['Authorization']
+    ),
+    hasCookieHeader: Boolean(context.headers['cookie'] ?? context.headers['Cookie']),
+    headerKeys: Object.keys(context.headers),
+    gatewayKeyValidated: Boolean(context.metadata.gatewayKeyValidated),
+  };
+  const azureDiagnostics = pickAzureDiagnostics(context.metadata);
+  if (azureDiagnostics) metadata.azureDiagnostics = azureDiagnostics;
+  return metadata;
+}
 
 /**
  * CodeMie Proxy - Plugin-based HTTP proxy with streaming
@@ -66,11 +84,13 @@ export class CodeMieProxy {
   async start(): Promise<{ port: number; url: string }> {
     // 1. Detect auth method from config
     const authMethod = this.config.authMethod || AuthMethod.SSO;  // Default: SSO for backward compat
+    const isAzureOpenAI = this.config.provider === 'azure-openai';
 
-    // 2. Load credentials based on auth method
+    // 2. Load credentials based on auth method (skipped for azure-openai: its proxy plugin
+    //    injects Azure auth directly and never syncs sessions/analytics to CodeMie).
     let credentials: SSOAuth | null = null;
 
-    if (authMethod === AuthMethod.JWT) {
+    if (!isAzureOpenAI && authMethod === AuthMethod.JWT) {
       // JWT path: token from CLI arg, env var, or the bearer-auth profile's stored token. All of
       // them are explicit (`source: 'explicit'`): read once here and never re-read from the store.
       const explicitToken = this.config.jwtToken || process.env.CODEMIE_JWT_TOKEN;
@@ -84,7 +104,7 @@ export class CodeMieProxy {
       }
 
       credentials = explicitJwtAuth(token, this.config.targetApiUrl);
-    } else {
+    } else if (!isAzureOpenAI) {
       // SSO path: the resolver picks the stored login (usable cookies or an SSO-issued JWT)
       const provider = ProviderRegistry.getProvider(this.config.provider || '');
       const isSSOProvider = provider?.authType === 'sso';
@@ -105,7 +125,7 @@ export class CodeMieProxy {
       }
     }
 
-    const syncCredentials: SSOAuth | null = this.config.syncCodeMieUrl
+    const syncCredentials: SSOAuth | null = !isAzureOpenAI && this.config.syncCodeMieUrl
       ? await resolveSSOAuthForUrl(this.config.syncCodeMieUrl)
       : null;
     if (this.config.syncCodeMieUrl && !syncCredentials) {
@@ -336,7 +356,9 @@ export class CodeMieProxy {
         const body = typeof context.metadata.blockedResponseBody === 'string'
           ? context.metadata.blockedResponseBody
           : JSON.stringify({ success: true });
-        res.statusCode = 200;
+        res.statusCode = typeof context.metadata.blockedStatusCode === 'number'
+          ? context.metadata.blockedStatusCode
+          : 200;
         res.setHeader('Content-Type', 'application/json');
         res.end(body);
         logger.debug(`[proxy] Request blocked: ${context.url}`);
@@ -344,23 +366,14 @@ export class CodeMieProxy {
       }
 
       // 3. Forward request to upstream
-      const targetUrl = this.buildTargetUrl(req.url!);
+      const targetUrl = context.targetUrl
+        ? new URL(context.targetUrl)
+        : this.buildTargetUrl(req.url!);
       context.targetUrl = targetUrl.toString();
 
       logger.info(
         '[proxy] Forwarding request to upstream',
-        {
-          requestId: context.requestId,
-          url: context.url,
-          targetUrl: context.targetUrl,
-          hasAuthorizationHeader: Boolean(
-            context.headers['authorization'] ?? context.headers['Authorization']
-          ),
-          authorizationHeader: context.headers['authorization'] ?? context.headers['Authorization'],
-          hasCookieHeader: Boolean(context.headers['cookie'] ?? context.headers['Cookie']),
-          headerKeys: Object.keys(context.headers),
-          gatewayKeyValidated: Boolean(context.metadata.gatewayKeyValidated),
-        }
+        buildForwardingLogMetadata(context),
       );
 
       logger.debug(`[proxy] Forwarding request to upstream for ${context.requestId}`);
@@ -653,11 +666,14 @@ export class CodeMieProxy {
 
     const tools: UpstreamResponseTools = {
       readBody: (incoming) => this.httpClient.readResponseBody(incoming),
-      retry: (requestBody) => this.httpClient.forward(targetUrl, {
-        method,
-        headers: context.headers,
-        body: requestBody || undefined,
-      }),
+      retry: (requestBody, retryTargetUrl) => this.httpClient.forward(
+        retryTargetUrl ? new URL(retryTargetUrl) : targetUrl,
+        {
+          method,
+          headers: context.headers,
+          body: requestBody || undefined,
+        }
+      ),
       fromBuffer: (incoming, body) => this.createBufferedResponse(incoming, body),
     };
 

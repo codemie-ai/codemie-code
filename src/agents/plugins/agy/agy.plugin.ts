@@ -163,7 +163,7 @@ export const AgyPluginMetadata: AgentMetadata = {
     apiKey: ['AGY_LLM_GATEWAY_API_KEY'],
   },
 
-  supportedProviders: ['ai-run-sso', 'litellm', 'bearer-auth'],
+  supportedProviders: ['ai-run-sso', 'litellm', 'bearer-auth', 'azure-openai'],
 
   ssoConfig: {
     enabled: true,

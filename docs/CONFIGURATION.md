@@ -101,6 +101,15 @@ Profiles are stored in `~/.codemie/codemie-cli.config.json`:
       "apiKey": "sk-***",
       "model": "gpt-4.1",
       "timeout": 300
+    },
+    "azure-openai": {
+      "name": "azure-openai",
+      "provider": "azure-openai",
+      "baseUrl": "https://resource.openai.azure.com",
+      "apiKey": "azure-key-***",
+      "model": "gpt-5.6-luna-2026-07-09",
+      "azureApiVersion": "2025-04-01-preview",
+      "timeout": 300
     }
   }
 }
@@ -112,10 +121,27 @@ Profiles are stored in `~/.codemie/codemie-cli.config.json`:
 
 - **ai-run-sso** - AI/Run CodeMie SSO (unified enterprise gateway)
 - **openai** - OpenAI API
-- **azure** - Azure OpenAI
+- **azure-openai** - Azure OpenAI for OpenAI-compatible clients
 - **bedrock** - AWS Bedrock
 - **litellm** - LiteLLM Proxy (universal gateway to 100+ providers)
 - **ollama** - Ollama (local models)
+
+### Azure and Protocol-Specific Agents
+
+`azure-openai` supports Claude Code/ACP through the gateway's native Anthropic Messages route
+(`<endpoint>/anthropic/v1/messages`) and only for `claude-*` / `anthropic.*` deployments. A
+deployment that does not accept Anthropic Messages fails fast with a readable 400 (the gateway's
+503 is converted); there is no fallback conversion. CodeMie does not infer native protocol support
+from a deployment name before sending the request.
+Gemini remains excluded from direct `azure-openai` metadata: the native Google route probe reached
+the gateway host with the corrected `api-key` header but returned `404 Route is not found` for Gemini
+and Anthropic deployment IDs. `codemie-codex` is supported directly through automatic
+Chat/Responses negotiation: native same-wire routes are preferred, with a protocol bridge
+available when the selected Azure route is absent.
+
+Use an externally managed LiteLLM gateway when these agents need Azure-backed models. The
+LiteLLM profile should expose the client-facing protocol and route to the Azure deployment.
+CodeMie does not install or manage the LiteLLM process.
 
 ## Manual Configuration
 
@@ -127,7 +153,7 @@ Environment variables override config file values and are useful for CI/CD, Dock
 
 | Variable | Description | Default | Example |
 |----------|-------------|---------|---------|
-| `CODEMIE_PROVIDER` | AI provider (ai-run-sso, litellm, openai, azure, bedrock) | - | `litellm` |
+| `CODEMIE_PROVIDER` | AI provider (ai-run-sso, litellm, openai, azure-openai, bedrock) | - | `litellm` |
 | `CODEMIE_BASE_URL` | Base URL for API endpoint | - | `https://api.openai.com/v1` |
 | `CODEMIE_API_KEY` | API key for authentication | - | `sk-...` |
 | `CODEMIE_MODEL` | Model to use | - | `claude-sonnet-4-5-20250929` |
@@ -196,8 +222,15 @@ be used as the permanent corporate configuration.
 
 | Variable | Description | Default | Example |
 |----------|-------------|---------|---------|
-| `AZURE_OPENAI_API_VERSION` | Azure API version | `2024-02-01` | `2024-02-01` |
-| `OPENAI_ORG_ID` | OpenAI organization ID | - | `org-...` |
+| `CODEMIE_AZURE_OPENAI_BASE_URL` | Azure endpoint used for deployment discovery only; exported from the profile `baseUrl` and takes precedence over it there when set. Request routing always uses the profile `baseUrl` | profile `baseUrl` | `https://resource.openai.azure.com` |
+| `CODEMIE_AZURE_OPENAI_API_VERSION` | Azure API version for deployment discovery and requests | `2025-04-01-preview` | `2025-04-01-preview` |
+| `AZURE_OPENAI_API_VERSION` | Fallback for deployment discovery when `CODEMIE_AZURE_OPENAI_API_VERSION` and the profile `azureApiVersion` are unset | `2025-04-01-preview` | `2025-04-01-preview` |
+| `CODEMIE_AZURE_OPENAI_API_MODE` | Azure transport selection (`auto`, `classic`, or `v1`) | `auto` | `auto` |
+
+The deployment ID is stored in `model` / `CODEMIE_MODEL` using standard precedence: CLI `--model` > `CODEMIE_MODEL` > profile `model`.
+The profile key `azureApiMode` (`auto`, `classic`, `v1`; default `auto`) maps to `CODEMIE_AZURE_OPENAI_API_MODE`; an invalid env value is ignored.
+An explicit `--profile` protects `azureApiVersion` and `azureApiMode` from inherited environment variables.
+`OPENAI_ORG_ID` is not supported for Azure OpenAI.
 
 #### Analytics Configuration
 

@@ -6,7 +6,7 @@
 import { createServer, type IncomingMessage, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { CodeMieProxy } from '../sso.proxy.js';
+import { buildForwardingLogMetadata, CodeMieProxy } from '../sso.proxy.js';
 import { GatewayKeyPlugin } from '../plugins/gateway-key.plugin.js';
 import { HeaderInjectionPlugin } from '../plugins/header-injection.plugin.js';
 import { getPluginRegistry, resetPluginRegistry } from '../plugins/registry.js';
@@ -137,6 +137,28 @@ describe('transparent VS Code proxy integration', () => {
       expect(captured[0].headers['x-codemie-cli-model']).toBeUndefined();
     }
   );
+
+  it('builds forwarding log metadata without raw authorization values', () => {
+    const metadata = buildForwardingLogMetadata({
+      requestId: 'request-id',
+      sessionId: 'session-id',
+      agentName: 'test-agent',
+      method: 'POST',
+      url: '/v1/responses',
+      targetUrl: 'https://upstream.example/v1/responses',
+      headers: {
+        authorization: 'Bearer secret-token',
+        cookie: 'session=secret-cookie',
+        'content-type': 'application/json',
+      },
+      requestBody: null,
+      requestStartTime: Date.now(),
+      metadata: { gatewayKeyValidated: true },
+    });
+    expect(metadata).not.toHaveProperty('authorizationHeader');
+    expect(metadata.hasAuthorizationHeader).toBe(true);
+    expect(metadata.hasCookieHeader).toBe(true);
+  });
 
   it.each(['/v1/chat/completions', '/v1/responses', '/v1/messages'])(
     'forwards SSE bytes incrementally and unchanged for %s', async (path) => {

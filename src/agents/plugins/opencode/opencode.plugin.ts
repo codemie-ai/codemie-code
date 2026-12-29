@@ -3,7 +3,11 @@ import type { AgentMetadata, AgentConfig, CanonicalReasoningEffort } from '../..
 import { clampToSupported, normalizeReasoningEffort } from '../../core/reasoning-effort.js';
 import { logger } from '../../../utils/logger.js';
 import { getModelConfig, getChatCompletionsModelConfigs, getResponsesApiModelConfigs } from './opencode-model-configs.js';
-import { fetchDynamicModelConfigs } from './opencode-dynamic-models.js';
+import {
+  fetchAzureOpenCodeModelConfigs,
+  fetchDynamicModelConfigs,
+} from './opencode-dynamic-models.js';
+import { getAzureConnectionConfig } from '@/providers/plugins/azure-openai/azure-deployment-catalog.js';
 import { BaseAgentAdapter } from '../../core/BaseAgentAdapter.js';
 import { flagValue, hasFlagBeforeSeparator } from '../../core/flag-transform.js';
 import type { SessionAdapter } from '../../core/session/BaseSessionAdapter.js';
@@ -191,7 +195,7 @@ export const OpenCodePluginMetadata: AgentMetadata = {
     apiKey: [],
     model: []
   },
-  supportedProviders: ['litellm', 'ai-run-sso', 'ollama', 'bedrock', 'bearer-auth'],
+  supportedProviders: ['litellm', 'ai-run-sso', 'ollama', 'bedrock', 'bearer-auth', 'azure-openai'],
   ssoConfig: { enabled: true, clientType: OPENCODE_CLIENT_TYPE },
 
   // Tool names are lower-cased before they reach the aggregator, and
@@ -370,7 +374,9 @@ export const OpenCodePluginMetadata: AgentMetadata = {
 
       // Fetch live model catalogue from the CodeMie API.
       // Falls back to the static OPENCODE_MODEL_CONFIGS on any error.
-      const allModels = await fetchDynamicModelConfigs(baseUrl, env, selectedModel);
+      const allModels = provider === 'azure-openai'
+        ? await fetchAzureOpenCodeModelConfigs(getAzureConnectionConfig(env), selectedModel)
+        : await fetchDynamicModelConfigs(baseUrl, env, selectedModel);
 
       // Use dynamic catalogue first, then fall back to static getModelConfig for unknown IDs.
       const modelConfig = allModels[selectedModel] ?? getModelConfig(selectedModel);
@@ -417,6 +423,7 @@ export const OpenCodePluginMetadata: AgentMetadata = {
         : undefined;
 
       const hasResponsesApiModels = Object.keys(responsesApiModels).length > 0;
+      const proxyProviderName = provider === 'azure-openai' ? 'Azure OpenAI' : 'CodeMie SSO';
       const openCodeConfig: Record<string, unknown> = {
         enabled_providers: [CHAT_PROVIDER_ID, RESPONSES_API_PROVIDER_ID, 'ollama', 'amazon-bedrock'],
         share: 'disabled',
@@ -424,7 +431,7 @@ export const OpenCodePluginMetadata: AgentMetadata = {
           ...(proxyBaseUrl && {
             [CHAT_PROVIDER_ID]: {
               npm: '@ai-sdk/openai-compatible',
-              name: 'CodeMie SSO',
+              name: proxyProviderName,
               options: {
                 baseURL: `${proxyBaseUrl}/`,
                 apiKey: 'proxy-handled',
@@ -441,7 +448,7 @@ export const OpenCodePluginMetadata: AgentMetadata = {
               npm: '@ai-sdk/openai',
               // OpenCode orders provider groups by name; a distinct, longer name keeps this group below
               // the 'CodeMie SSO' group that holds the routers (equal names left the order arbitrary).
-              name: 'CodeMie SSO (Responses API)',
+              name: `${proxyProviderName} (Responses API)`,
               options: {
                 baseURL: `${proxyBaseUrl}/`,
                 apiKey: 'proxy-handled',

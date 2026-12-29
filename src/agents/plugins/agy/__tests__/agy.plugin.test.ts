@@ -84,7 +84,7 @@ describe('AgyPluginMetadata', () => {
   });
 
   it('accepts every CodeMie model on the gemini providers', () => {
-    expect(AgyPluginMetadata.supportedProviders).toEqual(['ai-run-sso', 'litellm', 'bearer-auth']);
+    expect(AgyPluginMetadata.supportedProviders).toEqual(['ai-run-sso', 'litellm', 'bearer-auth', 'azure-openai']);
     expect(AgyPluginMetadata.blockedModelPatterns).toBeUndefined();
     expect(AgyPluginMetadata.ssoConfig).toEqual({ enabled: true, clientType: 'codemie-agy' });
   });
