@@ -195,6 +195,37 @@ describe('LocalAnalyticsPlugin', () => {
     expect(warn).not.toHaveBeenCalled();
   });
 
+  it('a session its hook stamped reduced lands in the folder with its native logs reduced, and binds no project (EPMCDME-19108)', async () => {
+    const first = await started();
+    await first.post('/v1/analytics/hooks', {
+      agentName: 'claude-code-otlp',
+      hookEvents: [{ type: 'agent.session.start', session_id: SID, analytics_reduction: true }],
+    });
+    await first.post('/v1/analytics/otlp/v1/logs', { resourceLogs: [{
+      resource: { attributes: [{ key: 'session.id', value: { stringValue: SID } }] },
+      scopeLogs: [{ logRecords: [{ attributes: [
+        { key: 'event.name', value: { stringValue: 'tool_result' } },
+        { key: 'tool_name', value: { stringValue: 'Bash' } },
+        { key: 'tool_parameters', value: { stringValue: '{"full_command":"cat /nope/SECRET-CMD","description":"SECRET-DESC"}' } },
+      ] }] }],
+    }] }, { 'content-type': 'application/json' });
+    await stopped(first.interceptor);
+    expect(status()).toMatchObject({ reduction: true });
+    expect(status()).not.toHaveProperty('project');
+
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(Date.now() + 120 * MINUTE);
+    // The sweep this start begins: the move.
+    await stopped((await started()).interceptor);
+
+    const folder = join(home, 'analytics', 'sessions');
+    const logs = readFileSync(join(folder, `${SID}.otel_logs.jsonl`), 'utf-8');
+    expect(logs).toContain('"Bash"');
+    expect(logs).not.toContain('SECRET-CMD');
+    expect(logs).not.toContain('SECRET-DESC');
+    expect(spooledFiles(SID)).toEqual([]);
+  });
+
   it('a batch with agent.session.end marks the session ended; one without does not', async () => {
     const other = '11111111-2222-4333-8444-666666666666';
     const { interceptor, post } = await started();
@@ -400,7 +431,7 @@ describe('LocalAnalyticsPlugin', () => {
     const JSON_TYPE = { 'content-type': 'application/json' };
     const sid = (key: string, id: string) => ({ key, value: { stringValue: id } });
     const lines = (sessionId: string, signal: string) =>
-      readFileSync(join(localSpool(), `${sessionId}.otel_${signal}.ndjson`), 'utf-8').trimEnd().split('\n').map((l) => JSON.parse(l) as unknown);
+      readFileSync(join(localSpool(), `${sessionId}.otel_${signal}.ndjson.held`), 'utf-8').trimEnd().split('\n').map((l) => JSON.parse(l) as unknown);
     const resource = { attributes: [{ key: 'service.name', value: { stringValue: 'claude-code' } }] };
     const scope = { name: 'com.anthropic.claude_code' };
 
@@ -452,8 +483,9 @@ describe('LocalAnalyticsPlugin', () => {
       await post('/v1/analytics/otlp/v1/logs', body, JSON_TYPE);
       await stopped(interceptor);
 
-      expect(readFileSync(join(localSpool(), `${SID}.otel_logs.ndjson`), 'utf-8')).toBe(JSON.stringify(body) + '\n');
-      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([`${SID}.otel_logs.ndjson`]);
+      expect(readFileSync(join(localSpool(), `${SID}.otel_logs.ndjson.held`), 'utf-8')).toBe(JSON.stringify(body) + '\n');
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held'))).toEqual([`${SID}.otel_logs.ndjson.held`]);
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([]);
     });
 
     it('edge: a record whose id is no UUID v4 and one with no id stay with the session the export goes to', async () => {
@@ -479,9 +511,10 @@ describe('LocalAnalyticsPlugin', () => {
       await post('/v1/analytics/otlp/v1/logs', { resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [a, b, none] }] }] }, JSON_TYPE);
       await stopped(interceptor);
 
-      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson')).sort()).toEqual(
-        [`${SID}.otel_logs.ndjson`, `${B}.otel_logs.ndjson`, `${C}.otel_logs.ndjson`].sort()
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held')).sort()).toEqual(
+        [`${SID}.otel_logs.ndjson.held`, `${B}.otel_logs.ndjson.held`, `${C}.otel_logs.ndjson.held`].sort()
       );
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([]);
       expect(lines(SID, 'logs')).toEqual([{ resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [a] }] }] }]);
       expect(lines(B, 'logs')).toEqual([{ resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [b] }] }] }]);
       expect(lines(C, 'logs')).toEqual([{ resourceLogs: [{ resource: own, scopeLogs: [{ scope, logRecords: [none] }] }] }]);
@@ -499,9 +532,10 @@ describe('LocalAnalyticsPlugin', () => {
       await post('/v1/analytics/otlp/v1/metrics', { resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [a, b, unknownKind] }, emptyScope] }] }, JSON_TYPE);
       await stopped(interceptor);
 
-      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson')).sort()).toEqual(
-        [`${SID}.otel_metrics.ndjson`, `${B}.otel_metrics.ndjson`, `${C}.otel_metrics.ndjson`].sort()
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held')).sort()).toEqual(
+        [`${SID}.otel_metrics.ndjson.held`, `${B}.otel_metrics.ndjson.held`, `${C}.otel_metrics.ndjson.held`].sort()
       );
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([]);
       expect(lines(SID, 'metrics')).toEqual([{ resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [a] }] }] }]);
       expect(lines(B, 'metrics')).toEqual([{ resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [b] }] }] }]);
       expect(lines(C, 'metrics')).toEqual([{ resourceMetrics: [{ resource: own, scopeMetrics: [{ scope, metrics: [unknownKind] }, emptyScope] }] }]);
@@ -514,8 +548,8 @@ describe('LocalAnalyticsPlugin', () => {
       await post('/v1/analytics/otlp/v1/logs', body, JSON_TYPE);
       await stopped(interceptor);
 
-      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.ndjson'))).toEqual([`${B}.otel_logs.ndjson`]);
-      expect(readFileSync(join(localSpool(), `${B}.otel_logs.ndjson`), 'utf-8')).toBe(JSON.stringify(body) + '\n');
+      expect(readdirSync(localSpool()).filter((f) => f.endsWith('.held'))).toEqual([`${B}.otel_logs.ndjson.held`]);
+      expect(readFileSync(join(localSpool(), `${B}.otel_logs.ndjson.held`), 'utf-8')).toBe(JSON.stringify(body) + '\n');
     });
   });
 

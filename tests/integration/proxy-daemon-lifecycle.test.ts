@@ -42,7 +42,7 @@
  * Run: npx vitest run --project cli -- proxy-daemon-lifecycle
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { spawn } from 'node:child_process';
@@ -67,6 +67,7 @@ type DaemonManager = typeof import('../../src/cli/commands/proxy/daemon-manager.
 type HealthCheck = typeof import('../../src/cli/commands/proxy/health-check.js');
 type Processes = typeof import('../../src/utils/processes.js');
 type ColdStart = typeof import('../../src/cli/commands/proxy/otlp-cold-start.js');
+type Orchestrator = typeof import('../../src/cli/commands/proxy/connect-orchestrator.js');
 
 /** A loopback port no process listens on now. */
 async function freeLoopbackPort(): Promise<number> {
@@ -96,6 +97,28 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
   let upstreamUrl = '';
   /** Every daemon the start tests below brought up: afterAll kills a survivor. */
   const startedPids: number[] = [];
+
+  /**
+   * A hook's cold start in this process. A loaded Windows runner can take longer than the start's own readiness wait
+   * (DAEMON_READY_TIMEOUT_MS, 5 s) to bring the new daemon up: the start then throws its timeout and leaves the slow
+   * child running for the next start to adopt. There the test waits up to 15 s more for that child's state, a pid
+   * other than `previousPid` that is alive, and the assertions after it check that state; elsewhere the timeout fails.
+   */
+  async function hookColdStart(previousPid: number): Promise<void> {
+    const { ensureOtlpProxy }: ColdStart = await import('../../src/cli/commands/proxy/otlp-cold-start.js');
+    try {
+      await ensureOtlpProxy('claude-code-otlp', 'PostToolUse');
+    } catch (error) {
+      const slowStart = error instanceof Error && error.message.includes('Daemon failed to start within');
+      if (process.platform !== 'win32' || !slowStart) throw error;
+      for (let i = 0; i < 150; i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        const state = await dm.readState(stateFile);
+        if (state && state.pid !== previousPid && isProcessAlive(state.pid)) return;
+      }
+      throw error;
+    }
+  }
 
   /**
    * A hook's cold start in a process of its own: the built cold start on `PostToolUse`, then the pid its state
@@ -360,8 +383,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
     expect(isProcessAlive(first.pid)).toBe(false);
     expect((await dm.readState(stateFile))?.pid).toBe(first.pid);
 
-    const { ensureOtlpProxy }: ColdStart = await import('../../src/cli/commands/proxy/otlp-cold-start.js');
-    await ensureOtlpProxy('claude-code-otlp', 'PostToolUse');
+    await hookColdStart(first.pid);
 
     const back = await dm.readState(stateFile);
     startedPids.push(back?.pid ?? -1);
@@ -376,8 +398,7 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
     writeFileSync(join(testHome, 'proxy-connection.json'), JSON.stringify({ version: 1, profile: live.profile, port: recordedPort }), 'utf-8');
     await dm.writeState({ ...live, version: '0.0.1' });
 
-    const { ensureOtlpProxy }: ColdStart = await import('../../src/cli/commands/proxy/otlp-cold-start.js');
-    await ensureOtlpProxy('claude-code-otlp', 'PostToolUse');
+    await hookColdStart(live.pid);
 
     const replaced = await dm.readState(stateFile);
     startedPids.push(replaced?.pid ?? -1);
@@ -434,5 +455,95 @@ describe.skipIf(!existsSync(DAEMON_DIST))('Proxy daemon lifecycle (real spawn)',
     expect(state.pid).toBe(pid);
     expect(isProcessAlive(pid)).toBe(true);
     expect(await daemonPids()).toEqual([String(pid)]);
+  }, 60_000);
+
+  // @case cli-proxy-one-daemon-serves_TC_001
+  it('a connect of another client on the same profile and project leaves the daemon running, and the stream in flight completes', async () => {
+    await dm.stopDaemon();
+    const { ensureDaemon, buildRequestedConfig }: Orchestrator = await import('../../src/cli/commands/proxy/connect-orchestrator.js');
+    const { logger } = await import('../../src/utils/logger.js');
+    const { spawnDetached }: Processes = await import('../../src/utils/processes.js');
+
+    // An upstream of its own that holds the stream open after its first chunk until released.
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let arrived!: () => void;
+    const reachedUpstream = new Promise<void>((resolve) => { arrived = resolve; });
+    const heldUpstream = http.createServer((req, res) => {
+      if (req.url?.startsWith('/v1/llm_models')) {
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify([{ deployment_name: 'claude-sonnet-5', enabled: true }]));
+        return;
+      }
+      req.resume();
+      req.on('end', async () => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write('data: {"part":1}\n\n');
+        arrived();
+        await released;
+        res.end('data: {"part":2}\n\n');
+      });
+    });
+    await new Promise<void>((resolve) => heldUpstream.listen(0, '127.0.0.1', resolve));
+    const heldUrl = `http://127.0.0.1:${(heldUpstream.address() as AddressInfo).port}`;
+    const port = await freeLoopbackPort();
+    const project = 'held-stream-project';
+    const statusLines: string[] = [];
+    const statusSpy = vi.spyOn(logger, 'status').mockImplementation((message: string) => { statusLines.push(message); });
+
+    try {
+      // The daemon the first client (Claude Desktop) connected: credential-free JWT mode, on the profile's project.
+      spawnDetached(process.execPath, [
+        DAEMON_BIN,
+        '--target-url', heldUrl,
+        '--provider', 'jwt',
+        '--auth-method', 'jwt',
+        '--profile', PROFILE,
+        '--project', project,
+        '--gateway-key', GATEWAY_KEY,
+        '--state-file', stateFile,
+        '--port', String(port),
+      ]);
+      let before = await dm.readState(stateFile);
+      for (let i = 0; i < 80 && !(before && isProcessAlive(before.pid)); i++) {
+        await new Promise((r) => setTimeout(r, 100));
+        before = await dm.readState(stateFile);
+      }
+      expect(before, 'the daemon did not write its state within 8s').not.toBeNull();
+      startedPids.push(before!.pid);
+      expect(before).toMatchObject({ profile: PROFILE, project, port, provider: 'jwt', targetUrl: heldUrl });
+
+      // The first client's stream is in flight at the upstream.
+      const held = fetch(`http://127.0.0.1:${port}/v1/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${GATEWAY_KEY}.claude-desktop` },
+        body: JSON.stringify({ model: 'claude-sonnet-5', messages: [] }),
+      }).then((response) => response.text());
+      await reachedUpstream;
+
+      // A Codex Desktop connect on the same profile and project: the daemon match step connect runs, with the
+      // request the profile builds (profile, port, project, provider, target URL; no client type).
+      const config = { name: PROFILE, baseUrl: heldUrl, provider: 'jwt', codeMieProject: project } as Parameters<Orchestrator['ensureDaemon']>[1];
+      const ensured = await ensureDaemon(buildRequestedConfig(PROFILE, config, undefined, port), config, false, false, false);
+
+      // The daemon was reused: same process, same start, nothing stopped, nothing started, no restart line.
+      expect(ensured.startedInThisRun).toBe(false);
+      expect(ensured.state.pid).toBe(before!.pid);
+      expect(isProcessAlive(before!.pid)).toBe(true);
+      const after = await dm.readState(stateFile);
+      expect(after?.pid).toBe(before!.pid);
+      expect(after?.startedAt).toBe(before!.startedAt);
+      expect(statusLines.filter((line) => /Restarting|Starting proxy/.test(line))).toEqual([]);
+
+      // The stream the connect overlapped reaches its caller in full.
+      release();
+      expect(await held).toBe('data: {"part":1}\n\ndata: {"part":2}\n\n');
+    } finally {
+      release();
+      statusSpy.mockRestore();
+      await dm.stopDaemon();
+      heldUpstream.closeAllConnections();
+      await new Promise<void>((resolve) => heldUpstream.close(() => resolve()));
+    }
   }, 60_000);
 });

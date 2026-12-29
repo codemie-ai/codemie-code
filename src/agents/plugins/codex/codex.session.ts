@@ -34,10 +34,10 @@ import {
 import type { SessionProcessor, ProcessingContext, ProcessingResult } from '../../core/session/BaseProcessor.js';
 import type { AgentMetadata } from '../../core/types.js';
 import type { Session } from '../../core/session/types.js';
-import type {
-  CodexRolloutRecord,
-  CodexSessionMeta,
-  CodexTurnContext,
+import {
+  codexTurnContextModel,
+  type CodexRolloutRecord,
+  type CodexSessionMeta,
 } from './codex-message-types.js';
 import { getCodexDiscoverySessionRoots } from './codex.paths.js';
 import { readCodexJsonlTolerant } from './codex.storage-utils.js';
@@ -265,14 +265,14 @@ export class CodexSessionAdapter implements SessionAdapter {
 
       // Separate records by type
       let sessionMeta: CodexSessionMeta | undefined;
-      let lastTurnContext: CodexTurnContext | undefined;
+      let lastTurnModel: string | undefined;
 
       for (const record of records) {
         if (record.type === 'session_meta') {
           sessionMeta = record.payload as CodexSessionMeta;
-        } else if (record.type === 'turn_context') {
-          // Last turn_context wins (D-2)
-          lastTurnContext = record.payload as CodexTurnContext;
+        } else {
+          // Last turn_context model wins
+          lastTurnModel = codexTurnContextModel(record) ?? lastTurnModel;
         }
         // response_item and event_msg records are preserved in messages as-is
       }
@@ -293,7 +293,7 @@ export class CodexSessionAdapter implements SessionAdapter {
       }));
 
       // Resolve model: turn_context.model (primary) → session_meta.model_provider (fallback) (D-2)
-      const resolvedModel = lastTurnContext?.model?.trim() || sessionMeta.model_provider?.trim() || undefined;
+      const resolvedModel = lastTurnModel || sessionMeta.model_provider?.trim() || undefined;
 
       // Build ParsedSession
       const metadata = {

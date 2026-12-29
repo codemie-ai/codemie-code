@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 24,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 40,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: a new `analytics health` command subsystem (contract, compose, session, command) plus new shared abstractions (the closed-vocabulary contract with its FIX_TABLE, and pure graders in proxy/doctor/graders.ts), with refactors across four subsystems: analytics health, analytics sync (grade, status, scheduler exec/windows), proxy doctor (compose, delivery/destination sections, graders, session-state) and shared/analytics-collection (resolve, local, local-lines, backend, types). Bumped to XXL because doctor, sync status and health now all grade through the same shared graders, so three workflows are affected." },
+    { "dimension": "technical_risk", "reason": "The closest existing pattern is proxy doctor and sync status, but it does not cover the new security property: a secret-free output in which every reason is closed to a vocabulary and every fix comes from a fixed table, so no paths, URLs or error text leak. The work also reads work-consent and evidence stores (held-for-consent state) and races every reader against one 7 s deadline with timeout and unknown semantics. The gap in the security-sensitive output pattern bumps M to L." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 40 files (2561 insertions, 124 deletions). About 9 are new non-test source and docs files (health/contract, compose, session, command, sync/grade, doctor/graders, docs/ANALYTICS-HEALTH.md) and about 13 are test files, most of them new. The remaining files are modified across src/cli/commands/{analytics,proxy,shared}, src/cli and docs. 16 or more files is XXL." },
+    { "dimension": "affected_layers", "reason": "Four layers are touched with no schema change: the CLI/UI layer (the new --json command and doctor rows), the Service layer (composer and graders), Infrastructure (the OS scheduler query in exec.ts and windows.ts) and External (the HTTP /health probe of the proxy daemon and session proxy). Local persistence stores (consent, evidence records, spool and folder) are read but not changed. Scored L because cross-cutting grading was added across several layers; the L criteria strictly expect a persistence schema change, which is absent here." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: affects multiple workflows (proxy doctor, analytics sync status and the new analytics health share the extracted graders and contract)",
+    "Technical Risk bumped from M to L: the security-sensitive output guarantee (closed vocabulary, table-only fixes, no runtime text) is not covered by the nearest existing pattern"
+  ],
+  "split_recommendation": null
+}

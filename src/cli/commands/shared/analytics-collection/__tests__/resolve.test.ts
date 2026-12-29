@@ -164,6 +164,29 @@ describe('backgroundCollection and the local-folder record', () => {
     expect(collection.hookPolicy()).toBeInstanceOf(SessionProxyPolicy);
   });
 
+  it('a local machine with a session-proxy launch keeps kind local and reports launch session-proxy', async () => {
+    localRecord();
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_URL', 'http://127.0.0.1:4555');
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_KEY', 'FAKE-INTAKE-KEY');
+    vi.stubEnv('CODEMIE_PROJECT', 'launch-project');
+    const { resolveCollection } = await import('../resolve.js');
+    const { isLocalCollection } = await import('../local.js');
+
+    const resolved = await resolveCollection();
+
+    expect(resolved.kind).toBe('local');
+    expect(resolved.launch).toBe('session-proxy');
+    expect(isLocalCollection(resolved)).toBe(true);
+  });
+
+  it('reports launch none for the JWT off marker and null without a launch', async () => {
+    localRecord();
+    const { resolveCollection } = await import('../resolve.js');
+    expect((await resolveCollection()).launch).toBeNull();
+    vi.stubEnv('CODEMIE_SESSION_ANALYTICS_OFF', 'jwt');
+    expect((await resolveCollection()).launch).toBe('none');
+  });
+
   it('a local-folder record with the JWT off marker → do-not-send under BackendPolicy, no exclusion mark written', async () => {
     localRecord();
     vi.stubEnv('CODEMIE_SESSION_ANALYTICS_OFF', 'jwt');
@@ -228,5 +251,19 @@ describe('backgroundCollection and the local-folder record', () => {
     expect(isLocalCollection(await backgroundCollection())).toBe(true);
     rmSync(join(home, 'background-destination.json'));
     expect(isLocalCollection(await backgroundCollection())).toBe(false);
+  });
+});
+
+describe('collectionMode', () => {
+  it.each([
+    ['backend', 'session-proxy', 'otel'],
+    ['local', 'session-proxy', 'otel'],
+    ['backend', 'none', 'none'],
+    ['local', 'none', 'none'],
+    ['backend', null, 'otel'],
+    ['local', null, 'local'],
+  ] as const)('%s collection, launch %s → %s', async (kind, launch, mode) => {
+    const { collectionMode } = await import('../resolve.js');
+    expect(collectionMode(kind, launch)).toBe(mode);
   });
 });

@@ -184,6 +184,8 @@ export const OpenCodePluginMetadata: AgentMetadata = {
     // This is handled by getSessionStoragePath() in opencode.paths.ts
   },
   ownedSubcommands: OPENCODE_SUBCOMMANDS,
+  // `run` executes one prompt and exits.
+  batchSubcommands: ['run'],
   envMapping: {
     baseUrl: [],
     apiKey: [],

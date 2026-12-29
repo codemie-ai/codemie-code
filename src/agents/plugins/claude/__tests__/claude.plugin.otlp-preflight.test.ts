@@ -42,7 +42,22 @@ vi.mock('../../../../cli/commands/proxy/connectors/claude-code-otlp.js', async (
   return {
     healClaudeSettingsHooks: healMock,
     CODEMIE_ENV_FIXED_VALUES: actual.CODEMIE_ENV_FIXED_VALUES,
+    isOwnedLocalDaemonOtlpEnv: actual.isOwnedLocalDaemonOtlpEnv,
   };
+});
+
+const readSettingsEnvMock = vi.hoisted(() => vi.fn());
+const readManagedSettingsEnvMock = vi.hoisted(() => vi.fn());
+
+vi.mock('@/agents/core/claude-settings.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/agents/core/claude-settings.js')>()),
+  readSettingsEnv: readSettingsEnvMock,
+  readManagedSettingsEnv: readManagedSettingsEnvMock,
+}));
+
+vi.mock('../claude.models.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../claude.models.js')>();
+  return { ...actual, buildModelPickerOptions: vi.fn(actual.buildModelPickerOptions) };
 });
 
 import * as fs from 'fs';
@@ -50,11 +65,27 @@ import { join } from 'path';
 import * as fsPromises from 'fs/promises';
 import { ClaudePluginMetadata } from '../claude.plugin.js';
 import { CODEMIE_ENV_FIXED_VALUES } from '../../../../cli/commands/proxy/connectors/claude-code-otlp.js';
+import { settingsLayerPaths } from '@/agents/core/claude-settings.js';
+import { buildModelPickerOptions } from '../claude.models.js';
 
 describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint refresh', () => {
+  let launchEnv: Record<string, string> = {};
+  let userSettingsValues: Record<string, string> = {};
+  let managedSettingsValues: Record<string, string> = {};
+
   beforeEach(() => {
     vi.clearAllMocks();
     resolveCollectionMock.mockResolvedValue({ launcher: ensureOtlpProxyMock });
+    launchEnv = {};
+    userSettingsValues = {};
+    managedSettingsValues = {};
+    readSettingsEnvMock.mockImplementation(async (files: string[]) => {
+      if (JSON.stringify(files) === JSON.stringify([settingsLayerPaths(process.cwd(), launchEnv)[0]])) {
+        return userSettingsValues;
+      }
+      throw new Error(`readSettingsEnv called with unexpected paths: ${JSON.stringify(files)}`);
+    });
+    readManagedSettingsEnvMock.mockImplementation(async () => managedSettingsValues);
   });
 
   afterEach(() => {
@@ -68,6 +99,7 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
     env: Record<string, string> = {},
     agentName: string = 'claude'
   ): Promise<Record<string, string>> {
+    launchEnv = { ...env };
     await ClaudePluginMetadata.lifecycle?.beforeRun?.call(
       { metadata: { name: agentName } } as never,
       env as never,
@@ -183,6 +215,9 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
         OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/logs`,
         OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/metrics`,
         OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/traces`,
+        OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: 'http/json',
+        OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: 'http/json',
+        OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'http/json',
         OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer test-key',
       });
       // The key reaches the per-launch file only, never the process env handed to Claude Code.
@@ -302,6 +337,283 @@ describe('ClaudePluginMetadata.lifecycle.beforeRun — pre-spawn OTLP endpoint r
 
       const contents = vi.mocked(fs.writeFileSync).mock.calls.map((call) => String(call[1]));
       expect(contents.some((content) => content.includes('OTEL_EXPORTER_OTLP_HEADERS'))).toBe(false);
+    });
+
+    describe("a collector the user set", () => {
+      const COLLECTOR = {
+        CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+        OTEL_LOGS_EXPORTER: 'otlp',
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c.example:4318',
+      };
+      const CODEMIE_PAIR = {
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4001/v1/analytics/otlp',
+        OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer k',
+      };
+      const SESSION_PROXY_ENV = {
+        ...CODEMIE_ENV_FIXED_VALUES,
+        OTEL_EXPORTER_OTLP_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp`,
+        OTEL_EXPORTER_OTLP_LOGS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/logs`,
+        OTEL_EXPORTER_OTLP_METRICS_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/metrics`,
+        OTEL_EXPORTER_OTLP_TRACES_ENDPOINT: `${SESSION_URL}/v1/analytics/otlp/v1/traces`,
+        OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: 'http/json',
+        OTEL_EXPORTER_OTLP_METRICS_PROTOCOL: 'http/json',
+        OTEL_EXPORTER_OTLP_TRACES_PROTOCOL: 'http/json',
+        OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer test-key',
+      };
+      const jwtEnv = (): Record<string, string> => ({ CODEMIE_SESSION_ANALYTICS_OFF: 'jwt' });
+
+      function expectNoEnvWritten(env: Record<string, string>): void {
+        const contents = vi.mocked(fs.writeFileSync).mock.calls.map((call) => String(call[1]));
+        const withEnv = contents.filter((content) => {
+          try {
+            return 'env' in (JSON.parse(content) as Record<string, unknown>);
+          } catch {
+            return false;
+          }
+        });
+        expect(withEnv).toEqual([]);
+        expect(env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS).toBeUndefined();
+      }
+
+      function writtenEnv(env: Record<string, string>): unknown {
+        const write = settingsFileWrite(env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS);
+        expect(write).toBeDefined();
+        return (JSON.parse(String(write?.[1])) as { env?: unknown }).env;
+      }
+
+      it('SSO, the collector in the env: no env written and the connection is not asked', async () => {
+        const env = await runBeforeRun({ ...sessionEnv(), ...COLLECTOR });
+
+        expectNoEnvWritten(env);
+        expect(isClaudeCodeOtlpConnectedMock).not.toHaveBeenCalled();
+      });
+
+      it('SSO, the collector in the env: the hook marker still follows the session proxy', async () => {
+        isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+        const markedHooks = JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: 'codemie hook --agent claude-code-otlp --source plugin' }] }] } });
+        vi.mocked(fs.readFileSync).mockImplementation(((path: fs.PathOrFileDescriptor) =>
+          String(path).endsWith(join('hooks', 'hooks.json')) ? markedHooks : '') as typeof fs.readFileSync);
+
+        const env = await runBeforeRun({ ...sessionEnv(), ...COLLECTOR, CODEMIE_CLAUDE_EXTENSION_DIR: '/tmp/codemie-claude-plugin' });
+
+        expect(env.CODEMIE_SESSION_ANALYTICS_HOOKS).toBe('claude-code-otlp');
+      });
+
+      it('SSO, the collector in the env, a model catalog: the file holds the picker, no env, created 0600 exclusively', async () => {
+        vi.mocked(buildModelPickerOptions).mockResolvedValueOnce([{ model: 'claude-sonnet-4-6', label: 'Sonnet' }]);
+
+        const env = await runBeforeRun({ ...sessionEnv(), ...COLLECTOR });
+
+        const write = settingsFileWrite(env.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS);
+        expect(write).toBeDefined();
+        const settings = JSON.parse(String(write?.[1])) as Record<string, unknown>;
+        expect(settings.modelPicker).toEqual({
+          options: [{ model: 'claude-sonnet-4-6', label: 'Sonnet' }],
+          replaceBuiltInOptions: true,
+        });
+        expect(settings.env).toBeUndefined();
+        expect(write?.[2]).toMatchObject({ mode: 0o600, flag: 'wx' });
+      });
+
+      it('SSO, the collector only in the settings: no env written', async () => {
+        userSettingsValues = COLLECTOR;
+
+        expectNoEnvWritten(await runBeforeRun(sessionEnv()));
+      });
+
+      it('SSO, the switch in the env and the exporter and endpoint only in the settings: no env written', async () => {
+        userSettingsValues = {
+          OTEL_LOGS_EXPORTER: 'otlp',
+          OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c.example:4318',
+        };
+
+        expectNoEnvWritten(await runBeforeRun({ ...sessionEnv(), CLAUDE_CODE_ENABLE_TELEMETRY: '1' }));
+      });
+
+      it("SSO, the collector in the env, the settings' switch 0: the settings win and the session proxy's env is written", async () => {
+        userSettingsValues = { CLAUDE_CODE_ENABLE_TELEMETRY: '0' };
+
+        const env = await runBeforeRun({ ...sessionEnv(), ...COLLECTOR });
+
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it("SSO, a signal's own protocol in the env and no collector: the written env names the session proxy's protocol for it", async () => {
+        const env = await runBeforeRun({ ...sessionEnv(), OTEL_EXPORTER_OTLP_LOGS_PROTOCOL: 'grpc' });
+
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it("SSO, the switch and the endpoint but no exporter: the session proxy's env is written", async () => {
+        const env = await runBeforeRun({
+          ...sessionEnv(),
+          CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+          OTEL_EXPORTER_OTLP_ENDPOINT: 'http://c.example:4318',
+        });
+
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it('SSO, the switch, the exporter and an http/protobuf protocol with no endpoint: no env written', async () => {
+        const env = await runBeforeRun({
+          ...sessionEnv(),
+          CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+          OTEL_LOGS_EXPORTER: 'otlp',
+          OTEL_EXPORTER_OTLP_PROTOCOL: 'http/protobuf',
+        });
+
+        expectNoEnvWritten(env);
+      });
+
+      it('JWT, the collector in the env: no env written (the export is not turned off)', async () => {
+        expectNoEnvWritten(await runBeforeRun({ ...jwtEnv(), ...COLLECTOR }));
+      });
+
+      it("a connected machine (CodeMie's pair in the settings), SSO: the session proxy's env is written, nothing else runs", async () => {
+        userSettingsValues = {
+          ...CODEMIE_PAIR,
+          CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+          OTEL_LOGS_EXPORTER: 'otlp',
+          OTEL_METRICS_EXPORTER: 'otlp',
+          OTEL_TRACES_EXPORTER: 'otlp',
+        };
+        const consoleSpies = (['log', 'error', 'warn', 'info'] as const).map((name) =>
+          vi.spyOn(console, name).mockImplementation(() => {})
+        );
+        const { logger } = await import('@/utils/logger.js');
+        const noticeSpy = vi.spyOn(logger, 'notice');
+
+        const env = await runBeforeRun({ ...sessionEnv(), ...COLLECTOR });
+
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+        expect(healMock).not.toHaveBeenCalled();
+        expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
+        for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+        expect(noticeSpy).not.toHaveBeenCalled();
+      });
+
+      it("a connected machine (CodeMie's pair in the settings), JWT: the export is turned off", async () => {
+        userSettingsValues = {
+          ...CODEMIE_PAIR,
+          CLAUDE_CODE_ENABLE_TELEMETRY: '1',
+          OTEL_LOGS_EXPORTER: 'otlp',
+          OTEL_METRICS_EXPORTER: 'otlp',
+          OTEL_TRACES_EXPORTER: 'otlp',
+        };
+
+        const env = await runBeforeRun({ ...jwtEnv(), ...COLLECTOR });
+
+        expect(writtenEnv(env)).toEqual({
+          CLAUDE_CODE_ENABLE_TELEMETRY: '0',
+          OTEL_LOGS_EXPORTER: 'none',
+          OTEL_METRICS_EXPORTER: 'none',
+          OTEL_TRACES_EXPORTER: 'none',
+        });
+      });
+
+      it('SSO, no collector: reads the user layer and the managed settings only', async () => {
+        const given = sessionEnv();
+
+        const env = await runBeforeRun(given);
+
+        const userLayer = settingsLayerPaths(process.cwd(), given);
+        expect(readSettingsEnvMock.mock.calls).toEqual([[[userLayer[0]]]]);
+        expect(readManagedSettingsEnvMock).toHaveBeenCalledTimes(1);
+        const readPaths = readSettingsEnvMock.mock.calls.flatMap((call) => call[0] as string[]);
+        for (const projectOrLocal of userLayer.slice(1, 3)) expect(readPaths).not.toContain(projectOrLocal);
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it("SSO, the collector in the env, CodeMie's pair in the user settings and an endpoint in the managed settings: the session proxy's env is written", async () => {
+        userSettingsValues = { ...CODEMIE_PAIR };
+        managedSettingsValues = { OTEL_EXPORTER_OTLP_ENDPOINT: 'http://m.example:4318' };
+
+        const env = await runBeforeRun({ ...sessionEnv(), ...COLLECTOR });
+
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it('SSO, the collector only in the managed settings: no env written', async () => {
+        managedSettingsValues = { ...COLLECTOR, OTEL_EXPORTER_OTLP_ENDPOINT: 'http://m.example:4318' };
+
+        expectNoEnvWritten(await runBeforeRun(sessionEnv()));
+      });
+
+      it("SSO, the collector in the user settings, the managed settings' switch 0: the managed settings win and the session proxy's env is written", async () => {
+        userSettingsValues = COLLECTOR;
+        managedSettingsValues = { CLAUDE_CODE_ENABLE_TELEMETRY: '0' };
+
+        const env = await runBeforeRun(sessionEnv());
+
+        expect(writtenEnv(env)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it('a launch with neither a session proxy nor the JWT marker on a connected home reads no settings and refreshes the endpoint', async () => {
+        isClaudeCodeOtlpConnectedMock.mockResolvedValue(true);
+        ensureOtlpProxyMock.mockResolvedValue(undefined);
+
+        await runBeforeRun({ ...COLLECTOR });
+
+        expect(readSettingsEnvMock).not.toHaveBeenCalled();
+        expect(readManagedSettingsEnvMock).not.toHaveBeenCalled();
+        expect(ensureOtlpProxyMock).toHaveBeenCalledTimes(1);
+        expect(ensureOtlpProxyMock).toHaveBeenCalledWith('claude');
+      });
+
+      it('a launch with neither a session proxy nor the JWT marker on an unconnected home reads no settings and starts no daemon', async () => {
+        isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+
+        await runBeforeRun({ ...COLLECTOR });
+
+        expect(readSettingsEnvMock).not.toHaveBeenCalled();
+        expect(readManagedSettingsEnvMock).not.toHaveBeenCalled();
+        expect(ensureOtlpProxyMock).not.toHaveBeenCalled();
+      });
+
+      it('CLAUDE_CONFIG_DIR names the user layer that is read', async () => {
+        await runBeforeRun({ ...sessionEnv(), CLAUDE_CONFIG_DIR: '/x/cfg' });
+
+        expect(readSettingsEnvMock.mock.calls[0][0]).toEqual([join('/x/cfg', 'settings.json')]);
+      });
+
+      it('SSO, the collector in the env: one debug line holding no value of the env, nothing printed', async () => {
+        const consoleSpies = (['log', 'error', 'warn', 'info'] as const).map((name) =>
+          vi.spyOn(console, name).mockImplementation(() => {})
+        );
+        const { logger } = await import('@/utils/logger.js');
+        const noticeSpy = vi.spyOn(logger, 'notice');
+        const debugSpy = vi.spyOn(logger, 'debug');
+        const given = { ...sessionEnv(), ...COLLECTOR };
+
+        await runBeforeRun({ ...given });
+
+        for (const spy of consoleSpies) expect(spy).not.toHaveBeenCalled();
+        expect(noticeSpy).not.toHaveBeenCalled();
+        const serialized = debugSpy.mock.calls.map((call) => JSON.stringify(call));
+        expect(serialized.some((args) => args.includes('c.example'))).toBe(false);
+        const collectorLines = serialized.filter((args) => args.includes('collector'));
+        expect(collectorLines).toHaveLength(1);
+        for (const value of Object.values(given)) expect(collectorLines[0]).not.toContain(value);
+      });
+
+      const inherited = { CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS: '/tmp/parent.json' };
+
+      it('a path inherited from an enclosing launch is emptied when the user collector leaves no file to write', async () => {
+        const left = await runBeforeRun({ ...inherited, ...sessionEnv(), ...COLLECTOR });
+        expect(left.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS).toBe('');
+      });
+
+      it("a path inherited from an enclosing launch is replaced by this launch's own file", async () => {
+        const own = await runBeforeRun({ ...inherited, ...sessionEnv() });
+        expect(own.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS).not.toBe('/tmp/parent.json');
+        expect(writtenEnv(own)).toEqual(SESSION_PROXY_ENV);
+      });
+
+      it('a path inherited from an enclosing launch is emptied for a launch without a session proxy', async () => {
+        isClaudeCodeOtlpConnectedMock.mockResolvedValue(false);
+        const noProxy = await runBeforeRun({ ...inherited });
+        expect(noProxy.CODEMIE_CLAUDE_MODEL_PICKER_SETTINGS).toBe('');
+      });
     });
   });
 

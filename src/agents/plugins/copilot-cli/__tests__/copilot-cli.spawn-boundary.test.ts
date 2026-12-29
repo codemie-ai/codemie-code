@@ -22,6 +22,8 @@ vi.mock('../../../../utils/processes.js', async (importOriginal) => ({
   detectGitBranch: vi.fn(() => Promise.resolve(null)),
   detectGitRemoteRepo: vi.fn(() => Promise.resolve(null)),
   getCommandPath: vi.fn(() => Promise.resolve(null)),
+  // The PATH probe would spawn `which` through the mocked spawn and wait out its 5 s deadline: answer it as unanswered at once
+  getCommandMatches: vi.fn(() => Promise.resolve({ status: 'unanswered' })),
   exec: vi.fn(() => Promise.resolve({ code: 0, stdout: '1.0.114', stderr: '' })), // the `--version` probe
 }));
 vi.mock('child_process', async (importOriginal) => ({

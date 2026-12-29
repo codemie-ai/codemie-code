@@ -20,6 +20,7 @@ import {
 } from '@/telemetry/clients/claude-desktop/claude-desktop.paths.js';
 import { logger } from '@/utils/logger.js';
 import { detectGitBranch, resolveRepositoryName } from '@/utils/processes.js';
+import { branchToSend } from '@/agents/core/reduction-decision.js';
 
 const execAsync = promisify(execCb);
 
@@ -298,7 +299,8 @@ export class DesktopRepositoryResolver {
 
     const [repository, branch] = await Promise.all([
       resolveRepositoryName(workingDir),
-      detectGitBranch(workingDir)
+      // Sent in `X-CodeMie-Branch` on model requests: cut to its ticket keys when the folder is reduced (EPMCDME-17748)
+      detectGitBranch(workingDir).then((raw) => branchToSend(raw, workingDir))
     ]);
     logger.debug(`${LOG} Resolved repository via targeted lookup`, {
       cliSessionId, workingDir, repository, branch, isCodeIntegration, confident

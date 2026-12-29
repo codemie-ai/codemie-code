@@ -6,7 +6,7 @@
  * token itself is provided at runtime and never stored.
  */
 
-import inquirer from 'inquirer';
+import type Inquirer from 'inquirer';
 import chalk from 'chalk';
 import type {
   ProviderSetupSteps,
@@ -21,7 +21,7 @@ import { explicitJwtAuth } from '../sso/auth/index.js';
 
 /** Seams for tests. */
 export interface JwtProjectStepDeps {
-  prompt?: typeof inquirer.prompt;
+  prompt?: typeof Inquirer.prompt;
   select?: typeof selectCodeMieProject;
   env?: NodeJS.ProcessEnv;
 }
@@ -38,7 +38,7 @@ export async function selectJwtProfileProject(
   tokenEnvVar: string,
   deps: JwtProjectStepDeps = {}
 ): Promise<string | undefined> {
-  const prompt = deps.prompt ?? inquirer.prompt;
+  const prompt = deps.prompt ?? (await import('inquirer')).default.prompt;
   const select = deps.select ?? selectCodeMieProject;
   const env = deps.env ?? process.env;
 
@@ -88,6 +88,7 @@ export const JWTBearerSetupSteps: ProviderSetupSteps = {
   name: ProviderName.BEARER_AUTH,
 
   async getCredentials(_isUpdate?: boolean): Promise<ProviderCredentials> {
+    const inquirer = (await import('inquirer')).default;
     console.log(chalk.cyan('\n🔐 JWT Bearer Authorization Setup\n'));
     console.log(chalk.white('This provider uses JWT tokens for authentication.'));
     console.log(chalk.white('You only need to provide the API URL during setup.\n'));

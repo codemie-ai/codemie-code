@@ -100,7 +100,7 @@ describe('ensureCodeMieSsoAuthOrWait with real credential lookup (cookie-only cr
         fromBuffer: vi.fn().mockImplementation((source: IncomingMessage) => ({ statusCode: source.statusCode, headers: {} })),
       };
       return interceptor.onUpstreamResponse!(
-        { headers: { cookie: '_oauth2_proxy=cookie-value' }, sentAuth } as never,
+        { url: '/v1/messages', headers: { cookie: '_oauth2_proxy=cookie-value' }, sentAuth } as never,
         response as IncomingMessage,
         tools as never
       );

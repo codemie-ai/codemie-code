@@ -69,7 +69,7 @@ export function createProxyDoctorCommand(): Command {
   command
     .description('Diagnose the proxy, its clients and analytics delivery')
     .option('-v, --verbose', 'Include Claude Desktop directories and sessions, and config file paths')
-    .option('--json', 'Emit the diagnosis as one JSON document')
+    .option('--json', 'Emit the diagnosis as one JSON document (for scripts, the stable contract is `codemie analytics health --json`, see docs/ANALYTICS-HEALTH.md)')
     .action(async (opts: ProxyDoctorCliOptions) => {
       const report = await composeProxyDoctor({ authProbe: true, verbose: Boolean(opts.verbose) });
       const hasError = report.sections.some((s) => s.status === 'error');

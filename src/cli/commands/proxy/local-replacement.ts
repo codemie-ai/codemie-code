@@ -59,6 +59,7 @@ export async function confirmLocalReplacement(
  * daemon finishes the move; a record that cannot be written rethrows its error, the local-folder record and the spool
  * kept, after stopping the daemon only when `start` started it (a daemon it found running and kept is left running).
  * Once the record is written the replacement is made: a failure of the settling or of the spool removal is warned of.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function replaceLocalFolder<T>(destination: Omit<StoredDestination, 'savedAt'>, start: () => Promise<T>): Promise<T> {
   if ((await readState())?.mode === 'local') await stopDaemon();

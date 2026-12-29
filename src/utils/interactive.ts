@@ -35,3 +35,25 @@ export function canPromptUser(): boolean {
   if (process.env.CODEMIE_NO_PROMPTS === '1') return false;
   return !process.env.CODEMIE_AGENT;
 }
+
+/** Name of the variable that makes `codemie msgraph` refuse `--yes` writes; the launcher and the msgraph command both use it. */
+export const MSGRAPH_HEADLESS_ENV = 'CODEMIE_MSGRAPH_HEADLESS';
+
+/**
+ * Whether a launch is one nobody can answer for msgraph writes: an explicit `--task`, an explicit `--silent`,
+ * CODEMIE_NO_PROMPTS=1, the agent's own print mode (`-p` / `--print` passed through, as `codemie-claude -p`), or one
+ * of its batch subcommands (`batchSubcommands` of its metadata, as `codemie-codex exec` or `codemie-opencode run`).
+ * Unlike the four other "cannot ask" rules this one ignores the auto-silent of a non-TTY or ACP launch, so
+ * interactive and ACP IDE sessions keep sending.
+ */
+export function isMsgraphHeadlessLaunch(
+  options: { task?: unknown; silent?: unknown } = {},
+  agentArgs: readonly string[] = [],
+  batchSubcommands: readonly string[] = []
+): boolean {
+  const printMode = agentArgs.some((arg) => arg === '-p' || arg === '--print' || arg.startsWith('--print='));
+  // An argument that names a batch subcommand counts wherever it stands: a flag value can come before it, and a
+  // false match only keeps a write a draft.
+  const batch = agentArgs.some((arg) => batchSubcommands.includes(arg));
+  return Boolean(options.task) || Boolean(options.silent) || process.env.CODEMIE_NO_PROMPTS === '1' || printMode || batch;
+}

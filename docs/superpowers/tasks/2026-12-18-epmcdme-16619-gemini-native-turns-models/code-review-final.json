@@ -1,0 +1,191 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User accepted all recommended: CR-001 accept; 0 blocking, empty fix set"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User accepted all recommended: CR-001 accept; 0 blocking, empty fix set"
+    }
+  ],
+  "reviewed_head": "debdb3ae15d8706926d6f2555871b4bd05423718",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Edge-case lens returned nothing and AC1-AC4 hold in the source; AC5-AC7 are pending-stage-7. The Types bullet is partial (the diff reuses turn-detector's GeminiMessage, not the adapter's, a deviation decisions.jsonl records as accepted at plan.approved), so it is one advisory question, CR-001, not a blocker; confidence is medium because that acceptance is unconfirmed here. 1 advisory in the findings total, 0 deferred, 0 dismissed; the standards audit is not part of the compact profile.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/analytics/native-loader.ts",
+      "line": 48,
+      "title": "Spec names adapter GeminiMessage; diff reuses turn-detector's",
+      "problem": "The spec's Types bullet says to export GeminiMessage from gemini.session-adapter.ts and use it to narrow parsed.messages. The diff leaves the adapter untouched: it imports the already-exported GeminiMessage from turn-detector.ts and adds `export` to isAssistantMessage there. No new declaration is added, so the bullet's intent holds; only the named module differs. decisions.jsonl records this deviation as accepted at plan.approved.",
+      "impact": "No runtime or output consequence: turn-detector's GeminiMessage carries the type union, timestamp, content and model the synthesis reads, and the typecheck log shows no errors. Graded minor for that reason; reachability is not applicable to a type-level choice. Spec text and code now name different homes for the shared type, and the acceptance could not be confirmed as a human decision from the run directory.",
+      "recommendation": "Question: keep the turn-detector reuse and amend the spec's Types bullet to match, or export GeminiMessage from gemini.session-adapter.ts as written?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: ticket fixture gives turns = 2 and models [gemini-2.5-pro, gemini-2.5-flash] for JSON and JSONL",
+      "status": "pass",
+      "notes": "synthesizeGeminiRawSession counts gemini/assistant replies and keeps each top-level model; native-loader-gemini.test.ts TC_001 covers both formats"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: title of the fixture session is 'QA-BUG4 first prompt'",
+      "status": "pass",
+      "notes": "firstGeminiPrompt passes the first non-empty extractMessageText user prompt as openingPrompt; title_TC_001 covers json and jsonl"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: 0 gemini messages (including messages: []) does not throw; turns = 1, models = []; title from a user prompt when present",
+      "status": "pass",
+      "notes": "Math.max(responses.length, 1) floor; TC_004 and title_TC_002 cover an empty chat and a prompts-only chat"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: several responses from one model give one models entry each",
+      "status": "pass",
+      "notes": "flatMap keeps duplicates; TC_002 asserts [gemini-2.5-pro, gemini-2.5-pro]"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: analytics --include-external always --agent gemini --export json over the fixture gives turns 2, both models, title, meta.totals.turns 2",
+      "status": "pending-stage-7",
+      "notes": "integration TC_001 asserts it; proof needs a built dist and a CLI run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: tokens 320/70/100 (495), perModelCost, costUSD, startTime, durationMs 70000, project/branch Unknown, provider native-external unchanged",
+      "status": "pending-stage-7",
+      "notes": "cost readers untouched; integration TC_002/TC_003 assert it (costUSD as >0 and ~sum of perModelCost, accepted at plan.approved); needs the built CLI run"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: Claude, Codex, Pi and Agy output unchanged; native-loader.test.ts, native-loader-pi.test.ts, native-family-bounds.test.ts pass without edits",
+      "status": "pending-stage-7",
+      "notes": "diff only adds an agentName === 'gemini' dispatch ahead of the fallback and edits none of those test files; passing needs the test run"
+    },
+    {
+      "kind": "spec",
+      "item": "Types: export GeminiMessage from gemini.session-adapter.ts (type only) and use it to narrow parsed.messages, no new declaration",
+      "status": "partial",
+      "notes": "No new declaration, but adapter untouched: diff reuses turn-detector.ts GeminiMessage and exports isAssistantMessage there. Accepted at plan.approved; see CR-001."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Fixture -> turns = 2, models contain both Gemini models; session with 0 responses still handled",
+      "status": "pass",
+      "notes": "see AC1 and AC3"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Claude/Codex/Pi native sessions unchanged",
+      "status": "pass",
+      "notes": "only a new gemini-gated branch; no other branch or the shared builder changed"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Unit test with a Gemini ConversationRecord fixture (JSON and JSONL)",
+      "status": "pass",
+      "notes": "native-loader-gemini.test.ts parses real .json and .jsonl chats with GeminiSessionAdapter; spec chose a standalone file over native-loader.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Row 1: unit synthesizeRawSession('gemini', ...) turns 2 and models in order for JSON and JSONL; 0 gemini messages gives turns 1, models [], no throw",
+      "status": "pass",
+      "notes": "TC_001 and TC_004"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Row 2: integration discovery -> parse -> synthesize -> analytics JSON, turns 2, both models, tokens and perModelCost unchanged",
+      "status": "pending-stage-7",
+      "notes": "integration test present; needs the built dist and a CLI run"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact review profile; not a coverage gap."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact review profile; not a coverage gap."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact review profile; not a coverage gap."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Edge-case lens returned nothing and AC1-AC4 hold in the source; AC5-AC7 are pending-stage-7. The Types bullet is partial (the diff reuses turn-detector's GeminiMessage, not the adapter's, a deviation decisions.jsonl records as accepted at plan.approved), so it is one advisory question, CR-001, not a blocker; confidence is medium because that acceptance is unconfirmed here. 1 advisory in the findings total, 0 deferred, 0 dismissed; the standards audit is not part of the compact profile.",
+    "confidence": "medium",
+    "risk_flags": []
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "medium",
+    "level": "medium",
+    "components": [
+      {
+        "name": "Analytics native session synthesis",
+        "level": "medium",
+        "why": "Adds a Gemini branch to the native-loader synthesis and dispatch; native Gemini turns, models and titles change in every payload consumer (JSON/HTML export, analytics sync report and OTLP builders).",
+        "files": 2
+      },
+      {
+        "name": "Gemini plugin session adapter and utils",
+        "level": "minor",
+        "why": "Type-only export of GeminiMessage (or of the response predicate in turn-detector); no parsing change.",
+        "files": 1
+      },
+      {
+        "name": "CLI integration tests",
+        "level": "minor",
+        "why": "New cli-project test that runs the built CLI over a temp HOME fixture; no product behaviour.",
+        "files": 1
+      }
+    ],
+    "critical_hits": [],
+    "fixup_critical_hits": [],
+    "unlisted_files": [],
+    "outside_plan": [],
+    "confirmed": true,
+    "effect": "no step-down: medium"
+  }
+}

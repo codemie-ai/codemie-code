@@ -1,0 +1,109 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after the CR-001 fix-up"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001 fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after the CR-001 fix-up"
+    }
+  ],
+  "reviewed_head": "861070c60032c3fab5629a7eb39b9930d206dd49",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Compact profile: edge-case and acceptance lenses ran clean, all criteria pass and reachability of the one candidate was confirmed. One advisory (unreadable project config no longer surfaced on the Current line); 0 deferred, 0 dismissed.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/setup.ts",
+      "line": 546,
+      "title": "Unreadable project config no longer shown",
+      "problem": "ownSetting is non-empty only when projectState === 'on'. readReductionFlag also returns 'unreadable' (invalid JSON, non-object analytics, non-boolean promptReduction); the old code printed that case as 'on' (anything not 'off'), the new code prints nothing about it while global is on.",
+      "impact": "Trigger is narrow: global reduction on and a malformed project config file. The user loses a hint that the project file is broken; no behaviour or written value changes. Workaround: the project flag is still reported once global is turned off.",
+      "recommendation": "Add an unreadable branch, e.g. ctx.projectState === 'unreadable' ? ' · this project config is not valid' : ''.",
+      "status": "fixed",
+      "fix": {
+        "change": "globalOn Current line appends ' · this project's setting could not be read' when the project config is unreadable",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC2: setup says the global setting applies while reduction is on globally (no project-level off offered)",
+      "status": "pass",
+      "notes": "Current line reads 'on for all projects, including this one (<name>)'; choices unchanged."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Global on, project without own setting: Current line says global applies and never prints 'this project (p1) off'",
+      "status": "pass",
+      "notes": "Old 'this project (...) off' text removed from the global-on branch."
+    },
+    {
+      "kind": "story-ac",
+      "item": "Wording only: choices offered, values written and project analytics behaviour unchanged",
+      "status": "pass",
+      "notes": "Diff touches only console.log strings in printCurrentReduction."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not expected for this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Compact profile: edge-case and acceptance lenses ran clean, all criteria pass and reachability of the one candidate was confirmed. One advisory (unreadable project config no longer surfaced on the Current line); 0 deferred, 0 dismissed.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

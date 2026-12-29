@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19110_setup-reduction-wording",
+  "head": "861070c60032c3fab5629a7eb39b9930d206dd49",
+  "runner": "npm",
+  "started_at": "2026-12-15T14:11:14Z",
+  "completed_at": "2026-12-15T14:11:55Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 1944, "command": "npm run license-check", "exit_code": 0},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 3891, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 3597, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 8361, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "SKIPPED", "command": "npx vitest run --project unit", "notes": "repo policy: tests only on explicit user request"},
+    {"id": "integration", "source": "guide", "status": "SKIPPED", "command": "npx vitest run --project cli", "notes": "repo policy: tests only on explicit user request"},
+    {"id": "lint-staged-related-tests", "source": "hook", "status": "SKIPPED", "command": "vitest related --run", "notes": "repo policy: tests only on explicit user request; the eslint half of lint-staged is covered by the lint gate"},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 613, "command": "npm run validate:secrets", "exit_code": 0, "notes": "exited 0 but printed 'No staged changes to scan': the script scans only staged changes (Gitleaks/Docker). Enable locally by staging the changes; CI runs the scan for real."},
+    {"id": "commitlint", "source": "guide", "status": "PASS", "duration_ms": 368, "command": "npm run commitlint:last", "exit_code": 0}
+  ],
+  "failures": {}
+}

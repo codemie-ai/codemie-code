@@ -54,6 +54,10 @@ export interface TranscriptParseState {
   subagentOffsets: Record<string, number>;
   openRequests: Record<string, OpenUsageRequest>; // key: usageRequestKey()
   activeSkill: string;
+  /** Skill calls still waiting for their result: `tool_use` id -> the name the model wrote. Absent = none known. */
+  openSkillCalls?: Record<string, string>;
+  /** Skill names with at least one successful call, so they are real names. Absent = none known. */
+  confirmedSkills?: string[];
   branchCounts: Record<string, number>;
   gitHeadStart: string;
   sessionStartedAt: string;

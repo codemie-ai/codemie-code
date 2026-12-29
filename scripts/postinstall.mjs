@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { execSync } from 'node:child_process';
-import { existsSync, readFileSync, appendFileSync, chmodSync } from 'node:fs';
+import { existsSync, readFileSync, appendFileSync, chmodSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,14 @@ if (process.platform === 'darwin') {
       try { chmodSync(helper, 0o755); } catch (e) { console.warn(`[postinstall] chmod failed for ${helper}: ${e.message}`); }
     }
   }
+}
+
+// The CLI updater installs into a work folder and runs this script again once the package is in its final
+// place (src/utils/cli-install.ts). Everything below records the package path, so it has to wait for that.
+// The file tells the updater that npm is allowed to run this script (no `ignore-scripts`).
+if (process.env.CODEMIE_STAGED_INSTALL) {
+  writeFileSync(process.env.CODEMIE_STAGED_INSTALL, '');
+  process.exit(0);
 }
 
 function getNpmBinDir() {
@@ -43,6 +51,17 @@ function isInPath(dir) {
 function alreadyInRcFile(rcFile, dir) {
   if (!existsSync(rcFile)) return false;
   return readFileSync(rcFile, 'utf8').includes(dir);
+}
+
+// Global installs include self-update. Local development installs must not
+// change the user's registered plugin. Missing Orca never fails npm.
+if (process.env.npm_config_global === 'true' || process.env.npm_config_location === 'global') {
+  try {
+    const { syncAfterInstall } = await import('../dist/utils/orca-plugin/offer.js');
+    await syncAfterInstall();
+  } catch {
+    // The CLI installation can still complete when Orca is unavailable.
+  }
 }
 
 const npmBin = getNpmBinDir();

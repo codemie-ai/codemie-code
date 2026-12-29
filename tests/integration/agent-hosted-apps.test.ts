@@ -292,60 +292,41 @@ describe.runIf(process.env.SSO_AVAILABLE !== 'false' && CI_IS_LOCAL_RUN)('Hosted
       expect(getApp(appId).app.active_version_id).toBe(secondVersion);
     }, FLOW_TIMEOUT);
 
-    /** Download the live version into `downloads/`; the working directory is the only place the CLI writes. */
-    function downloadLive(): { result: CliResult; doc: DownloadDoc } {
-      mkdirSync(join(workDir, 'downloads'), { recursive: true });
-      return hostedJson<DownloadDoc>(['download', appId, '--output', 'downloads']);
-    }
-
     /**
-     * Body of an expected-failure test. Only the missing-route refusal may escape: any other failure (a
-     * crashed CLI, no JSON, a later redeploy or list step) is caught and the body returns, so the test
-     * passes and `it.fails` reports it instead of counting it as the known issue.
+     * Download the live version into `dir`, under the working directory (the only place the CLI writes). Each test
+     * passes its own `dir`: the CLI refuses to overwrite a file an earlier download left without --force.
      */
-    function failsOnlyWithoutDownloadRoute(body: () => void): void {
-      try {
-        body();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (message.includes(NO_DOWNLOAD_ROUTE_ERROR)) throw error;
-      }
+    function downloadLive(dir: string): { result: CliResult; doc: DownloadDoc } {
+      mkdirSync(join(workDir, dir), { recursive: true });
+      return hostedJson<DownloadDoc>(['download', appId, '--output', dir]);
     }
 
-    // Known issue: the lab backend has no hosted-app download route. This expected failure is fixed in a
-    // separate ticket; drop it.fails when the route ships.
     // @case manage-hosted-apps-sdk-codemie_TC_002
-    it.fails('downloads the live version back byte for byte', () => {
-      failsOnlyWithoutDownloadRoute(() => {
-        const { result, doc } = downloadLive();
+    it('downloads the live version back byte for byte', () => {
+      const { result, doc } = downloadLive('downloads');
 
-        expect(result.status, output(result)).toBe(0);
-        expect(doc.app_id).toBe(appId);
-        expect(doc.path).toEqual(expect.any(String));
-        expect(readFileSync(doc.path as string, 'utf-8')).toBe(secondHtml);
-        expect(doc.bytes).toBe(Buffer.byteLength(secondHtml));
-      });
+      expect(result.status, output(result)).toBe(0);
+      expect(doc.app_id).toBe(appId);
+      expect(doc.path).toEqual(expect.any(String));
+      expect(readFileSync(doc.path as string, 'utf-8')).toBe(secondHtml);
+      expect(doc.bytes).toBe(Buffer.byteLength(secondHtml));
     }, FLOW_TIMEOUT);
 
-    // Known issue: the lab backend has no hosted-app download route. This expected failure is fixed in a
-    // separate ticket; drop it.fails when the route ships.
     // @case manage-hosted-apps-sdk-codemie_TC_002
-    it.fails('deploys the edited download with --app as a third version of the same app, not a new app', () => {
-      failsOnlyWithoutDownloadRoute(() => {
-        const download = downloadLive();
-        expect(download.result.status, output(download.result)).toBe(0);
-        writeFileSync(join(workDir, 'edited.html'), `${readFileSync(download.doc.path as string, 'utf-8')}<!-- edited after download -->\n`);
+    it('deploys the edited download with --app as a third version of the same app, not a new app', () => {
+      const download = downloadLive('redeploy-downloads');
+      expect(download.result.status, output(download.result)).toBe(0);
+      writeFileSync(join(workDir, 'edited.html'), `${readFileSync(download.doc.path as string, 'utf-8')}<!-- edited after download -->\n`);
 
-        const { result, doc } = hostedJson<DeployDoc>(['deploy', 'edited.html', '--app', appId]);
+      const { result, doc } = hostedJson<DeployDoc>(['deploy', 'edited.html', '--app', appId]);
 
-        expect(result.status, output(result)).toBe(0);
-        expect(doc.status).toBe('accepted');
-        expect(doc.app_id).toBe(appId);
-        expect([firstVersion, secondVersion]).not.toContain(doc.version_id);
-        expect(getApp(appId).versions.map((v) => v.sequence).sort((a, b) => a - b)).toEqual([1, 2, 3]);
-        const { doc: listed } = hostedJson<ListDoc>(['list', '--scope', 'mine', '--search', name]);
-        expect(listed.items.filter((row) => row.name === name).map((row) => row.id)).toEqual([appId]);
-      });
+      expect(result.status, output(result)).toBe(0);
+      expect(doc.status).toBe('accepted');
+      expect(doc.app_id).toBe(appId);
+      expect([firstVersion, secondVersion]).not.toContain(doc.version_id);
+      expect(getApp(appId).versions.map((v) => v.sequence).sort((a, b) => a - b)).toEqual([1, 2, 3]);
+      const { doc: listed } = hostedJson<ListDoc>(['list', '--scope', 'mine', '--search', name]);
+      expect(listed.items.filter((row) => row.name === name).map((row) => row.id)).toEqual([appId]);
     }, FLOW_TIMEOUT);
   });
 

@@ -221,7 +221,8 @@ export interface RootAnalytics {
  */
 export interface AnalyticsFilter {
   sessionId?: string;
-  projectPattern?: string;
+  /** Any-of project patterns; empty or absent means no filter. */
+  projectPattern?: string[];
   agentName?: string;
   fromDate?: Date;
   toDate?: Date;
@@ -233,7 +234,8 @@ export interface AnalyticsFilter {
  */
 export interface AnalyticsOptions {
   session?: string;
-  project?: string;
+  /** Any-of project patterns (repeatable `--project`); empty or absent means no filter. */
+  project?: string[];
   agent?: string;
   from?: string;
   to?: string;
@@ -254,6 +256,8 @@ export interface AnalyticsOptions {
    * and reduces absolute project paths to their basename; native log paths are dropped.
    */
   redact?: boolean;
+  /** When true (via --unreduced), the local report ignores prompt reduction. Never affects sync. */
+  unreduced?: boolean;
   /** When true (via --include-external), also count native sessions CodeMie did not launch. */
   includeExternal?: boolean;
 }

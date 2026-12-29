@@ -4,17 +4,24 @@
  * @group unit
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-const state = vi.hoisted(() => ({ root: '', failNextAppend: false }));
+const state = vi.hoisted(() => ({ root: '', failNextAppend: false, unreadable: '' }));
 
-// Real fs, except appendFile can be told to reject once (the bytes-landing step of appendSpool).
+// Real fs, except appendFile can be told to reject once (the bytes-landing step of appendSpool),
+// and readFile rejects with EACCES for the path in `state.unreadable`.
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
     ...actual,
+    readFile: ((...args: Parameters<typeof actual.readFile>) => {
+      if (state.unreadable && String(args[0]) === state.unreadable) {
+        return Promise.reject(Object.assign(new Error('EACCES: simulated unreadable file'), { code: 'EACCES' }));
+      }
+      return actual.readFile(...args);
+    }) as typeof actual.readFile,
     appendFile: (...args: Parameters<typeof actual.appendFile>): Promise<void> => {
       if (state.failNextAppend) {
         state.failNextAppend = false;
@@ -61,6 +68,14 @@ function hookLine(project?: string): string {
 }
 
 const file = (name: string): string => join(state.root, `${SESSION}.${name}`);
+
+const COMMAND = 'echo private';
+/** An OTLP/JSON export with command text in it, which its reduction removes. */
+const nativeLine = JSON.stringify({
+  resourceLogs: [{ scopeLogs: [{ logRecords: [{ attributes: [
+    { key: 'tool_parameters', value: { stringValue: JSON.stringify({ skill_name: 'review', bash_command: COMMAND }) } },
+  ] }] }] }],
+}) + '\n';
 
 describe('appendSpool — project binding', () => {
   beforeEach(async () => {
@@ -976,5 +991,204 @@ describe('applyProjectPolicyLocked — a legacy session without a project', () =
     const status = await applyPolicy('np-otel');
 
     expect(status.lastLoss).toMatchObject({ reason: 'no_project', bytes: 50, stream: 'metrics' });
+  });
+});
+
+describe('snapshots — the unbound reduction hold is bounded (EPMCDME-17748)', () => {
+  let home = '';
+  const priorHome = process.env.CODEMIE_HOME;
+
+  beforeEach(async () => {
+    state.root = await mkdtemp(join(tmpdir(), 'otlp-spool-unbound-'));
+    home = await mkdtemp(join(tmpdir(), 'otlp-spool-unbound-home-'));
+    process.env.CODEMIE_HOME = home;
+    process.env.OTLP_HELD_RETENTION_MINUTES = '1';
+  });
+  afterEach(async () => {
+    delete process.env.OTLP_HELD_RETENTION_MINUTES;
+    if (priorHome === undefined) delete process.env.CODEMIE_HOME;
+    else process.env.CODEMIE_HOME = priorHome;
+    await rm(state.root, { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
+  });
+
+  /** An evidence session with native OTel only: no hook has arrived to bind the reduction decision. */
+  async function otelOnlyEvidenceSession(): Promise<void> {
+    const { createStatus, writeStatus } = await import('../session-status.js');
+    await writeStatus(SESSION, { ...createStatus(), sendMode: 'evidence' });
+    // An OTLP export: a hold that settles to `on` reduces the stored tail, and a line that is no export would be dropped.
+    await writeFile(file('otel_logs.ndjson'), '{"resourceLogs":[]}\n');
+  }
+
+  async function ageUnboundHold(): Promise<void> {
+    const { readStatus, writeStatus } = await import('../session-status.js');
+    const status = (await readStatus(SESSION))!;
+    await writeStatus(SESSION, { ...status, unboundSince: Date.now() - 2 * 60_000 });
+  }
+
+  it('holds the stream while unbound and records when the hold started', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await otelOnlyEvidenceSession();
+
+    expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'unbound' });
+    expect((await readStatus(SESSION))?.unboundSince).toBeGreaterThan(0);
+  });
+
+  it('settles off (sent as on main) past the hold window when nothing opted in', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await otelOnlyEvidenceSession();
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    const snapshot = await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    expect(snapshot).toMatchObject({ records: ['{"resourceLogs":[]}'] });
+    expect(snapshot?.reduction).toBeUndefined();
+    const status = await readStatus(SESSION);
+    expect(status).toMatchObject({ reductionSettled: true });
+    expect(status?.reduction).toBeUndefined();
+    expect(status?.unboundSince).toBeUndefined();
+  });
+
+  it('settles on past the hold window when a project opted in', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    const { addOptedInProject } = await import('@/utils/analytics-reduction-setting.js');
+    await addOptedInProject(join(home, 'some-project'));
+    await otelOnlyEvidenceSession();
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
+    expect(await readStatus(SESSION)).toMatchObject({ reduction: true, reductionSettled: true });
+  });
+
+  it('settles on past the hold window when global reduction is on', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+    await otelOnlyEvidenceSession();
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    expect(await snapshotPendingNdjsonRecords(SESSION, 'logsJson')).toMatchObject({ reduction: 'on' });
+  });
+
+  it('settling on rewrites the stored tail, and the snapshot is read again from the rewritten file', async () => {
+    const { snapshotPendingNdjsonRecords } = await import('../spool-io.js');
+    await writeFile(join(home, 'codemie-cli.config.json'), JSON.stringify({ analytics: { promptReduction: true } }));
+    await otelOnlyEvidenceSession();
+    await writeFile(file('otel_logs.ndjson'), nativeLine);
+    await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+    await ageUnboundHold();
+
+    const snapshot = await snapshotPendingNdjsonRecords(SESSION, 'logsJson');
+
+    const stored = await readFile(file('otel_logs.ndjson'), 'utf-8');
+    expect(stored).toContain('review');
+    expect(stored).not.toContain(COMMAND);
+    expect(snapshot?.records.join('\n')).toContain('review');
+    expect(snapshot?.records.join('\n')).not.toContain(COMMAND);
+    expect(snapshot!.cursor + snapshot!.byteLength).toBe(Buffer.byteLength(stored));
+  });
+
+  it('holdOrSettleReductionLocked: unbound while the hold lasts, then settled fail-closed (EPMCDME-19108)', async () => {
+    const { holdOrSettleReductionLocked } = await import('../spool-io.js');
+    const { createStatus, readStatus } = await import('../session-status.js');
+    const status = createStatus();
+    const now = Date.now();
+
+    expect(await holdOrSettleReductionLocked(SESSION, status, now)).toBe('unbound');
+    expect((await readStatus(SESSION))?.unboundSince).toBe(now);
+    expect(await holdOrSettleReductionLocked(SESSION, status, now + 30_000)).toBe('unbound');
+    expect(await holdOrSettleReductionLocked(SESSION, status, now + 2 * 60_000)).toBe('off');
+    expect(await readStatus(SESSION)).toMatchObject({ reductionSettled: true });
+  });
+});
+
+describe('appendSpool — the reduction decision without a project (local mode, EPMCDME-19108)', () => {
+  beforeEach(async () => {
+    state.root = await mkdtemp(join(tmpdir(), 'otlp-spool-local-'));
+  });
+  afterEach(async () => {
+    await rm(state.root, { recursive: true, force: true });
+  });
+
+  const stampedLine = (): string =>
+    JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify({ type: 'agent.tool.end', session_id: SESSION, analytics_reduction: true }) }) + '\n';
+
+  it('a stamped hooks append with no project names binds reduction, marks the hooks scanned and binds no project', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+
+    await appendSpool(SESSION, 'hooks', stampedLine(), undefined, { reduced: true });
+
+    const status = await readStatus(SESSION);
+    expect(status?.reduction).toBe(true);
+    expect(status?.reductionScanned).toBe(true);
+    expect(status?.project).toBeUndefined();
+    expect(status?.projectScanned).toBeUndefined();
+  });
+
+  it('an unstamped hooks append with no project names marks the hooks scanned, reduction off', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false });
+
+    const status = await readStatus(SESSION);
+    expect(status?.reduction).toBeUndefined();
+    expect(status?.reductionScanned).toBe(true);
+  });
+
+  it('a stamped append with no project names reduces native data stored raw while the decision was off', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { appendNativeTelemetry } = await import('../native-telemetry.js');
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false });
+    expect(await appendNativeTelemetry(SESSION, 'logsJson', nativeLine)).toBe('stored');
+    expect(await readFile(file('otel_logs.ndjson'), 'utf-8')).toContain(COMMAND);
+
+    await appendSpool(SESSION, 'hooks', stampedLine(), undefined, { reduced: true });
+
+    const stored = await readFile(file('otel_logs.ndjson'), 'utf-8');
+    expect(stored).toContain('review');
+    expect(stored).not.toContain(COMMAND);
+  });
+
+  it('a stamped hooks file left without a decision in the status is rescanned by the next local append', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await writeFile(file('hooks.ndjson'), stampedLine());
+
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, {});
+
+    const status = await readStatus(SESSION);
+    expect(status?.reduction).toBe(true);
+    expect(status?.reductionScanned).toBe(true);
+  });
+
+  it('a hooks file that cannot be read is appended to all the same, its rescan left for a later append', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    const { readStatus } = await import('../session-status.js');
+    await writeFile(file('hooks.ndjson'), stampedLine());
+    state.unreadable = file('hooks.ndjson');
+    try {
+      expect(await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false })).toBe(true);
+    } finally {
+      state.unreadable = '';
+    }
+
+    expect((await readStatus(SESSION))?.reductionScanned).toBeUndefined();
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, { reduced: false });
+    expect(await readStatus(SESSION)).toMatchObject({ reduction: true, reductionScanned: true });
+  });
+
+  it('keeps reductionScanned across a restart', async () => {
+    const { appendSpool } = await import('../spool-io.js');
+    await appendSpool(SESSION, 'hooks', hookLine(), undefined, {});
+
+    vi.resetModules();
+    const { readStatus } = await import('../session-status.js');
+    expect((await readStatus(SESSION))?.reductionScanned).toBe(true);
   });
 });

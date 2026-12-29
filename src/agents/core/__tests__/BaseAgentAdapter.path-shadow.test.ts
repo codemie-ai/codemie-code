@@ -31,7 +31,8 @@ vi.mock('../../../utils/processes.js', () => ({
   getCommandMatches: vi.fn(),
 }));
 
-vi.mock('../../../utils/npm-prefix.js', () => ({
+vi.mock('../../../utils/npm-prefix.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../../utils/npm-prefix.js')>()),
   getCodemieNpmPrefix: vi.fn(),
   getCodemieOrGlobalNpmPrefix: vi.fn(),
   getGlobalNpmPrefix: vi.fn(),

@@ -10,7 +10,6 @@
  */
 
 import { CodeMieError, ConfigurationError } from '../../../utils/errors.js';
-import inquirer from 'inquirer';
 import chalk from 'chalk';
 import ora from 'ora';
 import type {
@@ -59,6 +58,7 @@ export async function selectIntegrationForProject(
   project: string | undefined,
   options: { onFetchError?: 'none' | 'throw' } = {}
 ): Promise<CodeMieIntegrationInfo | undefined> {
+  const inquirer = (await import('inquirer')).default;
   let integrations;
   let integrationsFetchError: string | undefined;
 
@@ -278,6 +278,7 @@ export const SSOSetupSteps: ProviderSetupSteps = {
    * Interactive re-auth flow when validation fails
    */
   async promptForReauth(config: CodeMieConfigOptions): Promise<boolean> {
+    const inquirer = (await import('inquirer')).default;
     try {
       // Show warning about credentials
       console.log(chalk.yellow('\n⚠️  Authentication required\n'));

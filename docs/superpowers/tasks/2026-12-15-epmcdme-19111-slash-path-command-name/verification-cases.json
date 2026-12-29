@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "ticket": "slash-path-command-name",
+  "generated": "2026-12-15T15:00:00Z",
+  "budget": { "cap": 15, "planned": 8, "candidates": 9 },
+  "cases": [
+    {
+      "id": "slash-path-command-name_TC_001",
+      "title": "claude -p with a folder-like prompt (/acme-bank is full) records no command",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC1"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "CodeMie claude-code-otlp hook installed for SessionStart, UserPromptExpansion and UserPromptSubmit through a throwaway settings file", "prompt reduction on"],
+      "steps": [
+        { "action": "run claude -p \"/acme-bank is full\" with the throwaway settings", "expected": "Claude Code fires UserPromptSubmit and no UserPromptExpansion" },
+        { "action": "read the agent.prompt.submit event the hook sent to the intake", "expected": "command_name is empty and prompt_body is exactly \"Chatted with the agent\"; no agent.skill.dispatch event" }
+      ],
+      "verification": { "approach": "real claude -p run; the event the built hook posts is read back from a stub intake", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_002",
+      "title": "claude -p with an absolute-path prompt (/tmp is full of acme files) records no command",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC1"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "CodeMie claude-code-otlp hook installed through a throwaway settings file", "prompt reduction on"],
+      "steps": [
+        { "action": "run claude -p \"/tmp is full of acme files\" with the throwaway settings", "expected": "Claude Code fires UserPromptSubmit and no UserPromptExpansion" },
+        { "action": "read the agent.prompt.submit event the hook sent to the intake", "expected": "command_name is empty and prompt_body is \"Chatted with the agent\" without the folder name" }
+      ],
+      "verification": { "approach": "real claude -p run; the event the built hook posts is read back from a stub intake", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_003",
+      "title": "claude -p /simplify hello keeps command_name, with the real hook order and shared prompt_id",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC2", "AC4"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "CodeMie claude-code-otlp hook installed through a throwaway settings file", "prompt reduction on"],
+      "steps": [
+        { "action": "run claude -p \"/simplify hello\" with the throwaway settings, logging the order and prompt_id of each hook", "expected": "UserPromptExpansion fires before UserPromptSubmit and both carry the same prompt_id" },
+        { "action": "read the events the hook sent to the intake", "expected": "agent.prompt.submit has command_name simplify and a prompt_body naming the command without the argument text; one agent.skill.dispatch event with command_name and skill_name simplify" }
+      ],
+      "verification": { "approach": "real claude -p run closes the review's open question on hook order and prompt_id presence", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_004",
+      "title": "Folder-like prompts that reach only UserPromptSubmit get an empty command_name, reduced or not",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC1"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login"],
+      "steps": [
+        { "action": "feed the built hook a UserPromptSubmit alone for \"/acme-bank is full\", \"/tmp is full of acme files\" and a long absolute path prompt, with prompt reduction off and then on", "expected": "each yields one agent.prompt.submit event" },
+        { "action": "read command_name and prompt_body of each event", "expected": "command_name is empty in every case; with reduction on prompt_body is \"Chatted with the agent\"" }
+      ],
+      "verification": { "approach": "hook payloads as Claude Code sends them, event read back from a stub intake", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_005",
+      "title": "A real expansion followed by its prompt submit keeps the command and leaves no marker behind",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC2", "AC4"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "prompt reduction on"],
+      "steps": [
+        { "action": "feed the hook UserPromptExpansion (slash_command, simplify) and then UserPromptSubmit \"/simplify hello\" with the same prompt_id", "expected": "after the expansion one marker exists; after the submit none" },
+        { "action": "read the events sent to the intake", "expected": "agent.prompt.submit keeps command_name simplify with a reduced prompt_body that does not contain the argument text; agent.skill.dispatch is still sent once" }
+      ],
+      "verification": { "approach": "hook payloads in the order real Claude Code sends them, marker directory listed between the two hooks", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_006",
+      "title": "A marker belongs to one prompt and is used once",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "prompt reduction on"],
+      "steps": [
+        { "action": "feed an expansion for prompt A, then a submit of \"/acme-bank is full\" for prompt B", "expected": "command_name is empty (prompt A's marker is not used for prompt B)" },
+        { "action": "feed a submit of \"/simplify x\" for prompt A twice", "expected": "the first keeps command_name simplify, the replay has an empty command_name" }
+      ],
+      "verification": { "approach": "edge case from command-marker.ts (marker keyed by session and prompt id, removed on read)", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_007",
+      "title": "A missing or unsafe prompt_id fails closed and writes nothing outside the marker directory",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": ["AC3"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "prompt reduction on"],
+      "steps": [
+        { "action": "feed an expansion and a submit for \"/simplify x\" that carry no prompt_id, then the same pair with prompt_id ../../escape", "expected": "every hook exits 0 and the submits arrive" },
+        { "action": "read command_name of both events and list the marker directory and the home directory for stray files", "expected": "command_name is empty in both, no marker was written and no file exists outside the marker directory" }
+      ],
+      "verification": { "approach": "edge case from markerName() id validation", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "slash-path-command-name_TC_008",
+      "title": "Markers hold no prompt text, expire, and an unusable marker store fails closed",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": ["AC3"],
+      "preconditions": ["isolated home and analytics destination (stub intake), no login", "prompt reduction on"],
+      "steps": [
+        { "action": "feed an expansion whose arguments hold distinctive text and list the marker directory", "expected": "one zero-byte file named by session and prompt id only" },
+        { "action": "age that marker past its 10 minute lifetime and feed the submit", "expected": "command_name is empty" },
+        { "action": "replace the marker directory with a regular file and feed an expansion and a submit", "expected": "both hooks exit 0, the submit is still sent with an empty command_name" }
+      ],
+      "verification": { "approach": "marker content, TTL and error paths of command-marker.ts", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    }
+  ]
+}

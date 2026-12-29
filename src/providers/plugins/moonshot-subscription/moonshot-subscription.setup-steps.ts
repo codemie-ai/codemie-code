@@ -4,7 +4,6 @@
  * Interactive setup flow for native Kimi Code authentication.
  */
 
-import inquirer from 'inquirer';
 import type { ProviderCredentials, ProviderSetupSteps } from '../../core/types.js';
 import { ProviderRegistry } from '../../core/registry.js';
 import type { CodeMieConfigOptions } from '../../../env/types.js';
@@ -23,6 +22,7 @@ export const MoonshotSubscriptionSetupSteps: ProviderSetupSteps = {
   name: 'moonshot-subscription',
 
   async getCredentials(_isUpdate = false): Promise<ProviderCredentials> {
+    const inquirer = (await import('inquirer')).default;
     logger.info('Moonshot Subscription Setup');
     logger.info('This provider uses Kimi Code native browser authentication.');
     logger.info('CodeMie will not store a Moonshot API key for this profile.');

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { spawn } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -550,6 +551,40 @@ describe('runLocalPlan', () => {
     expect(existsSync(join(home, '.codemie', 'analytics'))).toBe(false);
     expect(await withDaemonLock(1_000, async () => 'free')).toBe('free');
   }, 60_000);
+
+  it('on Windows, a replacement whose stop cannot prove the daemon: the stop\'s own error, not asked again by the undo', async () => {
+    const standIn = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const hostPlatform = process.platform;
+    try {
+      writeFileSync(join(home, '.codemie', 'proxy-daemon.json'), JSON.stringify({
+        pid: standIn.pid, port: 47132, url: 'http://127.0.0.1:47132', profile: 'work', gatewayKey: 'codemie-proxy',
+        startedAt: new Date().toISOString(),
+      }));
+      const connection = join(home, '.codemie', 'proxy-connection.json');
+      const raw = JSON.stringify({ version: 1, profile: 'work', updatedAt: '2026-12-01T00:00:00.000Z' });
+      writeFileSync(connection, raw);
+      // The daemon's port takes the request and gives no answer within the deadline.
+      vi.stubGlobal('fetch', vi.fn(async () => {
+        throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+      }));
+      Object.defineProperty(process, 'platform', { value: 'win32' });
+      const { runLocalPlan, LocalPlanUndoError } = await import('../local-plan.js');
+
+      const error = await runLocalPlan({ replace: true, startDaemon: false, found: async () => true }).catch((e: unknown) => e);
+
+      expect(error).not.toBeInstanceOf(LocalPlanUndoError);
+      expect((error as Error).message).toBe(
+        `Tool proxy-daemon failed: the process at pid ${standIn.pid} could not be confirmed as the proxy daemon (no answer on port 47132 within 5 s), ` +
+          'so it was not stopped; if Task Manager shows it as node.exe running CodeMie, end it, else restart Windows; then run the command again'
+      );
+      expect(readFileSync(connection, 'utf-8')).toBe(raw);
+      expect(existsSync(recordPath())).toBe(false);
+    } finally {
+      Object.defineProperty(process, 'platform', { value: hostPlatform });
+      vi.unstubAllGlobals();
+      standIn.kill('SIGKILL');
+    }
+  });
 
   it('a replacement removes the connection record and its undo puts it back', async () => {
     const connection = join(home, '.codemie', 'proxy-connection.json');

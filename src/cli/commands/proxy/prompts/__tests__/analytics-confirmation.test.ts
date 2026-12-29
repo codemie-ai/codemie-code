@@ -371,3 +371,11 @@ describe('promptAnalyticsConfirmation', () => {
     });
   });
 });
+
+describe('buildAnalyticsConfirmationMessage — profile hint', () => {
+  it('appends the hint to the Using profile header line', () => {
+    const lines = plainLines(buildAnalyticsConfirmationMessage(options({ kind: 'absent' }, { profileHint: '(from the existing proxy connection)' })));
+
+    expect(lines[0]).toBe('Using profile: work (from the existing proxy connection)');
+  });
+});

@@ -12,6 +12,8 @@ import { readTranscriptFromAsync } from '@/agents/plugins/copilot-cli-otlp/copil
 import { deleteSessionStateFiles, readSessionState } from '@/agents/plugins/copilot-cli-otlp/copilot-cli-otlp.state.js';
 import { appendSpool } from './spool-io.js';
 import { listHookRecords, readHookRecordsLocked } from './copilot-usage-spool.js';
+import { readStatus } from './session-status.js';
+import { hookEventReduced } from './session-project.js';
 import type { OtlpHookLifecycle } from '../otlp.plugin.js';
 
 export const copilotHookLifecycle: OtlpHookLifecycle = {
@@ -128,15 +130,17 @@ async function flushDeferredUsage(
   options: DeferredUsageOptions
 ): Promise<void> {
   const start = events.find((e) => e.type === 'session.start')?.data as { copilotVersion?: string } | undefined;
+  // The hook-time decision rides on the template; a template without it follows the session's bound decision.
+  const reduced = template['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
   // The models the stop pass already covered (its state is deleted only after this flush), so a model
   // first seen in this final slice gets its rates. Absent when the stop pass never recorded coverage:
   // then this pass attaches nothing, as before.
   const coveredModels = readSessionState(sessionId).priceMetaModels;
-  const wire = buildDeferredUsageEvents(template, events, start?.copilotVersion ?? '', { ...options, coveredModels });
+  const wire = buildDeferredUsageEvents(template, events, start?.copilotVersion ?? '', { ...options, reduced, coveredModels });
   if (wire.length === 0) return;
   await appendSpool(sessionId, 'hooks', wire
     .map((hookEvent) => JSON.stringify({ agentName: COPILOT_CLI_OTLP_AGENT, hookEvent: JSON.stringify(hookEvent) }))
-    .join('\n') + '\n');
+    .join('\n') + '\n', undefined, { reduced });
 }
 
 /** The session's hook records kept outside the spool (none by default). */
@@ -401,11 +405,16 @@ async function recoverRun(
 
   const endedMs = Date.parse(shutdown.timestamp);
   const runTemplate = newestFirst.find((r) => timeOf(r) >= startMs && timeOf(r) <= endedMs) ?? template;
-  const end = recoveryEnd(existing, records, runTemplate, sessionId, shutdown);
-  if (!end) {
+  const recovered = recoveryEnd(existing, records, runTemplate, sessionId, shutdown);
+  if (!recovered) {
     logger.warn('[otlp-ingest] copilot usage recovery skipped: unsafe session id');
     return;
   }
+  // The recovered end is built from TEMPLATE_FIELDS, which carries no reduction stamp: the run's hook-time decision,
+  // or else the session's bound one (as in flushDeferredUsage), is put on the line itself, so it is stamped, binds the
+  // decision on append and is what the usage rows scheduled below follow.
+  const reduced = runTemplate['analytics_reduction'] === true || (await readStatus(sessionId))?.reduction === true;
+  const end = reduced ? { ...recovered, analytics_reduction: true } : recovered;
   if (!existing) {
     const line = JSON.stringify({
       agentName: COPILOT_CLI_OTLP_AGENT,
@@ -413,6 +422,7 @@ async function recoverRun(
       ...(startMs < lastStart ? { historicalEnd: true } : {}),
     }) + '\n';
     const written = await appendSpool(sessionId, 'hooks', line, undefined, {
+      reduced: hookEventReduced(end),
       skipIf: async () => {
         const current = [...(await readHookRecordsLocked(sessionId)), ...(await moreRecords())];
         return runEndedOrSuperseded(hasHookStart ? current : [...current, ...windows], startMs, endedMs);

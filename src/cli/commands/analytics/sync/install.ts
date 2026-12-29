@@ -32,6 +32,7 @@ import { deleteSyncSettings, validateInstallOptions, writeSyncSettings } from '.
 import { EMAIL_REGEX, realIdentityDeps, resolveSyncIdentity } from './identity.js';
 import { keptNamesOf, restorePreviousInstall, snapshotPreviousInstall } from './install-previous.js';
 import { errorMessage, firstReasonLine } from './redact.js';
+import { reductionStatusText } from './reduction-status.js';
 import { isNameOnlySettings, readSyncSettingsRaw, restoreSyncSettingsRaw, storedTaskName } from './settings-raw.js';
 import {
   createRealSchedulerDeps,
@@ -70,6 +71,8 @@ export interface InstallDeps {
    * `SyncIdentityMissingError` when neither resolves. */
   resolveIdentity(): Promise<string>;
   isTTY: boolean;
+  /** The `Prompt reduction:` summary text (`./reduction-status.ts`); never throws. */
+  reductionStatus(): Promise<string>;
   /** Only called when `isTTY` is true and `resolveIdentity()` throws. */
   promptEmail(): Promise<string>;
   /** Only called when `isTTY` is true and no `--task-name` was given. `defaultName` is the
@@ -352,7 +355,7 @@ export async function runInstall(opts: InstallOptions, deps: InstallDeps): Promi
     return 1;
   }
 
-  printSummary(deps, settings, email, collectorPresent, registerResult, local.summary);
+  printSummary(deps, settings, email, collectorPresent, registerResult, await deps.reductionStatus(), local.summary);
   return local.kind === 'json' && local.exitCode === 1 ? 1 : 0;
 }
 
@@ -368,6 +371,7 @@ export function createRealInstallDeps(): InstallDeps {
     restoreSettingsRaw: (raw: string) => restoreSyncSettingsRaw(raw),
     resolveIdentity: () => resolveSyncIdentity(realIdentityDeps),
     isTTY: Boolean(process.stdin.isTTY),
+    reductionStatus: reductionStatusText,
     promptEmail: async (): Promise<string> => {
       const inquirer = (await import('inquirer')).default;
       const { email } = await inquirer.prompt<{ email: string }>([

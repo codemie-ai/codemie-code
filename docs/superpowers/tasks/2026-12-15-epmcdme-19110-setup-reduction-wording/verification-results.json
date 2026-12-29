@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "head": "861070c60032c3fab5629a7eb39b9930d206dd49",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    { "id": "setup-reduction-wording_TC_001", "layer": "e2e_cli", "result": "passed", "observed": "Current line printed 'on for all projects, including this one (p1)'; no 'this project (p1) off'; also passed with an empty project config", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null },
+    { "id": "setup-reduction-wording_TC_002", "layer": "e2e_cli", "result": "passed", "observed": "Own-setting suffix printed after 'including this one'", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null },
+    { "id": "setup-reduction-wording_TC_003", "layer": "e2e_cli", "result": "passed", "observed": "Unreadable note printed for invalid JSON, non-boolean flag and non-object analytics", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null },
+    { "id": "setup-reduction-wording_TC_004", "layer": "e2e_cli", "result": "passed", "observed": "'Current: on for all projects' with the no-own-setting hint", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null },
+    { "id": "setup-reduction-wording_TC_005", "layer": "e2e_cli", "result": "passed", "observed": "'global off · this project (p) off' for missing and for false global config", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null },
+    { "id": "setup-reduction-wording_TC_006", "layer": "e2e_cli", "result": "passed", "observed": "'global off · this project (p6) on'", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null },
+    { "id": "setup-reduction-wording_TC_007", "layer": "e2e_cli", "result": "passed", "observed": "'Current: global off' with the no-own-setting hint", "evidence": ["evidence.local/run-cases.out.txt"], "screenshot": null }
+  ]
+}

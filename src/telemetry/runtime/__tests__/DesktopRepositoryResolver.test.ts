@@ -77,7 +77,11 @@ vi.mock('@/utils/processes.js', async () => {
   };
 });
 
+const branchToSend = vi.hoisted(() => vi.fn(async (branch: string | undefined) => branch));
+vi.mock('@/agents/core/reduction-decision.js', () => ({ branchToSend }));
+
 import { DesktopRepositoryResolver } from '../DesktopRepositoryResolver.js';
+import { detectGitBranch } from '@/utils/processes.js';
 
 const originalPlatform = process.platform;
 
@@ -178,6 +182,23 @@ describe('DesktopRepositoryResolver', () => {
       });
 
       expect(attribution).toEqual({ repository: 'projects/app', branch: null, isCowork: false });
+    });
+
+    it('sends the branch as prompt reduction cuts it for the session folder (EPMCDME-17748)', async () => {
+      sessionFiles[`${CODE_ROOT}/local_code.json`] = {
+        cliSessionId: 'reduced-session',
+        cwd: '/Users/test/projects/app'
+      };
+      vi.mocked(detectGitBranch).mockResolvedValueOnce('feature/acme-EPMCDME-9-ledger');
+      branchToSend.mockResolvedValueOnce('EPMCDME-9');
+
+      const attribution = await new DesktopRepositoryResolver().resolveForRequest('reduced-session', {
+        remotePort: REMOTE_PORT,
+        url: '/v1/messages'
+      });
+
+      expect(branchToSend).toHaveBeenCalledWith('feature/acme-EPMCDME-9-ledger', '/Users/test/projects/app');
+      expect(attribution.branch).toBe('EPMCDME-9');
     });
 
     it('keeps attributing a Cowork session to the folder passed through --add-dir', async () => {

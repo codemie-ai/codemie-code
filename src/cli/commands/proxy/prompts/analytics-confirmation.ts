@@ -1,5 +1,4 @@
 import chalk from 'chalk';
-import inquirer from 'inquirer';
 import type { AllowlistState } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 
 /**
@@ -28,6 +27,8 @@ export interface AnalyticsConfirmationOptions {
    * is confirmed. It names no repository or project: the answer covers the chosen project in every folder.
    */
   workConsentQuestion?: true;
+  /** Why this profile was used (`recordedProfileHint`), appended to the `Using profile:` header when set. */
+  profileHint?: string;
 }
 
 const INVALID_ALLOWLIST_NOTE = 'The project list in Claude Code settings cannot be read and will be replaced.';
@@ -92,6 +93,7 @@ async function promptConfirmDecline(message: string): Promise<boolean> {
 /** A Confirm (preselected) / Decline list: the answer, or `undefined` when the prompt was closed (Ctrl+C). */
 async function askConfirm(message: string): Promise<boolean | undefined> {
   try {
+    const inquirer = (await import('inquirer')).default;
     const { enable } = await inquirer.prompt<{ enable: boolean }>([
       {
         type: 'list',
@@ -120,7 +122,7 @@ async function askConfirm(message: string): Promise<boolean | undefined> {
  */
 export function buildAnalyticsConfirmationMessage(options: AnalyticsConfirmationOptions): string {
   const lines = [
-    chalk.cyan(`Using profile: ${options.profile}`),
+    chalk.cyan(`Using profile: ${options.profile}${options.profileHint ? ` ${options.profileHint}` : ''}`),
     ...buildAnalyticsDetailLines(options),
   ];
 

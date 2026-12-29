@@ -32,7 +32,7 @@ export class OtelSource implements AnalyticsSource {
     // and keepSessionIds cannot resurrect a session the aggregator never sees).
     const structural: AnalyticsFilter = {
       ...(opts.filter.agentName && { agentName: opts.filter.agentName }),
-      ...(opts.filter.projectPattern && { projectPattern: opts.filter.projectPattern }),
+      ...(opts.filter.projectPattern?.length && { projectPattern: opts.filter.projectPattern }),
       ...(opts.filter.branch && { branch: opts.filter.branch }),
     };
     const loader = new MetricsDataLoader();

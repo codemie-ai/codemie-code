@@ -7,7 +7,7 @@ import { readFileSync, readdirSync, existsSync } from 'fs';
 import { join } from 'path';
 import type { MetricDelta } from '../../../agents/core/metrics/types.js';
 import type { AnalyticsFilter } from './types.js';
-import { getCodemiePath } from '../../../utils/paths.js';
+import { getCodemiePath, normalizePathSeparators } from '@/utils/paths.js';
 import { logger } from '@/utils/logger.js';
 import { getErrorMessage } from '@/utils/errors.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
@@ -351,9 +351,9 @@ export class MetricsDataLoader {
     }
 
     // Filter by project pattern
-    if (filter.projectPattern) {
+    if (filter.projectPattern?.length) {
       const workingDir = startEvent.data.workingDirectory || '';
-      if (!this.matchesProjectPattern(workingDir, filter.projectPattern)) {
+      if (!filter.projectPattern.some((pattern) => this.matchesProjectPattern(workingDir, pattern))) {
         return false;
       }
     }
@@ -384,14 +384,15 @@ export class MetricsDataLoader {
    * - Basename match: "codemie-code" matches "/path/to/codemie-code"
    * - Partial path: "codemie-ai/codemie-code" matches full path
    * - Full path match
+   * `\` and `/` are the same separator in both, and the match ignores case.
    */
   private matchesProjectPattern(projectPath: string, pattern: string): boolean {
     if (!pattern) {
       return true;
     }
 
-    const normalizedPath = projectPath.toLowerCase();
-    const normalizedPattern = pattern.toLowerCase();
+    const normalizedPath = normalizePathSeparators(projectPath).toLowerCase();
+    const normalizedPattern = normalizePathSeparators(pattern).toLowerCase();
 
     // Exact match
     if (normalizedPath === normalizedPattern) {
@@ -399,7 +400,7 @@ export class MetricsDataLoader {
     }
 
     // Basename match
-    const basename = projectPath.split('/').pop()?.toLowerCase() || '';
+    const basename = normalizedPath.split('/').pop() || '';
     if (basename === normalizedPattern) {
       return true;
     }

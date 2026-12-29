@@ -1,0 +1,122 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19029",
+  "head": "1f5e80787c1117664295e43f664e9fce546c28a1",
+  "runner": "npm",
+  "started_at": "2026-12-17T12:27:24Z",
+  "completed_at": "2026-12-17T12:44:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-headers",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1819,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4714,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6004,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 11311,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 208715,
+      "command": "npx vitest run --project unit",
+      "exit_code": 1,
+      "notes": "1 failed of 16646: src/cli/commands/__tests__/hook.session-delivery.test.ts 'a lock held throughout is given up' - timing assertion 'expected 22825 to be less than 15000'; file not in branch diff; same suite passed 855/855 inside the full-ci gate run"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 160308,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "3 failed in tests/integration/hook-stdout.test.ts (what's-new notice): 'codemie list did not exit within 20000ms'; file not in branch diff; tests/integration/proxy-connect-recorded-profile.test.ts passed"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 914,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "exit 0 without scanning: 'No staged changes to scan'; the script only scans staged changes, so it runs for real only at commit time (pre-commit hook) and in CI"
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 776,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 17244,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 396603,
+      "command": "npm run ci",
+      "exit_code": 1,
+      "notes": "license-check, prices:check, lint, build and unit (855/855 files) passed; cli project failed 2 tests in tests/integration/hook-stdout.test.ts ('codemie list did not exit within 20000ms'). Covers CI job steps in .github/workflows/ci.yml"
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx lint-staged",
+      "notes": "from .husky/pre-commit; nothing staged so it would do nothing; its eslint and adjacent-test checks are covered by the lint, unit and integration gates"
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/pr-title-lint.yml",
+      "notes": "needs an open PR title; runs only in GitHub Actions"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/codeql.yml",
+      "notes": "GitHub CodeQL analysis; runs only in GitHub Actions, not reproducible locally"
+    }
+  ],
+  "failures": {
+    "unit": "Deprecated: codemie proxy analytics --claude-code-otlp \u2014 use codemie proxy analytics --claude-otlp instead (removal on 2026-12-31)\nCodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.\nDeprecated: codemie proxy analytics --copilot-cli-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nDeprecated: codemie proxy analytics --copilot-chat-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nDeprecated: codemie proxy analytics --copilot-cli-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nCodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.\nDeprecated: codemie proxy analytics --copilot-cli-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nDeprecated: codemie proxy analytics --copilot-cli-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nCodeMie-inference agent sessions are always reported to the project that pays; this setting applies to other sessions.\nDeprecated: codemie proxy analytics --copilot-cli-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nDeprecated: codemie proxy analytics --copilot-chat-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\nDeprecated: codemie proxy analytics --copilot-cli-otlp \u2014 use codemie proxy analytics --copilot-otlp (it covers both Copilot connectors, Chat and CLI) instead (removal on 2026-12-31)\n(node:98105) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nerror: unknown command 'config'\nerror: unknown option '--from'\nerror: unknown option '--to'\nerror: unknown option '--last'\nDeprecated: codemie analytics --include-external \u2014 use codemie analytics --include-external always instead (removal on 2026-12-31)\n(node:8297) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\nAnalytics for this session are not reported: the JWT launch has no CodeMie login to report with. Session sync is unchanged.\n(node:8880) ExperimentalWarning: SQLite is an experimental feature and might change at any time\n(Use `node --trace-warnings ...` to show where the warning was created)\n- Fetching user integrations...\n- Fetching user integrations...\n\u26a0\ufe0f  CodeMie profile \"g\" has no project of its own; this session uses project \"profile-project\" (last saved by setup, possibly for another profile). To fix: launch this profile once in a terminal, or run `codemie setup`.\n \u276f |unit| src/cli/commands/__tests__/hook.session-delivery.test.ts (199 tests | 1 failed) 201422ms\n     \u00d7 a lock held throughout is given up: logged, the generation left in place undelivered, no fresh record 2253ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 1 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |unit| src/cli/commands/__tests__/hook.session-delivery.test.ts > SessionStart source=clear closes the previous generation > a lock held throughout is given up: logged, the generation left in place undelivered, no fresh record\nAssertionError: expected 22825 to be less than 15000\n \u276f src/cli/commands/__tests__/hook.session-delivery.test.ts:2638:22\n    2636|     // One 10 s wait covers the close and the fresh record\n    2637|     expect(waitedMs).toBeGreaterThanOrEqual(10 * SECOND);\n    2638|     expect(waitedMs).toBeLessThan(15 * SECOND);\n       |                      ^\n    2639|   });\n    2640|\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/1]\u23af\n\n\n Test Files  1 failed | 854 passed (855)\n      Tests  1 failed | 16644 passed | 1 skipped (16646)\n   Start at  14:27:54\n   Duration  206.44s (transform 39.10s, setup 6.91s, import 317.53s, tests 805.68s, environment 89ms)\n",
+    "integration": "- Checking Provider...\n- Checking JWT Authentication...\n- Checking CodeMie Code...\n- Checking Claude Code...\n- Checking Gemini CLI...\n- Checking Gemini CLI ACP...\n- Checking Antigravity CLI...\n- Checking Antigravity CLI ACP...\n- Checking OpenCode CLI...\n- Checking OpenCode ACP...\n- Checking OpenAI Codex CLI...\n- Checking Pi...\n- Checking Kimi Code...\n- Checking Kimi Code ACP...\n- Checking Repository & Workflows...\n- Checking SpecKit...\n- Checking BMAD Method...\n- Checking Codebase Memory MCP...\n- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n \u276f |cli| tests/integration/hook-stdout.test.ts (21 tests | 3 failed) 158452ms\n       \u00d7 a piped command prints no notice and keeps the marker 24658ms\n       \u00d7 in a terminal the notice shows the installed version's own entry and writes the marker 25471ms\n       \u00d7 in a terminal, no entry for the installed version prints no notes and still writes the marker 22438ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 3 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > a piped command prints no notice and keeps the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal the notice shows the installed version's own entry and writes the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal, no entry for the installed version prints no notes and still writes the marker\nError: codemie list did not exit within 20000ms\nstderr: \n \u276f Timeout._onTimeout tests/integration/hook-stdout.test.ts:140:14\n    138|       const timer = setTimeout(() => {\n    139|         child.kill('SIGKILL');\n    140|         fail(new Error(`codemie ${args.join(' ')} did not exit within \u2026\n       |              ^\n    141|       }, RUN_TIMEOUT_MS);\n    142|       child.on('error', fail);\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/3]\u23af\n\n\n Test Files  1 failed | 72 passed | 2 skipped (75)\n      Tests  3 failed | 613 passed | 14 skipped (630)\n   Start at  14:33:57\n   Duration  158.82s (transform 23.40s, setup 883ms, import 85.60s, tests 948.77s, environment 10ms)\n",
+    "full-ci": "- Checking AWS CLI...\n- Checking Active Profile...\n- Checking Provider...\n- Checking JWT Authentication...\n- Checking CodeMie Code...\n- Checking Claude Code...\n- Checking Gemini CLI...\n- Checking Gemini CLI ACP...\n- Checking Antigravity CLI...\n- Checking Antigravity CLI ACP...\n- Checking OpenCode CLI...\n- Checking OpenCode ACP...\n- Checking OpenAI Codex CLI...\n- Checking Pi...\n- Checking Kimi Code...\n- Checking Kimi Code ACP...\n- Checking Repository & Workflows...\n- Checking SpecKit...\n- Checking BMAD Method...\n- Checking Codebase Memory MCP...\n- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\nerror: unknown command 'invalid-command-xyz'\n \u276f |cli| tests/integration/hook-stdout.test.ts (21 tests | 2 failed) 162340ms\n       \u00d7 a piped command prints no notice and keeps the marker 26155ms\n       \u00d7 in a terminal the notice shows the installed version's own entry and writes the marker 23041ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 2 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > a piped command prints no notice and keeps the marker\n FAIL  |cli| tests/integration/hook-stdout.test.ts > hook process stdout (codemie hook / codemie sound) > what's-new notice > in a terminal the notice shows the installed version's own entry and writes the marker\nError: codemie list did not exit within 20000ms\nstderr: \n \u276f Timeout._onTimeout tests/integration/hook-stdout.test.ts:140:14\n    138|       const timer = setTimeout(() => {\n    139|         child.kill('SIGKILL');\n    140|         fail(new Error(`codemie ${args.join(' ')} did not exit within \u2026\n       |              ^\n    141|       }, RUN_TIMEOUT_MS);\n    142|       child.on('error', fail);\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/2]\u23af\n\n\n Test Files  1 failed | 72 passed | 2 skipped (75)\n      Tests  2 failed | 614 passed | 14 skipped (630)\n   Start at  14:40:49\n   Duration  162.78s (transform 19.95s, setup 921ms, import 85.28s, tests 944.77s, environment 6ms)\n"
+  }
+}

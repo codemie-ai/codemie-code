@@ -1,0 +1,71 @@
+{
+  "schema": 1,
+  "head": "1f5e80787c1117664295e43f664e9fce546c28a1",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC-5: it.fails removed from the unit and integration tests",
+      "reason": "test-code change, not runtime behaviour; covered by qa-gates (integration test TC-015 passed)"
+    }
+  ],
+  "results": [
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; message printed after Ctrl+C at 'Which profile should connect use?'; record unchanged, no destination or daemon state, HOME unchanged",
+      "evidence": [
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_001/terminal.txt",
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_001/checks.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; message printed; proxy-connection.json and ~/.claude/settings.json byte-identical; no destination or daemon state created",
+      "evidence": [
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_002/terminal.txt",
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_002/checks.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; message printed after Ctrl+C at 'Which profile should background sessions be reported with?'; no connect file created in CODEMIE_HOME",
+      "evidence": [
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_003/terminal.txt",
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_003/checks.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; message printed after Down then Ctrl+C; record unchanged",
+      "evidence": [
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_004/terminal.txt",
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_004/checks.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "Enter used work, SSO check stopped it, exit 1 within 0.1 s of Enter; no cancel message",
+      "evidence": [
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_005/terminal.txt",
+        "evidence.local/proxy-connect-ctrl-c-profile-list_TC_005/checks.json"
+      ],
+      "screenshot": null
+    }
+  ]
+}

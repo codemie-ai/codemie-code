@@ -1,0 +1,693 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "All 11 fix-set findings resolved (9 code by source, CR-007/CR-008 by user decisions); CR-001 wont-fix; untracked CR-011/CR-012 tests to be committed with the fix-up"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "21 findings, 12 blocking (4 critical: CR-003 exists() timeouts, CR-006 machine-scope hooks fix dropped, CR-011 verdict() direct test, CR-012 mode table readers; 2 decision_needed CR-007/CR-008); confidence low"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "user: proceed with fix round; CR-007 -> warn + reason other; CR-008 -> amend spec, held scoped to session-proxy launches; CR-001 wont-fix (imperative MR title at MR time)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "All 11 fix-set findings resolved (9 code by source, CR-007/CR-008 by user decisions); CR-001 wont-fix; untracked CR-011/CR-012 tests to be committed with the fix-up"
+    }
+  ],
+  "reviewed_head": "d822a2da76e4ffb171f64fc4c547e87f25c7fd5c",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 11 fix-set blocking findings are resolved on kind-appropriate proof: 9 code findings by reading the source at HEAD, plus CR-007 and CR-008 by the id-mapped user decisions (CR-001 waived as wont-fix; advisory findings were not in the fix set). Confidence is medium because the direct verdict() test and the mode-table consumer tests, which CR-011 and CR-012 rely on, are untracked files that are not in changed_files or the fix-up diff, so they must be committed with it.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "breaking-change",
+    "data-contract",
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 9,
+    "moot": 0,
+    "decided": 2,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "git log 17f774132..af0e88c6d",
+      "title": "Commit subjects not imperative; no issue reference",
+      "problem": "git-workflow.md Commit Rules require imperative subjects and an issue/PR reference in the body. Four subjects are noun phrases or declaratives ('feat(analytics): health session state (...)', 'feat(analytics): local sync graders and an unchecked job state', 'fix(analytics): doctor and sync status grade each target from the same graders', 'refactor(analytics): collection kind, resolver launch and one mode table') and none of the 8 bodies names an issue or PR.",
+      "impact": "The documented commit-format standard blocks the workflow; the branch history and PR lose the ticket context the guide requires.",
+      "recommendation": "Reword the 4 subjects imperatively (e.g. 'add health session state ...', 'add local sync graders and an unchecked job state', 'grade doctor and sync status targets from the same graders', 'extract collection kind, resolver launch and one mode table') and add the related ticket/PR reference to every body, or at minimum to the squash PR title/body.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "No ticket for this run; history left as is, the MR title will be imperative when the MR is opened (user decision).",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/health/command.ts",
+      "line": 59,
+      "title": "Command deadline races ahead of composer deadline",
+      "problem": "runHealth starts the 7.5 s COMMAND_DEADLINE_MS timer before deps.resolve(), while composeHealth starts its own 7 s deadline only after resolve returns (compose.ts:225). When resolveCollection takes over ~500 ms and any signal runs to the composer deadline, the outer timer wins and unknownResult replaces the whole result: reason 'other', signals [].",
+      "impact": "On the AC8 slow-upstream path the per-signal unknown/timeout grades are discarded; consumers get a bare unknown with reason other instead of the documented timeout reason and signal list. Reachable whenever resolve is slow.",
+      "recommendation": "Start the composer's deadline from the command start (pass the remaining budget into compose) or have the outer timer resolve with reason 'timeout'; add a command test with a slow resolve.",
+      "status": "resolved",
+      "check_notes": "command.ts: composer gets budget = deadline - 500ms margin - resolve time; outer timer reason timeout; command.test.ts slow-resolve test",
+      "fix": {
+        "change": "runHealth gives the composer the budget left after resolve (deadline - 500 ms margin - elapsed); the outer fallback says reason timeout",
+        "test": "command.test.ts: a slow resolve shortens the composer budget, so its per-signal grades are printed, not discarded"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/health/compose.ts",
+      "line": 168,
+      "title": "Scheduler exists() calls have no timeout",
+      "problem": "Spec (Deadline) requires scheduler exec calls on the health path to get a timeout below the deadline. QUERY_OPTIONS is applied only to query(). jobGrade calls job.exists(), and keptPresence -> keptPresences runs one exists() per kept name serially plus command() (status.ts:222-227); existsDarwin/existsLinux exec launchctl/systemctl without options (scheduler/index.ts:298-322).",
+      "impact": "Spec requirement only partly implemented: a hung launchctl/systemctl consumes the whole 7 s deadline, so the job signal degrades to unknown/timeout, and the child is left running when the command exits.",
+      "recommendation": "Pass QUERY_OPTIONS (or a bounded variant) to every exec in existsDarwin/existsLinux/existsWindows and command() reached from jobGrade/keptPresence, mapping a timeout to 'unknown' presence; add a scheduler test asserting the options.",
+      "status": "resolved",
+      "check_notes": "exists(timeoutMs)/command(timeoutMs) bounded via boundedOptions on darwin/linux/win32; jobGrade and keptPresences pass QUERY_TIMEOUT_MS; tests pin options",
+      "fix": {
+        "change": "Scheduler.exists(timeoutMs?)/command(timeoutMs?) bound every launchctl/systemctl/schtasks call; jobGrade and keptPresences pass QUERY_TIMEOUT_MS",
+        "test": "scheduler.test.ts exists > bounded; status.test.ts keptPresence bounds every scheduler probe; compose.test.ts bounds the exists() probe / kept-job probes"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/health/compose.ts",
+      "line": 211,
+      "title": "Failed session-state read reported as collected",
+      "problem": "stateOf returns {state: 'collected', reason: 'ok'} when sessionState throws (e.g. connectedConnectors or a gate read rejects); signals then run normally and the top level can be ok. Nothing in the result records that the state was never determined. (On a timeout the shared deadline has already expired, so signals degrade to unknown/timeout.)",
+      "impact": "A not-collected or held session can be printed as collected at level ok. Reachability unconfirmed: whether the real session-state readers throw in practice was not established.",
+      "recommendation": "On a throw, force the top level to at least unknown with reason 'other' (or 'timeout' on the deadline), and add a compose test with a rejecting sessionState.",
+      "status": "resolved",
+      "check_notes": "compose.ts stateOf returns unread other/timeout; top level at least unknown unless a signal is worse; compose tests for throw and timeout",
+      "fix": {
+        "change": "stateOf marks an unread session state (other/timeout); composeHealth then grades the top level at least unknown with that reason",
+        "test": "compose.test.ts: a session-state read that throws is never ok / runs out the deadline is unknown, reason timeout"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/health/contract.ts",
+      "line": 106,
+      "title": "New public exports lack required JSDoc",
+      "problem": "code-quality.md requires JSDoc on all public APIs; fixFor and worstLevel (contract.ts:106,113), sessionCollectionState (session.ts:159) and createHealthCommand (command.ts:87) are new exports with no doc comment while their neighbours have one.",
+      "impact": "Documented code-quality standard unmet for part of the new public surface of the health contract module; no automated gate enforces it.",
+      "recommendation": "Add a one-line /** ... */ JSDoc above each of the four exports stating what it returns.",
+      "status": "resolved",
+      "check_notes": "JSDoc added to fixFor, worstLevel (contract.ts), sessionCollectionState (session.ts), createHealthCommand (command.ts)",
+      "fix": {
+        "change": "JSDoc added to fixFor, worstLevel, sessionCollectionState and createHealthCommand",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/health/contract.ts",
+      "line": 133,
+      "title": "Machine-scope hooks_not_installed fix is dropped",
+      "problem": "machineState (session.ts:156) attaches HOOKS_FIX[connected[0]], but serializeHealth re-derives every fix via fixFor(closed, connector) with the connector runHealth computed from CODEMIE_AGENT (command.ts:54), which is undefined at machine scope; fixFor('hooks_not_installed', undefined) returns undefined (contract.ts:107). connectorForAgent never maps a copilot-chat agent either, so such sessions never get the fix. No test serializes a composer hooks_not_installed result.",
+      "impact": "AC1 ('where one exists, the fix command') is partial: `codemie analytics health --json` outside a session says hooks are not installed but prints no connect command, contradicting the doc's fix table.",
+      "recommendation": "Carry the connector the composer graded into the result (internal field, not serialized) and pass it to serializeHealth instead of connectorForAgent(env); add a test that serializes a machine-scope composeHealth hooks_not_installed result and asserts the HOOKS_FIX command.",
+      "status": "resolved",
+      "check_notes": "machineState carries connector; HealthResult.connector internal; serializeHealth prefers r.connector; test asserts HOOKS_FIX printed, connector not",
+      "fix": {
+        "change": "machineState carries the graded connector; HealthResult.connector (internal) feeds serializeHealth, which prefers it over the env connector",
+        "test": "compose.test.ts: machine scope hooks_not_installed keeps its connect fix through the serializer; session.test.ts carries the connector"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/analytics/health/session.ts",
+      "line": 106,
+      "title": "Corrupt or unresolved gate reported as disabled",
+      "problem": "connectorReason maps any gate reason absent from GATE_REASONS to 'collection_disabled'. The gates today return 'preferences-corrupt', 'scope-corrupt' (copilot-analytics-gate.ts:43,54) and 'allowlist-unresolved' (claude-code-otlp.gate.ts:51), none of them in the table.",
+      "impact": "A corrupt preferences/scope file or an unresolvable allowlist is printed as not-collected / collection_disabled at level ok, read by a status line or CI as an intentional opt-out, hiding a fault.",
+      "recommendation": "Decide how a gate fault is reported (the top vocabulary has no fault reason): e.g. reason 'other' with level unknown/warn, or a new closed reason with its fix; then map 'preferences-corrupt', 'scope-corrupt' and 'allowlist-unresolved' explicitly and test them.",
+      "status": "decided",
+      "check_notes": "decision recorded: gate fault -> not-collected, warn, reason other; GATE_REASONS maps the three faults; compose/session tests",
+      "fix": {
+        "change": "GATE_REASONS maps preferences-corrupt, scope-corrupt and allowlist-unresolved to 'other'; composeHealth grades a not-collected 'other' at level warn",
+        "test": "session.test.ts: a gate fault is not an opt-out; compose.test.ts: a gate fault (reason other) is not collected at level warn"
+      },
+      "evidence": {
+        "commands": [
+          {
+            "command": "npx vitest run src/cli/commands/analytics/health src/cli/commands/analytics/sync src/cli/commands/proxy src/cli/commands/shared/analytics-collection",
+            "exit_code": 0
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "Option (b): a gate fault ('preferences-corrupt', 'scope-corrupt', 'allowlist-unresolved') is state not-collected, level warn, reason 'other'; no new vocabulary entry",
+        "rationale": "A corrupt preferences/scope file or an unresolvable allowlist is a fault, not an intentional opt-out, so it must not read as collection_disabled at level ok; 'other' keeps the closed vocabulary unchanged. Decided by the user (hitl at code-review.final). Implemented in session.ts GATE_REASONS and compose.ts not-collected level; pinned by session.test.ts and compose.test.ts."
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "decision",
+      "severity": "major",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/analytics/health/session.ts",
+      "line": 125,
+      "title": "Held state only derived for session-proxy launches",
+      "problem": "Spec: held is derived from the project's consent for cwd and the session's funding route; when stop markers cannot be keyed 'only the consent-store answer stands'. heldForConsent returns false whenever sessionKey is undefined (any non-session-proxy launch or no owner), so neither markers nor the consent store are asked; session.test.ts pins that as collected.",
+      "impact": "Spec requirement partial: a daemon-routed subscription session without project consent would be reported collected/ok. Reachability unconfirmed: whether daemon-routed sessions carry a subscription funding route at all was not established.",
+      "recommendation": "Decide whether daemon-routed sessions can be held; if so, derive the funding route and consent scope without the session-proxy key and ask the consent store, else amend the spec to scope held to session-proxy launches.",
+      "status": "decided",
+      "check_notes": "decision recorded: held only for session-proxy launches; spec.md and docs/ANALYTICS-HEALTH.md amended (both present)",
+      "fix": {
+        "change": "Spec and docs/ANALYTICS-HEALTH.md now scope held to session-proxy launches; heldForConsent JSDoc says so; no behaviour change",
+        "test": "session.test.ts: is never held (existing pin, kept)"
+      },
+      "evidence": {
+        "artifacts": [
+          {
+            "path": "docs/ANALYTICS-HEALTH.md"
+          },
+          {
+            "path": "docs/superpowers/tasks/2026-12-14-analytics-health-contract/spec.md"
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "Option (a): held applies only to session-proxy launches; spec.md and docs/ANALYTICS-HEALTH.md amended, session.test.ts pin kept",
+        "rationale": "Personal-subscription sessions are routed through the session proxy, so a daemon-routed session has no subscription funding route to hold for. Decided by the user (hitl at code-review.final)."
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/sync/scheduler/index.ts",
+      "line": 271,
+      "title": "systemd 'not-found' output graded unchecked",
+      "problem": "queryLinux treats a missing timer as 'disabled' only when stdout is a known state or the output matches /no such file|not found|does not exist/. Newer systemd prints 'not-found' on stdout for a missing unit; the hyphenated word matches neither SYSTEMD_KNOWN_STATES nor the regex, so the query returns 'unchecked'. existsLinux (index.ts:315) has the same regex.",
+      "impact": "On such hosts a missing sync job is graded unknown/unchecked instead of AC4's error not_installed, in health, doctor and sync status alike. Reachability unconfirmed: depends on the host's systemd version.",
+      "recommendation": "Treat stdout 'not-found' as the not-found answer in queryLinux and existsLinux (e.g. widen the regex to /not[- ]found/), with a scheduler test.",
+      "status": "resolved",
+      "check_notes": "systemdNotFound accepts stdout not-found and /not[- ]found/ in queryLinux and existsLinux; scheduler tests added",
+      "fix": {
+        "change": "systemdNotFound(): stdout 'not-found' or /not[- ]found/ counts as a missing unit in queryLinux and existsLinux",
+        "test": "scheduler.test.ts: is-enabled printing \"not-found\" is disabled / exists absent"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/analytics/sync/status.ts",
+      "line": 277,
+      "title": "sync status prints bare 'unchecked' job state",
+      "problem": "runStatus prints `Analytics sync: ${enabled}` and gives guidance only when enabled === 'disabled' (status.ts:282). The widened JobState now yields 'unchecked' on Linux without a user bus, on a query throw, or on the new 3 s timeout, which previously printed 'disabled' plus the reinstall hint. No status test drives query() to 'unchecked'.",
+      "impact": "Over SSH or in containers `codemie analytics sync status` now prints 'Analytics sync: unchecked' with no explanation and no next step, and the changed output is not pinned by any test.",
+      "recommendation": "Print an explanation line for 'unchecked' (the OS job state could not be checked: no user bus or timeout) and add a runStatus test with schedulerStub('unchecked').",
+      "status": "resolved",
+      "check_notes": "status.ts prints an explanation and next step for unchecked; status.test.ts pins it",
+      "fix": {
+        "change": "runStatus prints why an 'unchecked' job state could not be checked and what to do next",
+        "test": "status.test.ts: explains an \"unchecked\" OS job state instead of printing the bare word"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/doctor/delivery-sections.ts",
+      "line": 135,
+      "title": "verdict() still has no direct test",
+      "problem": "Spec (Graders) requires that verdict() gets its first direct test. verdict stays an unexported function at delivery-sections.ts:135 and is exercised only indirectly via composeProxyDoctor and gradeDelivery tests.",
+      "impact": "Spec requirement unmet: the doctor delivery rendering that now wraps gradeDelivery (including unknown -> info) has no direct pin, so a regression in verdict's mapping can pass the suite.",
+      "recommendation": "Export verdict (or a test-only seam) and add a direct table test over the delivery reasons asserting status, message and hint.",
+      "status": "resolved",
+      "check_notes": "verdict exported; direct table test in proxy/__tests__/delivery-verdict.test.ts (untracked, not in changed_files: commit it)",
+      "fix": {
+        "change": "verdict() exported with JSDoc and given its first direct table test",
+        "test": "proxy/__tests__/delivery-verdict.test.ts"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/resolve.ts",
+      "line": 25,
+      "title": "Mode table not read by doctor or proxy status",
+      "problem": "Spec (Mode): one table in resolve.ts maps kind plus launch to mode, and doctor, `proxy status` and this command all read it. collectionMode is called only from analytics/health command.ts:37 and compose.ts:227; no doctor or proxy status code reads it.",
+      "impact": "Spec requirement partial: doctor, `proxy status` and `analytics health` can still derive the collection mode differently, which is the inconsistency the mode table was meant to remove.",
+      "recommendation": "Make doctor and `proxy status` derive their mode from collectionMode(kind, launch), with a test per consumer.",
+      "status": "resolved",
+      "check_notes": "destination-sections.ts gates doctor and proxy status local rows on collectionMode; destination-sections.test.ts untracked: commit it",
+      "fix": {
+        "change": "doctor (localDoctorOf/guardedLocal) and proxy status (printLocalFindings/printLocalSections) decide local via collectionMode(kind, null)",
+        "test": "proxy/__tests__/destination-sections.test.ts"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/health/command.ts",
+      "line": 15,
+      "title": "Command deadline hardcoded; doc states 7 s",
+      "problem": "COMMAND_DEADLINE_MS is the literal 7000 + 500 rather than derived from HEALTH_DEADLINE_MS (compose.ts:21; only a test ties them), and docs/ANALYTICS-HEALTH.md says the run is bound to 7 s while the real bound is 7.5 s.",
+      "impact": "No behavior consequence today; a later change to HEALTH_DEADLINE_MS can desync the two (workaround: the existing test catches it).",
+      "recommendation": "Move the constant to a light module both import (or keep the test) and state 7.5 s in the doc.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/health/command.ts",
+      "line": 47,
+      "title": "Fallback result says mode none but collected",
+      "problem": "unknownResult always sets state 'collected'; when resolve() throws or the command timer fires before resolve returns, mode is still the initial 'none' (command.ts:56), so the printed result says mode none (collection off) with state collected.",
+      "impact": "Self-contradictory output on a narrow trigger (resolve failure or a resolve slower than 7.5 s); level is unknown, so consumers keyed on level are unaffected.",
+      "recommendation": "Use a consistent fallback (e.g. state not-collected when mode is none) and test the resolve-throws path.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/health/compose.ts",
+      "line": 145,
+      "title": "Session analytics URL probed without loopback check",
+      "problem": "sessionProxyContact probes whatever host CODEMIE_SESSION_ANALYTICS_URL names; an https: URL becomes port 443 probed over plain http by fetchProxyHealth (health-check.ts:62), and an IPv6 hostname keeps its brackets.",
+      "impact": "Reachability unconfirmed: the launcher sets this variable to its own session proxy URL (BaseAgentAdapter.ts:1403), so only a hand-set env triggers it; the result is a wrong proxy grade, no secret is sent.",
+      "recommendation": "Return UNCHECKED unless url.protocol is http: and the host is loopback.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/health/compose.ts",
+      "line": 149,
+      "title": "Missing wrapper pid disables foreign-process check",
+      "problem": "When CODEMIE_WRAPPER_PID is absent or non-numeric, expectedPid falls back to the pid the reply itself reports, so any process answering /health with a numeric pid passes gradeLiveness's foreign-process check.",
+      "impact": "Reachability unconfirmed: launches set CODEMIE_WRAPPER_PID (BaseAgentAdapter.ts:742) alongside the analytics URL, so only an env missing the pid triggers it; a foreign process would then be graded proxy ok.",
+      "recommendation": "Use expectedPid -1 (or grade unknown) when the wrapper pid is missing instead of trusting the reply's pid.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/grade.ts",
+      "line": 22,
+      "title": "Malformed sync 'at' grades a new target stale",
+      "problem": "firstDueAfter does not validate at, and loadSettings stores stored.at unvalidated (config-store.ts:385). A malformed value gives NaN hours and an Invalid Date firstDue; now <= NaN is false, so a target with no run is graded warn stale instead of unknown not_run_yet.",
+      "impact": "Narrow trigger: only a hand-edited settings file with a malformed at; the grade is a warn, not an error.",
+      "recommendation": "Return undefined firstDue when at fails validateAt (or the Date is invalid) so the grade falls back to not_run_yet.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/grade.ts",
+      "line": 40,
+      "title": "Old skipped or failed run never graded stale",
+      "problem": "gradeTarget applies age only to 'ok sent' lines; a skip or fail line from weeks ago stays skipped/failed and is never stale, unlike the doc's stale definition.",
+      "impact": "Level is still warn/error, so nothing greens wrongly; only the reason misses that the job stopped running (narrow: last run was a skip and the job then stopped).",
+      "recommendation": "Apply the period + GRACE_MS age check before the outcome branch, or document that skip/fail outrank stale.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-019",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/install-previous.ts",
+      "line": 49,
+      "title": "Query timeout drops previous job from snapshot",
+      "problem": "snapshotPreviousInstall keeps a job only when query() answers 'enabled'. query() now times out at 3 s (QUERY_OPTIONS) and answers 'unchecked' where it previously waited, so a slow launchctl/schtasks now drops an enabled previous job.",
+      "impact": "Narrow trigger: a scheduler query slower than 3 s during an install that then fails; the failed install cannot restore the user's previous job.",
+      "recommendation": "Treat 'unchecked' as possibly enabled in the snapshot (or query without QUERY_OPTIONS here), with a test.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-020",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/sync/status.ts",
+      "line": 191,
+      "title": "Settings mtime used as install time",
+      "problem": "gradeTargetOf derives firstDue from the settings file's mtime, so any rewrite of the settings resets the first scheduled time.",
+      "impact": "Narrow trigger: a target that never ran stays unknown not_run_yet only while settings keep being rewritten within a day; afterwards it grades warn stale.",
+      "recommendation": "Record the install time explicitly in settings, or accept and document the mtime approximation.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-021",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/doctor/compose.ts",
+      "line": 198,
+      "title": "Doctor 401 remedy differs from health command",
+      "problem": "gradeLiveness now grades a 401 from /health as unauthorized (fix: codemie profile login), but doctor's livenessError still renders any non-2xx as 'Proxy health endpoint returned 401' with the restart hint.",
+      "impact": "Narrow trigger (proxy health answering 401): doctor and analytics health give different remedies for the same condition; workaround: follow the health command's fix.",
+      "recommendation": "Render the doctor daemon row's hint from gradeLiveness's reason/fix.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "New subcommand `codemie analytics health --json` next to `analytics sync`, OTEL and local mode",
+      "status": "pass",
+      "notes": "createHealthCommand registered in analytics/index.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Composer inputs {collection, env, cwd, sessionId, connector} filled only by the commander action",
+      "status": "pass",
+      "notes": "HealthInput; runHealth/realDeps fill them"
+    },
+    {
+      "kind": "spec",
+      "item": "scope: session when sessionId is set, else machine",
+      "status": "pass",
+      "notes": "session.ts sessionCollectionState/machineState"
+    },
+    {
+      "kind": "spec",
+      "item": "Held derived from project consent for cwd and the funding route; markers skipped -> consent-store answer stands",
+      "status": "partial",
+      "notes": "heldForConsent returns false when sessionKey is undefined; non-session-proxy sessions never held (CR-008)"
+    },
+    {
+      "kind": "spec",
+      "item": "AnalyticsCollection kind 'backend'|'local'; isLocalCollection reads kind",
+      "status": "pass",
+      "notes": "types.ts kind; local.ts WeakSet removed"
+    },
+    {
+      "kind": "spec",
+      "item": "resolveCollection result gets launch 'session-proxy'|'none'|null",
+      "status": "pass",
+      "notes": "resolve.ts ResolvedCollection; resolve.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "One kind+launch->mode table in resolve.ts read by doctor, `proxy status` and this command",
+      "status": "partial",
+      "notes": "collectionMode used only by analytics health (CR-012)"
+    },
+    {
+      "kind": "spec",
+      "item": "Probe per launch source (session-proxy, none, null+backend, null+local)",
+      "status": "pass",
+      "notes": "compose.ts sessionProxyContact/daemonContact/localSignals"
+    },
+    {
+      "kind": "spec",
+      "item": "gradeLiveness(state) extracted from contactDaemon; doctor renders from it",
+      "status": "pass",
+      "notes": "doctor/graders.ts gradeLiveness; graders.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "gradeDelivery(health) extracted from verdict(); unknown -> info only when drawn",
+      "status": "pass",
+      "notes": "delivery-sections.ts verdict uses gradeDelivery"
+    },
+    {
+      "kind": "spec",
+      "item": "verdict() gets its first direct test",
+      "status": "partial",
+      "notes": "verdict unexported, tested only indirectly (CR-011)"
+    },
+    {
+      "kind": "spec",
+      "item": "New sync/grade.ts per-target and job graders with named 1 h grace",
+      "status": "pass",
+      "notes": "gradeTarget/gradeJob, GRACE_MS"
+    },
+    {
+      "kind": "spec",
+      "item": "Refused-uninstall presence moves out of printNotInstalled into a data function",
+      "status": "pass",
+      "notes": "status.ts keptPresences/keptPresence"
+    },
+    {
+      "kind": "spec",
+      "item": "Grader used by this command, doctor jobRows/deliveryRows and `analytics sync status`",
+      "status": "pass",
+      "notes": "compose.ts, local-lines.ts, status.ts printTargets"
+    },
+    {
+      "kind": "spec",
+      "item": "Deadline ~7 s; print, flush, exit; scheduler exec calls on the path get a timeout below the deadline",
+      "status": "partial",
+      "notes": "QUERY_OPTIONS only on query(); exists()/command() unbounded (CR-003)"
+    },
+    {
+      "kind": "spec",
+      "item": "Ruled out: JSON in codemie doctor, command under `codemie proxy analytics`, copied grading rules",
+      "status": "pass",
+      "notes": "command under analytics; graders shared"
+    },
+    {
+      "kind": "spec",
+      "item": "Contract shape: schema, scope, mode, state, level, reason, fix, signals",
+      "status": "pass",
+      "notes": "contract.ts HealthResult/serializeHealth"
+    },
+    {
+      "kind": "spec",
+      "item": "Top level worst signal; not-collected no signals/no error; held worse of warn and signals",
+      "status": "pass",
+      "notes": "worstLevel; composeHealth branches"
+    },
+    {
+      "kind": "spec",
+      "item": "Closed reason vocabulary per signal, exported; other values serialised as `other`",
+      "status": "pass",
+      "notes": "contract.ts vocabularies; graded() closes to other"
+    },
+    {
+      "kind": "spec",
+      "item": "fix only from a fixed table keyed by reason; literal command",
+      "status": "pass",
+      "notes": "FIX_TABLE/HOOKS_FIX; serializer re-derives fix"
+    },
+    {
+      "kind": "spec",
+      "item": "WORK_CONSENT_FIX exported from session-state.ts and imported by HOLD_REASONS",
+      "status": "pass",
+      "notes": "delivery-sections.ts HOLD_REASONS uses it"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: one result with schema, mode, per-signal level, reason and, where one exists, the fix command",
+      "status": "partial",
+      "notes": "machine-scope hooks_not_installed fix dropped by serializeHealth (CR-006)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: OTEL healthy is ok; unhealthy grades as doctor; unknown stays unknown",
+      "status": "pass",
+      "notes": "gradeDelivery; graders.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: local target ok within 24 h + 1 h grace; warn skipped/older/overdue; unknown not_run_yet before first due",
+      "status": "pass",
+      "notes": "grade.ts gradeTarget/firstDueAfter"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: failed run error; job missing/disabled/refused error; unasked job unknown unchecked; doctor and sync status agree",
+      "status": "pass",
+      "notes": "gradeJob; local-lines.ts and status.ts share gradeTargetOf"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: collection off on purpose or not configured -> not collected with reason, no error level",
+      "status": "pass",
+      "notes": "GATE_REASONS/not_configured; level ok"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: personal-subscription session without project consent is held, warn, with consent command",
+      "status": "pass",
+      "notes": "heldForConsent; scope limited to session-proxy launches"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: output never contains keys, webhook URL, credentials, git remote, backend free text",
+      "status": "pass",
+      "notes": "compose.test.ts no-secrets; contract.test.ts closure"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: slow upstream or unreadable spool answers within ~7 s; unknown/timeout; exit 0, no stack trace",
+      "status": "pass",
+      "notes": "startDeadline; command race + catch"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: contract documented, linked from two docs; --help of three --json outputs points to it; evolution rules",
+      "status": "pass",
+      "notes": "docs/ANALYTICS-HEALTH.md; help strings"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG1: no floor or band change",
+      "status": "pass",
+      "notes": "no floor files in diff"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG2: no change to how OTEL delivery health or its six reasons are decided",
+      "status": "pass",
+      "notes": "delivery-health.ts untouched"
+    },
+    {
+      "kind": "story-ac",
+      "item": "NG3: no automatic delivery fix",
+      "status": "pass",
+      "notes": "read-only command"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no JSON for `analytics sync status`, no --session flag",
+      "status": "pass",
+      "notes": "text lines only; no --session"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "8 subjects match <type>(<scope>): <subject>, but 4 are not imperative and no body references an issue/PR (git-workflow.md Commit Rules)"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "fixFor, worstLevel (contract.ts:106,113), sessionCollectionState (session.ts:159), createHealthCommand (command.ts:87) lack required JSDoc; analytics/index.ts already over 500 lines"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no secrets or credential logging; health JSON carries only closed reasons, target names and fix-table commands"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 21 findings (12 blocking: 4 critical — AC1 fix dropped at machine scope plus three partial spec requirements: exists() timeouts, mode-table readers, direct verdict() test; 2 decision_needed on gate faults and held derivation; 2 standards violations; 9 advisory), 0 deferred, 12 dismissed (code-review-dismissed.local.md). Confidence low: decision_needed items remain and reachability of CR-004, CR-008, CR-009 stayed unconfirmed.",
+    "confidence": "low",
+    "risk_flags": [
+      "security",
+      "breaking-change",
+      "data-contract",
+      "public-api"
+    ]
+  }
+}

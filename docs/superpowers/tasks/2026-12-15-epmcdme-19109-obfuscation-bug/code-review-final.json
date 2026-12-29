@@ -1,0 +1,187 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Fix-up for CR-001/002/003 approved by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001, CR-002, CR-003 fix-now; CR-004 accept"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up for CR-001/002/003 approved by user"
+    }
+  ],
+  "reviewed_head": "7d1b420a2b34f4ffb549d9d05de39fcbfd75ce0d",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Story AC 're-running setup adds version 2' is only partial: with global reduction on, the default 'keep' never versions an existing analytics-only project file (CR-001), and all three commit subjects carry the ticket key against git-workflow.md (CR-002). 4 findings (2 blocking, 2 advisory), 0 deferred, 6 dismissed (see code-review-dismissed.local.md); all four lenses and the standards audit ran and every candidate was reachability-checked.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/cli/commands/setup.ts",
+      "line": 595,
+      "title": "Keep choice leaves unversioned project file",
+      "problem": "Story AC 'Re-running setup on an analytics-only file without version adds \"version\": 2' is partial. Versioning lives only in writeProjectReductionFlag, which applyReductionChoice reaches for 'project'/'projectOnly'. When global reduction is on, reductionChoices (setup.ts:558-568) offers keep/off/projectOnly with default 'keep', and 'keep' returns at setup.ts:595-597 without touching the project file, so an analytics-only file written by an unreleased build stays unversioned.",
+      "impact": "Required acceptance criterion partially unmet: a user with global reduction on who re-runs setup keeps a committed project file that CLI 0.17.6-0.17.8 reject ('Unrecognized config format', failing hooks) for teammates; the only in-setup route to version it is 'projectOnly', which also turns global reduction off.",
+      "recommendation": "When the project reduction state is on and the project file is analytics-only without `version`, add `version: 2` on every non-off outcome of the step, including `keep` (e.g. call writeProjectReductionFlag(ctx.projectDir) or a version-only upgrade for that shape), so re-running setup with global reduction on fixes the file; add a setup test that re-runs the step with global on over an unversioned analytics-only project file.",
+      "status": "fixed",
+      "fix": {
+        "change": "setup Keep/On-for-all with this project on calls new addProjectConfigVersion, which adds version 2 to an unversioned analytics-only project file and says to commit it",
+        "test": "setup-reduction.test.ts 'Keep with this project on adds version 2 ...' and analytics-reduction-setting.test.ts 'addProjectConfigVersion'"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "git history (cabe67b2..HEAD)",
+      "title": "Ticket key in commit subjects",
+      "problem": "Violates git-workflow.md Anti-Patterns ('Ticket key in the commit subject when scope already conveys context' - reference it in the body footer). All three subjects (cbccb565, e7f71d59, 9ef62230) end with EPMCDME-19109; commitlint does not enforce this rule.",
+      "impact": "Commit-format is a documented project standard audited as blocking; the squash PR title derived from these subjects would land the same noise on main.",
+      "recommendation": "Drop EPMCDME-19109 from the commit subjects (or at least from the squash PR title that lands on main) and reference it in the commit body footer or PR description, per git-workflow.md Anti-Patterns.",
+      "status": "fixed",
+      "fix": {
+        "change": "Reworded cbccb565, e7f71d59, 9ef62230 (now b262fae4, c25ddfd7, 1d6ae475) to drop EPMCDME-19109 from subjects and add 'Refs: EPMCDME-19109' footer; fix commit 7d1b420a follows the same form",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/setup.ts",
+      "line": 637,
+      "title": "Off message hides that the file was deleted",
+      "problem": "removeProjectReductionFlag now deletes .codemie/codemie-cli.config.json when only `version` would remain (analytics-reduction-setting.ts:157-160), but turnOffReduction still prints 'Removed the setting from .codemie/codemie-cli.config.json' and the function reports nothing about the deletion.",
+      "impact": "Narrow: only the off path over a setup-written file; the user is told a setting was removed from a file that no longer exists and is not prompted to commit the deletion. Workaround: git status shows the deleted file.",
+      "recommendation": "Have removeProjectReductionFlag return whether it deleted the file and print 'Deleted .codemie/codemie-cli.config.json (commit the deletion)' in that case.",
+      "status": "fixed",
+      "fix": {
+        "change": "removeProjectReductionFlag returns true when it deleted the file; setup Off prints 'Deleted .codemie/codemie-cli.config.json (commit the deletion)'",
+        "test": "setup-reduction.test.ts 'Off says the project file was deleted ...' and analytics-reduction-setting.test.ts delete/keep return-value assertions"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/utils/analytics-reduction-setting.ts",
+      "line": 98,
+      "title": "Non-2 version left unversioned on analytics-only file",
+      "problem": "needsVersion returns false whenever any `version` key exists, so an analytics-only file with version 1, null or \"2\" keeps that value; the test 'keeps an existing non-2 version as it is' locks this in, while the doc comments say 0.17.6-0.17.8 need `version: 2`.",
+      "impact": "Narrow trigger: only a hand-written analytics-only project file with a non-2 version; setup never writes one. Such a file stays unreadable on CLI 0.17.6-0.17.8; workaround is editing the version to 2.",
+      "recommendation": "Question: is leaving a user-set non-2 version deliberate? If not, version any analytics-only file whose version !== 2 (and align docs/ARCHITECTURE-CONFIGURATION.md:26); if so, say so in the needsVersion comment.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "Project file setup tells the team to commit is written as {\"version\":2,\"analytics\":{\"promptReduction\":true}} so CLI 0.17.6+ reads it",
+      "status": "pass",
+      "notes": "writeProjectReductionFlag passes versionAnalyticsOnly; version spread first (analytics-reduction-setting.ts:107-127); asserted in tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Re-running setup on an analytics-only file without version adds \"version\": 2",
+      "status": "partial",
+      "notes": "writer versions it, but with global on the default 'keep' (setup.ts:595-597) writes nothing, so the unversioned file stays; no setup-level test"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Turning project reduction off does not leave a bare {\"version\":2} file behind",
+      "status": "pass",
+      "notes": "removeProjectReductionFlag deletes the file when only version would remain (analytics-reduction-setting.ts:157-160); tested"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Setup and the docs name the minimum CLI version for the team (0.17.6)",
+      "status": "pass",
+      "notes": "setup.ts:618 message and CONFIGURATION.md, PROXY-AND-ANALYTICS.md, ARCHITECTURE-CONFIGURATION.md name 0.17.6"
+    },
+    {
+      "kind": "story-ac",
+      "item": "The global config file keeps its current shape",
+      "status": "pass",
+      "notes": "writeGlobalReductionFlag calls writeFlag without versionAnalyticsOnly (analytics-reduction-setting.ts:166-168)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "3 subjects use allowed types (docs, fix) and the allowed scope analytics, are imperative and under 100 chars; all 3 append the ticket key EPMCDME-19109 to the subject, which git-workflow.md Anti-Patterns lists as noise to be moved to the body footer"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed source (src/utils/analytics-reduction-setting.ts 97-163, src/cli/commands/setup.ts:618) keeps .js @/ imports, camelCase/UPPER_SNAKE naming, JSDoc on exported functions that explains why, functions under 50 lines, unused destructured vars prefixed with _, ConfigurationError instead of generic Error; setup.ts console.log is the existing user-facing chalk output, not debug logging"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no secrets, credentials or attribution headers touched; the new deleteFile and version-2 write act only on the derived .codemie/codemie-cli.config.json path through writeFileAtomic/unlink, and no new log path exposes sensitive data"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Story AC 're-running setup adds version 2' is only partial: with global reduction on, the default 'keep' never versions an existing analytics-only project file (CR-001), and all three commit subjects carry the ticket key against git-workflow.md (CR-002). 4 findings (2 blocking, 2 advisory), 0 deferred, 6 dismissed (see code-review-dismissed.local.md); all four lenses and the standards audit ran and every candidate was reachability-checked.",
+    "confidence": "high",
+    "risk_flags": [
+      "breaking-change"
+    ]
+  }
+}

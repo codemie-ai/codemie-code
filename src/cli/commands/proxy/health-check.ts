@@ -10,6 +10,7 @@
  */
 import { logger } from '../../../utils/logger.js';
 import type { AnalyticsHealthReply } from '@/providers/plugins/sso/proxy/plugins/types.js';
+import { HEALTH_CHECK_HEADER } from '@/providers/plugins/sso/proxy/request-origin.js';
 
 export type ProxyHealthLevel = 'shallow' | 'deep';
 
@@ -35,6 +36,8 @@ export interface ProxyHealthOptions {
   host?: string;
   /** Pid of the daemon this check is about; when set, the reply's analytics field is read and trusted only if its pid matches */
   expectedPid?: number;
+  /** Marks the deep request as a health check, so an expired session answers 401 without opening a browser sign-in */
+  noSignIn?: boolean;
 }
 
 export const SHALLOW_TIMEOUT_MS = 1500;
@@ -56,10 +59,11 @@ async function fetchWithTimeout(
 
 /**
  * The shallow liveness request: `GET /health` of the proxy on `port`, localhost by default. Rejects when nothing
- * answers in time; the same deadline aborts a body read that stalls after the headers.
+ * answers within `timeoutMs` (the shallow deadline by default); the same deadline aborts a body read that stalls after
+ * the headers.
  */
-export function fetchProxyHealth(port: number, host = '127.0.0.1'): Promise<Response> {
-  return fetch(`http://${host}:${port}/health`, { method: 'GET', signal: AbortSignal.timeout(SHALLOW_TIMEOUT_MS) });
+export function fetchProxyHealth(port: number, host = '127.0.0.1', timeoutMs = SHALLOW_TIMEOUT_MS): Promise<Response> {
+  return fetch(`http://${host}:${port}/health`, { method: 'GET', signal: AbortSignal.timeout(timeoutMs) });
 }
 
 /**
@@ -121,10 +125,12 @@ export async function checkProxyHealth(
   }
 
   // 2. Deep: authenticated upstream call via the gateway
+  const headers: Record<string, string> = { Authorization: `Bearer ${opts.gatewayKey}` };
+  if (opts.noSignIn) headers[HEALTH_CHECK_HEADER] = '1';
   try {
     const res = await fetchWithTimeout(
       `${base}/v1/llm_models?include_all=true`,
-      { method: 'GET', headers: { Authorization: `Bearer ${opts.gatewayKey}` } },
+      { method: 'GET', headers },
       DEEP_TIMEOUT_MS
     );
     if (res.status === 401 || res.status === 403) {

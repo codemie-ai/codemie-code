@@ -1,0 +1,200 @@
+{
+  "schema": 1,
+  "ticket": "proxy-connect-ctrl-c-profile-list",
+  "generated": "2026-12-17T13:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 5,
+    "candidates": 6
+  },
+  "cases": [
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_001",
+      "title": "Reported steps: Ctrl+C at the connect profile list prints the message instead of exiting silently",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC-1",
+        "AC-2"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME and HOME",
+        "SSO profiles work (active) and prod, both pointing at an unroutable loopback address",
+        "no stored SSO login",
+        "proxy-connection.json records prod",
+        "no saved background destination"
+      ],
+      "steps": [
+        {
+          "action": "run codemie proxy connect --claude-otlp in a terminal",
+          "expected": "the list 'Which profile should connect use?' appears"
+        },
+        {
+          "action": "press Ctrl+C",
+          "expected": "'No profile was chosen. Nothing was changed.' is printed and the process exits with code 1"
+        },
+        {
+          "action": "compare files",
+          "expected": "proxy-connection.json is byte-identical, no background-destination.json, no proxy-daemon.json, HOME outside .codemie unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "terminal output, exit code and a before/after snapshot of CODEMIE_HOME and HOME",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "terminal flow driven through a pseudo-terminal against the built CLI"
+      }
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_002",
+      "title": "Ctrl+C at the list leaves the connection record and an existing Claude Code client config unchanged",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-2"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME and HOME",
+        "SSO profiles work (active) and prod, both pointing at an unroutable loopback address",
+        "no stored SSO login",
+        "proxy-connection.json records prod",
+        "no saved background destination (a saved destination keeps the recorded profile without showing the list)",
+        "a pre-existing ~/.claude/settings.json"
+      ],
+      "steps": [
+        {
+          "action": "run codemie proxy connect --claude-otlp in a terminal and wait for the list",
+          "expected": "the list appears"
+        },
+        {
+          "action": "press Ctrl+C",
+          "expected": "the message is printed, exit code 1"
+        },
+        {
+          "action": "compare files",
+          "expected": "proxy-connection.json and ~/.claude/settings.json are byte-identical; no background-destination.json or proxy-daemon.json is created; HOME is otherwise unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "byte comparison of the client config and record before and after, plus a HOME snapshot",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "terminal flow driven through a pseudo-terminal against the built CLI"
+      }
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_003",
+      "title": "Ctrl+C at the plain SSO profile list (no connection record) also prints the message",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-1",
+        "AC-4"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME and HOME",
+        "SSO profiles work (active) and prod, both pointing at an unroutable loopback address",
+        "no stored SSO login",
+        "no proxy-connection.json",
+        "no saved destination"
+      ],
+      "steps": [
+        {
+          "action": "run codemie proxy connect --claude-otlp in a terminal",
+          "expected": "the background-sessions profile list appears"
+        },
+        {
+          "action": "press Ctrl+C",
+          "expected": "'No profile was chosen. Nothing was changed.' is printed, exit code 1, no files created in CODEMIE_HOME other than logs"
+        }
+      ],
+      "verification": {
+        "approach": "terminal output, exit code and CODEMIE_HOME snapshot",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "terminal flow driven through a pseudo-terminal against the built CLI"
+      }
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_004",
+      "title": "Ctrl+C after moving the selection still chooses nothing",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC-1"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME and HOME",
+        "SSO profiles work (active) and prod, both pointing at an unroutable loopback address",
+        "no stored SSO login",
+        "proxy-connection.json records prod"
+      ],
+      "steps": [
+        {
+          "action": "run codemie proxy connect --claude-desktop in a terminal and wait for the list",
+          "expected": "the list appears"
+        },
+        {
+          "action": "press Down to select prod, then Ctrl+C",
+          "expected": "the message is printed, exit code 1, the record is unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "terminal output and exit code",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "terminal flow driven through a pseudo-terminal against the built CLI"
+      }
+    },
+    {
+      "id": "proxy-connect-ctrl-c-profile-list_TC_005",
+      "title": "Answering the list still proceeds and the process exits on its own after the prompt-scoped listener is removed",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-3"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME and HOME",
+        "SSO profiles work (active) and prod, both pointing at an unroutable loopback address",
+        "no stored SSO login",
+        "proxy-connection.json records prod"
+      ],
+      "steps": [
+        {
+          "action": "run codemie proxy connect --claude-otlp in a terminal and wait for the list",
+          "expected": "the list appears"
+        },
+        {
+          "action": "press Enter",
+          "expected": "connect uses work and stops at the SSO check ('No active CodeMie session for profile 'work'')"
+        },
+        {
+          "action": "wait for exit",
+          "expected": "the process exits with code 1 within 10 s (the keep-alive does not hold it open) and no 'No profile was chosen' line is printed"
+        }
+      ],
+      "verification": {
+        "approach": "terminal output, exit code and elapsed time to exit",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "terminal flow driven through a pseudo-terminal against the built CLI"
+      }
+    }
+  ]
+}

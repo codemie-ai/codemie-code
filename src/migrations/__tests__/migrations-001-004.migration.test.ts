@@ -220,4 +220,31 @@ describe('004-skills-assistants-top-level (pure migrate)', () => {
 
     expect(migration.migrate(config)).toBe(config);
   });
+
+  it('leaves an analytics-only config with no profiles key unchanged', async () => {
+    const { SkillsAssistantsTopLevelMigration } = await import('../004-skills-assistants-top-level.migration.js');
+    const migration = new SkillsAssistantsTopLevelMigration();
+
+    // The committed project file `codemie setup` writes: nothing to move, so no
+    // codemieSkills/codemieAssistants may be added to it.
+    const config: any = { version: 2, analytics: { promptReduction: true } };
+
+    const result = migration.migrate(config);
+
+    expect(result).toBe(config);
+    expect(result).toEqual({ version: 2, analytics: { promptReduction: true } });
+  });
+
+  it('leaves a config with an empty profiles map unchanged', async () => {
+    const { SkillsAssistantsTopLevelMigration } = await import('../004-skills-assistants-top-level.migration.js');
+    const migration = new SkillsAssistantsTopLevelMigration();
+
+    const config: any = { version: 2, profiles: {} };
+
+    const result = migration.migrate(config);
+
+    expect(result).toBe(config);
+    expect(result.codemieSkills).toBeUndefined();
+    expect(result.codemieAssistants).toBeUndefined();
+  });
 });

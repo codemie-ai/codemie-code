@@ -5,8 +5,7 @@
 
 import { readFileSync } from 'node:fs';
 import { CodeMieError } from '@/utils/errors.js';
-import { parseFilterDate } from '@/utils/date-filter.js';
-import { parseDuration } from '../date-args.js';
+import { invalidDurationMessage, invalidFilterDateMessage, parseDuration, parseFilterDate } from '@/utils/date-filter.js';
 import type { DispatchEvent, TokenUsage } from '../cost/types.js';
 import type { ReportMeta, ReportPayload, ReportSessionRecord } from '../report/types.js';
 import type { NamedInvocationStats } from '../types.js';
@@ -178,7 +177,7 @@ export function readExportFile(path: string): ReportPayload {
 export function parseViewDate(value: string, edge: 'from' | 'to'): number {
   const date = parseFilterDate(value, edge);
   if (!date) {
-    throw new ViewInputError(`Invalid --${edge} date "${value}" — use YYYY-MM-DD (a UTC day) or an ISO timestamp`);
+    throw new ViewInputError(invalidFilterDateMessage(edge, value));
   }
   return date.getTime();
 }
@@ -200,7 +199,7 @@ export function viewFilterFrom(options: ViewFilterOptions, now: number): ViewFil
   if (options.last) {
     const duration = parseDuration(options.last);
     if (!duration) {
-      throw new ViewInputError(`Invalid --last duration "${options.last}" — use a number and a unit, e.g. 7d, 24h, 30m`);
+      throw new ViewInputError(invalidDurationMessage(options.last));
     }
     filter.from = now - duration;
     filter.to = now;

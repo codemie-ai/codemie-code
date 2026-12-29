@@ -13,7 +13,7 @@ import { dirname, join } from 'path';
 import { homedir as osHomedir, userInfo } from 'os';
 import { access, mkdir, readdir, readFile, rm, writeFile } from 'fs/promises';
 
-import { exec as realExec } from '@/utils/exec.js';
+import { exec as realExec, type ExecResult } from '@/utils/exec.js';
 import { SyncSchedulerRegisterError, SyncSchedulerUnsupportedError } from '@/utils/errors.js';
 import { getCodemiePath } from '@/utils/paths.js';
 
@@ -23,7 +23,7 @@ import {
   systemdUnits,
   type JobCommand
 } from './generators.js';
-import { attempt, commandOutput, succeeded } from './exec.js';
+import { attempt, boundedOptions, commandOutput, isTimeout, succeeded } from './exec.js';
 import {
   existsWindows,
   queryWindows,
@@ -94,7 +94,8 @@ export interface RegisterResult {
   envWarning?: string;
 }
 
-export type JobState = 'enabled' | 'disabled';
+/** `unchecked`: the OS could not be asked (no user bus, timeout), unlike `disabled`, which the OS answered. */
+export type JobState = 'enabled' | 'disabled' | 'unchecked';
 
 /** Whether a scheduler task with a name exists, enabled or not. `unknown` means the check
  * itself failed, so the task may or may not be there. */
@@ -115,12 +116,15 @@ export interface Scheduler {
   preflight(): Promise<void>;
   register(cmd: JobCommand, at: string): Promise<RegisterResult>;
   unregister(): Promise<UnregisterResult>;
-  query(): Promise<JobState>;
-  /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. */
-  exists(): Promise<TaskPresence>;
+  /** Whether the job is enabled. Each OS call is bounded by `timeoutMs` when given (health, doctor, `sync status`):
+   * one that runs out is `unchecked`. Without it the call is unbounded, as the reinstall path needs. */
+  query(timeoutMs?: number): Promise<JobState>;
+  /** Whether a task with this name exists (enabled or disabled); errors yield `unknown`. Each OS call is bounded by
+   * `timeoutMs` when given: one that runs out is `unknown` too. */
+  exists(timeoutMs?: number): Promise<TaskPresence>;
   /** The command the registered job of this name runs; `null` when there is none, it cannot be read
-   * or does not parse. Never throws. */
-  command(): Promise<JobCommand | null>;
+   * or does not parse (or, with `timeoutMs`, its OS query runs out). Never throws. */
+  command(timeoutMs?: number): Promise<JobCommand | null>;
 }
 
 const SUPPORTED_PLATFORMS: readonly NodeJS.Platform[] = ['darwin', 'linux', 'win32'];
@@ -251,27 +255,42 @@ async function register(deps: SchedulerDeps, name: string, cmd: JobCommand, at: 
   }
 }
 
-async function queryDarwin(deps: SchedulerDeps, name: string): Promise<JobState> {
-  return (await succeeded(deps, 'launchctl', ['print', darwinDomainTarget(deps, name)])) ? 'enabled' : 'disabled';
-}
-
-async function queryLinux(deps: SchedulerDeps, name: string): Promise<JobState> {
+async function queryDarwin(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   try {
-    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)]);
-    return result.stdout.trim() === 'enabled' ? 'enabled' : 'disabled';
-  } catch {
-    return 'disabled';
+    return (await deps.exec('launchctl', ['print', darwinDomainTarget(deps, name)], boundedOptions(timeoutMs))).code === 0 ? 'enabled' : 'disabled';
+  } catch (err) {
+    return isTimeout(err) ? 'unchecked' : 'disabled';
   }
 }
 
-async function query(deps: SchedulerDeps, name: string): Promise<JobState> {
+/** `is-enabled` printed no unit state and no "not found": the user bus or systemd could not be reached. */
+const SYSTEMD_NOT_FOUND = /no such file|not[- ]found|does not exist/i;
+
+/** Whether `is-enabled` answered that the unit does not exist: newer systemd prints `not-found` on stdout. */
+function systemdNotFound(result: ExecResult): boolean {
+  return result.stdout.trim() === 'not-found' || SYSTEMD_NOT_FOUND.test(commandOutput(result));
+}
+
+async function queryLinux(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
+  try {
+    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)], boundedOptions(timeoutMs));
+    const state = result.stdout.trim();
+    if (state === 'enabled') return 'enabled';
+    if (SYSTEMD_KNOWN_STATES.has(state) || systemdNotFound(result)) return 'disabled';
+    return 'unchecked';
+  } catch {
+    return 'unchecked';
+  }
+}
+
+async function query(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<JobState> {
   switch (deps.platform) {
     case 'darwin':
-      return queryDarwin(deps, name);
+      return queryDarwin(deps, name, timeoutMs);
     case 'linux':
-      return queryLinux(deps, name);
+      return queryLinux(deps, name, timeoutMs);
     case 'win32':
-      return queryWindows(deps, name);
+      return queryWindows(deps, name, timeoutMs);
     default:
       return 'disabled';
   }
@@ -283,9 +302,9 @@ const SYSTEMD_KNOWN_STATES = new Set([
   'static', 'indirect', 'disabled', 'generated', 'transient', 'bad'
 ]);
 
-async function existsDarwin(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+async function existsDarwin(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<TaskPresence> {
   try {
-    if ((await deps.exec('launchctl', ['print', darwinDomainTarget(deps, name)])).code === 0) {
+    if ((await deps.exec('launchctl', ['print', darwinDomainTarget(deps, name)], boundedOptions(timeoutMs))).code === 0) {
       return 'present';
     }
     return (await deps.fs.exists(darwinPlistPath(deps, name))) ? 'present' : 'absent';
@@ -294,31 +313,32 @@ async function existsDarwin(deps: SchedulerDeps, name: string): Promise<TaskPres
   }
 }
 
-async function existsLinux(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+async function existsLinux(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<TaskPresence> {
   try {
     if ((await deps.fs.exists(linuxServicePath(deps, name))) || (await deps.fs.exists(linuxTimerPath(deps, name)))) {
       return 'present';
     }
-    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)]);
+    const options = boundedOptions(timeoutMs);
+    const result = await deps.exec('systemctl', ['--user', 'is-enabled', linuxTimerUnit(name)], options);
     if (result.code === 0 || SYSTEMD_KNOWN_STATES.has(result.stdout.trim())) {
       return 'present';
     }
-    if (!/no such file|not found|does not exist/i.test(commandOutput(result))) return 'unknown';
+    if (!systemdNotFound(result)) return 'unknown';
     // A timer with no unit file can still be running.
-    return (await succeeded(deps, 'systemctl', ['--user', 'is-active', linuxTimerUnit(name)])) ? 'present' : 'absent';
+    return (await succeeded(deps, 'systemctl', ['--user', 'is-active', linuxTimerUnit(name)], options)) ? 'present' : 'absent';
   } catch {
     return 'unknown';
   }
 }
 
-async function exists(deps: SchedulerDeps, name: string): Promise<TaskPresence> {
+async function exists(deps: SchedulerDeps, name: string, timeoutMs?: number): Promise<TaskPresence> {
   switch (deps.platform) {
     case 'darwin':
-      return existsDarwin(deps, name);
+      return existsDarwin(deps, name, timeoutMs);
     case 'linux':
-      return existsLinux(deps, name);
+      return existsLinux(deps, name, timeoutMs);
     case 'win32':
-      return existsWindows(deps, name);
+      return existsWindows(deps, name, timeoutMs);
     default:
       return 'unknown';
   }
@@ -389,9 +409,9 @@ export function createScheduler(deps: SchedulerDeps, name: string): Scheduler {
     preflight: () => preflight(deps),
     register: (cmd: JobCommand, at: string) => register(deps, name, cmd, at),
     unregister: () => unregister(deps, name),
-    query: () => query(deps, name),
-    exists: () => exists(deps, name),
-    command: () => commandOf(deps, name)
+    query: (timeoutMs?: number) => query(deps, name, timeoutMs),
+    exists: (timeoutMs?: number) => exists(deps, name, timeoutMs),
+    command: (timeoutMs?: number) => commandOf(deps, name, timeoutMs)
   };
 }
 

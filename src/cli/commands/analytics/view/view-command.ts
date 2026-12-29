@@ -5,6 +5,9 @@
  *
  * Machine output: JSON on stdout (or `-o`), no prompts, no colours. A problem is one `✗ …` line
  * on stderr and exit code 1.
+ *
+ * Privacy follows `codemie analytics`: a session whose project opted in to prompt reduction is reduced
+ * in every output unless `--unreduced` is given; `--redact` applies to the others.
  */
 
 import { Command, Option } from 'commander';
@@ -12,7 +15,7 @@ import { mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { logger } from '@/utils/logger.js';
 import { generateReport } from '../report/report-generator.js';
-import { REDACTED_PROJECT_FILTER, redactPayload } from '../report/redact.js';
+import { REDACTED_PROJECT_FILTER, redactPayloadPerSession } from '../report/redact.js';
 import type { AgentCoverage } from '../cost/types.js';
 import type { ReportPayload, ReportSessionRecord } from '../report/types.js';
 import { ViewInputError, readExportFile, viewFilterFrom, type ViewFilterOptions } from './input.js';
@@ -29,6 +32,8 @@ interface ViewOptions extends ViewFilterOptions {
   output?: string;
   /** `--redact`: honoured as `codemie analytics --redact` honours it. */
   redact?: boolean;
+  /** `--unreduced`: shows full fields of sessions with prompt reduction on, as `codemie analytics --unreduced` does. */
+  unreduced?: boolean;
   /** `analytics` options that mean nothing for an export file; rejected, typed before or after `view`. */
   open?: boolean;
   verbose?: boolean;
@@ -56,6 +61,7 @@ export function createViewCommand(): Command {
     .option('--export <format>', 'summary (JSON) or html', 'summary')
     .option('-o, --output <path>', 'Write to this file instead of stdout (required for html)')
     .option('--redact', 'Omit prompt text (session titles) and absolute paths, as `codemie analytics --redact` does')
+    .option('--unreduced', 'Show full fields of sessions with prompt reduction on, as `codemie analytics --unreduced` does')
     // The root program and `analytics` both parse positional options, so every option typed after
     // `view` reaches `view` alone: it declares the `analytics` options it honours (above) and,
     // hidden, those it rejects in runView (--open, -v, --include-external). Options typed before
@@ -64,10 +70,10 @@ export function createViewCommand(): Command {
     .addOption(new Option('--open').hideHelp())
     .addOption(new Option('-v, --verbose').hideHelp())
     .addOption(new Option('--include-external [policy]').hideHelp())
-    .action((_options: ViewOptions, command: Command) => runView(command.optsWithGlobals() as ViewOptions));
+    .action(async (_options: ViewOptions, command: Command) => runView(command.optsWithGlobals() as ViewOptions));
 }
 
-function runView(options: ViewOptions): void {
+async function runView(options: ViewOptions): Promise<void> {
   // A removed `analytics` flag (--report …) given after `view` already wrote its one stderr line
   // and set the exit code while commander parsed it: fail without printing a summary.
   if (process.exitCode) return;
@@ -97,15 +103,15 @@ function runView(options: ViewOptions): void {
       if (!session) {
         throw new ViewInputError(`No session "${options.session}" in ${options.input}`);
       }
-      const shown = options.redact ? redactPayload({ meta: payload.meta, sessions: [session] }).sessions[0] : session;
-      const detail: SessionDetail = { schema: SESSION_SCHEMA, session: shown, trace: buildTrace(session) };
+      const shown = (await privatePayload({ meta: payload.meta, sessions: [session] }, options)).sessions[0];
+      const detail: SessionDetail = { schema: SESSION_SCHEMA, session: shown, trace: buildTrace(shown) };
       writeOutput(`${JSON.stringify(detail, null, 2)}\n`, options.output);
     } else if (format === 'html') {
       const sessions = filterRecords(payload.sessions, filter);
       const report = reportPayloadFor(payload, sessions, options, filter, now);
-      generateReport(options.redact ? redactPayload(report) : report, options.output!);
+      generateReport(await privatePayload(report, options), options.output!);
     } else {
-      writeOutput(`${JSON.stringify(summaryFor(payload, filter, options, now), null, 2)}\n`, options.output);
+      writeOutput(`${JSON.stringify(await summaryFor(payload, filter, options, now), null, 2)}\n`, options.output);
     }
   } catch (error) {
     if (!(error instanceof ViewInputError)) {
@@ -125,16 +131,23 @@ function isDirectory(path: string): boolean {
   }
 }
 
+/** The payload as `codemie analytics` would show it: each session reduced, redacted or as it is. */
+function privatePayload(payload: ReportPayload, options: ViewOptions): Promise<ReportPayload> {
+  return redactPayloadPerSession(payload, { redact: options.redact, unreduced: options.unreduced });
+}
+
 /**
- * The summary, or with --redact the summary of the redacted sessions (no titles, project folder
- * names only, as `redactPayload` leaves them). --project is matched on the full paths first.
+ * The summary, or, when any session is reduced or redacted, the summary of those sessions as
+ * `privatePayload` leaves them (no titles, project folder names only). --project is matched on the
+ * full paths first.
  */
-function summaryFor(payload: ReportPayload, filter: ViewFilter, options: ViewOptions, now: number): AnalyticsSummary {
+async function summaryFor(payload: ReportPayload, filter: ViewFilter, options: ViewOptions, now: number): Promise<AnalyticsSummary> {
   const opts = { compare: Boolean(options.compare), now };
-  if (!options.redact) return buildSummary(payload, filter, opts);
   const { project, ...rest } = filter;
   const scoped = project ? { ...payload, sessions: filterRecords(payload.sessions, { project }) } : payload;
-  const summary = buildSummary(redactPayload(scoped), rest, opts);
+  const shown = await privatePayload(scoped, options);
+  if (shown === scoped) return buildSummary(payload, filter, opts);
+  const summary = buildSummary(shown, rest, opts);
   return project ? { ...summary, filter: { ...summary.filter, project: REDACTED_PROJECT_FILTER } } : summary;
 }
 

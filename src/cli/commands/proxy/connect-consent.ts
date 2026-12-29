@@ -172,6 +172,7 @@ async function applyRefusal(key: AnswerKey): Promise<boolean> {
  * from the old one's state before this returns. Answers whether every held session the "no" covers is stopped: after
  * a false a later yes may still release one. Throws when the answer cannot be written, and on the replacement path when
  * the daemon lock times out or the daemon cannot be stopped (nothing stored then) or started again.
+ * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function refuseConsent(key: AnswerKey): Promise<boolean> {
   if (!(await olderDaemonState())) {

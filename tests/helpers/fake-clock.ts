@@ -23,6 +23,9 @@ export async function onFakeClock<T>(work: () => Promise<T>, hold?: { while: () 
   try {
     let finished = false;
     const run = work().finally(() => { finished = true; });
+    // A rejecting `work` settles while the clock still runs, before `await run` below: mark it handled meanwhile.
+    // The rejection still reaches the caller through `await run`.
+    run.catch(() => {});
     let heldMs = 0;
     let last = realNow();
     // Only advances count against the 2000-step budget; a hold is bounded by `maxRealMs` instead.

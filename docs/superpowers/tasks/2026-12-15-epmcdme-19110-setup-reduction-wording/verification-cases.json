@@ -1,0 +1,108 @@
+{
+  "schema": 1,
+  "ticket": "setup-reduction-wording",
+  "generated": "2026-12-15T14:30:00Z",
+  "budget": { "cap": 15, "planned": 7, "candidates": 8 },
+  "cases": [
+    {
+      "id": "setup-reduction-wording_TC_001",
+      "title": "Global on, project without own setting: Current line says the global setting applies",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [],
+      "preconditions": ["global config has analytics.promptReduction true", "project p1 has no analytics setting", "isolated temporary CODEMIE_HOME and project dir; stdin closed so the prompt is skipped and nothing is written"],
+      "steps": [
+        { "action": "run the Analytics privacy step from p1", "expected": "output contains 'Current: on for all projects, including this one (p1)'" },
+        { "action": "read the Current line", "expected": "it does not contain 'this project (p1) off' and has no 'own setting' suffix" }
+      ],
+      "verification": { "approach": "Call runAnalyticsReductionStep from the built dist in a throwaway script and assert the printed Current line (plan wording).", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "setup-reduction-wording_TC_002",
+      "title": "Global on, project with own promptReduction true: own-setting note kept",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["global on", "project config has analytics.promptReduction true", "isolated temporary CODEMIE_HOME and project dir; stdin closed"],
+      "steps": [
+        { "action": "run the step from the project", "expected": "Current line ends with ', including this one (p1) · this project also has its own setting'" }
+      ],
+      "verification": { "approach": "Assert the printed Current line from the diff's ownSetting branch.", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "setup-reduction-wording_TC_003",
+      "title": "Global on, malformed project config: unreadable note shown",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["global on", "project config is invalid JSON", "isolated temporary CODEMIE_HOME and project dir; stdin closed"],
+      "steps": [
+        { "action": "run the step from the project", "expected": "Current line ends with \"· this project's setting could not be read\"" },
+        { "action": "repeat with analytics.promptReduction set to a non-boolean", "expected": "the same unreadable note is shown" }
+      ],
+      "verification": { "approach": "Assert the printed Current line for the unreadable branch (also closes advisory CR-001 of the code review).", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "setup-reduction-wording_TC_004",
+      "title": "Project root resolves to the global config: line unchanged",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["global on", "the project dir's .codemie/codemie-cli.config.json is the global config (CODEMIE_HOME points there)", "isolated temporary dirs; stdin closed"],
+      "steps": [
+        { "action": "run the step from that dir", "expected": "output is exactly 'Current: on for all projects' plus the 'no project setting of its own' hint, with no 'including this one'" }
+      ],
+      "verification": { "approach": "Assert the printed lines for the projectIsGlobal branch.", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "setup-reduction-wording_TC_005",
+      "title": "Global off, project off: unchanged wording",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["global config missing or promptReduction false", "project has no setting", "isolated temporary dirs; stdin closed"],
+      "steps": [
+        { "action": "run the step from p1", "expected": "Current line is 'Current: global off · this project (p1) off'" }
+      ],
+      "verification": { "approach": "Assert the global-off branch is unchanged.", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "setup-reduction-wording_TC_006",
+      "title": "Global off, project on: unchanged wording",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["global off", "project config has analytics.promptReduction true", "isolated temporary dirs; stdin closed"],
+      "steps": [
+        { "action": "run the step from p1", "expected": "Current line is 'Current: global off · this project (p1) on'" }
+      ],
+      "verification": { "approach": "Assert the global-off project-on branch is unchanged.", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "setup-reduction-wording_TC_007",
+      "title": "Global off, project config is the global config: unchanged wording",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["global off", "project config path equals the global config path", "isolated temporary dirs; stdin closed"],
+      "steps": [
+        { "action": "run the step from that dir", "expected": "Current line is 'Current: global off' plus the 'no project setting of its own' hint" }
+      ],
+      "verification": { "approach": "Assert the global-off projectIsGlobal branch is unchanged.", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    }
+  ]
+}

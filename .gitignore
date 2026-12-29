@@ -81,6 +81,10 @@ docs/superpowers/runs/
 # One shape-based rule per run root, instead of a line per filename.
 docs/superpowers/tasks/*/**/*.local.*
 docs/superpowers/qa-tasks/*/**/*.local.*
+# Directories with a `.local` marker (evidence, dynamic tests, fact top-ups) and subagent task reports.
+docs/superpowers/tasks/*/**/*.local/
+docs/superpowers/qa-tasks/*/**/*.local/
+docs/superpowers/tasks/*/task-*-report.md
 .claude/settings.local.json
 .superpowers
 /.rtk/

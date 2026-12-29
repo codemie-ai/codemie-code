@@ -12,7 +12,9 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { maskOtlpJson } from './otlp-json-masking.js';
 import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
 import { claimSessionDestination } from './otlp-spool/session-destination.js';
-import { appendSpool } from './otlp-spool/spool-io.js';
+import { appendNativeTelemetry, appendSpool } from './otlp-spool/spool-io.js';
+import { hookEventReduced } from './otlp-spool/session-project.js';
+import { noteJsonRequestSeen, noteProtobufDropped } from './otlp-spool/protobuf-drop.js';
 import type { OtlpHookBatchRequest, OtlpHookSpoolData } from './otlp.plugin.js';
 import type { PendingFields } from '@/agents/core/evidence/owner-pending.js';
 
@@ -354,6 +356,7 @@ class SpoolIntake implements OtlpIntake {
       await this.inSessionSegment(sessionId, async () => {
         await appendSpool(sessionId, 'hooks', lines.join('\n') + '\n', this.parts.projectNamesOf(written), {
           skipIf: this.parts.skipHooksWrite?.(sessionId, batch.agentName, batch.hookEvents),
+          reduced: written.some((event) => hookEventReduced(event)),
         });
         try {
           await this.parts.afterHooksWrite(sessionId, batch.agentName, batch.hookEvents);
@@ -408,6 +411,7 @@ class SpoolIntake implements OtlpIntake {
     res: ServerResponse,
     signal: 'logs' | 'metrics' | 'traces'
   ): Promise<true> {
+    noteJsonRequestSeen();
     const text = body.toString('utf8');
     const jsonMatch = UUID_V4_RE.exec(text);
     const sessionId = jsonMatch ? jsonMatch[0] : '';
@@ -430,7 +434,7 @@ class SpoolIntake implements OtlpIntake {
       const masked = maskOtlpJson(parsed);
       const lines = this.parts.splitJsonBySession ? sessionLines(masked, signal, sessionId) : [[sessionId, JSON.stringify(masked)]];
       for (const [lineSession, line] of lines) {
-        await this.inSessionSegment(lineSession, () => appendSpool(lineSession, OTEL_JSON_STREAM_BY_SIGNAL[signal], line + '\n'));
+        await this.inSessionSegment(lineSession, () => appendNativeTelemetry(lineSession, OTEL_JSON_STREAM_BY_SIGNAL[signal], line + '\n'));
       }
     } catch (err) {
       // Masking is the guarantee this path exists for: a parse/mask/spool failure drops
@@ -467,7 +471,11 @@ class SpoolIntake implements OtlpIntake {
     }
 
     try {
-      await this.inSessionSegment(sessionId, () => appendSpool(sessionId, signal, bytes));
+      // A session whose hook decided reduction sends no protobuf: it is never decoded, so it cannot be reduced. One whose
+      // decision is not bound yet is held where older CLIs do not read, and dropped or stored once a hook decides.
+      const stored = await this.inSessionSegment(sessionId, () => appendNativeTelemetry(sessionId, signal, bytes));
+      // Only the reduction-on drop asks for JSON; a drop at the hold cap (`over-cap`) is recorded and warned of in the spool.
+      if (stored === 'dropped') noteProtobufDropped();
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       logger.warn(`[otlp-ingest] ${signal} disk write error`, ...sanitizeLogArgs({ sessionId, err: msg }));

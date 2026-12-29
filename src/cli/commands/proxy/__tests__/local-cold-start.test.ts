@@ -6,9 +6,13 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { spawn, type ChildProcess } from 'node:child_process';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, writeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// A start that never comes up polls out the daemon's 5 s readiness deadline: those runs go on a fake clock
+import { onFakeClock } from '../../../../../tests/helpers/fake-clock.js';
 
 // The process spawn is the boundary: a stand-in writes the state a local daemon writes once it is up.
 vi.mock('@/utils/processes.js', async (importOriginal) => ({
@@ -218,7 +222,7 @@ describe('a failed local start', () => {
     await childFailsWith('[proxy-daemon] starting\n[proxy-daemon] Invalid --port value: abc\n');
     const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
 
-    await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow('Daemon failed to start within 5 seconds');
+    await expect(onFakeClock(() => ensureLocalOtlpProxy(async () => true))).rejects.toThrow('Daemon failed to start within 5 seconds');
 
     expect(record()).toEqual({
       at: expect.any(String),
@@ -238,7 +242,7 @@ describe('a failed local start', () => {
     }) as unknown as typeof spawnDetached);
     const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
 
-    await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow('Daemon failed to start within 5 seconds');
+    await expect(onFakeClock(() => ensureLocalOtlpProxy(async () => true))).rejects.toThrow('Daemon failed to start within 5 seconds');
 
     expect(record()).toEqual({
       at: expect.any(String),
@@ -258,7 +262,7 @@ describe('a failed local start', () => {
       }) as unknown as typeof spawnDetached);
       const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
 
-      await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow('Daemon failed to start within 5 seconds');
+      await expect(onFakeClock(() => ensureLocalOtlpProxy(async () => true))).rejects.toThrow('Daemon failed to start within 5 seconds');
 
       expect(seen.opened).toHaveLength(1);
       // A closed FileHandle answers fd -1.
@@ -280,7 +284,7 @@ describe('a failed local start', () => {
       await childFailsWith('[proxy-daemon] Invalid --port value: abc\n');
       const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
 
-      await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow('Daemon failed to start within 5 seconds');
+      await expect(onFakeClock(() => ensureLocalOtlpProxy(async () => true))).rejects.toThrow('Daemon failed to start within 5 seconds');
 
       expect(record()).toEqual({
         at: expect.any(String),
@@ -296,7 +300,7 @@ describe('a failed local start', () => {
     await childFailsWith('file:///dist/bin/proxy-daemon.js:12\n  foo();\n  ^\n\nTypeError: foo is not a function\n    at file:///dist/bin/proxy-daemon.js:12:3\n');
     const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
 
-    await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow('Daemon failed to start within 5 seconds');
+    await expect(onFakeClock(() => ensureLocalOtlpProxy(async () => true))).rejects.toThrow('Daemon failed to start within 5 seconds');
 
     expect(record().reason).toBe('TypeError: foo is not a function');
   });
@@ -359,5 +363,59 @@ describe('a failed local start', () => {
 
     expect(spawned).toHaveLength(1);
     expect(existsSync(recordFile())).toBe(false);
+  });
+});
+
+describe('the stop before a local start, on Windows, with a not-proven stop of a live local daemon of an older CLI recorded a moment ago', () => {
+  const hostPlatform = process.platform;
+  /** The stand-in's `/health`, answering its pid on its port, so a stop that asks proves it; the requests it got. */
+  let health: Server;
+  let healthHits: number;
+  let port: number;
+  let stale: ChildProcess;
+  let replay: string;
+
+  beforeEach(async () => {
+    stale = sleeper();
+    healthHits = 0;
+    health = createServer((_req, res) => {
+      healthHits++;
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', port, pid: stale.pid }));
+    });
+    await new Promise<void>((resolve) => health.listen(0, '127.0.0.1', resolve));
+    port = (health.address() as AddressInfo).port;
+    writeFileSync(stateFile(), JSON.stringify(localState(stale.pid!, { version: '0.0.1', port, url: `http://127.0.0.1:${port}` })));
+    const at = new Date().toISOString();
+    writeFileSync(join(home, 'proxy-daemon-unproven.json'), JSON.stringify({
+      pid: stale.pid, port, startedAt: 'x', at, cause: `no answer on port ${port} within 5 s`,
+    }));
+    replay = `the process at pid ${stale.pid} could not be confirmed as the proxy daemon (no answer on port ${port} within 5 s, at ${at})`;
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+  });
+
+  afterEach(async () => {
+    Object.defineProperty(process, 'platform', { value: hostPlatform });
+    health.closeAllConnections();
+    await new Promise<void>((resolve) => health.close(() => resolve()));
+  });
+
+  it('the hook throws from the record: no /health asked, nothing started, the state kept', async () => {
+    const { ensureLocalOtlpProxy } = await import('../local-daemon.js');
+
+    await expect(ensureLocalOtlpProxy(async () => true)).rejects.toThrow(replay);
+
+    expect(healthHits).toBe(0);
+    expect(spawned).toEqual([]);
+    expect(JSON.parse(readFileSync(stateFile(), 'utf-8'))).toMatchObject({ pid: stale.pid });
+  });
+
+  it('`proxy start` asks /health, proves the daemon and replaces it', async () => {
+    const { startLocalDaemon } = await import('../local-daemon.js');
+
+    await startLocalDaemon();
+
+    expect(healthHits).toBeGreaterThan(0);
+    expect(spawned).toHaveLength(1);
   });
 });

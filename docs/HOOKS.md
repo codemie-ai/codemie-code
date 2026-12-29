@@ -584,6 +584,8 @@ Claude Code OTel telemetry is still exported globally, so untracked sessions rea
 
 A Claude Desktop Cowork session runs no CodeMie hook. The proxy daemon builds its plugin events from the session's transcript and writes them into the spool's `hooks` stream itself, so the session is sent without the hook-time allowlist; `codemie proxy analytics disable` and the excluded folders still apply to it.
 
+Hooks-only sessions from agents that do not emit OTEL (not in `OTEL_EXPECTING_AGENT_NAMES`, e.g. `copilot-cli-otlp`) are forwarded on the first tick instead of waiting for OTEL; `claude-code-otlp` hooks-only sessions still wait. See [ARCHITECTURE-PROXY.md](ARCHITECTURE-PROXY.md#614-claude-code-otlp-per-project-allowlist).
+
 ## Environment Variables
 
 Hooks have access to the following environment variables:

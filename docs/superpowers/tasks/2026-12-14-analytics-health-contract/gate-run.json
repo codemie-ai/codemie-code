@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "branch": "feat/analytics-health-contract",
+  "head": "268481fdc99acbdb62058e85d3d16c17b0bc39b8",
+  "runner": "npm",
+  "started_at": "2026-12-14T21:18:26Z",
+  "completed_at": "2026-12-14T21:26:54Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {"id": "license-check", "source": "guide", "status": "PASS", "duration_ms": 1049, "command": "npm run license-check", "exit_code": 0, "notes": "script checks dependency licenses, not Apache-2.0 source headers as the guide describes"},
+    {"id": "lint", "source": "guide", "status": "PASS", "duration_ms": 3420, "command": "npm run lint", "exit_code": 0},
+    {"id": "typecheck", "source": "guide", "status": "PASS", "duration_ms": 3786, "command": "npm run typecheck", "exit_code": 0},
+    {"id": "build", "source": "guide", "status": "PASS", "duration_ms": 6579, "command": "npm run build", "exit_code": 0},
+    {"id": "unit", "source": "guide", "status": "PASS", "duration_ms": 176038, "command": "npx vitest run --project unit", "exit_code": 0, "notes": "843 files passed; 16338 tests passed, 13 skipped"},
+    {"id": "integration", "source": "guide", "status": "PASS", "duration_ms": 53559, "command": "npx vitest run --project cli", "exit_code": 0, "notes": "68 files passed, 3 skipped; 541 tests passed, 37 skipped"},
+    {"id": "secrets", "source": "guide", "status": "SKIPPED", "duration_ms": 761, "command": "npm run validate:secrets", "exit_code": 0, "notes": "self-skip: 'No staged changes to scan' (script scans only staged changes); branch diff is covered by secrets-branch gate; CI reusable-secrets-detection still runs"},
+    {"id": "commitlint-last", "source": "guide", "status": "PASS", "duration_ms": 348, "command": "npm run commitlint:last", "exit_code": 0},
+    {"id": "pre-commit-aggregate", "source": "guide", "status": "PASS", "duration_ms": 6830, "command": "npm run check:pre-commit", "exit_code": 0},
+    {"id": "full-ci", "source": "guide", "status": "PASS", "duration_ms": 254582, "command": "npm run ci", "exit_code": 0, "notes": "npm run ci also runs prices:check, which the guide's Full CI description omits"},
+    {"id": "commitlint-range", "source": "hook", "status": "PASS", "duration_ms": 431, "command": "npx --no -- commitlint --from 17f774132f05a1af090ffdadadbc1396a76adaac --to HEAD", "exit_code": 0, "notes": "commit-msg hook applied to all 10 branch commits"},
+    {"id": "secrets-branch", "source": "ci", "status": "PASS", "duration_ms": 787, "command": "git diff 17f774132f05a1af090ffdadadbc1396a76adaac...HEAD | docker run --rm -i -v $PWD/.gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --verbose --config=/gitleaks.toml", "exit_code": 0, "notes": "gitleaks: 'no leaks found' (~176 KB scanned); approximates CI reusable-secrets-detection workflow"}
+  ],
+  "failures": {}
+}

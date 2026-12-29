@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "generated": "2026-12-17T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 2, "label": "S" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 2, "label": "S" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 11,
+  "size": "S",
+  "band_range": "10-14",
+  "files_changed": 3,
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "promptForProfile now races the inquirer list against a prompt-scoped process SIGINT listener with a ref'd keep-alive timer, both removed in finally. The closest precedent is the cloud-provider-conflict prompt, but process-level signal handling and event-loop lifetime are subtle and needed a dedicated PTY integration test and a stubbed process.kill unit test (error-path assertions). That puts it above a copy-and-adapt S." },
+    { "dimension": "requirements_clarity", "reason": "The defect and the expected outcome (stop with the existing 'No profile was chosen. Nothing was changed.' error) were clear and already encoded as it.fails tests. One scope question was resolved: profile list only, with confirmReplace, askConfirm and analytics left unchanged." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

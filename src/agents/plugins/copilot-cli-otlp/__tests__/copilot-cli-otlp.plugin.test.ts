@@ -1,6 +1,7 @@
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
 import { getCopilotSessionStateRoot } from '../../copilot-cli/copilot-cli.paths.js';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import { createHash } from 'node:crypto';
 const backendPolicy = new BackendPolicy();
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -23,6 +24,7 @@ import { ensureCodeMieSsoAuth } from '@/providers/plugins/sso/sso.auth-gate.js';
 import { resolveHookAuthProfile } from '@/agents/core/hook-auth-profile.js';
 import { logger } from '@/utils/logger.js';
 import { evaluateCopilotAnalyticsGate } from '@/agents/core/copilot-analytics-gate.js';
+import { resetEventKeyCache } from '@/agents/core/analytics-event-key.js';
 import { CopilotCliOtlpPlugin } from '../copilot-cli-otlp.plugin.js';
 import { readSessionState, toolsStatePath } from '../copilot-cli-otlp.state.js';
 
@@ -663,6 +665,34 @@ describe('CopilotCliOtlpPlugin sessionEnd without a session', () => {
   });
 });
 
+describe('CopilotCliOtlpPlugin.buildEventId under prompt reduction', () => {
+  const plugin = new CopilotCliOtlpPlugin();
+  const build = (reduced: boolean): string =>
+    (plugin as unknown as {
+      buildEventId(e: Record<string, unknown>, p: Record<string, unknown>, t: string, o: { reduced: boolean }): string;
+    }).buildEventId({ type: 'agent.x', session_id: 'sid-1' }, { prompt: 'hello' }, '2026-01-02T03:04:05.000Z', { reduced });
+
+  beforeEach(() => {
+    resetEventKeyCache();
+  });
+
+  it('keys the id when reduced, differently from the unreduced id', () => {
+    expect(build(true)).not.toBe(build(false));
+    expect(build(true)).toMatch(/^agent\.x:sid-1:[0-9a-f]{64}$/);
+  });
+
+  it('is stable across calls when reduced', () => {
+    expect(build(true)).toBe(build(true));
+  });
+
+  it('keeps the unreduced id as the plain SHA-256 of the content', () => {
+    const digest = createHash('sha256')
+      .update(JSON.stringify({ prompt: 'hello', timestamp: '2026-01-02T03:04:05.000Z' }))
+      .digest('hex');
+    expect(build(false)).toBe(`agent.x:sid-1:${digest}`);
+  });
+});
+
 describe('CopilotCliOtlpPlugin byFilter of an untracked hook', () => {
   const plugin = new CopilotCliOtlpPlugin();
   const ensureOtlpProxy = vi.fn(async () => {});
@@ -693,5 +723,22 @@ describe('CopilotCliOtlpPlugin byFilter of an untracked hook', () => {
     vi.mocked(evaluateCopilotAnalyticsGate).mockResolvedValue({ tracked: false, reason: 'scope-disabled' });
 
     await expect(byFilter()).resolves.toBe(false);
+  });
+});
+
+describe('CopilotCliOtlpPlugin names with a space in a reduced session (EPMCDME-19112)', () => {
+  const reduce = (type: string): Record<string, unknown> => {
+    const plugin = new CopilotCliOtlpPlugin() as unknown as {
+      buildEvent(e: Record<string, unknown>, ctx: Record<string, unknown>): Record<string, unknown>;
+    };
+    const ctx = { cwd: '/repo', hookTime: new Date(0), commonFields: {}, agentFields: {}, reduced: true };
+    const out = plugin.buildEvent({ type, session_id: 'sid-1', agent_type: 'my reviewer', skill_name: 'my skill' }, ctx);
+    return { agent_type: out['agent_type'], skill_name: out['skill_name'] };
+  };
+
+  it('keeps the names Copilot proved real', () => {
+    expect(reduce('agent.subagent.start')).toEqual({ agent_type: 'my reviewer', skill_name: 'REDACTED:SKILL-NAME' });
+    expect(reduce('agent.tool.start')).toEqual({ agent_type: 'my reviewer', skill_name: 'REDACTED:SKILL-NAME' });
+    expect(reduce('agent.tool.end')).toEqual({ agent_type: 'my reviewer', skill_name: 'my skill' });
   });
 });

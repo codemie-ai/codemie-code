@@ -76,9 +76,11 @@ describe('CodexAcpPluginMetadata', () => {
         base_url: 'https://proxy.example.com',
         env_key: 'CODEMIE_API_KEY',
         wire_api: 'responses',
+        stream_max_retries: 40,
+        request_max_retries: 40,
       });
       expect(config.model).toBe('gpt-5.5');
-      expect(config.max_output_tokens).toBe(16384);
+      expect(config.model_verbosity).toBe('medium');
     });
 
     it('leaves CODEX_CONFIG untouched when the API key is the ollama placeholder and provider is not ollama', async () => {
@@ -102,7 +104,7 @@ describe('CodexAcpPluginMetadata', () => {
       expect(config.model_provider).toBe('codemie');
     });
 
-    it('sets max_output_tokens to 128000 for GPT-6/5.6-family models', async () => {
+    it('sets no top-level keys that codex >= 0.175 rejects as unknown', async () => {
       const result = await callBeforeRun({
         CODEMIE_API_KEY: 'sk-test',
         CODEMIE_BASE_URL: 'https://proxy.example.com',
@@ -110,7 +112,9 @@ describe('CodexAcpPluginMetadata', () => {
       });
 
       const config = JSON.parse(result.CODEX_CONFIG!);
-      expect(config.max_output_tokens).toBe(128000);
+      expect(config).not.toHaveProperty('stream_max_retries');
+      expect(config).not.toHaveProperty('request_max_retries');
+      expect(config).not.toHaveProperty('max_output_tokens');
     });
 
     it('merges with a pre-existing CODEX_CONFIG rather than overwriting it', async () => {

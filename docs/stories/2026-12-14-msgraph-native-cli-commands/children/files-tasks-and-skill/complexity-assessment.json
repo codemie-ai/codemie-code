@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "On top of the existing codemie msgraph foundation, add drive (upload sessions >4 MB, safe downloads), sharepoint, onenote, planner and todo command groups at parity with msgraph.js, then migrate the bundled msgraph skill (SKILL.md/README rewrite, remove msgraph.js and its runner, replace six script-based integration tests and the sync-plugin fixture).",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 22,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Five new command groups (drive, sharepoint, onenote, planner, todo) under the msgraph CLI family, each with its own Graph endpoints and curated output shapes, plus the Claude plugin msgraph skill content (SKILL.md, README, plugin manifest), the integration-test harness and the sync-plugin fixture. Base L (one subsystem built on the sibling foundation); bumped to XL because it migrates and retires the 2128-line msgraph.js and every consumer of it." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is msgraph.js itself (sharepoint/onedrive/onenote/planner/todo handlers, Planner etag If-Match) plus the sibling foundation's transport/write-safety. Divergences: resumable upload sessions >4 MB have no precedent (msgraph.js does a simple PUT with no size check), and safe downloads (output-path validation, no-overwrite, redirect followed without auth header) are a security aspect the existing pattern does not cover - bumped M to L. Removing msgraph.js also breaks the public-skills mirror relationship and any external reader of the script." },
+    { "dimension": "file_change_estimate", "reason": "Roughly 10-15 new files (five command-group modules plus shape/service helpers, upload-session and safe-download utilities, replacement integration tests against the fake-Graph switch) and ~6-8 modified (msgraph command registration, SKILL.md, README.md, plugin.json, sync-plugin.test.ts fixture) plus deletion of msgraph.js, msgraph-runner.ts and six msgraph-*.test.ts files, across src/cli/commands/msgraph, src/agents/plugins/claude/plugin/skills/msgraph and tests/ - XL band." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: migrates/retires a large existing subsystem (2128-line msgraph.js, its runner, six integration tests and the skill docs that consume it)."
+  ],
+  "split_recommendation": null
+}

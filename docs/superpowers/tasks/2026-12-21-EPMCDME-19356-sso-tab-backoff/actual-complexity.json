@@ -1,0 +1,28 @@
+{
+  "schema": 1,
+  "generated": "2026-12-22T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 4, "label": "L" }
+  },
+  "total": 23,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 23,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base L, bumped to XL. The diff spans four subsystems: the SSO login-lock and detached-login modules (sso.login-lock.ts gets backoff and streak logic plus the new .streak sidecar record; sso.detached-login.ts makes acquisition origin-aware), the SSO auth gate and CodeMieSSO.authenticate (user origin, clearUnansweredStreak after any completed sign-in), the proxy pipeline (new request-origin.ts classifier, sso-session-expiry plugin, awaiting-login listener), and the proxy watcher, health check and daemon (health-check header, promptSignIn origin). It also adds new abstractions: SignInOrigin and the unanswered-streak model." },
+    { "dimension": "technical_risk", "reason": "Base L, bumped to XL. The nearest pattern is the existing file lock (wx create, atomic rename, cooldown), but there was no precedent for a backoff that persists across processes, or for staying compatible with lock files written by older installs. That compatibility needed a sidecar streak file that older versions never touch, and droppedStreak reconciliation. The read-judge-replace races between processes remain only partly closed. The change sits on the sign-in path, so the auth red flag applies. Existing detached-login and auth-gate test suites cover the enumerated edge cases (cap, reset, older-version lock), so the test-template bump does not apply." },
+    { "dimension": "file_change_estimate", "reason": "The diffstat shows 23 files changed (1044 insertions, 160 deletions). That is 16 or more, so XXL. About 9 source files and 1 doc were modified, 1 source file (request-origin.ts) is new, and 12 test files were added or extended across src/bin, src/cli/commands/proxy, src/providers/plugins/sso, sso/proxy, sso/proxy/plugins and tests/integration." },
+    { "dimension": "affected_layers", "reason": "Four layers changed. API: the proxy request pipeline and the awaiting-login listener classify requests by path and header. Service: the SSO auth gate and the backoff decision logic. Persistence: the file-based lock format gains priorUnanswered, and a new .streak sidecar is added for older versions. Infrastructure: the proxy daemon and watcher health check. There is no DB schema migration, so the score stops at L." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: the change affects several sign-in workflows (watcher health check, background proxy traffic, prompt-hook auth gate, LLM calls, profile login).",
+    "Technical Risk bumped from L to XL: it affects authentication (the SSO sign-in path and lock semantics)."
+  ],
+  "split_recommendation": null
+}

@@ -1,0 +1,496 @@
+{
+  "schema": 1,
+  "ticket": "obfuscation-bug",
+  "generated": "2026-12-15T18:00:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 14,
+    "candidates": 14
+  },
+  "cases": [
+    {
+      "id": "obfuscation-bug_TC_001",
+      "title": "Reported steps: a reduced session's native logs and traces never sit unreduced where an older CLI reads",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "regression",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC1"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "send a hook batch for a session whose hook stamped analytics_reduction",
+          "expected": "accepted (202); the reduction marker file exists beside the status"
+        },
+        {
+          "action": "send native JSON logs and traces exports whose records carry command text",
+          "expected": "accepted (200)"
+        },
+        {
+          "action": "read every file an older CLI would read for the session (stream files by the old suffix names)",
+          "expected": "command text is absent; records are reduced placeholders; no .held file remains"
+        }
+      ],
+      "verification": {
+        "approach": "list the spool directory by the pre-fix suffix set and grep every matching file for the command-text marker; the marker must not occur anywhere under the isolated home",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_002",
+      "title": "Native JSON telemetry that arrives before the session's hook is held where older CLIs do not read, then released reduced",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "regression",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC2"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "send a native JSON logs export with command text for a session that has no hook yet",
+          "expected": "accepted (200); only <id>.otel_logs.ndjson.held exists; no <id>.otel_logs.ndjson"
+        },
+        {
+          "action": "list the session by the old suffix names and read its old-named stream files",
+          "expected": "nothing to read; the old-suffix listing holds no stream file with the command text"
+        },
+        {
+          "action": "send the reduced hook batch",
+          "expected": "held file is gone; <id>.otel_logs.ndjson holds the reduced record; the command text is nowhere under the home"
+        }
+      ],
+      "verification": {
+        "approach": "directory listings before and after the hook, old-suffix reader, grep for the marker",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_003",
+      "title": "Protobuf native telemetry of a reduced or undecided session is dropped, never stored as a stream file",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC2"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "send protobuf traces whose bytes carry the session id and command text before any hook",
+          "expected": "accepted (200); only <id>.otel_traces.bin.held exists"
+        },
+        {
+          "action": "send the reduced hook batch",
+          "expected": "held protobuf is removed; no <id>.otel_traces.bin exists"
+        },
+        {
+          "action": "send another protobuf export after the decision",
+          "expected": "accepted (200); nothing stored as .bin or .held"
+        }
+      ],
+      "verification": {
+        "approach": "directory listings and byte grep for the marker across the home",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_004",
+      "title": "Hooks decided off: native telemetry is stored as it is, at once, and held data is released as it is",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "ac",
+      "ac_refs": [
+        "PLAN-AC2",
+        "PLAN-AC5"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "send a native JSON export before any hook",
+          "expected": "held in .held"
+        },
+        {
+          "action": "send a hook batch without a reduction stamp",
+          "expected": "accepted; the held export is released to <id>.otel_logs.ndjson unchanged; no reduction marker"
+        },
+        {
+          "action": "send a JSON export and a protobuf export after the hook",
+          "expected": "both are in their stream files immediately after the response, no .held, content unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "compare stored bytes to sent bytes; check no marker file and that no held file exists after the responses",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_005",
+      "title": "A status rewritten by an older CLI (reduction and reductionScanned dropped) still yields reduction on",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "regression",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC3"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "send a reduced hook batch, then rewrite the .status file through an allowlist that drops reduction and reductionScanned and keeps projectScanned",
+          "expected": "status file no longer says reduction; the .reduction marker is untouched"
+        },
+        {
+          "action": "send a JSON export with command text and a protobuf export",
+          "expected": "JSON stored reduced, protobuf dropped; nothing stored as is"
+        },
+        {
+          "action": "read the old-suffix stream files",
+          "expected": "no command text"
+        }
+      ],
+      "verification": {
+        "approach": "simulated old CLI status rewrite, then intake and grep; a real 0.17.5-0.17.7 install is not available",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_006",
+      "title": "Order is kept: held records are released before records that arrive after the decision",
+      "priority": "P2",
+      "layer": "e2e_api",
+      "source": "mr-diff",
+      "ac_refs": [
+        "PLAN-AC2"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "send a native JSON export E1 before the hook, then the reduced hook, then export E2",
+          "expected": "accepted"
+        },
+        {
+          "action": "read <id>.otel_logs.ndjson",
+          "expected": "E1 precedes E2, both reduced, each exactly once"
+        }
+      ],
+      "verification": {
+        "approach": "line order and count of the stored stream file",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_007",
+      "title": "A session whose decision never arrives settles at the bounded hold: reduced when reduction is on, then swept",
+      "priority": "P2",
+      "layer": "e2e_api",
+      "source": "ac",
+      "ac_refs": [
+        "PLAN-AC4"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions",
+        "global prompt reduction on; short held-retention, sweep and abandoned-grace intervals"
+      ],
+      "steps": [
+        {
+          "action": "send native JSON and protobuf exports for a session that never gets a hook",
+          "expected": "held, nothing in stream file names"
+        },
+        {
+          "action": "wait past the held retention",
+          "expected": "the held JSON is released reduced (fail-closed), the held protobuf dropped; the command text never appears"
+        },
+        {
+          "action": "wait past the abandoned grace",
+          "expected": "the session's files, held files and marker are all removed"
+        }
+      ],
+      "verification": {
+        "approach": "poll the spool directory at 200 ms, record every state seen, grep for the marker; final listing empty for the session",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_008",
+      "title": "A session whose decision never arrives and reduction is off settles as is",
+      "priority": "P2",
+      "layer": "e2e_api",
+      "source": "ac",
+      "ac_refs": [
+        "PLAN-AC4"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions",
+        "global prompt reduction off; short intervals"
+      ],
+      "steps": [
+        {
+          "action": "send a native JSON export for a session that never gets a hook",
+          "expected": "held"
+        },
+        {
+          "action": "wait past the held retention",
+          "expected": "the export reaches the stream file unchanged and the held file is gone"
+        }
+      ],
+      "verification": {
+        "approach": "poll the spool directory; compare content to what was sent",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_009",
+      "title": "Local-folder move: held telemetry of a reduced session reaches the analytics folder reduced and nothing raw is left",
+      "priority": "P1",
+      "layer": "e2e_api",
+      "source": "ac",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC2"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions",
+        "short grace intervals"
+      ],
+      "steps": [
+        {
+          "action": "send a native JSON export before the hook, then a reduced hook and a session-end hook",
+          "expected": "accepted"
+        },
+        {
+          "action": "wait for the sweep to move the session",
+          "expected": "analytics/sessions holds the session streams reduced"
+        },
+        {
+          "action": "grep the whole isolated home for the command text",
+          "expected": "absent"
+        }
+      ],
+      "verification": {
+        "approach": "recursive grep of the isolated home plus listing of analytics/sessions",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_010",
+      "title": "One export naming two sessions is split: each session's records follow that session's own decision",
+      "priority": "P2",
+      "layer": "e2e_api",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC2"
+      ],
+      "preconditions": [
+        "local proxy daemon (--mode local) running on an isolated temporary CodeMie home, no upstream",
+        "analytics sync setting admits all sessions"
+      ],
+      "steps": [
+        {
+          "action": "reduce-stamp session A and hook session B without a stamp, leave session C without hook",
+          "expected": "accepted"
+        },
+        {
+          "action": "send one JSON export holding records of A, B and C",
+          "expected": "A stored reduced, B stored as is, C held"
+        }
+      ],
+      "verification": {
+        "approach": "inspect each session's files after the single export",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_011",
+      "title": "Shared proxy spool (otlp-spool root): an older CLI's status rewrite and old-suffix reading, with project-bound hooks",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC10",
+        "PLAN-AC1",
+        "PLAN-AC3"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME; built spool modules driven directly on <home>/proxy/otlp-spool"
+      ],
+      "steps": [
+        {
+          "action": "append a project-bound reduced hook, then native JSON and protobuf telemetry",
+          "expected": "reduced / dropped; marker exists"
+        },
+        {
+          "action": "rewrite the status as an older CLI does (reduction, reductionScanned dropped, projectScanned kept) and append more native telemetry",
+          "expected": "still reduced / dropped"
+        },
+        {
+          "action": "list and read the spool by the old suffix names",
+          "expected": "no command text; the marker and held files are not listed as sessions"
+        }
+      ],
+      "verification": {
+        "approach": "node script importing dist spool modules with CODEMIE_HOME set to a temp dir",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_012",
+      "title": "A held file that cannot be removed after its data was appended is emptied: duplicates never, loss never",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "PLAN-AC2"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME; spool directory made unwritable for removal"
+      ],
+      "steps": [
+        {
+          "action": "leave held data beside a decided-off session and make the spool directory refuse removals",
+          "expected": "settle appends the held data once and cannot remove the file"
+        },
+        {
+          "action": "settle again",
+          "expected": "the stream file still holds the data exactly once"
+        }
+      ],
+      "verification": {
+        "approach": "stream file content count after two settles",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_013",
+      "title": "Held telemetry is capped per session while undecided",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "PLAN-AC4"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME; built spool modules"
+      ],
+      "steps": [
+        {
+          "action": "hold two 17 MB exports for an undecided session",
+          "expected": "first held, second dropped (cap 32 MiB)"
+        }
+      ],
+      "verification": {
+        "approach": "return values of the spool call and the held file size",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_014",
+      "title": "The forwarder tick settles held telemetry of a hookless session in the shared spool",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "PLAN-AC4"
+      ],
+      "preconditions": [
+        "isolated CODEMIE_HOME; built forwarder tick driven directly with the analytics credentials marked stale, so it makes no network call"
+      ],
+      "steps": [
+        {
+          "action": "hold native JSON and protobuf telemetry of a hookless session and run a forwarder tick before the held-retention bound",
+          "expected": "data stays held"
+        },
+        {
+          "action": "run a tick after the bound, with global reduction on and then off",
+          "expected": "on: JSON released reduced, protobuf dropped; off: released unchanged; held file gone"
+        }
+      ],
+      "verification": {
+        "approach": "drive processSessionTick from the built module with stale credentials; list the spool and compare content",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

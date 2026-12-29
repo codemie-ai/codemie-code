@@ -1,0 +1,286 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fixed code after fix-up closing CR-001..CR-008"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001..CR-008 fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fixed code after fix-up closing CR-001..CR-008"
+    }
+  ],
+  "reviewed_head": "991664ab86521967c6aafa6b1476c0bca6c75816",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran; 8 findings (4 blocking, 4 advisory): AC6 docs only partial (hookless sessions are dropped at grace, not held), a fail-open reduction decision on a folder-hooks read error, an untested pre-upgrade scan branch, and ticket keys in commit subjects. 0 deferred; 7 lens candidates dismissed (code-review-dismissed.local.md).",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "docs/PROXY-AND-ANALYTICS.md",
+      "line": 172,
+      "title": "Docs promise a hold for hookless sessions",
+      "problem": "Required AC6 (docs describe the behaviour accurately) is only partial. PROXY-AND-ANALYTICS.md's new bullet says native data of a session no hook has decided yet stays in the local spool and is moved reduced/whole after the hold window, and ARCHITECTURE-OTLP-PLUGIN.md ('One decision per session') says the folder move holds a session with no decision. In code, startMove deletes a session with no hook in the spool or the folder once past grace (analytics-folder.ts:274-277), before folderReductionLocked runs; the bounded hold is reached only when the spool hooks stream is empty and the folder hooks file is non-empty but decodes to no record (analytics-folder.ts:248-258).",
+      "impact": "A reader (or operator waiting for native data that arrived before any hook) expects it to be held and later moved; it is dropped at grace. Fail-closed for privacy, but the documented contract of a required acceptance criterion is wrong.",
+      "recommendation": "In docs/PROXY-AND-ANALYTICS.md (new 'local folder is reduced at the move' bullet) and docs/ARCHITECTURE-OTLP-PLUGIN.md ('One decision per session' paragraph), state that the hold covers only a session whose hooks reached the folder but decode to no record, and that a session with native data and no hook record anywhere is dropped at grace (analytics-folder.ts:274-277), never copied unreduced.",
+      "status": "fixed",
+      "fix": {
+        "change": "PROXY-AND-ANALYTICS.md and ARCHITECTURE-OTLP-PLUGIN.md now say which sessions are held (unreadable or undecodable folder hooks) and that a session with no hook record anywhere is deleted at grace",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.ts",
+      "line": 245,
+      "title": "Folder hooks read error answers off",
+      "problem": "readFolderHookRecords (analytics-folder.ts:401-410) returns [] on any read error, not only ENOENT. folderReductionLocked then misses the folder stamp at :246 and, when the status carries reductionScanned, answers 'off' at :247. That status shape is the late-arrival case: after a move deleted the status, a later unstamped hooks append recreates the hooks file, so spool-io.ts:351-353 sets reductionScanned without a scan and leaves reduction unset; the folder stamp is the only remaining evidence of the decision.",
+      "impact": "On a transient EACCES/EIO reading <sid> folder hooks, the move writes a marker with reduced: false, and the marker is replayed unchanged by resumeMove, so a reduced session's late native telemetry (full Bash commands) is copied into ~/.codemie/analytics/sessions unreduced and delivered by analytics sync run. Narrow trigger (I/O error on the user's own 0600 file), but it is a fail-open of the privacy control the ticket fixes, contradicting the documented fail-closed rule.",
+      "recommendation": "Make readFolderHookRecords distinguish a missing file (ENOENT → []) from a read failure (rethrow, or return an 'unreadable' marker), and have folderReductionLocked answer 'unbound' (hold) on an unreadable folder hooks file before the reductionScanned → 'off' short-circuit, so a read error never writes a marker with reduced: false.",
+      "status": "fixed",
+      "fix": {
+        "change": "readFolderHookFile tells ENOENT from a read failure; folderReductionLocked answers unbound on an unreadable folder hooks file before any off answer",
+        "test": "analytics-folder.test.ts: is held, not copied whole, while the folder hooks file cannot be read; reduced once it can"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.ts",
+      "line": 248,
+      "title": "Pre-upgrade spool-hooks scan never tested",
+      "problem": "regression-gap: the one-time scan in folderReductionLocked (analytics-folder.ts:248-253) for a local spool hooks file whose status has no reductionScanned/projectScanned/reductionSettled is never executed by a test. Every test writes hooks through appendSpool, whose new hooks branch (spool-io.ts:346-357) always sets reductionScanned, so the move short-circuits at :247; the 'undecided' tests write only a folder hooks file (spool hooks size 0). The spool-io.test.ts rescan case covers only appendSpool, not the move.",
+      "impact": "Consumer: startMove's marker reduced flag (analytics-folder.ts:289-295), driven by sweepToFolder from the local daemon and analytics sync run. If this branch regresses (answers off for a stamped file, or stops persisting), native telemetry of a reduced session left in the local spool across the upgrade is copied unreduced and no test fails. AC5 asks for regression tests for each case.",
+      "recommendation": "In analytics-folder.test.ts, write a stamped hooks line (analytics_reduction: true) plus native logsJson directly to the local spool files (no appendSpool, no status), age them past grace, run sweepToFolder, and assert the folder otel_logs file is reduced; add the unstamped counterpart asserting a whole copy.",
+      "status": "fixed",
+      "fix": {
+        "change": "regression tests for the one-time scan of a pre-upgrade spool hooks file at the move, stamped and unstamped",
+        "test": "analytics-folder.test.ts: a spool hooks file written before the decision was bound in the status (2 cases)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Ticket key in commit subjects",
+      "problem": "Commits 8339d30a, 6585d4d1, 2a2a9f28 (fix(analytics): ... (EPMCDME-19108)) end their subject with the ticket key, which the git-workflow.md Anti-Patterns list says to avoid when the scope already conveys context.",
+      "impact": "commit-format is a blocking standard; under Squash-and-Merge the PR title becomes the main-branch commit subject and would inherit the pattern.",
+      "recommendation": "Keep EPMCDME-19108 out of the PR title / squash-merge subject (e.g. 'fix(analytics): reduce native telemetry moved to the local folder') and reference the ticket in the body footer instead.",
+      "status": "fixed",
+      "fix": {
+        "change": "the three branch commit subjects lost the ticket key, now referenced as a Refs: EPMCDME-19108 body footer; new commit follows the same form",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.ts",
+      "line": 245,
+      "title": "Folder hooks file re-parsed every move attempt",
+      "problem": "folderReductionLocked reads and decodes the whole folder hooks file on every startMove of a past-grace session, under the session lock, even when status.reduction or reductionScanned would settle the answer without it (the read precedes the :247 check).",
+      "impact": "Avoidable repeated I/O under the lock; only past-grace sessions reach it and a moved session is deleted, so the cost is per move, not per sweep, except for held sessions. No realistic user impact today.",
+      "recommendation": "Read folder records lazily: only when status.reduction is unset, and reuse the result for the :246 and :255 checks.",
+      "status": "fixed",
+      "fix": {
+        "change": "folderReductionLocked scans unscanned spool hooks first and reads the folder hooks file only when neither the status nor that scan answered on",
+        "test": "existing analytics-folder.test.ts reduction cases"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.ts",
+      "line": 255,
+      "title": "Undecodable stamped folder line yields off",
+      "problem": "readFolderHookRecords skips lines that do not decode, and folderReductionLocked answers 'off' at :255 as soon as any record decodes. A stamped line that fails to decode next to an unstamped one that does produces 'off' instead of a hold.",
+      "impact": "Trigger: a torn or corrupted stamped line in a folder hooks file the move itself wrote with encodeHookRecord, on a late-arrival session with no spool hooks; reachability unconfirmed. Consequence would be an unreduced copy of late native data.",
+      "recommendation": "Count undecodable non-empty lines; when any exist and no decoded record is stamped, fall through to holdOrSettleReductionLocked instead of answering 'off'.",
+      "status": "fixed",
+      "fix": {
+        "change": "undecodable non-empty folder hook lines are counted; with any and no stamped record the move holds instead of answering off",
+        "test": "analytics-folder.test.ts: is held, not copied whole, when a folder hook line does not decode beside an unstamped one"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/copilot-usage-enrichment.ts",
+      "line": 140,
+      "title": "Enrichment appends omit the reduced option",
+      "problem": "flushDeferredUsage (:140) and the end-record append (:418) call appendSpool for hooks with no projectNames and no reduced option, though :133 computes reduced. With no project they now take the local branch (spool-io.ts:346-357), which marks reductionScanned while ignoring stamps in the new bytes, so a recreated status can say scanned-and-off for a reduced session.",
+      "impact": "Copilot CLI sessions are hooks-only, so no native stream is moved under the stale decision today, and the enrichment records are reduced at build; reachability of a real leak unconfirmed. It leaves a misleading status for any future native producer.",
+      "recommendation": "Pass { reduced } at copilot-usage-enrichment.ts:140 (and the end record's stamp at :418) so the status reflects the stamped bytes.",
+      "status": "fixed",
+      "fix": {
+        "change": "copilot enrichment passes { reduced } to the deferred-usage append and hookEventReduced(end) to the recovered end-record append",
+        "test": "copilot-usage-enrichment.test.ts: binds reduction in a status whose hooks were already scanned unstamped when the template is reduced"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "line": 346,
+      "title": "Local hooks branch not gated on local mode",
+      "problem": "The new `stream === 'hooks'` branch runs for every hooks append that names no project, including the SSO daemon's Copilot usage enrichment, not only local mode as its comment says. On the first such append it runs readHookReduction over the whole hooks file, which rethrows any non-ENOENT read error (spool-files.ts:77-78).",
+      "impact": "In SSO mode an enrichment append that previously succeeded now fails on a hooks-file read error, and does a one-time full-file scan. Narrow trigger (I/O error); status.reduction/reductionScanned set there are harmless to the forwarder, which does not read reductionScanned.",
+      "recommendation": "Either document that the branch applies to every no-project hooks append, or gate it on the local spool root; consider catching a scan error and leaving reductionScanned unset rather than failing the append.",
+      "status": "fixed",
+      "fix": {
+        "change": "no-project hooks branch documented as covering every no-project append; a rescan read error is logged and leaves reductionScanned unset instead of failing the append",
+        "test": "spool-io.test.ts: a hooks file that cannot be read is appended to all the same, its rescan left for a later append"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC10: native telemetry of a reduced session is reduced before it is stored in the analytics folder and delivered",
+      "status": "pass",
+      "notes": "local hooks append binds status.reduction (spool-io.ts:346-358); move marker carries the decision; copy reduces via reduceOtlpJsonRecord"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Local mode still binds no project",
+      "status": "pass",
+      "notes": "projectNamesOf still undefined; new hooks branch sets only reduction/reductionScanned"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Native telemetry arriving after the hooks were moved is reduced using the stamp on folder hook records",
+      "status": "pass",
+      "notes": "decodeHookRecord returns analytics_reduction; folderReductionLocked checks folder stamps first (analytics-folder.ts:245-246)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Folder move fails closed: undecided native data is held, not copied unreduced, and settles fail-closed",
+      "status": "pass",
+      "notes": "unbound returns no marker; settle uses opted-in list/unreadable/global. Read-error fail-open tracked as CR-002"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Folder-move test exercises local mode; regression tests cover each case",
+      "status": "pass",
+      "notes": "fixture switched [] to undefined; new tests per case. Pre-upgrade scan branch untested, tracked as CR-003"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Docs (PROXY-AND-ANALYTICS.md, ARCHITECTURE-OTLP-PLUGIN.md) describe the behaviour accurately",
+      "status": "partial",
+      "notes": "both docs say undecided native data is held; a session with no hook record anywhere is deleted at grace (analytics-folder.ts:274-277). CR-001"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Out of scope: rewriting files already delivered unreduced",
+      "status": "pass",
+      "notes": "no rewrite in the diff; doc states it"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "partial",
+      "notes": "3 subjects in cabe67b2..HEAD match <type>(<scope>): <subject> but all append the ticket key (EPMCDME-19108), which git-workflow.md Anti-Patterns lists to avoid; reference it in the body footer"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "changed sources use .js imports, explicit return types, JSDoc on new export, logger.debug; spool-io.ts/session-status.ts already over 500 lines before this change"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "no credentials logged (sanitizeLogArgs), spool append keeps 0o600, no new external-input path; reduction fails closed while unbound"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 8 findings (4 blocking, 4 advisory): AC6 docs only partial (hookless sessions are dropped at grace, not held), a fail-open reduction decision on a folder-hooks read error, an untested pre-upgrade scan branch, and ticket keys in commit subjects. 0 deferred; 7 lens candidates dismissed (code-review-dismissed.local.md).",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

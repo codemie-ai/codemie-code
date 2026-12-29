@@ -1,0 +1,101 @@
+{
+  "decision": "request-changes",
+  "rationale": "Two spec criteria are partial (OTEL-expected rule widened to unidentifiable lines; AC8 tests miss AC2/AC5/AC6), and one decision_needed remains; reachability pass was skipped for lack of lens-confirmed call sites beyond the one file read. Standards clean; 4 advisory findings inside the total; 0 deferred; 0 dismissed.",
+  "confidence": "low",
+  "risk_flags": [],
+  "business_review": [
+    {"kind": "spec", "item": "AC1: hooks-only non-claude-code-otlp session forwarded on first tick", "status": "pass", "notes": "hooks-only-force path; tick tests cover default and 0.25 interval"},
+    {"kind": "spec", "item": "AC2: hooks-only claude-code-otlp still waits up to OTLP_SEND_MAX_ATTEMPTS ticks", "status": "pass", "notes": "no test for the combined send"},
+    {"kind": "spec", "item": "AC3: OTEL-only sessions never forwarded", "status": "pass", "notes": "branch untouched"},
+    {"kind": "spec", "item": "AC4: OTLP_ALLOW_HOOKS_ONLY_FORWARD=false blocks hooks-only forwarding", "status": "pass", "notes": "gate and tick tests"},
+    {"kind": "spec", "item": "AC5: final flush at proxy stop forwards ended hooks-only non-OTEL session", "status": "pass", "notes": "shared gate call site; no dedicated test"},
+    {"kind": "spec", "item": "AC6: HTTP 5xx and timeouts still follow deliveryBackoffMs()", "status": "pass", "notes": "no change to delivery-state/forwarder"},
+    {"kind": "spec", "item": "AC7: stamp_pending, sealed-prefix, event_id dedup unchanged", "status": "pass", "notes": "untouched"},
+    {"kind": "spec", "item": "AC8: gate and tick-processor tests updated; new cases cover each criterion", "status": "partial", "notes": "no case for AC2 combined send, AC5 final flush, or AC6"},
+    {"kind": "spec", "item": "OTEL expected true only when hook lines carry claude-code-otlp", "status": "partial", "notes": "missing/unparseable agentName counts as expected; documented fail-safe deviation"},
+    {"kind": "spec", "item": "Behavior depends on tick count, not wall-clock time", "status": "pass", "notes": "waitTicks only"},
+    {"kind": "spec", "item": "Update gate-case comment and docs (ARCHITECTURE-PROXY.md, HOOKS.md)", "status": "pass", "notes": "done"},
+    {"kind": "spec", "item": "Non-goals respected (no new env var, no SessionStatus/ingest change)", "status": "pass", "notes": "untouched"},
+    {"kind": "spec", "item": "Mixed-agent session OTEL-expected if any line is claude-code-otlp", "status": "pass", "notes": "any-match loop; mix test"},
+    {"kind": "spec", "item": "Unknown agent (no readable hook lines) treated as not expected", "status": "pass", "notes": "missing or empty file returns false"}
+  ],
+  "standards_review": [
+    {"kind": "commit-format", "status": "pass", "notes": "1 subject in range matches <type>(<scope>): <subject>; type feat and scope proxy are allowed, subject under 100 chars"},
+    {"kind": "code-quality", "status": "pass", "notes": "changed source files use .js import extensions, explicit return types on exports, kebab-case names, JSDoc on exports, no console.log or any; no documented rule broken"},
+    {"kind": "security", "status": "pass", "notes": "no attribution headers or user fields touched; no credential logging; hook file path comes from the existing streamFile helper; JSON parse failures are handled"}
+  ],
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-otel-expected.ts",
+      "line": 36,
+      "title": "Unidentifiable hook lines treated as OTEL-expected",
+      "problem": "Spec says OTEL is expected only when hook lines carry agentName claude-code-otlp, and an unknown agent is treated as not expected (forward). lineExpectsOtel returns true for a missing/non-string agentName or a line failing JSON.parse, so such sessions keep waiting.",
+      "impact": "Deviates from the spec's allowlist decision; a session with malformed or nameless hook lines is held for the full wait, the very symptom of EPMCDME-17195. Intent unconfirmed: documented in ARCHITECTURE-PROXY.md as a deliberate fail-safe.",
+      "recommendation": "Decide: keep the fail-safe (and amend the spec/criterion) or return false for unidentifiable lines to match the spec."
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.test.ts",
+      "title": "AC8 test coverage incomplete",
+      "problem": "Spec AC8 requires new cases covering each criterion. The diff has no test for the claude-code-otlp combined hooks+OTEL send (AC2), the final flush at proxy stop (AC5), or 5xx/timeout backoff (AC6).",
+      "impact": "Partial on a required criterion. Repo policy says tests are written only on explicit request, so this may be intentional; reachability of the gap was taken from the acceptance lens, not independently re-verified.",
+      "recommendation": "Add cases for AC2 combined send, AC5 stop-time flush and AC6 backoff, or record that the spec's AC8 is waived."
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-otel-expected.ts",
+      "line": 9,
+      "title": "forgetSessionOtelExpected has no production caller",
+      "problem": "The export is documented as called on session removal or id reuse, but the edge-case lens reports no non-test caller (not independently confirmed).",
+      "impact": "Cache holds only session-id strings mapped to true, so growth is slow; a reused session id would keep a stale true. Reachability unconfirmed.",
+      "recommendation": "Call forgetSessionOtelExpected where session spool/status is deleted or swept."
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-otel-expected.ts",
+      "line": 22,
+      "title": "Hooks file fully re-read every tick",
+      "problem": "Negative results are not cached; for a non-OTEL session the whole hooks file is read and parsed each tick.",
+      "impact": "CPU/memory cost only on very large hooks files; no behavioral consequence. Reachability unconfirmed.",
+      "recommendation": "Cache the negative result by file size/mtime or read only appended bytes."
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-otel-expected.ts",
+      "line": 24,
+      "title": "Any read error yields not-expected",
+      "problem": "The catch returns false for every error, including transient EMFILE/EBUSY, not only ENOENT.",
+      "impact": "Narrow trigger: a transient read failure makes a claude-code-otlp session forward hooks-only for that tick, splitting its data. Retries next tick for later batches.",
+      "recommendation": "Return false only for ENOENT; return true (wait) for other errors."
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-otel-expected.ts",
+      "line": 26,
+      "title": "Mixed session may split on late claude-code-otlp line",
+      "problem": "If the first tick sees only non-OTEL (e.g. copilot) hook lines and a claude-code-otlp line arrives later, the first batch is forwarded without OTEL.",
+      "impact": "Rare sequence; later batches wait separately so the session is split but not lost.",
+      "recommendation": "Accept and document, or hold the first batch briefly for sessions with unknown agent mix."
+    }
+  ],
+  "deferred": []
+}

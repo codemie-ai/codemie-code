@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "task": "codemie-code exposes one versioned, secret-free analytics-health result (resolved mode, per-signal level/reason/fix command, not-collected and consent-held states) and grades local sync identically in doctor and sync status.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 4, "label": "L" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "L",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base L: a new versioned health-contract abstraction composing four existing producers across subsystems — proxy delivery verdict (DeliveryHealth / delivery-sections), proxy liveness (health-check / DaemonState), local sync run-log grading (sync/status parseLastRun/parseLastFailure, scheduler job state) and collection-off/consent states (analytics-hints, analytics-consent-command) — plus a new CLI command. Bumped to XL because the same grading must drive several workflows: codemie doctor, codemie analytics sync status, and pointers from the unversioned analytics status --json and proxy doctor --json outputs." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is collectDeliveryHealth + delivery-sections verdict(), which covers OTEL grading only; local-sync grading against a schedule and the not-collected/held states have no precedent. That pattern does not cover the security-sensitive part: AC7 requires redaction of the gateway key (proxy-daemon.json), webhook URLs, credentials and git remotes — divergence bump. AC8 requires a bounded-time answer despite a possible 5 s /v1/user call and spool scan, and AC7/AC8 enumerate negative cases with no existing redaction/timeout test template. Scored L rather than higher because grading logic itself is reused unchanged (NG2)." },
+    { "dimension": "file_change_estimate", "reason": "Estimated ~8-10 modified (sync status, doctor checks incl. ProxyCheck, analytics-command, proxy doctor command, command registration, doctor README/docs, existing doctor and sync tests) plus ~3-5 new (contract/types module, local-sync grader, health command, their tests) across proxy/, analytics sync/, doctor/ and shared/analytics-collection — 3+ directories." },
+    { "dimension": "total", "reason": "Total 20 sits on the 20->21 boundary; Component Scope is XL, so the borderline rule leans higher to L. Agrees with the project L anchor profile-provider-decoupling (23: XL scope, L risk, no deps). Requirements are clear (D1-D5 recorded, no open questions) but the command name/flag and contract doc location are unspecified, hence M clarity." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from L to XL: affects multiple workflows (codemie doctor, analytics sync status, analytics status --json, proxy doctor --json)",
+    "Technical Risk bumped from M to L: security requirement (secret-free output: gateway key, webhook URL, credentials, git remote) not covered by the closest existing pattern; enumerated negative ACs (AC7, AC8) without an existing redaction/timeout test template (counted as one bump, same signal)",
+    "Size leaned higher from M to L: borderline total 20 with Component Scope at XL"
+  ],
+  "split_recommendation": null
+}

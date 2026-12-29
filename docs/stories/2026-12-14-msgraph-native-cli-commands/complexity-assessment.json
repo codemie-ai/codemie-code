@@ -1,0 +1,66 @@
+{
+  "schema": 1,
+  "task": "Replace the 2128-line msgraph.js skill script with a native TypeScript `codemie msgraph` command family (14 groups) with compatible PKCE auth, curated JSON output, dry-run-by-default writes with headless refusal, 429/503 retry, upload sessions and a fake-Graph test switch, then rewrite the skill docs and tests.",
+  "generated": "2026-12-14T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 6, "label": "XXL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Base XL: new abstractions (Graph auth/token store compatible with ~/.ms_graph_token_cache.json, Graph transport with retry/paging/upload sessions, output shaping with --fields/--limit, write-safety gate) plus 14 command groups, program.ts registration, and the Claude plugin skill content. Bumped to XXL by the migrate-large-subsystem red flag: it replaces a 2128-line, 17-command, ~80-flag script that agents consume through SKILL.md." },
+    { "dimension": "technical_risk", "reason": "There is no Microsoft Graph code in TypeScript. The closest pattern, the MCP OAuth callback server (src/mcp/auth/callback-server.ts), only serves /callback, but the Entra redirect is http://localhost with no path. It also does not cover sharing a plain-file token cache that other skills read. Behaviour changes too: writes that ran at once become dry runs, and agent runs, where CODEMIE_AGENT is set, now refuse headless. Base L; bumped to XL because the change touches authentication. The security-pattern gap and the missing template for edge-case tests (fake-Graph loopback, 429/503 retry) are folded into the same level and not stacked to XXL, because the change is reversible and Graph is a well-known dependency." },
+    { "dimension": "file_change_estimate", "reason": "Expect 25+ new TS files: 14 group subcommands, auth, transport, output, safety, fake-Graph switch and tests. Modified files include program.ts, SKILL.md, README.md, plugin.json, sync-plugin.test.ts and 6 integration tests plus their runner, which are replaced. msgraph.js is deleted. This touches src/cli/commands, src/utils, src/agents/plugins/claude/plugin and tests/integration, well past the 16+ modified / 6+ new XXL threshold." },
+    { "dimension": "affected_layers", "reason": "Layers: CLI/API (the new top-level command), Service (the Graph client, auth and output shaping), Persistence (the shared 0600 token cache file), External (the Microsoft identity platform plus Graph v1.0 and beta) and the agent plugin skill content. That is the full stack plus an integration layer, with cross-cutting safety and retry concerns." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from XL to XXL: migrates/replaces a large subsystem (2128-line msgraph.js, 17 commands, ~80 flags)",
+    "Technical Risk bumped from L to XL: affects authentication (PKCE browser sign-in, shared token cache compatibility, headless refusal)",
+    "Borderline 26/27: Component Scope at XXL and Technical Risk at XL, so the rubric leans higher; calibration agrees: project L example profile-provider-decoupling (23, 14 files) is materially smaller than this ~40-file, 14-group change"
+  ],
+  "split_recommendation": {
+    "strategy": "by-dependency",
+    "secondary_strategy": "by-feature",
+    "ordering_note": "All slices are in the single codemie-code repo. Build the shared Graph foundation first. Communication groups and files/tasks groups both depend only on it. The skill cutover (SKILL.md/README rewrite and msgraph.js removal) lands with the last slice, once every group exists.",
+    "slices": [
+      {
+        "title": "msgraph core: auth, transport, output, safety",
+        "slice_slug": "core",
+        "component": "codemie-code",
+        "feature": "msgraph-native-cli",
+        "scope": "Top-level `codemie msgraph` with the auth group (PKCE login compatible with ~/.ms_graph_token_cache.json, status, logout, claims), `me` and read-only `graph get`. Also the shared Graph client (429/503 retry, paging caps, loopback fake-Graph switch), the --json/--fields/--limit output contract, and the dry-run/--yes/headless write gate.",
+        "depends_on": null
+      },
+      {
+        "title": "msgraph communication groups",
+        "slice_slug": "comms",
+        "component": "codemie-code",
+        "feature": "msgraph-native-cli",
+        "scope": "The search, mail (read, thread, draft and send with attachments and upload sessions), calendar, teams (chats and channels), meetings (transcripts and insights) and people groups, built on the core client, output shapes and write gate, with fake-Graph integration tests.",
+        "depends_on": "msgraph core: auth, transport, output, safety"
+      },
+      {
+        "title": "msgraph files and tasks groups plus skill cutover",
+        "slice_slug": "files-tasks",
+        "component": "codemie-code",
+        "feature": "msgraph-native-cli",
+        "scope": "The drive, sharepoint, onenote, planner and todo groups, including upload sessions and downloads. Then rewrite SKILL.md and README to use `codemie msgraph`, replace the script-based tests and runner, update the sync-plugin fixture, and remove msgraph.js.",
+        "depends_on": "msgraph communication groups"
+      }
+    ]
+  }
+}

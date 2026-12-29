@@ -1,0 +1,135 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Verdict approve; CR-001, CR-002 fix-later (recommended accepted); empty fix set"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Verdict approve; CR-001, CR-002 fix-later (recommended accepted); empty fix set"
+    }
+  ],
+  "reviewed_head": "1f5e80787c1117664295e43f664e9fce546c28a1",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Compact profile: edge-case and acceptance lenses ran with parseable output; blind, verification-gap and standards were omitted by profile. All 5 acceptance rows pass and both edge-case candidates were verified against source; 2 findings, both advisory (minor), 0 deferred, 0 dismissed.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/recorded-profile-choice.ts",
+      "line": 104,
+      "title": "External SIGINT leaves list prompt open",
+      "problem": "When SIGINT arrives from outside the terminal (kill -INT, a process-group signal) rather than a Ctrl+C keypress, the new listener resolves the race and the ConfigurationError is thrown, but the inquirer list UI is never closed: inquirer only closes it on its readline SIGINT (keypress) or on process 'exit'. The prompt stays live on stdin while connect runs its error path (beforeExit) until printProxyError calls process.exit.",
+      "impact": "Narrow trigger: needs an externally delivered SIGINT while the list is shown. Nothing has been written at that point and printProxyError exits the process, whose 'exit' handler closes the UI, so the only effect is that a further keypress during the short beforeExit window can re-raise SIGINT and cut that cleanup short. Before this change an external SIGINT killed the process outright.",
+      "recommendation": "On the interrupted branch, close the pending prompt before throwing, e.g. (asked as { ui?: { close(): void } }).ui?.close(), then throw the existing ConfigurationError.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "tests/integration/proxy-connect-recorded-profile.test.ts",
+      "line": 293,
+      "title": "TC-015 snapshot skips all of $HOME/.codemie",
+      "problem": "The skipLogs filter excludes every path under $HOME/.codemie, while its comment justifies only $HOME/.codemie/logs (created by proxy-logger at module load). The CLI runs with a separate CODEMIE_HOME, whose record, destination and daemon files are asserted explicitly.",
+      "impact": "Narrow gap: only a write on Ctrl+C to a hardcoded ~/.codemie path (bypassing CODEMIE_HOME) other than logs would go undetected; the three named artifacts and the client config under $HOME are still asserted. Workaround: none needed today.",
+      "recommendation": "Narrow the filter to the logs directory: rel === '.codemie' || rel === '.codemie/logs' || rel.startsWith('.codemie/logs/').",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC-1: Ctrl+C at the profile list stops connect and prints 'No profile was chosen. Nothing was changed.'",
+      "status": "pass",
+      "notes": "promptForProfile races the prompt against a SIGINT listener and throws ConfigurationError; connect-orchestrator.ts catch routes it to printProxyError."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-2: proxy-connection.json, saved destination and client configuration stay unchanged",
+      "status": "pass",
+      "notes": "Throw happens in chooseConnectProfile before any write; integration test asserts record, destination, daemon state and $HOME snapshot."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-3: SIGINT listener is prompt-scoped, removed in finally; process does not exit before the handler runs",
+      "status": "pass",
+      "notes": "process.on('SIGINT') and a ref'd keep-alive interval are cleared in finally on every outcome."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-4: Fix lives inside promptForProfile so both callers get it",
+      "status": "pass",
+      "notes": "Both callers (connect-destination.ts, recorded-profile-choice.ts) reach promptForProfile."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC-5: it.fails removed from the unit and integration tests encoding the defect",
+      "status": "pass",
+      "notes": "Both tests now use it(); passing runs are Stage 7 evidence."
+    },
+    {
+      "kind": "spec",
+      "item": "Scope: profile list only; confirmReplace, askConfirm and analytics/index.ts:390 out of scope",
+      "status": "pass",
+      "notes": "Diff touches none of those prompts."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact review profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact review profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact review profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Compact profile: edge-case and acceptance lenses ran with parseable output; blind, verification-gap and standards were omitted by profile. All 5 acceptance rows pass and both edge-case candidates were verified against source; 2 findings, both advisory (minor), 0 deferred, 0 dismissed.",
+    "confidence": "high",
+    "risk_flags": []
+  }
+}

@@ -208,6 +208,8 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
   },
 
   ownedSubcommands: OPENCODE_SUBCOMMANDS,
+  // `run` executes one prompt and exits.
+  batchSubcommands: ['run'],
 
   customOptions: [
     { flags: '--task <task>', description: 'Execute a single task and exit' },

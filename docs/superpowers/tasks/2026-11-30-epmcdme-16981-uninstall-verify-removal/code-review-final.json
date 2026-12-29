@@ -1,0 +1,133 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Re-review (full profile, 4/4 lenses + standards) approve, 0 blocking; round-1 CR-001 wont-fix, CR-002 fixed; re-review advisory findings (error after successful uninstall, kimi drops outcome, substring match in npm list) kept fix-later and carried to final report as open risks"
+  },
+  "gates": [
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-002 resolved by check round; CR-001 waived by user"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Re-review (full profile, 4/4 lenses + standards) approve, 0 blocking; round-1 CR-001 wont-fix, CR-002 fixed; re-review advisory findings (error after successful uninstall, kimi drops outcome, substring match in npm list) kept fix-later and carried to final report as open risks"
+    }
+  ],
+  "reviewed_head": "ad3788416d190a0403ead34a1eea3cf3496b0f73",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-002 (advisory, in fix set) is resolved by kimi.uninstall.test.ts covering kimi and kimi-acp: leftover in prefix rejects via super.uninstall(), native-only resolves. Verified by reading source; tests were not executed. CR-001 was waived by the user.",
+  "confidence": "low",
+  "check_confidence": "medium",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 1
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "evidence",
+      "severity": "major",
+      "triage": "patch",
+      "file": "unknown",
+      "title": "Commit subjects embed ticket key",
+      "problem": "Commits e7f48107, d6145671, 42acee64, dc5a684c all carry EPMCDME-16981 in the subject; git-workflow.md Anti-Patterns says to put the ticket in the body footer.",
+      "impact": "Documented commit-format standard is broken in every commit of the range.",
+      "recommendation": "Reword subjects to drop the ticket key and put it in the body footer, e.g. fix(cli): verify uninstall actually removed the package",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "ticket id in subject was an explicit user requirement; branch is squash-merged and the PR title is set by mr-creator (ticket moves to footer there per git-workflow.md:199)",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/kimi/__tests__",
+      "title": "No kimi inheritance regression test",
+      "problem": "Spec/AC8 asks for a regression test showing kimi/kimi-acp inherit the base uninstall check via super.uninstall(); only an opencode-acp test is in the diff.",
+      "impact": "No behavior consequence today; a future override could silently drop the check.",
+      "recommendation": "Add a kimi/kimi-acp test asserting base leftover verification runs.",
+      "status": "resolved",
+      "check_notes": "kimi.uninstall.test.ts runs describe.each over KimiPlugin and KimiAcpPlugin: leftover under /usr/local/lib/node_modules rejects with 'still present'; native-only binary resolves and is rm'd.",
+      "fix": {
+        "change": "added kimi/kimi-acp uninstall tests: leftover rejects via super.uninstall(); native-only resolves; fs existsSync, rm, readdir and resolveHomeDir mocked so no real file can be touched",
+        "test": "src/agents/plugins/kimi/__tests__/kimi.uninstall.test.ts"
+      },
+      "disposition": {
+        "rationale": "user: add two kimi tests (leftover in prefix rejects via super.uninstall(); only native binary resolves)",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Post-uninstall realpath-classified leftover check fails uninstall",
+      "status": "pass",
+      "notes": "BaseAgentAdapter.uninstall + classifyLeftovers"
+    },
+    {
+      "kind": "spec",
+      "item": "uninstallGlobal returns {removed}; callers adapted",
+      "status": "pass",
+      "notes": "codemie-code and codegraph callers ignore the return value; compatible"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1-AC7, AC9-AC11",
+      "status": "pass",
+      "notes": "covered by tests per acceptance lens"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC8: kimi/kimi-acp inherit base check, regression test",
+      "status": "partial",
+      "notes": "opencode-acp test added; no kimi test in diff"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "fail",
+      "notes": "4 subjects use allowed types and scopes (cli, agents, utils) and are under 100 chars, but all 4 embed the ticket key EPMCDME-16981 in the subject; git-workflow.md Anti-Patterns says to reference the ticket in the body footer instead"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "src/utils/uninstall-leftovers.ts read in full: kebab-case file, explicit return types on exports, interface for shapes, .js imports, no console.log, functions under 50 lines. Other changed files were not opened."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credential logging, hardcoded secrets or attribution header changes in the files inspected; uninstall-leftovers.ts only classifies realpath results and never removes foreign paths. Other changed files were not opened."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Edge-case lens failed (no artifact), so confidence is low; acceptance ran and all ACs pass. Blocking: all 4 commit subjects embed the ticket key, against git-workflow.md. 1 advisory (no kimi regression test); 2 acceptance partials dismissed after reading the code (callers ignore uninstallGlobal's return; out of scope).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

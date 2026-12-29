@@ -58,7 +58,7 @@ function isSystemMessage(msg: GeminiMessage): boolean {
 /**
  * Checks if a message is an assistant response (gemini or assistant)
  */
-function isAssistantMessage(msg: GeminiMessage): boolean {
+export function isAssistantMessage(msg: GeminiMessage): boolean {
   return msg.type === 'gemini' || (msg.type as string) === 'assistant';
 }
 

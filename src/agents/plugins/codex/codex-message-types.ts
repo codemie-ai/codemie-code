@@ -160,3 +160,15 @@ export function hasCodexMetadata(metadata: unknown): metadata is CodexSessionMet
     typeof (metadata as CodexSessionMetadata).codexSessionId === 'string'
   );
 }
+
+/**
+ * The model a rollout record names when it is a `turn_context`: its `payload.model` trimmed, or
+ * undefined when that is not a non-empty string (a malformed record is skipped, never thrown on).
+ */
+export function codexTurnContextModel(record: unknown): string | undefined {
+  if (typeof record !== 'object' || record === null) return undefined;
+  const { type, payload } = record as { type?: unknown; payload?: { model?: unknown } | null };
+  if (type !== 'turn_context') return undefined;
+  const model = payload?.model;
+  return typeof model === 'string' && model.trim() ? model.trim() : undefined;
+}

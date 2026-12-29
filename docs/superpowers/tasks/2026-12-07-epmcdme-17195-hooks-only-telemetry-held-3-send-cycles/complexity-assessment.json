@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "task": "Make the OTLP spool completeness gate skip the 3-tick hooks-only wait for connectors that never emit OTEL, keeping the wait for claude-code-otlp.",
+  "generated": "2026-12-07T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 3, "label": "M" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 15,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Gate, tick-processor call site and possibly spool-config or session-status; two layers within the spool subsystem. Scored M, not higher." },
+    { "dimension": "requirements_clarity", "reason": "Ticket is detailed, but session-to-agent derivation is undecided (read spool lines vs persist a status field), and the Cowork agent name is not in this checkout." },
+    { "dimension": "technical_risk", "reason": "The closest pattern is the pure gate function plus env config in spool-config. It does not carry agent identity, so the session-to-connector input path is new. The OTEL-only invariant and the claude-code-otlp wait must be preserved. Well covered by existing Vitest suites, so scored M." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

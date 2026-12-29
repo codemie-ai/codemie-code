@@ -26,6 +26,8 @@ import { ConfigLoader } from '@/utils/config.js';
 import { logger } from '@/utils/logger.js';
 import { detectGitBranch, detectGitRemoteRepo } from '@/utils/processes.js';
 import { getDirname } from '@/utils/paths.js';
+import { reduceBranch } from '@/agents/core/analytics-reduction.js';
+import { isReductionOnForDirectory } from '@/agents/core/reduction-decision.js';
 import { encodeAttributionHeader, rawProjectHeader } from '@/utils/header-value.js';
 import type { CodeMieConfigOptions } from '@/env/types.js';
 
@@ -173,10 +175,15 @@ async function emit(
   const transport = session.transport;
 
   try {
-    const [branch, repository] = await Promise.all([
+    const [rawBranch, repository] = await Promise.all([
       detectGitBranch(session.workingDirectory),
       detectGitRemoteRepo(session.workingDirectory),
     ]);
+    // Prompt reduction (EPMCDME-17748): the branch is cut to its ticket keys, and the skill source (a local path or a
+    // repository's organization and name) is not sent, so `skill_id` is the bare slug.
+    const reduced = await isReductionOnForDirectory(session.workingDirectory);
+    const branch = reduced && rawBranch ? reduceBranch(rawBranch) : rawBranch;
+    const sent: PartialAttributes = reduced ? { ...partial, source: undefined } : partial;
 
     const baseBody: Omit<SkillEventBody, 'skill_name' | 'skill_slug' | 'skill_id' | 'agent'> = {
       session_id: session.sessionId,
@@ -190,7 +197,7 @@ async function emit(
       ...(partial.target_agents && partial.target_agents.length > 0 && {
         target_agents: partial.target_agents,
       }),
-      ...(partial.source !== undefined && { source: partial.source }),
+      ...(sent.source !== undefined && { source: sent.source }),
       agent_version: session.agentVersion,
       ...(repository && { repository }),
       ...(branch && { branch }),
@@ -199,7 +206,7 @@ async function emit(
       }),
     };
 
-    const bodies = buildEventBodies(baseBody, partial);
+    const bodies = buildEventBodies(baseBody, sent);
 
     logger.debug('[skills] Emitting skill events', {
       command: session.command,

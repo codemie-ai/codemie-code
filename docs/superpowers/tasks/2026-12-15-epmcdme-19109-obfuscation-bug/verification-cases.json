@@ -1,0 +1,348 @@
+{
+  "schema": 1,
+  "ticket": "obfuscation-bug",
+  "generated": "2026-12-15T12:30:00Z",
+  "budget": {
+    "cap": 15,
+    "planned": 11,
+    "candidates": 11
+  },
+  "cases": [
+    {
+      "id": "obfuscation-bug_TC_001",
+      "title": "Reported steps: setup 'On for this project only' writes a file older CLIs accept",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC-1",
+        "AC-4"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/"
+      ],
+      "steps": [
+        {
+          "action": "run the setup Analytics privacy step in a real terminal and pick 'On for this project only'",
+          "expected": "success message names .codemie/codemie-cli.config.json and CodeMie CLI 0.17.6 or later"
+        },
+        {
+          "action": "read the project file",
+          "expected": "content is exactly {\"version\":2,\"analytics\":{\"promptReduction\":true}}"
+        },
+        {
+          "action": "classify the file with the CLI 0.17.8 local-config rule",
+          "expected": "classified partial, not unrecognised (no 'Unrecognized config format')"
+        }
+      ],
+      "verification": {
+        "approach": "drive the real inquirer prompt through expect; compare file bytes; apply v0.17.8 classifyLocalConfig rule",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "critical path of the fix"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_002",
+      "title": "Teammate commands read the written project file without 'Unrecognized config format'",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC-1"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file as written by TC_001"
+      ],
+      "steps": [
+        {
+          "action": "run codemie profile list and codemie doctor from the project dir",
+          "expected": "output has no 'Unrecognized config format' and the loader does not throw"
+        },
+        {
+          "action": "ask ConfigLoader whether the project holds a local profile store",
+          "expected": "false"
+        }
+      ],
+      "verification": {
+        "approach": "run bin/codemie.js; call dist ConfigLoader.loadLocalMultiProviderConfig and hasLocalProfileStore",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "critical path of the fix"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_003",
+      "title": "Re-running setup (project on) on an unversioned analytics-only file adds version 2",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-2"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file {\"analytics\":{\"promptReduction\":true}}"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick the project option again",
+          "expected": "file becomes {\"version\":2,\"analytics\":{\"promptReduction\":true}} with version first"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer through the dist setup step; compare file bytes",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "critical path of the fix"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_004",
+      "title": "Keep on for all projects versions an unversioned project file and tells the user",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-2"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "global reduction on",
+        "project file {\"analytics\":{\"promptReduction\":true}}"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick Keep",
+          "expected": "project file gains version 2; output says Added \"version\": 2 and names 0.17.6"
+        },
+        {
+          "action": "read the global file",
+          "expected": "unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; compare files before/after",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "critical path of the fix"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_005",
+      "title": "Turning project reduction off deletes the versioned file instead of leaving {\"version\":2}",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-3"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file as written by setup"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick Off",
+          "expected": "output says the file was deleted; .codemie/codemie-cli.config.json no longer exists"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; check file existence",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "critical path of the fix"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_006",
+      "title": "Off keeps a project file that also holds profiles",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file with version 2, profiles, activeProfile and the flag"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick Off",
+          "expected": "file kept with profiles and activeProfile; analytics key removed; message says setting removed"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; parse file after",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case from the diff"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_007",
+      "title": "Project on for a file with profiles adds only the flag, no other change",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file with version 2, profiles, activeProfile, no analytics"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick the project option",
+          "expected": "only analytics.promptReduction added; other keys and indentation unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; compare parsed file and indentation",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case from the diff"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_008",
+      "title": "Global on keeps the global file shape (no version added)",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC-5"
+      ],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick On for all projects",
+          "expected": "global file holds analytics.promptReduction true and no version key; no project file created"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; read global file",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case from the diff"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_009",
+      "title": "A project file with version 1 keeps its version",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file {\"version\":1,\"analytics\":{}}"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick the project option",
+          "expected": "version stays 1, flag added"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; parse file after",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case from the diff"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_010",
+      "title": "An analytics file with another key gets no version",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file {\"workspace\":\"x\",\"analytics\":{}}"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick the project option",
+          "expected": "no version key; workspace kept; flag added"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; parse file after",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case from the diff"
+      }
+    },
+    {
+      "id": "obfuscation-bug_TC_011",
+      "title": "Invalid JSON project file is not overwritten",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "temp HOME and CODEMIE_HOME",
+        "temp git project dir with no .codemie file",
+        "built CLI in dist/",
+        "project file holding invalid JSON"
+      ],
+      "steps": [
+        {
+          "action": "run the setup step and pick the project option",
+          "expected": "error message 'not valid JSON'; file bytes unchanged"
+        }
+      ],
+      "verification": {
+        "approach": "stubbed prompt answer; compare file bytes",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "edge case from the diff"
+      }
+    }
+  ]
+}

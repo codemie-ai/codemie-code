@@ -16,18 +16,30 @@ export async function backgroundCollection(): Promise<AnalyticsCollection> {
   return (await readBackgroundChoice()).kind === 'local-folder' ? localCollection() : backendCollection();
 }
 
+export type CollectionLaunch = 'session-proxy' | 'none' | null;
+
+/** The collection a process resolved, with the kind of launch whose destination it answers with. */
+export type ResolvedCollection = AnalyticsCollection & { launch: CollectionLaunch };
+
+/** How a process collects: the launch decides when it names a destination, else the machine's collection kind. */
+export function collectionMode(kind: AnalyticsCollection['kind'], launch: CollectionLaunch): 'otel' | 'local' | 'none' {
+  if (launch === 'session-proxy') return 'otel';
+  if (launch === 'none') return 'none';
+  return kind === 'local' ? 'local' : 'otel';
+}
+
 /**
  * The collection of a hook and a launch: the machine's (`backgroundCollection`), answering with the launch's own
  * destination when the launch's env names one (a session proxy's, or a JWT launch's do-not-send one). Reads no
  * credentials and no daemon state.
  */
-export async function resolveCollection(): Promise<AnalyticsCollection> {
+export async function resolveCollection(): Promise<ResolvedCollection> {
   const collection = await backgroundCollection();
   const launch = destinationFromEnv(process.env);
-  if (launch === null) return collection;
+  if (launch === null) return { ...collection, launch: null };
   // A JWT launch's do-not-send destination answers under the backend policy: nothing is collected for it, so there is
   // no session to "always track", no gate of the always-tracked policy to run and no exclusion mark to write.
-  if (launch.source === 'none') return { ...collection, destination: async () => launch, hookPolicy: () => new BackendPolicy() };
+  if (launch.source === 'none') return { ...collection, launch: 'none', destination: async () => launch, hookPolicy: () => new BackendPolicy() };
   // The launch's own destination answers, under the policy that always tracks it: no daemon state is read for it.
-  return { ...collection, destination: async () => launch, hookPolicy: () => new SessionProxyPolicy() };
+  return { ...collection, launch: 'session-proxy', destination: async () => launch, hookPolicy: () => new SessionProxyPolicy() };
 }

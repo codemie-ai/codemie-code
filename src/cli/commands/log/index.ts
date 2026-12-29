@@ -11,7 +11,8 @@ import { LogFollower } from './follower.js';
 import { LogCleaner } from './cleaner.js';
 import type { LogOptions, LogFilter, SessionListEntry } from './types.js';
 import { logger } from '../../../utils/logger.js';
-import { parseFilterDate } from '@/utils/date-filter.js';
+import { invalidDurationMessage, invalidFilterDateMessage, parseDuration, parseFilterDate } from '@/utils/date-filter.js';
+import { ConfigurationError } from '@/utils/errors.js';
 
 export function createLogCommand(): Command {
   const command = new Command('log');
@@ -31,6 +32,8 @@ export function createLogCommand(): Command {
     .option('--format <format>', 'Output format (text, json, jsonl)', 'text')
     .option('--no-color', 'Disable color output')
     .option('-o, --output <path>', 'Write to file instead of stdout')
+    // Options typed after a subcommand belong to that subcommand, not to `log` itself.
+    .enablePositionalOptions()
     .action(async (options: LogOptions) => {
       try {
         await viewDebugLogs(options);
@@ -341,7 +344,8 @@ async function cleanLogs(options: LogOptions): Promise<void> {
 }
 
 /**
- * Parse filter options from command line arguments
+ * Parse filter options from command line arguments; an invalid `--from`, `--to` or `--last`
+ * throws a ConfigurationError.
  */
 function parseFilterOptions(options: LogOptions): LogFilter {
   const filter: LogFilter = {};
@@ -366,29 +370,26 @@ function parseFilterOptions(options: LogOptions): LogFilter {
   if (options.from) {
     const fromDate = parseFilterDate(options.from, 'from');
     if (!fromDate) {
-      console.warn(chalk.yellow(`Warning: Invalid --from date "${options.from}", ignoring filter`));
-    } else {
-      filter.fromDate = fromDate;
+      throw new ConfigurationError(invalidFilterDateMessage('from', options.from));
     }
+    filter.fromDate = fromDate;
   }
 
   if (options.to) {
     const toDate = parseFilterDate(options.to, 'to');
     if (!toDate) {
-      console.warn(chalk.yellow(`Warning: Invalid --to date "${options.to}", ignoring filter`));
-    } else {
-      filter.toDate = toDate;
+      throw new ConfigurationError(invalidFilterDateMessage('to', options.to));
     }
+    filter.toDate = toDate;
   }
 
   // Parse --last duration
   if (options.last) {
     const duration = parseDuration(options.last);
     if (!duration) {
-      console.warn(chalk.yellow(`Warning: Invalid --last duration "${options.last}", ignoring filter`));
-    } else {
-      filter.fromDate = new Date(Date.now() - duration);
+      throw new ConfigurationError(invalidDurationMessage(options.last));
     }
+    filter.fromDate = new Date(Date.now() - duration);
   }
 
   // Parse --grep pattern
@@ -398,28 +399,4 @@ function parseFilterOptions(options: LogOptions): LogFilter {
   }
 
   return filter;
-}
-
-/**
- * Parse duration string (e.g., "7d", "24h", "30m") to milliseconds
- */
-function parseDuration(durationStr: string): number | null {
-  const match = durationStr.match(/^(\d+)([dhm])$/);
-  if (!match) {
-    return null;
-  }
-
-  const value = parseInt(match[1], 10);
-  const unit = match[2];
-
-  switch (unit) {
-    case 'd':
-      return value * 24 * 60 * 60 * 1000;
-    case 'h':
-      return value * 60 * 60 * 1000;
-    case 'm':
-      return value * 60 * 1000;
-    default:
-      return null;
-  }
 }

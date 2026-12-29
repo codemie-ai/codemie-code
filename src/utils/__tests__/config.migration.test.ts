@@ -23,7 +23,7 @@ function makeAssistant(id: string, registeredAt: string, mode = 'agent'): Codemi
 describe('migrateSkillsAndAssistants — guard (already new format)', () => {
   it('runs partial migration when only codemieSkills is present — adds missing codemieAssistants, preserves existing skills', () => {
     const skill = makeSkill('s1', '2026-01-01');
-    const config = { ...baseConfig(), codemieSkills: [skill] };
+    const config = { ...baseConfig({ default: { provider: 'openai' } }), codemieSkills: [skill] };
     const result = migrate(config);
     expect(result).not.toBe(config);
     expect(result.codemieAssistants).toEqual([]);
@@ -32,7 +32,7 @@ describe('migrateSkillsAndAssistants — guard (already new format)', () => {
 
   it('runs partial migration when only codemieAssistants is present — adds missing codemieSkills, preserves existing assistants', () => {
     const asst = makeAssistant('a1', '2026-01-01');
-    const config = { ...baseConfig(), codemieAssistants: [asst] };
+    const config = { ...baseConfig({ default: { provider: 'openai' } }), codemieAssistants: [asst] };
     const result = migrate(config);
     expect(result).not.toBe(config);
     expect(result.codemieSkills).toEqual([]);
@@ -118,13 +118,24 @@ describe('migrateSkillsAndAssistants — migration from old format', () => {
     expect(result.codemieAssistants).toEqual([]);
   });
 
-  it('produces empty arrays when profiles is empty', () => {
+  it('returns the config unchanged when profiles is empty — nothing to move', () => {
     const config = baseConfig({});
 
     const result = migrate(config);
 
-    expect(result.codemieSkills).toEqual([]);
-    expect(result.codemieAssistants).toEqual([]);
+    expect(result).toBe(config);
+    expect(result.codemieSkills).toBeUndefined();
+    expect(result.codemieAssistants).toBeUndefined();
+  });
+
+  it('returns the config unchanged when profiles is missing — nothing to move', () => {
+    const config = { version: 2, analytics: { promptReduction: true } };
+
+    const result = migrate(config);
+
+    expect(result).toBe(config);
+    expect(result.codemieSkills).toBeUndefined();
+    expect(result.codemieAssistants).toBeUndefined();
   });
 });
 

@@ -84,7 +84,7 @@ async function listProfiles(): Promise<void> {
     const { findNearestConfigDir } = await import('@/agents/core/event-fields/identity-fields.js');
     const workingDir = await findNearestConfigDir(process.cwd());
     const profiles = await ConfigLoader.listProfiles(workingDir);
-    const hasLocal = await ConfigLoader.hasLocalConfig(workingDir);
+    const hasLocal = await ConfigLoader.hasLocalProfileStore(workingDir);
     // Each profile resolves its own identity by name: two global profiles can use
     // different CodeMie URLs and projects (EPMCDME-15411).
     const identities = new Map<string, ProfileIdentityDisplay>();
@@ -138,7 +138,7 @@ async function handleStatus(): Promise<void> {
   const { configDir, config, modelText } = await loadStatusConfig(process.cwd());
   const profiles = await ConfigLoader.listProfiles(configDir);
   const activeProfileName = await ConfigLoader.getActiveProfileName(configDir);
-  const hasLocalConfig = await ConfigLoader.hasLocalConfig(configDir);
+  const hasLocalConfig = await ConfigLoader.hasLocalProfileStore(configDir);
 
   // Find active profile
   const activeProfileInfo = profiles.find(p => p.name === activeProfileName);
@@ -367,7 +367,7 @@ function createSwitchCommand(): Command {
     .action(async (profileName?: string) => {
       try {
         const workingDir = process.cwd();
-        const hasLocal = await ConfigLoader.hasLocalConfig(workingDir);
+        const hasLocal = await ConfigLoader.hasLocalProfileStore(workingDir);
 
         // If no profile name provided, prompt interactively
         if (!profileName) {
@@ -416,7 +416,7 @@ function createDeleteCommand(): Command {
     .action(async (profileName?: string, options: { yes?: boolean } = {}) => {
       try {
         const workingDir = process.cwd();
-        const hasLocal = await ConfigLoader.hasLocalConfig(workingDir);
+        const hasLocal = await ConfigLoader.hasLocalProfileStore(workingDir);
 
         // If no profile name provided, prompt interactively
         if (!profileName) {
