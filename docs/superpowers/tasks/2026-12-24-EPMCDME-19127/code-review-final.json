@@ -1,0 +1,523 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "deterministic",
+    "rationale": "All 3 blocking findings (CR-001 to CR-003) resolved; 8 advisory findings outside the fix set, not re-checked"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "3 blocking of 11 (CR-001 decision, CR-002/CR-003 code quality); full roster ran; no risk flags"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "All 3 blocking findings (CR-001 to CR-003) resolved; 8 advisory findings outside the fix set, not re-checked"
+    }
+  ],
+  "reviewed_head": "7f92374272f55e3c05d6a3df576ed87e801dcb8a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 3 blocking findings (CR-001 to CR-003) are resolved on their recorded decision or current source; CR-001's mapped unit-test run is taken from the evidence record, not rerun. The 8 advisory findings were outside the fix set and were not re-checked.",
+  "confidence": "low",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 1,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "decision",
+      "severity": "critical",
+      "triage": "decision_needed",
+      "file": "src/cli/commands/codebase/daemon-identity.ts",
+      "line": 56,
+      "title": "Script mention is not treated as running it",
+      "problem": "The spec says a command line that does not run the daemon script is not the UI. runsDaemonScript matches the script name in any argument position, so a reused pid running e.g. vim <path>/codebase-memory-ui-daemon.js is judged unknown. The plan's review focus and a test accept this. By the same match, a non-daemon command carrying --state-file <this state file> would be judged the UI.",
+      "impact": "For such a reused pid the stale state is kept, status shows unknown and stop, start and ui exit 1 until the user deletes the file. The trigger is narrow, but a stated spec requirement is only partly met.",
+      "recommendation": "Decide: either judge a command line that does not execute the daemon script as foreign (match the script only in the position node runs it) and update the test, or have the spec accept that a mere mention with no --state-file is \"cannot tell\".",
+      "status": "decided",
+      "check_notes": "Decision A recorded with rationale; daemonRun requires --port <digits> --state-file after the script name, matching what spawnCodebaseUi passes",
+      "fix": {
+        "change": "The daemon script counts as run only when followed by --port <digits> --state-file, otherwise foreign; 'runs' defined in spec.md",
+        "test": "daemon-identity.test.ts: foreign for a mere mention; genuine daemon under spaced macOS and quoted Windows paths"
+      },
+      "evidence": {
+        "artifacts": [
+          {
+            "path": "src/cli/commands/codebase/daemon-identity.ts"
+          },
+          {
+            "path": "src/cli/commands/codebase/__tests__/daemon-identity.test.ts"
+          },
+          {
+            "path": "docs/superpowers/tasks/2026-12-24-EPMCDME-19127/spec.md"
+          }
+        ],
+        "commands": [
+          {
+            "command": "npx vitest run --project unit src/cli/commands/codebase",
+            "exit_code": 0
+          }
+        ]
+      },
+      "decision": {
+        "outcome": "A: a mere mention of the daemon script is foreign; the script runs only when its name is immediately followed by --port <digits> --state-file",
+        "rationale": "Meets the spec statement that a command line not running the daemon script is not the UI, and stops a non-daemon command carrying --state-file <this file> being treated as the UI"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/codebase/daemon-identity.ts",
+      "line": 105,
+      "title": "Exported functions lack required JSDoc",
+      "problem": "code-quality.md requires JSDoc on exported functions with @throws. unverifiedMessage (new) and checkCodebaseUiStatus (daemon-manager.ts:80, changed return type) have none, and stopCodebaseUi (daemon-manager.ts:156) throws ToolExecutionError with no @throws line.",
+      "impact": "A documented project code-quality rule is unmet for functions this change adds or modifies, and no automated gate enforces it.",
+      "recommendation": "Add a short JSDoc to unverifiedMessage and checkCodebaseUiStatus and an @throws ToolExecutionError line to stopCodebaseUi.",
+      "status": "resolved",
+      "check_notes": "JSDoc on unverifiedMessage and checkCodebaseUiStatus; @throws ToolExecutionError on stopCodebaseUi",
+      "fix": {
+        "change": "Added JSDoc to unverifiedMessage and checkCodebaseUiStatus, and @throws ToolExecutionError to stopCodebaseUi",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/codebase/index.ts",
+      "line": 55,
+      "title": "createCodebaseCommand exceeds the 50-line limit",
+      "problem": "code-quality.md requires functions under 50 lines. createCodebaseCommand spans about 125 lines; it was already over the limit (about 100) and this change grows it.",
+      "impact": "A documented code-quality rule is unmet in a function this change extends.",
+      "recommendation": "Move the subcommand action bodies changed here (start/restart, stop, status, ui) into named helper functions.",
+      "status": "resolved",
+      "check_notes": "Action bodies moved to startUi, stopUi, showUiStatus and openUi; createCodebaseCommand is 38 lines",
+      "fix": {
+        "change": "Moved start, stop, status and ui action bodies into startUi, stopUi, showUiStatus and openUi",
+        "test": "src/cli/commands/codebase/__tests__ (unit run, typecheck, lint pass)"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-identity.ts",
+      "line": 30,
+      "title": "PowerShell UTF-8 output prefix is untested",
+      "problem": "The win32 assertion matches only the ProcessId filter, so dropping the [Console]::OutputEncoding UTF-8 prefix leaves every test green.",
+      "impact": "No behaviour consequence today; a later regression would stop verification for non-ASCII profile paths on Windows.",
+      "recommendation": "In daemon-identity.test.ts also expect the -Command argument to contain the OutputEncoding UTF8Encoding statement.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-identity.ts",
+      "line": 39,
+      "title": "UTF-8 locale for ps is untested",
+      "problem": "The darwin assertion checks shell and timeout but not env, so removing LC_ALL leaves every test green.",
+      "impact": "No behaviour consequence today; a later regression would stop verification for non-ASCII state-file paths on macOS.",
+      "recommendation": "Assert env: { LC_ALL: 'en_US.UTF-8' } in the darwin exec options.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-identity.ts",
+      "line": 82,
+      "title": "Zero file ids could compare equal",
+      "problem": "compareStateFiles relies on dev/ino equality with no guard for a zero or unsupported file id.",
+      "impact": "Reachability unconfirmed: it needs a volume without file ids, two different state files and a pid reused by the other instance's daemon, which would then be signalled.",
+      "recommendation": "Return unknown when ino is 0 before comparing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-identity.ts",
+      "line": 95,
+      "title": "Clock step can mark a live daemon dead",
+      "problem": "The before-boot rule returns dead from wall-clock arithmetic (Date.now() - os.uptime()) without reading the command line. The spec mandates this order and margin.",
+      "impact": "Trigger: the wall clock steps forward after the daemon started by more than its start offset from boot plus 60 s. status then deletes the state and the running UI is no longer tracked.",
+      "recommendation": "Consider applying the before-boot rule only when the command-line query yields unknown; this needs a matching spec change.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-manager.ts",
+      "line": 54,
+      "title": "clearIfPid read and unlink are not atomic",
+      "problem": "The state is read and then unlinked separately, so a file rewritten in between is still deleted, despite the doc comment.",
+      "impact": "Trigger: a concurrent start writes its state in the short window between read and unlink, leaving its daemon untracked.",
+      "recommendation": "Soften the doc comment to say the guard is best-effort, or make the removal atomic.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-manager.ts",
+      "line": 96,
+      "title": "Rewritten state is reported as stopped",
+      "problem": "When the state is rewritten with a new pid while the old pid is being judged, checkCodebaseUiStatus and stopCodebaseUi keep the new file but report stopped or not-running without judging it.",
+      "impact": "Trigger: concurrent codebase commands during the command-line query; start may then spawn a second daemon.",
+      "recommendation": "After a dead or foreign verdict, re-read the state and judge it again if the pid changed.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/daemon-manager.ts",
+      "line": 136,
+      "title": "Daemon pid contract is untested",
+      "problem": "Readiness now requires the saved pid to equal the spawned pid. The daemon writes process.pid today, but no test covers that and the manager tests write the state themselves.",
+      "impact": "No behaviour consequence today; if the daemon recorded another pid, every start and ui would time out with tests still green.",
+      "recommendation": "Add a test that runs the daemon entry with its dependencies stubbed and asserts the written pid is the daemon's own.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/codebase/index.ts",
+      "line": 105,
+      "title": "stop not-running outcome is untested",
+      "problem": "No command-level test covers status running followed by stopCodebaseUi returning not-running.",
+      "impact": "No behaviour consequence today; a regression printing success for a daemon that exited between check and signal would pass the tests.",
+      "recommendation": "In index.test.ts mock that sequence and assert the output is the not-running message.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Complete change on the current branch: code, unit tests and commits",
+      "status": "pass",
+      "notes": "Code, tests and two commits present"
+    },
+    {
+      "kind": "spec",
+      "item": "Commit subjects follow commitlint and end with the ticket key",
+      "status": "pass",
+      "notes": "Both subjects conform"
+    },
+    {
+      "kind": "spec",
+      "item": "No internal addresses, names or machine paths in committed files and messages",
+      "status": "pass",
+      "notes": "Only generic test paths"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Reused pid: codebase stop and start send it no signal on macOS, Linux and Windows",
+      "status": "pass",
+      "notes": "Signal only on verdict daemon"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Stale state is cleared, status shows stopped, ui starts the UI",
+      "status": "pass",
+      "notes": "Foreign verdict clears the state"
+    },
+    {
+      "kind": "story-ac",
+      "item": "A genuine UI daemon is still stopped by stop and replaced by start",
+      "status": "pass",
+      "notes": "Covered in index-identity.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "If identity cannot be established, no signal is sent and the command reports it",
+      "status": "pass",
+      "notes": "unknown verdict reported"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Automated tests cover a reused pid and a genuine daemon for stop and start",
+      "status": "pass",
+      "notes": "index-identity.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Verdict dead: no process, invalid pid, or startedAt older than boot by over 60 s; state cleared",
+      "status": "pass",
+      "notes": "judgeDaemon"
+    },
+    {
+      "kind": "spec",
+      "item": "Verdict not the UI: command line does not run the daemon script, or names another existing state file",
+      "status": "partial",
+      "notes": "Any mention of the script counts, so vim <script> is unknown, not foreign (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "Verdict the UI: runs the daemon script with --state-file naming this state file",
+      "status": "pass",
+      "notes": "compareStateFiles"
+    },
+    {
+      "kind": "spec",
+      "item": "Verdict cannot tell: query fails or value cannot be compared; no signal, state kept",
+      "status": "pass",
+      "notes": "Maps to unknown"
+    },
+    {
+      "kind": "spec",
+      "item": "Command line from /proc, ps and PowerShell by System32 path, with timeouts",
+      "status": "pass",
+      "notes": "queryCommandLine"
+    },
+    {
+      "kind": "spec",
+      "item": "Daemon script matched by file name, not install path",
+      "status": "pass",
+      "notes": "Name match"
+    },
+    {
+      "kind": "spec",
+      "item": "State-file value survives spaces, quoting, non-ASCII, path case and other spellings",
+      "status": "pass",
+      "notes": "stateFileValue and dev/ino compare"
+    },
+    {
+      "kind": "spec",
+      "item": "Before-boot rule applied before any query, with the proxy's margin",
+      "status": "pass",
+      "notes": "60000 ms"
+    },
+    {
+      "kind": "spec",
+      "item": "EPERM is not dead and goes on to the command-line check",
+      "status": "pass",
+      "notes": "isProcessAlive"
+    },
+    {
+      "kind": "spec",
+      "item": "Verdict applies where status is read and again before the signal",
+      "status": "pass",
+      "notes": "Both call judgeDaemon"
+    },
+    {
+      "kind": "spec",
+      "item": "On cannot tell, stop, start and ui report the pid and fix, exit 1, start and open nothing",
+      "status": "pass",
+      "notes": "reportFailure"
+    },
+    {
+      "kind": "spec",
+      "item": "On cannot tell, status shows unknown with guidance",
+      "status": "pass",
+      "notes": "status branch"
+    },
+    {
+      "kind": "spec",
+      "item": "stop failures, including inside start, are printed with exit code 1",
+      "status": "pass",
+      "notes": "try/catch"
+    },
+    {
+      "kind": "spec",
+      "item": "spawnCodebaseUi accepts only the state of the process it spawned",
+      "status": "pass",
+      "notes": "pid equality"
+    },
+    {
+      "kind": "spec",
+      "item": "State file format and daemon unchanged",
+      "status": "pass",
+      "notes": "Daemon not in the diff"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: only the verified daemon is signalled by stop or start",
+      "status": "pass",
+      "notes": "Single SIGTERM site"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: state cleared, status shows stopped, ui starts the UI",
+      "status": "pass",
+      "notes": "checkCodebaseUiStatus and ui"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: a genuine daemon, including from another install, is stopped and replaced",
+      "status": "pass",
+      "notes": "File-name match"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: unestablished identity: no signal, state kept, exit 1, status unknown",
+      "status": "pass",
+      "notes": "Tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: a dead pid is cleared without an error",
+      "status": "pass",
+      "notes": "dead verdict"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: start never reports success from another process's state",
+      "status": "pass",
+      "notes": "Tested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: unit tests for reused pid, genuine, cannot tell, path spelling and pre-boot on three platforms",
+      "status": "pass",
+      "notes": "Both new test files"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no start-time comparison, no change to isOwnerAlive or proxy check",
+      "status": "pass",
+      "notes": "Unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no endpoint, nonce or new state field",
+      "status": "pass",
+      "notes": "Unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to how the daemon removes its state file or decides readiness",
+      "status": "pass",
+      "notes": "Unchanged"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to how a genuine daemon is terminated",
+      "status": "pass",
+      "notes": "Same SIGTERM and wait"
+    },
+    {
+      "kind": "spec",
+      "item": "Non-goal: no change to codebase open",
+      "status": "pass",
+      "notes": "Untouched"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "Both subjects in the range follow <type>(<scope>): <subject> with allowed type fix and allowed scope utils, within 100 chars; body lines within 300 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Unmet: functions under 50 lines (createCodebaseCommand) and JSDoc with @throws on exported functions"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credential surface or secret logging; pid restricted to positive integers before reaching /proc, ps or PowerShell, invoked with shell disabled"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "3 blocking of 11 findings (8 advisory): one decision_needed (a command that only mentions the daemon script is judged unknown, not foreign as the spec states) and two code-quality rule violations. All 4 lenses ran; 0 deferred, 5 dismissed.",
+    "confidence": "low",
+    "risk_flags": []
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "medium",
+    "level": "medium",
+    "components": [
+      {
+        "name": "Codebase Memory UI commands and daemon manager",
+        "level": "medium",
+        "why": "The saved pid gets one of four verdicts, and start, stop, status and ui change what they signal, clear and report; no auth, secret, migration or public-route part is touched.",
+        "files": 7
+      }
+    ],
+    "critical_hits": [],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "CHANGELOG.md",
+      "docs/COMMANDS.md"
+    ],
+    "outside_plan": [],
+    "confirmed": false,
+    "effect": "no step-down: medium"
+  }
+}

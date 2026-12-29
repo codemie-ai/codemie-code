@@ -1,0 +1,149 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-19127_codemie-codebase-stop-can-terminate-an-unrelated",
+  "head": "7f92374272f55e3c05d6a3df576ed87e801dcb8a",
+  "runner": "npm",
+  "started_at": "2026-12-24T12:59:44Z",
+  "completed_at": "2026-12-24T13:03:01.164Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1444,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2437,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3263,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7170,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 52910,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "907 files passed; 17748 tests passed, 15 skipped by the suite"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 79577,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "87 files passed, 3 skipped; 785 tests passed, 37 skipped by the suite"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "command": "CODEMIE_SKIP_SECRETS_SCAN=1 npm run validate:secrets",
+      "duration_ms": 854,
+      "exit_code": 0,
+      "notes": "\"No container engine found — skipping secrets detection (CODEMIE_SKIP_SECRETS_SCAN=1)\". Enable by starting Docker, Podman or Apple Containers; CI runs the scan."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 347,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "also checked 657009ce..HEAD with commitlint --from/--to: 0 problems"
+    },
+    {
+      "id": "precommit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 6671,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run ci",
+      "notes": "Not run: forbidden by the run rules. Its steps ran individually (license, prices, lint, build, unit, cli, orca-plugin)."
+    },
+    {
+      "id": "prices",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 182,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "step of npm run ci"
+    },
+    {
+      "id": "orca-plugin",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 884,
+      "command": "npm run test:orca-plugin",
+      "exit_code": 0,
+      "notes": "140 tests passed"
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx lint-staged",
+      "notes": "Not run: its vitest related step has no --project filter, against the run rules. eslint and unit/cli tests it would select are covered by the lint, unit and integration gates."
+    },
+    {
+      "id": "secrets-detection",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "codemie-ai/ci-workflows reusable-secrets-detection.yml",
+      "notes": "Only CI settles this: no container engine on this machine."
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "SKIPPED",
+      "command": "ci.yml job test-windows",
+      "notes": "Needs a Windows runner; owed to CI."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "codeql.yml (language: actions)",
+      "notes": "Runs on GitHub only; no workflow files changed."
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "pr-title-lint.yml",
+      "notes": "No pull request yet; checked by CI on the PR title."
+    }
+  ],
+  "failures": {}
+}

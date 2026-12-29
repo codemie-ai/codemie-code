@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "task": "Verify the Codebase Memory UI daemon's identity (not pid alone) on macOS, Linux and Windows before stop/start signal it, clear stale state, report unestablished identity, and add unit tests.",
+  "generated": "2026-12-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Codebase daemon manager, codebase command handlers and process identity helpers, possibly the UI daemon entry; bumped from M because shared process utilities are involved. Consistent with the bundled M example (epmcdme-10203) in overall band." },
+    { "dimension": "technical_risk", "reason": "The closest pattern (isOwnerAlive and the proxy daemon identity check) is fail-open on Windows and on ps failure, and its Windows /health proof does not transfer to this daemon; a new Windows identity proof is needed, it guards process signalling, and it cannot be exercised on the development machine." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: touches core shared process utilities",
+    "Technical Risk scored L, including the divergence bump: existing identity pattern does not cover the fail-closed, no-signal-when-unverified requirement"
+  ],
+  "split_recommendation": null
+}

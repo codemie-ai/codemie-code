@@ -47,6 +47,107 @@ async function ensureCodebaseMemoryUiInstalled(): Promise<boolean> {
   return true;
 }
 
+function reportFailure(error: unknown): void {
+  console.error(chalk.red(`✗ ${error instanceof Error ? error.message : String(error)}`));
+  process.exitCode = 1;
+}
+
+async function startUi(portOption: string | undefined): Promise<void> {
+  if (!(await ensureCodebaseMemoryUiInstalled())) {
+    return;
+  }
+  const port = parsePort(portOption, DEFAULT_CODEBASE_UI_PORT);
+  try {
+    const current = await checkCodebaseUiStatus();
+    if (current.status === 'unknown') {
+      reportFailure(current.guidance);
+      return;
+    }
+    if (current.status === 'running') {
+      console.log('Restarting Codebase Memory graph UI...');
+      await stopCodebaseUi();
+    }
+  } catch (error) {
+    reportFailure(error);
+    return;
+  }
+
+  console.log('Starting Codebase Memory graph UI...');
+  try {
+    const daemonState = await spawnCodebaseUi({
+      port,
+    });
+    console.log(chalk.green(`✓ Codebase Memory UI running at ${daemonState.url}`));
+  } catch (error) {
+    reportFailure(error);
+  }
+}
+
+async function stopUi(): Promise<void> {
+  try {
+    const current = await checkCodebaseUiStatus();
+    if (current.status === 'unknown') {
+      reportFailure(current.guidance);
+      return;
+    }
+
+    const outcome = current.status === 'running' ? await stopCodebaseUi() : 'not-running';
+    console.log(outcome === 'stopped'
+      ? chalk.green('✓ Codebase Memory UI stopped')
+      : 'Codebase Memory UI is not running.');
+  } catch (error) {
+    reportFailure(error);
+  }
+}
+
+async function showUiStatus(): Promise<void> {
+  const current = await checkCodebaseUiStatus();
+  if (current.status === 'stopped') {
+    console.log('Status: stopped');
+    return;
+  }
+  if (current.status === 'unknown') {
+    console.log(`Status:  ${chalk.yellow('unknown')}`);
+    console.log(`  ${current.guidance}`);
+    return;
+  }
+
+  const { state } = current;
+
+  console.log(`Status:  ${chalk.green('running')}`);
+  console.log(`  URL:     ${state.url}`);
+  console.log(`  Port:    ${state.port}`);
+  console.log(`  Uptime:  ${formatUptime(state.startedAt)}`);
+}
+
+async function openUi(portOption: string | undefined): Promise<void> {
+  if (!(await ensureCodebaseMemoryUiInstalled())) {
+    return;
+  }
+  const current = await checkCodebaseUiStatus();
+  if (current.status === 'unknown') {
+    reportFailure(current.guidance);
+    return;
+  }
+
+  let state = current.state;
+  if (!state) {
+    const port = parsePort(portOption, DEFAULT_CODEBASE_UI_PORT);
+    console.log('Starting Codebase Memory graph UI...');
+    try {
+      state = await spawnCodebaseUi({
+        port,
+      });
+    } catch (error) {
+      reportFailure(error);
+      return;
+    }
+  }
+
+  await openUrlInBrowser(state.url);
+  console.log(chalk.green(`✓ Opened ${state.url}`));
+}
+
 export function createCodebaseCommand(): Command {
   const codebase = new Command('codebase');
   codebase.description('Manage Codebase Memory MCP and graph visualization UI');
@@ -55,85 +156,23 @@ export function createCodebaseCommand(): Command {
     .command('start')
     .description('Start the Codebase Memory graph UI in the background')
     .option('--port <port>', `Fixed port to listen on (default: ${DEFAULT_CODEBASE_UI_PORT})`)
-    .action(async (opts) => {
-      if (!(await ensureCodebaseMemoryUiInstalled())) {
-        return;
-      }
-      const port = parsePort(opts.port, DEFAULT_CODEBASE_UI_PORT);
-      const { running } = await checkCodebaseUiStatus();
-      if (running) {
-        console.log('Restarting Codebase Memory graph UI...');
-        await stopCodebaseUi();
-      }
-
-      console.log('Starting Codebase Memory graph UI...');
-      try {
-        const daemonState = await spawnCodebaseUi({
-          port,
-        });
-        console.log(chalk.green(`✓ Codebase Memory UI running at ${daemonState.url}`));
-      } catch (error) {
-        console.error(chalk.red(`✗ ${error instanceof Error ? error.message : String(error)}`));
-        process.exitCode = 1;
-      }
-    });
+    .action((opts) => startUi(opts.port));
 
   codebase
     .command('stop')
     .description('Stop the Codebase Memory graph UI')
-    .action(async () => {
-      const { running } = await checkCodebaseUiStatus();
-      if (!running) {
-        console.log('Codebase Memory UI is not running.');
-        return;
-      }
-
-      await stopCodebaseUi();
-      console.log(chalk.green('✓ Codebase Memory UI stopped'));
-    });
+    .action(() => stopUi());
 
   codebase
     .command('status')
     .description('Show Codebase Memory graph UI status')
-    .action(async () => {
-      const { running, state } = await checkCodebaseUiStatus();
-      if (!running || !state) {
-        console.log('Status: stopped');
-        return;
-      }
-
-      console.log(`Status:  ${chalk.green('running')}`);
-      console.log(`  URL:     ${state.url}`);
-      console.log(`  Port:    ${state.port}`);
-      console.log(`  Uptime:  ${formatUptime(state.startedAt)}`);
-    });
+    .action(() => showUiStatus());
 
   codebase
     .command('ui')
     .description('Open the Codebase Memory graph UI, starting it if needed')
     .option('--port <port>', `Fixed port to listen on when starting (default: ${DEFAULT_CODEBASE_UI_PORT})`)
-    .action(async (opts) => {
-      if (!(await ensureCodebaseMemoryUiInstalled())) {
-        return;
-      }
-      let { running, state } = await checkCodebaseUiStatus();
-      if (!running || !state) {
-        const port = parsePort(opts.port, DEFAULT_CODEBASE_UI_PORT);
-        console.log('Starting Codebase Memory graph UI...');
-        try {
-          state = await spawnCodebaseUi({
-            port,
-          });
-        } catch (error) {
-          console.error(chalk.red(`✗ ${error instanceof Error ? error.message : String(error)}`));
-          process.exitCode = 1;
-          return;
-        }
-      }
-
-      await openUrlInBrowser(state.url);
-      console.log(chalk.green(`✓ Opened ${state.url}`));
-    });
+    .action((opts) => openUi(opts.port));
 
   codebase
     .command('open')
