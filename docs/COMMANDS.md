@@ -1016,7 +1016,14 @@ in the bottom-left and persists your choice (defaults to dark).
 (Claude, Claude Desktop, Gemini, Antigravity CLI, …) is re-parsed for token usage and priced against
 the LiteLLM price file bundled with the package (`src/utils/litellm/model_prices.json`). Claude Desktop (the native Anthropic
 subscription app, local-agent mode) is included — its `audit.jsonl` carries an
-authoritative per-model usage rollup that is matched against the pricing table. The
+authoritative per-model usage rollup. The rollup is a running total, so it is read once per
+session and not summed over turns, and it is priced under the backend model that served the
+session (for example a regional Bedrock model). Two limits apply, because the rollup has no
+per-request detail: when several backends served one model in a session (for example EU and US),
+all of its tokens are priced under the backend with the most requests, leaving out backend ids
+without a price (a model with no priced backend keeps its own name); and when the total restarts
+within a session (for example after `/clear`) and its next value is already as high or higher in every
+count, the restart cannot be detected and the usage before it is missing from the report. The
 Cost view shows a **Coverage by agent** table (sessions priced / native-log found per
 tool), so unpriced tools are explicit. Sessions whose native log is absent, or whose
 agent has no usage reader yet (codex/opencode degrade gracefully), are shown as
