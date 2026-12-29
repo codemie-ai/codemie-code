@@ -1,0 +1,142 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": false,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "CR-001 verified fixed"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "fix CR-001, CR-004, CR-005; CR-002/003 deferred"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Fix-up for CR-001/004/005 approved; CR-002/003 deferred"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001 (clear inherited CODEMIE_IGNORE_LOCAL_PROFILE when toggle off)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "CR-001 verified fixed"
+    }
+  ],
+  "reviewed_head": "c7087a4be249e5c3f9ed6678cd10a0eabc7b3dae",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Acceptance criterion 5 is partial: with the toggle off, an inherited CODEMIE_IGNORE_LOCAL_PROFILE=1 is not cleared (AgentCLI.ts:484), so hooks still ignore the local profile. Blind and verification-gap lenses were not part of the compact profile; 2 candidates dismissed as intended per criterion 7, 0 deferred, 0 advisory.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 1,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/AgentCLI.ts",
+      "line": 484,
+      "title": "Inherited ignore-local-profile marker not cleared when off",
+      "problem": "When startup profile choice is off, CODEMIE_IGNORE_LOCAL_PROFILE is only left unset in providerEnv. providerEnv is layered over process.env, so a value of 1 inherited from a parent agent env (set by an earlier launch with the toggle on) survives, and hooks read it at identity-fields.ts:315.",
+      "impact": "Required criterion 5 is partially unmet: with the feature off, hooks in a nested launch still ignore the local profile, so behavior changes for a user who has not enabled it. Needs a parent env carrying the marker.",
+      "recommendation": "When startupChoiceEnabled is false, clear the marker (set to empty string or delete it from the child env) so an inherited value never reaches hooks.",
+      "status": "not-rechecked"
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "1. on/off persists startupProfileChoice and confirms",
+      "status": "pass",
+      "notes": "setStartupProfileChoice plus confirmation line"
+    },
+    {
+      "kind": "spec",
+      "item": "2. No-arg prints state, no write",
+      "status": "pass",
+      "notes": "Read path only"
+    },
+    {
+      "kind": "spec",
+      "item": "3. Invalid arg exits non-zero, nothing written",
+      "status": "pass",
+      "notes": "exit(1) before the write"
+    },
+    {
+      "kind": "spec",
+      "item": "4. Off: no warning, prompt, or load changes",
+      "status": "pass",
+      "notes": "chooseStartupProfile skipped when off"
+    },
+    {
+      "kind": "spec",
+      "item": "5. Off: CODEMIE_IGNORE_LOCAL_PROFILE absent",
+      "status": "partial",
+      "notes": "Export skipped, but inherited value not cleared"
+    },
+    {
+      "kind": "spec",
+      "item": "6. On: behavior as committed",
+      "status": "pass",
+      "notes": "Same call and guards"
+    },
+    {
+      "kind": "spec",
+      "item": "7. Missing or unreadable config counts as off",
+      "status": "pass",
+      "notes": "try/catch returns false"
+    },
+    {
+      "kind": "spec",
+      "item": "8. Docs updated",
+      "status": "pass",
+      "notes": "project-config.md and COMMANDS.md lists updated"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile"
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile"
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of the compact profile"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance criterion 5 is partial: with the toggle off, an inherited CODEMIE_IGNORE_LOCAL_PROFILE=1 is not cleared (AgentCLI.ts:484), so hooks still ignore the local profile. Blind and verification-gap lenses were not part of the compact profile; 2 candidates dismissed as intended per criterion 7, 0 deferred, 0 advisory.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

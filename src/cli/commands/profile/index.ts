@@ -70,7 +70,8 @@ export function createProfileCommand(): Command {
     .addCommand(createRefreshCommand())
     .addCommand(createSwitchCommand())
     .addCommand(createDeleteCommand())
-    .addCommand(createRenameCommand());
+    .addCommand(createRenameCommand())
+    .addCommand(createStartupProfileChoiceCommand());
 
   return command;
 }
@@ -492,6 +493,44 @@ function createRenameCommand(): Command {
         console.log(chalk.green(`\n✓ Profile renamed from "${oldName}" to "${newName}"\n`));
       } catch (error: unknown) {
         logger.error('Failed to rename profile:', error);
+        process.exit(1);
+      }
+    });
+
+  return command;
+}
+
+function formatStartupChoiceState(enabled: boolean): string {
+  if (enabled) {
+    return 'on';
+  }
+  return 'off';
+}
+
+function createStartupProfileChoiceCommand(): Command {
+  const command = new Command('startup-profile-choice');
+
+  command
+    .description('Turn the local-profile warning and per-run profile prompt at agent launch on or off')
+    .argument('[state]', 'on or off; omit to show the current state')
+    .action(async (state?: string) => {
+      try {
+        if (state === undefined) {
+          const enabled = await ConfigLoader.isStartupProfileChoiceEnabled();
+          console.log(`Startup profile choice: ${formatStartupChoiceState(enabled)}`);
+          return;
+        }
+
+        if (state !== 'on' && state !== 'off') {
+          console.error(chalk.red(`\nInvalid state "${state}". Use "on" or "off".\n`));
+          process.exit(1);
+        }
+
+        const enabled = state === 'on';
+        await ConfigLoader.setStartupProfileChoice(enabled);
+        console.log(chalk.green(`✓ Startup profile choice: ${formatStartupChoiceState(enabled)}`));
+      } catch (error: unknown) {
+        logger.error('Failed to update startup profile choice:', error);
         process.exit(1);
       }
     });

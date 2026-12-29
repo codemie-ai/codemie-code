@@ -1,0 +1,465 @@
+diff --git a/src/agents/core/__tests__/global-profile-offer.test.ts b/src/agents/core/__tests__/global-profile-offer.test.ts
+index f9c5a5cd..f4fabe1f 100644
+--- a/src/agents/core/__tests__/global-profile-offer.test.ts
++++ b/src/agents/core/__tests__/global-profile-offer.test.ts
+@@ -5,6 +5,7 @@
+ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+ import { ConfigLoader } from '@/utils/config.js';
+ import type { MultiProviderConfig } from '@/env/types.js';
++import type { ProfileInfo } from '@/cli/commands/profile/display.js';
+ import { offerGlobalProfileInsteadOfLocal } from '../global-profile-offer.js';
+ 
+ const globalConfig = (names: string[]): MultiProviderConfig => ({
+@@ -16,8 +17,11 @@ const globalConfig = (names: string[]): MultiProviderConfig => ({
+ function setup(localName: string | undefined, globalNames: string[]): void {
+   vi.spyOn(ConfigLoader, 'getLocalProfileInUse').mockResolvedValue(localName);
+   vi.spyOn(ConfigLoader, 'loadMultiProviderConfig').mockResolvedValue(globalConfig(globalNames));
++  vi.spyOn(ConfigLoader, 'listProfiles').mockResolvedValue([]);
+ }
+ 
++const pick = (rows: ProfileInfo[], index: number): ProfileInfo => rows[index];
++
+ describe('offerGlobalProfileInsteadOfLocal', () => {
+   const writeStderr = vi.fn<(text: string) => void>();
+ 
+@@ -31,23 +35,24 @@ describe('offerGlobalProfileInsteadOfLocal', () => {
+ 
+   it('lists the local profile first, then the global ones, and returns the picked global name', async () => {
+     setup('team', ['work', 'other']);
+-    const prompt = vi.fn().mockResolvedValue('other');
++    const prompt = vi.fn(async (_message: string, rows: ProfileInfo[]) => pick(rows, 2));
+ 
+     const picked = await offerGlobalProfileInsteadOfLocal({ configDir: '/repo', canPrompt: true }, { prompt, writeStderr });
+ 
+     expect(picked).toBe('other');
+     expect(prompt).toHaveBeenCalledOnce();
+-    expect(prompt.mock.calls[0][0]).toEqual([
+-      { name: 'Keep "team" [Local]', value: undefined },
+-      { name: 'work [Global]', value: 'work' },
+-      { name: 'other [Global]', value: 'other' },
++    const [message, rows] = prompt.mock.calls[0];
++    expect(message).toContain('team');
++    expect(rows.map((row) => [row.name, row.source, row.active])).toEqual([
++      ['team', 'local', true],
++      ['work', 'global', false],
++      ['other', 'global', false],
+     ]);
+-    expect(writeStderr).toHaveBeenCalledOnce();
+   });
+ 
+   it('returns undefined when the user keeps the local profile', async () => {
+     setup('team', ['work']);
+-    const prompt = vi.fn().mockResolvedValue(undefined);
++    const prompt = vi.fn(async (_message: string, rows: ProfileInfo[]) => pick(rows, 0));
+ 
+     expect(await offerGlobalProfileInsteadOfLocal({ configDir: '/repo', canPrompt: true }, { prompt, writeStderr })).toBeUndefined();
+   });
+@@ -93,14 +98,14 @@ describe('offerGlobalProfileInsteadOfLocal', () => {
+   it('strips control characters from the profile names it prints', async () => {
+     const esc = String.fromCharCode(27);
+     setup(`te${esc}am`, [`wo${esc}rk`]);
+-    const prompt = vi.fn().mockResolvedValue(undefined);
++    const prompt = vi.fn(async (_message: string, rows: ProfileInfo[]) => pick(rows, 0));
+ 
+     await offerGlobalProfileInsteadOfLocal({ configDir: '/repo', canPrompt: true }, { prompt, writeStderr });
+ 
+-    // Colour codes from chalk legitimately contain ESC, so only the choice names are checked for it.
+-    const choiceNames = (prompt.mock.calls[0][0] as { name: string }[]).map((item) => item.name).join('\n');
+-    expect(choiceNames).not.toContain(esc);
+-    expect(choiceNames).toContain('team');
+-    expect(writeStderr.mock.calls[0][0]).toContain('team');
++    // Colour codes from chalk legitimately contain ESC, so only the row names are checked for it.
++    const rowNames = prompt.mock.calls[0][1].map((row) => row.name).join('\n');
++    expect(rowNames).not.toContain(esc);
++    expect(rowNames).toContain('team');
++    expect(rowNames).toContain('work');
+   });
+ });
+diff --git a/src/agents/core/global-profile-offer.ts b/src/agents/core/global-profile-offer.ts
+index 1d84cb46..2e4d3746 100644
+--- a/src/agents/core/global-profile-offer.ts
++++ b/src/agents/core/global-profile-offer.ts
+@@ -9,22 +9,16 @@
+ import chalk from 'chalk';
+ import { ConfigLoader } from '@/utils/config.js';
+ import { sanitizeDisplayText } from '@/utils/project-binding.js';
+-
+-/** A line of the choice list; `value` is the global profile name, or undefined to keep the local profile. */
+-export interface GlobalProfileChoice {
+-  name: string;
+-  value: string | undefined;
+-}
++import { promptProfileRow } from '@/cli/commands/profile/selection.js';
++import type { ProfileInfo } from '@/cli/commands/profile/display.js';
++import type { ProviderProfile } from '@/env/types.js';
+ 
+ export interface GlobalProfileOfferDeps {
+-  /** Shows the choices and returns the picked value. Defaults to an inquirer list. */
+-  prompt?: (items: GlobalProfileChoice[]) => Promise<string | undefined>;
++  /** Shows the profile list and returns the picked row. Defaults to the list used by `codemie profile switch`. */
++  prompt?: (message: string, profiles: ProfileInfo[]) => Promise<ProfileInfo>;
+   writeStderr?: (text: string) => void;
+ }
+ 
+-/** Stands in for "keep the local profile" inside inquirer, which cannot return an undefined value. */
+-const KEEP_LOCAL = Symbol('keep-local-profile');
+-
+ function writeStderrSafely(text: string): void {
+   try {
+     process.stderr.write(text);
+@@ -34,35 +28,15 @@ function writeStderrSafely(text: string): void {
+ }
+ 
+ /**
+- * Ask which profile to launch with, using an inquirer list. Ctrl-C ends the launch with exit
+- * code 130: inquirer re-raises SIGINT instead of rejecting, so a SIGINT listener owns it for
+- * the duration of the prompt.
++ * Ask which profile to launch with, using the same list as `codemie profile switch`. Esc or
++ * Ctrl-C ends the launch with exit code 130.
+  */
+-async function promptWithInquirer(items: GlobalProfileChoice[]): Promise<string | undefined> {
+-  const { default: inquirer } = await import('inquirer');
+-  const onSigint = (): void => {
++async function promptWithProfileList(message: string, profiles: ProfileInfo[]): Promise<ProfileInfo> {
++  try {
++    return await promptProfileRow(message, profiles);
++  } catch {
+     process.stderr.write('\n');
+     process.exit(130);
+-  };
+-  process.on('SIGINT', onSigint);
+-  // Signal handles do not keep the event loop alive, so a ref'd timer stops the process from
+-  // exiting with a wrong code while inquirer closes its input.
+-  const keepAlive = setInterval(() => undefined, 1 << 30);
+-  try {
+-    const { profile } = await inquirer.prompt([
+-      {
+-        type: 'list',
+-        name: 'profile',
+-        message: 'Which profile do you want to use?',
+-        choices: items.map((item) => ({ name: item.name, value: item.value ?? KEEP_LOCAL })),
+-        default: KEEP_LOCAL,
+-        pageSize: 15,
+-      },
+-    ]) as { profile: string | typeof KEEP_LOCAL };
+-    return profile === KEEP_LOCAL ? undefined : profile;
+-  } finally {
+-    clearInterval(keepAlive);
+-    process.off('SIGINT', onSigint);
+   }
+ }
+ 
+@@ -91,7 +65,8 @@ export async function offerGlobalProfileInsteadOfLocal(
+     return undefined;
+   }
+ 
+-  const globalNames = Object.keys((await ConfigLoader.loadMultiProviderConfig()).profiles ?? {});
++  const globalProfiles = (await ConfigLoader.loadMultiProviderConfig()).profiles ?? {};
++  const globalNames = Object.keys(globalProfiles);
+   if (globalNames.length === 0) {
+     writeStderr(chalk.yellow(
+       `⚠️  Using local profile "${shownLocalName}" [Local] from this repository's .codemie config; no global profile is configured.\n`
+@@ -99,10 +74,21 @@ export async function offerGlobalProfileInsteadOfLocal(
+     return undefined;
+   }
+ 
+-  writeStderr(chalk.yellow(`⚠️  This repository's .codemie config defines the profile "${shownLocalName}" [Local].\n`));
+-  const items: GlobalProfileChoice[] = [
+-    { name: `Keep "${shownLocalName}" [Local]`, value: undefined },
+-    ...globalNames.map((name) => ({ name: `${sanitizeDisplayText(name)} [Global]`, value: name })),
++  const localEntry = (await ConfigLoader.listProfiles(args.configDir))
++    .find((entry) => entry.source === 'local' && entry.name === localName);
++  const localProfile = localEntry?.profile ?? ({ name: localName } as ProviderProfile);
++  const rows: ProfileInfo[] = [
++    { name: shownLocalName, active: true, profile: localProfile, source: 'local' },
++    ...globalNames.map((name) => ({
++      name: sanitizeDisplayText(name),
++      active: false,
++      profile: globalProfiles[name],
++      source: 'global' as const,
++    })),
+   ];
+-  return (deps.prompt ?? promptWithInquirer)(items);
++  const message = chalk.yellow(`⚠ This repository's .codemie config selects the local profile "${shownLocalName}".`)
++    + '\n' + chalk.dim('Choose the profile for this run (nothing is saved):');
++  const picked = await (deps.prompt ?? promptWithProfileList)(message, rows);
++  if (picked.source === 'local') return undefined;
++  return globalNames.find((name) => sanitizeDisplayText(name) === picked.name);
+ }
+diff --git a/src/cli/commands/profile/index.ts b/src/cli/commands/profile/index.ts
+index 988cd97a..84cdb838 100644
+--- a/src/cli/commands/profile/index.ts
++++ b/src/cli/commands/profile/index.ts
+@@ -8,10 +8,9 @@ import { ProfileDisplay } from './display.js';
+ import { ProviderRegistry } from '../../../providers/core/registry.js';
+ import { handleAuthValidationFailure } from '../../../providers/core/auth-validation.js';
+ import { createLoginCommand, createLogoutCommand, createRefreshCommand } from './auth.js';
+-import { buildSingleChoiceRow, buildTopLine } from '../shared/selection/ui.js';
+-import { ANSI, KEY } from '../shared/selection/constants.js';
+-import { COLOR } from '../shared/constants.js';
+-import type { ProfileInfo, ProfileIdentityDisplay } from './display.js';
++import { buildSingleChoiceRow } from '../shared/selection/ui.js';
++import { promptProfileSelectionCustom } from './selection.js';
++import type { ProfileIdentityDisplay } from './display.js';
+ import { describeProjectBinding } from '../../../utils/project-binding.js';
+ 
+ /** Resolved URL and project text of one profile, as the launcher would use it. */
+@@ -49,11 +48,7 @@ export interface ProfileSelectionChoiceNameOptions {
+   isActive: boolean;
+ }
+ 
+-export interface ProfileSelectionUIOptions {
+-  message: string;
+-  profiles: ProfileInfo[];
+-  cursorIndex: number;
+-}
++export { renderProfileSelectionUI, type ProfileSelectionUIOptions } from './selection.js';
+ 
+ export function createProfileCommand(): Command {
+   const command = new Command('profile');
+@@ -228,115 +223,6 @@ export function buildProfileSelectionChoiceName({
+   });
+ }
+ 
+-function buildProfileSelectionRow(
+-  profileInfo: ProfileInfo,
+-  currentActive: string | undefined,
+-  isCursor: boolean
+-): string {
+-  const isActive = profileInfo.name === currentActive || profileInfo.active;
+-  const providerInfo = chalk.dim(`(${profileInfo.profile.provider || 'N/A'})`);
+-  const sourceIndicator = profileInfo.source === 'local'
+-    ? chalk.yellow(' [Local]')
+-    : chalk.cyan(' [Global]');
+-  const displayName = isActive
+-    ? chalk.green.bold(profileInfo.name)
+-    : chalk.white(profileInfo.name);
+-
+-  return buildSingleChoiceRow({
+-    label: `${displayName} ${providerInfo}${sourceIndicator}`,
+-    isCursor,
+-    isSelected: isActive,
+-    formatLabel: value => value,
+-    formatSelectedMarker: marker => chalk.green(marker),
+-    formatUnselectedMarker: marker => chalk.white(marker),
+-  });
+-}
+-
+-export function renderProfileSelectionUI({
+-  message,
+-  profiles,
+-  cursorIndex,
+-}: ProfileSelectionUIOptions): string {
+-  const activeProfile = profiles.find(profile => profile.active)?.name;
+-  let output = ANSI.CURSOR_HOME_CLEAR;
+-
+-  output += buildTopLine();
+-  output += chalk.rgb(COLOR.PURPLE.r, COLOR.PURPLE.g, COLOR.PURPLE.b).bold('Profiles') + '\n\n';
+-  output += chalk.dim(message) + '\n\n';
+-
+-  profiles.forEach((profile, index) => {
+-    output += buildProfileSelectionRow(profile, activeProfile, index === cursorIndex) + '\n';
+-  });
+-
+-  output += '\n';
+-  output += chalk.dim('↑↓ to Navigate • Enter to Confirm • Esc to Cancel\n');
+-
+-  return output;
+-}
+-
+-async function promptProfileSelectionCustom(message: string, profiles: ProfileInfo[]): Promise<string> {
+-  let cursorIndex = Math.max(0, profiles.findIndex(profile => profile.active));
+-  if (cursorIndex < 0) {
+-    cursorIndex = 0;
+-  }
+-
+-  function render(): void {
+-    process.stdout.write(renderProfileSelectionUI({ message, profiles, cursorIndex }));
+-  }
+-
+-  return new Promise((resolve, reject) => {
+-    let keepAliveTimer: NodeJS.Timeout | null = null;
+-
+-    function cleanup(): void {
+-      if (keepAliveTimer) {
+-        clearInterval(keepAliveTimer);
+-        keepAliveTimer = null;
+-      }
+-
+-      process.stdin.removeAllListeners('data');
+-      if (process.stdin.isTTY) {
+-        process.stdin.setRawMode(false);
+-      }
+-      process.stdin.pause();
+-      process.stdout.write(ANSI.CURSOR_HOME_CLEAR);
+-    }
+-
+-    process.stdin.resume();
+-    if (process.stdin.isTTY) {
+-      process.stdin.setRawMode(true);
+-    }
+-    process.stdin.setEncoding('utf8');
+-
+-    process.stdin.on('data', (key: string) => {
+-      switch (key) {
+-        case KEY.ARROW_UP:
+-          cursorIndex = Math.max(0, cursorIndex - 1);
+-          render();
+-          break;
+-        case KEY.ARROW_DOWN:
+-          cursorIndex = Math.min(profiles.length - 1, cursorIndex + 1);
+-          render();
+-          break;
+-        case KEY.ENTER:
+-        case KEY.NEWLINE:
+-          cleanup();
+-          resolve(profiles[cursorIndex].name);
+-          break;
+-        case KEY.ESC:
+-        case KEY.CTRL_C:
+-          cleanup();
+-          reject(new Error('Profile selection cancelled.'));
+-          break;
+-        default:
+-          break;
+-      }
+-    });
+-
+-    keepAliveTimer = setInterval(() => {}, 1000);
+-    render();
+-  });
+-}
+-
+ /**
+  * Prompt user to select a profile interactively
+  * Reusable method for switch, delete, and other commands
+diff --git a/src/cli/commands/profile/selection.ts b/src/cli/commands/profile/selection.ts
+new file mode 100644
+index 00000000..fddb62ae
+--- /dev/null
++++ b/src/cli/commands/profile/selection.ts
+@@ -0,0 +1,124 @@
++import chalk from 'chalk';
++import { buildSingleChoiceRow, buildTopLine } from '../shared/selection/ui.js';
++import { ANSI, KEY } from '../shared/selection/constants.js';
++import { COLOR } from '../shared/constants.js';
++import type { ProfileInfo } from './display.js';
++
++export interface ProfileSelectionUIOptions {
++  message: string;
++  profiles: ProfileInfo[];
++  cursorIndex: number;
++}
++
++function buildProfileSelectionRow(
++  profileInfo: ProfileInfo,
++  isCursor: boolean
++): string {
++  const isActive = profileInfo.active;
++  const providerInfo = chalk.dim(`(${profileInfo.profile.provider || 'N/A'})`);
++  const sourceIndicator = profileInfo.source === 'local'
++    ? chalk.yellow(' [Local]')
++    : chalk.cyan(' [Global]');
++  const displayName = isActive
++    ? chalk.green.bold(profileInfo.name)
++    : chalk.white(profileInfo.name);
++
++  return buildSingleChoiceRow({
++    label: `${displayName} ${providerInfo}${sourceIndicator}`,
++    isCursor,
++    isSelected: isActive,
++    formatLabel: value => value,
++    formatSelectedMarker: marker => chalk.green(marker),
++    formatUnselectedMarker: marker => chalk.white(marker),
++  });
++}
++
++export function renderProfileSelectionUI({
++  message,
++  profiles,
++  cursorIndex,
++}: ProfileSelectionUIOptions): string {
++  let output = ANSI.CURSOR_HOME_CLEAR;
++
++  output += buildTopLine();
++  output += chalk.rgb(COLOR.PURPLE.r, COLOR.PURPLE.g, COLOR.PURPLE.b).bold('Profiles') + '\n\n';
++  output += chalk.dim(message) + '\n\n';
++
++  profiles.forEach((profile, index) => {
++    output += buildProfileSelectionRow(profile, index === cursorIndex) + '\n';
++  });
++
++  output += '\n';
++  output += chalk.dim('↑↓ to Navigate • Enter to Confirm • Esc to Cancel\n');
++
++  return output;
++}
++
++export async function promptProfileSelectionCustom(message: string, profiles: ProfileInfo[]): Promise<string> {
++  return (await promptProfileRow(message, profiles)).name;
++}
++
++/** Interactive profile list shared by `codemie profile switch` and the agent launch prompt. */
++export async function promptProfileRow(message: string, profiles: ProfileInfo[]): Promise<ProfileInfo> {
++  let cursorIndex = Math.max(0, profiles.findIndex(profile => profile.active));
++  if (cursorIndex < 0) {
++    cursorIndex = 0;
++  }
++
++  function render(): void {
++    process.stdout.write(renderProfileSelectionUI({ message, profiles, cursorIndex }));
++  }
++
++  return new Promise<ProfileInfo>((resolve, reject) => {
++    let keepAliveTimer: NodeJS.Timeout | null = null;
++
++    function cleanup(): void {
++      if (keepAliveTimer) {
++        clearInterval(keepAliveTimer);
++        keepAliveTimer = null;
++      }
++
++      process.stdin.removeAllListeners('data');
++      if (process.stdin.isTTY) {
++        process.stdin.setRawMode(false);
++      }
++      process.stdin.pause();
++      process.stdout.write(ANSI.CURSOR_HOME_CLEAR);
++    }
++
++    process.stdin.resume();
++    if (process.stdin.isTTY) {
++      process.stdin.setRawMode(true);
++    }
++    process.stdin.setEncoding('utf8');
++
++    process.stdin.on('data', (key: string) => {
++      switch (key) {
++        case KEY.ARROW_UP:
++          cursorIndex = Math.max(0, cursorIndex - 1);
++          render();
++          break;
++        case KEY.ARROW_DOWN:
++          cursorIndex = Math.min(profiles.length - 1, cursorIndex + 1);
++          render();
++          break;
++        case KEY.ENTER:
++        case KEY.NEWLINE:
++          cleanup();
++          resolve(profiles[cursorIndex]);
++          break;
++        case KEY.ESC:
++        case KEY.CTRL_C:
++          cleanup();
++          reject(new Error('Profile selection cancelled.'));
++          break;
++        default:
++          break;
++      }
++    });
++
++    keepAliveTimer = setInterval(() => {}, 1000);
++    render();
++  });
++}
++

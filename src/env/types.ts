@@ -217,6 +217,8 @@ export interface MultiProviderConfig {
   codemieSkills?: CodemieSkill[];
   codemieAssistants?: CodemieAssistant[];
   userEmail?: string;
+  /** User-wide opt-in for the startup profile choice at agent launch; global config only, default off. */
+  startupProfileChoice?: boolean;
   workspace?: WorkspaceConfig;
   /** Analytics settings (EPMCDME-17748). Written by `codemie setup`; every config rewrite must carry it over. */
   analytics?: { promptReduction?: boolean };
