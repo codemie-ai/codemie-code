@@ -4,9 +4,16 @@
  * `--json` answer fails on any extra byte. The wrapper runs before commander parses the
  * command line, so argv is the only signal available.
  *
+ * Machine-output mode skips the update check and puts off notices; it does not just move
+ * them to the log file.
+ *
+ * `--format json` / `--format=json` (`sdk workflows`, `log`) is matched the same way, except
+ * for `analytics`, where `--format` sets the scheduled export format and prints no JSON
+ * (`analytics sync install --format json`).
+ *
  * `--json <path>` (SDK commands take a file as input) is matched too: telling it apart
- * from the output switch needs the parsed command, and silent start-up only moves the
- * details to the log file.
+ * from the output switch needs the parsed command, and silent start-up only costs the
+ * notices of that run.
  *
  * `codemie analytics view` has no `--json` switch: its stdout is always JSON (or nothing, with
  * `-o`), so it counts as machine output by its command path. `analytics` options may come
@@ -19,12 +26,17 @@ export function isMachineOutputInvocation(argv: readonly string[]): boolean {
   if (argv[0] === 'analytics' && isViewBeforeDashDash(argv)) {
     return true;
   }
-  for (const arg of argv) {
+  const formatIsJsonSwitch = argv[0] !== 'analytics';
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
     // Everything after `--` belongs to a spawned agent, not to this CLI.
     if (arg === '--') {
       return false;
     }
     if (arg === '--json' || arg.startsWith('--json=')) {
+      return true;
+    }
+    if (formatIsJsonSwitch && (arg === '--format=json' || (arg === '--format' && argv[i + 1] === 'json'))) {
       return true;
     }
   }

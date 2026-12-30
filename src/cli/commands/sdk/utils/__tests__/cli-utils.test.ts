@@ -149,6 +149,20 @@ describe("getSdkClient", () => {
     expect(exit).toHaveBeenCalledWith(1);
   });
 
+  it.each(["missing", "expired"] as const)("fails quietly on a TTY with %s sign-in when forced noninteractive", async (reason) => {
+    const stdout = vi.spyOn(console, "log").mockImplementation(() => undefined);
+    const stderr = vi.spyOn(console, "error").mockImplementation(() => undefined);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    vi.mocked(getAuthenticatedClient).mockRejectedValue(new SignInRequiredError("Sign-in required", reason));
+
+    await getSdkClient({ nonInteractive: true });
+
+    expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: true, quiet: true });
+    expect(stdout).not.toHaveBeenCalled();
+    expect(stderr).toHaveBeenCalledExactlyOnceWith(expect.stringContaining(SIGN_IN_MESSAGE));
+    expect(exit).toHaveBeenCalledWith(1);
+  });
+
   it("matches the sign-in case by its class, not by the wording", async () => {
     const errors: string[] = [];
     vi.spyOn(console, "error").mockImplementation((m: unknown) => void errors.push(String(m)));
@@ -166,6 +180,7 @@ describe("getSdkClient", () => {
     vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
     vi.mocked(getAuthenticatedClient).mockRejectedValue(new SignInRequiredError("Authentication expired. Re-login", "expired"));
     await getSdkClient({ json: true });
+    expect(getAuthenticatedClient).toHaveBeenCalledWith(config, { nonInteractive: false, quiet: false });
     expect(logs).toHaveLength(1);
     expect(JSON.parse(logs[0])).toEqual({ status: "error", error: SIGN_IN_MESSAGE });
   });

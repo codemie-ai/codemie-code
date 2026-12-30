@@ -1,0 +1,341 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Final round request-changes resolved: CR-001/CR-002 fixed and verified by check round; fix-later items CR-003..005,007,008 deferred; user approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approve: CR-001, CR-002 verified; user approved"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Final round request-changes resolved: CR-001/CR-002 fixed and verified by check round; fix-later items CR-003..005,007,008 deferred; user approved"
+    }
+  ],
+  "reviewed_head": "a48c1ea8c08f1d961c857be3655e7a628063f62a",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Both fix-set findings verified against current source: CR-001 resolved by it.each JSON rejection tests for validate/create/update; CR-002 resolved by CONTROL_CHARS now covering U+007F-U+009F with a unit assertion.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 2,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/__tests__/workflows-commands.test.ts",
+      "title": "JSON-mode rejection path untested",
+      "problem": "No test drives a 400 or ContractValidationError rejection with --format json through printReport. The validate 400 test uses text mode; JSON tests cover only success and a 401. Gap shape: regression-gap.",
+      "impact": "If printReport ignores format or runWorkflowCommand stops passing { format }, JSON-mode rejections go to stderr as text with empty stdout and scripts break while every test passes. Documented automation contract. Test file path inferred from lens; confirm location.",
+      "recommendation": "Add tests that reject validate/create/update with ContractValidationError under --format json, then assert JSON.parse(stdout).errors[0].message, empty stderr and process.exitCode === 1.",
+      "status": "resolved",
+      "check_notes": "workflows-commands.test.ts:215-231 rejects each command with ContractValidationError under --format json; asserts stdout JSON, empty stderr, exitCode 1",
+      "fix": {
+        "change": "Added JSON-mode rejection tests for validate/create/update",
+        "test": "workflows-commands.test.ts: workflows --format json rejection"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/sdk/utils/workflow-report.ts",
+      "line": 14,
+      "title": "Sanitizer misses C1 control characters",
+      "problem": "CONTROL_CHARS covers only U+0000-U+001F and U+007F. Server-supplied text containing U+009B (8-bit CSI), U+0085 or other C1 codes passes through sanitizeText unchanged.",
+      "impact": "Terminal escape injection survives the sanitization meant to prevent it on terminals that honor C1 codes. Server text is rendered to stderr/stdout in text mode.",
+      "recommendation": "Use /[\\u0000-\\u001f\\u007f-\\u009f]/g.",
+      "status": "resolved",
+      "check_notes": "workflow-report.ts:14 regex is [\\u0000-\\u001f\\u007f-\\u009f]; test asserts U+009B/U+0085 stripped",
+      "fix": {
+        "change": "CONTROL_CHARS now also strips U+0080-U+009F",
+        "test": "workflow-report.test.ts sanitizeText C1 assertion"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/services/__tests__/workflows.test.ts",
+      "title": "updateWorkflow typedErrors option untested",
+      "problem": "Only createWorkflow's { typedErrors: true } is asserted; updateWorkflow is not tested and the command tests mock the service layer.",
+      "impact": "Dropping the option from update would lose structured warnings/coverage on update rejections without a failing test. No behavior defect today.",
+      "recommendation": "Assert workflows.update is called with ('id', expect.anything(), { typedErrors: true }).",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/utils/workflow-report.ts",
+      "line": 24,
+      "title": "Unchecked cast of details.errors elements",
+      "problem": "errorsFromApiError returns details.errors cast to ContractIssue[] without checking element shape.",
+      "impact": "A null element makes renderError throw TypeError inside the catch path. Requires a malformed server body; reachability unconfirmed beyond reading the code.",
+      "recommendation": "Filter with isRecord before returning.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/utils/workflow-report.ts",
+      "line": 108,
+      "title": "Empty rejection report prints nothing",
+      "problem": "A ContractValidationError or 400 with empty errors and no warnings renders zero lines in text mode while exit code is set to 1.",
+      "impact": "Silent failure with no diagnostic; narrow trigger (rejection with empty error list). Also a warning with no message renders a bare 'WARNING '.",
+      "recommendation": "Push a fallback 'ERROR <message>' line when no lines are rendered.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/cli/commands/sdk/workflows.ts",
+      "line": 100,
+      "title": "Validate 404/405 bypasses handleSdkError",
+      "problem": "The spec says every non-rejection failure goes to handleSdkError, but validate intercepts 404/405 with a custom 'platform does not support validation yet' message.",
+      "impact": "Deviation from spec flow; message may mislead for other 404 causes such as unknown project. Reachability of misleading case unconfirmed.",
+      "recommendation": "Question: is this deliberate? If so, record it in the spec; otherwise route to handleSdkError.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "accept"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/workflows.ts",
+      "line": 319,
+      "title": "Usage errors run after SDK client setup",
+      "problem": "getSdkClient() runs before the project check and parseConfigInput in validate.",
+      "impact": "A missing --project or unreadable config triggers auth/network setup first; slow or misleading when offline. No wrong result.",
+      "recommendation": "Resolve project and read the config before await getSdkClient().",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/sdk/workflows.ts",
+      "line": 320,
+      "title": "Null --data crashes with raw TypeError",
+      "problem": "parseDataOrJsonFile returns unvalidated JSON.parse output; --data 'null' makes data.project throw TypeError.",
+      "impact": "Opaque error instead of a usage message; trigger is an unusual input.",
+      "recommendation": "Reject non-object parsed data with a ConfigurationError.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Prerequisite: bump codemie-sdk to 0.1.700 in package.json and lockfile",
+      "status": "pass",
+      "notes": "package-lock.json resolves codemie-sdk 0.1.700"
+    },
+    {
+      "kind": "spec",
+      "item": "validate command: dry-run Sequential, saves nothing, sdk workflows only",
+      "status": "pass",
+      "notes": "validate command and service implemented"
+    },
+    {
+      "kind": "spec",
+      "item": "Report renderer in utils/render.ts used by all three commands",
+      "status": "partial",
+      "notes": "implemented in utils/workflow-report.ts; behaviour matches, placement differs"
+    },
+    {
+      "kind": "spec",
+      "item": "Renderer content: errors, warnings, labels, omitted count, coverage",
+      "status": "pass",
+      "notes": "renderError/renderWarning/renderReport"
+    },
+    {
+      "kind": "spec",
+      "item": "create/update print warnings and coverage after success message",
+      "status": "pass",
+      "notes": "runWorkflowCommand"
+    },
+    {
+      "kind": "spec",
+      "item": "--format json on validate/create/update",
+      "status": "pass",
+      "notes": "parseFormat, emitJson, printReport"
+    },
+    {
+      "kind": "spec",
+      "item": "Exit status: single handler decides rejection; other failures to handleSdkError",
+      "status": "partial",
+      "notes": "validate 404/405 intercepted with custom stderr hint"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejection report to stderr in text mode; success report to stdout",
+      "status": "pass",
+      "notes": "printReport/printSuccessReport"
+    },
+    {
+      "kind": "spec",
+      "item": "create and update always request typedErrors",
+      "status": "pass",
+      "notes": "services/workflows.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "isGenericNetworkFailure matches 500 with empty response",
+      "status": "pass",
+      "notes": "cli-utils.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "Contract keys not filtered; round-trip checked against new SDK",
+      "status": "pending-stage-7",
+      "notes": "live round-trip test is opt-in"
+    },
+    {
+      "kind": "spec",
+      "item": "Bundled skill docs list validate, --format json, exit rule",
+      "status": "pass",
+      "notes": "SKILL.md and examples/workflows.md"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: validate dry-runs, saves nothing, prints report",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: create/update print warnings and coverage after success",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: --format json on all three, rejects other values",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: rejection exits non-zero printing every error; warnings only exits 0",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: contract keys round-trip unchanged",
+      "status": "pending-stage-7",
+      "notes": "needs live platform"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: unchanged exit codes/options, success line first",
+      "status": "pass",
+      "notes": ""
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: no runtime findings printed",
+      "status": "pass",
+      "notes": ""
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects match type(scope): subject; types feat/fix/test/docs and scopes cli/skills are in the allowed lists; all under 100 chars. Ticket key in subject is a documented anti-pattern but is the project's current branch convention, not flagged."
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "Changed source files (workflows.ts 364 lines, workflow-report.ts 149, services/workflows.ts 109) are under 500 lines; targeted grep of added lines found no console.log, require(), extensionless imports or untyped any."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No credentials logged, no attribution headers touched, no hardcoded secrets. New --config/--json paths are user-supplied CLI arguments in the same style as existing commands; no concrete issue found."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and standards ran; 2 blocking (unsanitized C1 controls, untested JSON-mode rejection path), 6 advisory. Reachability checked by reading source only for the main paths; 3 candidates dismissed (spec-mandated 500 check, lockfile bump present, renderer file placement); no deferred items.",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api"
+    ]
+  }
+}

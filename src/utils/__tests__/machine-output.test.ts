@@ -27,6 +27,8 @@ describe('isMachineOutputInvocation', () => {
     [['analytics', '--export', 'json']],
     [['analytics', 'otel', '--file', 'events.jsonl']],
     [['analytics', 'sync', 'status']],
+    [['analytics', 'sync', 'install', '--format', 'json']],
+    [['analytics', 'sync', 'install', '--format=json']],
     [['view']],
     [['run', 'claude', '--', 'analytics', 'view']],
     [['analytics', '--', 'view']],
