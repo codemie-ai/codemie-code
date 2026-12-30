@@ -84,7 +84,7 @@ export function ingestDaemonEnv(
  */
 export async function spawnIngestDaemon(
   port: number,
-  opts: { unprovenPause?: boolean; readyTimeoutMs?: number } = {}
+  opts: { unprovenPause?: boolean; readyTimeoutMs?: number; deadlineMs?: number } = {}
 ): Promise<DaemonState> {
   const choice = await readBackgroundChoice();
   const env = choice.kind === 'ingest' ? ingestDaemonEnv(choice.value.flushIntervalSeconds) : undefined;
@@ -117,9 +117,8 @@ export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> 
     }
     if (!(await stillIngest())) return;
     if (await startFailedRecently()) return;
-    const remaining = deadline - Date.now();
-    if (remaining <= 0) return;
-    await spawnIngestDaemon(current?.port ?? (await requestedPort()), { unprovenPause: true, readyTimeoutMs: remaining });
+    if (deadline - Date.now() <= 0) return;
+    await spawnIngestDaemon(current?.port ?? (await requestedPort()), { unprovenPause: true, deadlineMs: deadline });
   });
 }
 

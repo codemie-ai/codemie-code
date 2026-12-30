@@ -120,11 +120,11 @@ describe('ensureIngestOtlpProxy', () => {
     expect(spawned).toEqual([]);
     expect(existsSync(join(home, 'proxy-daemon.json'))).toBe(false);
   });
-  it('uses an overall launcher budget well below 10s across lock wait and daemon startup readiness', async () => {
+  it('uses an overall launcher deadline well below 10s across lock wait, prior daemon shutdown, and startup readiness', async () => {
     await useHome();
     await recordIngest();
     const lockBudgets: number[] = [];
-    const readyTimeouts: Array<number | undefined> = [];
+    const deadlines: Array<number | undefined> = [];
     vi.doMock('../daemon-lock.js', async (importOriginal) => {
       const actual = await importOriginal<typeof import('../daemon-lock.js')>();
       return {
@@ -139,8 +139,8 @@ describe('ensureIngestOtlpProxy', () => {
       const actual = await importOriginal<typeof import('../local-daemon.js')>();
       return {
         ...actual,
-        spawnNoUpstreamDaemon: vi.fn((mode: 'local' | 'ingest', port: number, opts?: { readyTimeoutMs?: number }) => {
-          readyTimeouts.push(opts?.readyTimeoutMs);
+        spawnNoUpstreamDaemon: vi.fn((mode: 'local' | 'ingest', port: number, opts?: { deadlineMs?: number }) => {
+          deadlines.push(opts?.deadlineMs);
           return actual.spawnNoUpstreamDaemon(mode, port, opts);
         }),
       };
@@ -150,15 +150,66 @@ describe('ensureIngestOtlpProxy', () => {
       expect(INGEST_HOOK_LAUNCHER_BUDGET_MS).toBeLessThan(10_000);
       expect(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS).toBeLessThanOrEqual(INGEST_HOOK_LAUNCHER_BUDGET_MS);
 
+      const started = Date.now();
       await ensureIngestOtlpProxy();
 
       expect(lockBudgets).toEqual([INGEST_DAEMON_LOCK_HOOK_BUDGET_MS]);
-      expect(readyTimeouts).toHaveLength(1);
-      expect(readyTimeouts[0]).toBeGreaterThan(0);
-      expect(readyTimeouts[0]).toBeLessThanOrEqual(INGEST_HOOK_LAUNCHER_BUDGET_MS);
+      expect(deadlines).toHaveLength(1);
+      expect(deadlines[0]).toBeGreaterThanOrEqual(started + INGEST_HOOK_LAUNCHER_BUDGET_MS - 50);
+      expect(deadlines[0]).toBeLessThanOrEqual(started + INGEST_HOOK_LAUNCHER_BUDGET_MS + 500);
     } finally {
       vi.doUnmock('../daemon-lock.js');
       vi.doUnmock('../local-daemon.js');
+    }
+  });
+
+  it('bounds prior daemon shutdown and deducts shutdown time from the readiness timeout when replacing a daemon under a deadline', async () => {
+    await useHome();
+    await recordIngest();
+    const stopCalls: Array<Record<string, unknown>> = [];
+    const launchTimeouts: Array<number | undefined> = [];
+    vi.doMock('../daemon-manager.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../daemon-manager.js')>();
+      return {
+        ...actual,
+        stopDaemon: vi.fn(async (opts: Record<string, unknown> = {}) => {
+          stopCalls.push(opts);
+          await new Promise<void>((r) => setTimeout(r, 200));
+          return true;
+        }),
+      };
+    });
+    vi.doMock('../daemon-process.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../daemon-process.js')>();
+      return {
+        ...actual,
+        launchDaemonProcess: vi.fn(async (args: string[], fd?: number, env?: NodeJS.ProcessEnv, timeoutMs?: number) => {
+          launchTimeouts.push(timeoutMs);
+          return actual.launchDaemonProcess(args, fd, env, timeoutMs);
+        }),
+      };
+    });
+    try {
+      const { spawnNoUpstreamDaemon } = await import('../local-daemon.js');
+      const deadline = Date.now() + 2_000;
+      await spawnNoUpstreamDaemon('ingest', 4999, { unprovenPause: true, deadlineMs: deadline });
+
+      expect(stopCalls).toHaveLength(1);
+      expect(Number(stopCalls[0].gracefulTimeoutMs)).toBeGreaterThan(0);
+      expect(Number(stopCalls[0].gracefulTimeoutMs)).toBeLessThanOrEqual(1_000);
+      expect(launchTimeouts).toHaveLength(1);
+      expect(launchTimeouts[0]!).toBeLessThanOrEqual(1_850);
+      expect(launchTimeouts[0]!).toBeGreaterThan(0);
+
+      // If shutdown exhausts the deadline, launchDaemonProcess is never called.
+      launchTimeouts.length = 0;
+      await expect(
+        spawnNoUpstreamDaemon('ingest', 4999, { unprovenPause: true, deadlineMs: Date.now() + 100 })
+      ).rejects.toThrow();
+      expect(launchTimeouts).toEqual([]);
+    } finally {
+      vi.doUnmock('../daemon-manager.js');
+      vi.doUnmock('../daemon-process.js');
     }
   });
 });

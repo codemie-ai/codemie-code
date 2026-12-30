@@ -7,7 +7,7 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { canonicalizePath, comparable, isPathInside } from '@/agents/core/project-allowlist.js';
 import { acquirePidLock } from '@/utils/pid-lock.js';
 import { atomicReplace } from './record-store.js';
-import { readBackgroundChoice } from '@/agents/core/analytics-destination/stored-destination.js';
+import { readBackgroundChoice, readIngestConsentGeneration } from '@/agents/core/analytics-destination/stored-destination.js';
 import { RECEIVER_OWNER_HASH, apiIdentity } from './api-identity.js';
 import { answerRef, readAnswer, type ConsentAnswer } from './project-consent.js';
 
@@ -129,8 +129,8 @@ const answerFor = (s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadabl
 
 /**
  * The receiver-owned scope's answer: the ingest record's `consent` for its own project and ingest URL, never
- * `project-consent.json`. Its incarnation is the record's `savedAt`, preserved when re-saving unchanged URL/project/consent
- * and refreshed whenever any of them changes.
+ * `project-consent.json`. Its incarnation is the persisted revocation generation for `(ingestUrl, project)`, so it
+ * stays stable across `disconnect -> connect` and `A -> B -> A` switches and changes only after an explicit `"no"`.
  */
 async function ingestAnswerFor(s: ConsentScope): Promise<ConsentAnswer | 'none' | 'unreadable'> {
   const choice = await readBackgroundChoice();
@@ -138,7 +138,9 @@ async function ingestAnswerFor(s: ConsentScope): Promise<ConsentAnswer | 'none' 
   if (choice.kind !== 'ingest') return 'none';
   const { ingestUrl, project, consent, savedAt } = choice.value;
   if (!consent || project === undefined || !sameProject(project, s.project) || apiIdentity(ingestUrl) !== s.api_identity) return 'none';
-  return { owner_hash: s.owner_hash, api_identity: s.api_identity, project: s.project, answer: consent, id: String(savedAt), answered_at: savedAt };
+  const generation = await readIngestConsentGeneration(ingestUrl, project);
+  if (generation === 'unreadable') return 'unreadable';
+  return { owner_hash: s.owner_hash, api_identity: s.api_identity, project: s.project, answer: consent, id: String(generation), answered_at: savedAt };
 }
 
 /** The all-folders entry covers every folder; any other entry covers its folder and the folders below it. */

@@ -445,6 +445,10 @@ export interface StopDaemonOptions {
   graceful?: boolean;
   /** A hook's stop on Windows: a not-proven stop of the same daemon within 30 s is repeated from its record, no `/health` asked. */
   unprovenPause?: boolean;
+  /** Maximum time in ms to wait after SIGTERM before escalating to SIGKILL (default 5000). */
+  gracefulTimeoutMs?: number;
+  /** Maximum time in ms to wait after SIGKILL for the pid to exit (default 2000). */
+  sigkillTimeoutMs?: number;
 }
 
 /**
@@ -473,7 +477,7 @@ export async function stopDaemon(options: StopDaemonOptions = {}): Promise<boole
     return true;
   }
 
-  if (options.graceful !== false && (await terminateGracefully(state, readCurrent, isDaemonPidAlive))) {
+  if (options.graceful !== false && (await terminateGracefully(state, readCurrent, isDaemonPidAlive, options.gracefulTimeoutMs))) {
     await clearState(stateFile);
     return true;
   }
@@ -483,7 +487,8 @@ export async function stopDaemon(options: StopDaemonOptions = {}): Promise<boole
     // Already gone between the check and the signal — fine.
   }
   let gone = false;
-  for (let i = 0; i < 20 && !gone; i++) {
+  const killTicks = Math.max(1, Math.ceil((options.sigkillTimeoutMs ?? 2_000) / 100));
+  for (let i = 0; i < killTicks && !gone; i++) {
     await new Promise<void>(r => setTimeout(r, 100));
     gone = !isDaemonPidAlive(state.pid);
   }

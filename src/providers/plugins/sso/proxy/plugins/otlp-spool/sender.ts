@@ -1,7 +1,7 @@
 import type { SSOAuth } from '../../../auth/types.js';
 import { RECEIVER_OWNER_HASH, apiIdentity } from '@/agents/core/evidence/api-identity.js';
 import { mergeIngestHeaders } from '@/agents/core/analytics-destination/ingest-headers.js';
-import { ingestSpoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { ingestSpoolSegment, normalizeIngestUrl } from '@/agents/core/analytics-destination/spool-segment.js';
 import type { IngestDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { clientHeaders } from '../../../../../core/codemie-auth-helpers.js';
 import { CLI_ANALYTICS_BASE } from '../../../sso.http-client.js';
@@ -84,7 +84,7 @@ export function loginSender(credentials: SSOAuth, segment: string | undefined): 
  * identity is the receiver's own owner when it assigns one, else none.
  */
 export function ingestSender(record: IngestDestination): Sender {
-  const routeBase = record.ingestUrl.replace(/\/+$/, '');
+  const routeBase = normalizeIngestUrl(record.ingestUrl);
   const identity = record.receiverAssignsOwner
     ? { api_identity: apiIdentity(record.ingestUrl), owner_hash: RECEIVER_OWNER_HASH }
     : null;

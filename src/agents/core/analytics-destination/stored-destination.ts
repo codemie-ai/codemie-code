@@ -6,6 +6,7 @@ import { acquirePidLock } from '@/utils/pid-lock.js';
 import { apiIdentity, ownerHash } from '@/agents/core/evidence/api-identity.js';
 import { atomicReplace } from '@/agents/core/evidence/record-store.js';
 import { validIngestHeaders, type IngestHeaders } from './ingest-headers.js';
+import { normalizeIngestUrl } from './spool-segment.js';
 
 /*
  * The stored destination: the one background destination of the machine, kept user-local (never in a repo or profile).
@@ -241,8 +242,10 @@ function sameIngestConsentScope(a: IngestDestination, b: Omit<IngestDestination,
 
 /**
  * Makes the ingest URL the background destination, over any readable record. Refuses an invalid URL and an unreadable file.
+ * Normalizes `ingestUrl` via {@link normalizeIngestUrl} so queue selection and outgoing requests always share one route base.
  * Preserves the previous `savedAt` when re-saving an ingest record with the same canonical `ingestUrl`, `project`, and
- * `consent` so idempotent reconnects or `--flush-interval-seconds` updates do not invalidate active session consent.
+ * `consent`. When `consent` is `'no'`, bumps the persisted revocation generation for `(ingestUrl, project)` so sessions
+ * frozen before the withdrawal stay revoked even if consent is later re-granted.
  */
 export async function writeIngestDestination(v: Omit<IngestDestination, 'savedAt'>): Promise<void> {
   if (!validIngestUrl(v.ingestUrl)) {
@@ -256,20 +259,92 @@ export async function writeIngestDestination(v: Omit<IngestDestination, 'savedAt
       `The background destination was not saved: flushIntervalSeconds must be an integer between ${FLUSH_INTERVAL_MIN_SECONDS} and ${FLUSH_INTERVAL_MAX_SECONDS}.`
     );
   }
-  const record: Record<string, unknown> = { version: INGEST_VERSION, kind: INGEST_KIND, ingestUrl: v.ingestUrl, receiverAssignsOwner: v.receiverAssignsOwner };
+  const normalizedUrl = normalizeIngestUrl(v.ingestUrl);
+  const normalized: Omit<IngestDestination, 'savedAt'> = { ...v, ingestUrl: normalizedUrl };
+  const record: Record<string, unknown> = { version: INGEST_VERSION, kind: INGEST_KIND, ingestUrl: normalizedUrl, receiverAssignsOwner: v.receiverAssignsOwner };
   if (v.project !== undefined) record.project = v.project;
   if (v.consent !== undefined) record.consent = v.consent;
   if (v.ingestHeaders !== undefined && Object.keys(v.ingestHeaders).length > 0) record.ingestHeaders = v.ingestHeaders;
   if (v.flushIntervalSeconds !== undefined) record.flushIntervalSeconds = v.flushIntervalSeconds;
+  if (v.project !== undefined && v.consent === 'no') {
+    await bumpIngestConsentGeneration(normalizedUrl, v.project);
+  }
   await replaceRecord((path, current) => {
     const savedAt =
-      current.kind === 'ingest' && sameIngestConsentScope(current.value, v)
+      current.kind === 'ingest' && sameIngestConsentScope(current.value, normalized)
         ? current.value.savedAt
         : current.kind === 'ingest'
           ? Math.max(Date.now(), current.value.savedAt + 1)
           : Date.now();
     return atomicReplace(path, JSON.stringify({ ...record, savedAt }, null, 2));
   });
+}
+
+const INGEST_REVOCATIONS_VERSION = 1;
+
+/** File recording per-(ingestUrl, project) revocation generations so consent identity survives disconnect/switches and changes only on a real "no". */
+export function ingestConsentRevocationsPath(): string {
+  return getCodemiePath('ingest-consent-revocations.json');
+}
+
+function ingestConsentKey(ingestUrl: string, project: string): string {
+  return `${apiIdentity(normalizeIngestUrl(ingestUrl))}|${project.trim().toLowerCase()}`;
+}
+
+async function loadIngestConsentGenerations(): Promise<Record<string, number> | 'unreadable'> {
+  let raw: string;
+  try {
+    raw = await readFile(ingestConsentRevocationsPath(), 'utf-8');
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === 'ENOENT' ? {} : 'unreadable';
+  }
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown; generations?: unknown };
+    if (
+      parsed.version !== INGEST_REVOCATIONS_VERSION ||
+      !parsed.generations ||
+      typeof parsed.generations !== 'object' ||
+      Array.isArray(parsed.generations)
+    ) {
+      return 'unreadable';
+    }
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed.generations as Record<string, unknown>)) {
+      if (typeof v !== 'number' || !Number.isInteger(v) || v < 0) return 'unreadable';
+      out[k] = v;
+    }
+    return out;
+  } catch {
+    return 'unreadable';
+  }
+}
+
+/**
+ * Current consent revocation generation for `(ingestUrl, project)`: `0` before any explicit `--consent no`, incremented
+ * on each revocation, or `'unreadable'` when the store cannot be read or parsed.
+ */
+export async function readIngestConsentGeneration(ingestUrl: string, project: string): Promise<number | 'unreadable'> {
+  const generations = await loadIngestConsentGenerations();
+  if (generations === 'unreadable') return 'unreadable';
+  return generations[ingestConsentKey(ingestUrl, project)] ?? 0;
+}
+
+async function bumpIngestConsentGeneration(ingestUrl: string, project: string): Promise<void> {
+  const path = ingestConsentRevocationsPath();
+  await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+  const lock = await acquirePidLock(`${path}.lock`, { mode: 'wait', budgetMs: 10_000 });
+  if (!lock) throw new ConfigurationError('The ingest consent revocation store is busy and was not changed. Retry in a moment.');
+  try {
+    const generations = await loadIngestConsentGenerations();
+    if (generations === 'unreadable') {
+      throw new ConfigurationError(`The ingest consent revocation store is unreadable and was not changed: ${path}. Fix or delete it, then retry.`);
+    }
+    const key = ingestConsentKey(ingestUrl, project);
+    const next = { ...generations, [key]: (generations[key] ?? 0) + 1 };
+    await atomicReplace(path, JSON.stringify({ version: INGEST_REVOCATIONS_VERSION, generations: next }, null, 2));
+  } finally {
+    await lock.release();
+  }
 }
 
 /** Same destination: project (trimmed, case-insensitive), canonical API identity of the environment, owner hash. */

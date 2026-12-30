@@ -502,4 +502,84 @@ describe('forwarding as an ingest sender', () => {
     expect(existsSync(join(base, seg, 's-gov.hooks.ndjson'))).toBe(false);
     expect(existsSync(join(base, seg, 's-gov.status'))).toBe(false);
   });
+
+  it('normalizes trailing whitespace in ingestUrl so queue selection and outgoing request path match', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const clean = ingestSender({ ...RECORD, ingestUrl: `${INGEST}/` });
+    const trailingSpace = ingestSender({ ...RECORD, ingestUrl: `${INGEST}/ ` });
+
+    expect(trailingSpace.segment).toBe(clean.segment);
+    expect(trailingSpace.routeBase()).toBe(INGEST);
+
+    await seed('s-space', trailingSpace.segment, 'ingest');
+    await tickIngest(trailingSpace);
+
+    const urls = posts().map((p) => p.url);
+    expect(urls).toContain(`${INGEST}/event-hooks`);
+    expect(urls.every((u) => !u.includes('%20'))).toBe(true);
+  });
+
+  it('an open subscription-funded ingest session keeps delivering after disconnect->connect and after switching A->B->A', async () => {
+    const { rm } = await import('node:fs/promises');
+    const { writeIngestDestination, storedDestinationPath } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { resolveConsent } = await import('@/agents/core/evidence/consent-store.js');
+    const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
+    const { stopReason } = await import('@/agents/core/evidence/stop-marker.js');
+    const { ingestSender } = await import('../sender.js');
+
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) =>
+      init.method === 'GET'
+        ? json(200, { organizations: [], version: 'v1', publication_contracts: ['1'] })
+        : json(200, {}, {
+            'X-CodeMie-Publication-Contract': '1',
+            'X-CodeMie-Destination': 'project',
+            'X-CodeMie-Bound-Project': 'codeminions',
+          })
+    );
+
+    const setupA = { ingestUrl: INGEST, project: 'codeminions', consent: 'yes' as const, receiverAssignsOwner: true };
+    await writeIngestDestination(setupA);
+    const senderA = ingestSender({ ...setupA, savedAt: 1 });
+    const id = senderA.identity as { api_identity: string; owner_hash: string };
+    const consentRef = await resolveConsent({ ...id, project: 'codeminions' }, home);
+    expect(consentRef).toBeDefined();
+
+    const seedOpen = async (sessionId: string): Promise<string> => {
+      await seed(sessionId, senderA.segment, 'ingest', 'codeminions');
+      const key = recordKey(id.api_identity, id.owner_hash, sessionId);
+      await createOrRead(key, {
+        session_id: sessionId,
+        launch_mode: 'native',
+        routed_via_codemie: false,
+        routing_proof: 'proven',
+        project: 'codeminions',
+        project_source: 'profile',
+        api_identity: id.api_identity,
+        owner_hash: id.owner_hash,
+        po: 'p',
+        funding_route: 'subscription',
+        negotiate_publication: true,
+        collection_generation: 0,
+        consent_ref: consentRef,
+      });
+      return key;
+    };
+
+    // Case 1: disconnect (delete background-destination.json) then connect A again with session open.
+    const key1 = await seedOpen('s-reconnect');
+    await rm(storedDestinationPath(), { force: true });
+    await writeIngestDestination(setupA);
+    await tickIngest(ingestSender({ ...setupA, savedAt: Date.now() + 100 }));
+    expect(await stopReason(key1)).toBeUndefined();
+    expect(posts().some((p) => p.url === `${INGEST}/event-hooks` && p.headers['X-CodeMie-Session-Id'] === 's-reconnect')).toBe(true);
+
+    // Case 2: switch A -> B -> A with backlog queued for A.
+    fetchMock.mockClear();
+    const key2 = await seedOpen('s-aba');
+    await writeIngestDestination({ ingestUrl: 'https://ingest-b.example.com/cli-analytics', project: 'other', consent: 'yes', receiverAssignsOwner: true });
+    await writeIngestDestination(setupA);
+    await tickIngest(ingestSender({ ...setupA, savedAt: Date.now() + 200 }));
+    expect(await stopReason(key2)).toBeUndefined();
+    expect(posts().some((p) => p.url === `${INGEST}/event-hooks` && p.headers['X-CodeMie-Session-Id'] === 's-aba')).toBe(true);
+  });
 });

@@ -20,7 +20,7 @@ import {
   type DaemonState,
   type StopDaemonOptions,
 } from './daemon-manager.js';
-import { forgetStartFailure, launchDaemonProcess, readStartFailure, writeStartFailure } from './daemon-process.js';
+import { DaemonStartTimeoutError, forgetStartFailure, launchDaemonProcess, readStartFailure, writeStartFailure } from './daemon-process.js';
 import { isOlderVersionDaemon } from './daemon-compat.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { requestedDaemonPort } from './connect-orchestrator.js';
@@ -114,16 +114,37 @@ async function closeStartLog(log: Awaited<ReturnType<typeof openStartLog>>): Pro
 export async function spawnNoUpstreamDaemon(
   mode: NoUpstreamMode,
   port: number,
-  { unprovenPause, env, readyTimeoutMs }: Pick<StopDaemonOptions, 'unprovenPause'> & { env?: NodeJS.ProcessEnv; readyTimeoutMs?: number } = {}
+  {
+    unprovenPause,
+    env,
+    readyTimeoutMs,
+    deadlineMs,
+  }: Pick<StopDaemonOptions, 'unprovenPause'> & { env?: NodeJS.ProcessEnv; readyTimeoutMs?: number; deadlineMs?: number } = {}
 ): Promise<DaemonState> {
   const gatewayKey = (await readState())?.gatewayKey ?? DEFAULT_GATEWAY_KEY;
-  await stopDaemon({ unprovenPause });
+  if (deadlineMs !== undefined) {
+    const beforeStop = Math.max(0, deadlineMs - Date.now());
+    const stopOptions: StopDaemonOptions = {
+      unprovenPause,
+      graceful: beforeStop >= 500,
+      gracefulTimeoutMs: Math.min(1_500, Math.floor(beforeStop / 2)),
+      sigkillTimeoutMs: Math.min(1_000, Math.max(100, Math.floor(beforeStop / 4))),
+    };
+    await stopDaemon(stopOptions);
+  } else {
+    await stopDaemon({ unprovenPause });
+  }
+  const effectiveReadyTimeoutMs =
+    deadlineMs !== undefined ? deadlineMs - Date.now() : readyTimeoutMs;
+  if (deadlineMs !== undefined && (effectiveReadyTimeoutMs ?? 0) <= 0) {
+    throw new DaemonStartTimeoutError(0);
+  }
   const log = await openStartLog();
   let state: DaemonState;
   try {
     const args = noUpstreamDaemonArgs(mode, { port, gatewayKey, stateFile: DEFAULT_STATE_FILE });
-    state = readyTimeoutMs !== undefined
-      ? await launchDaemonProcess(args, log?.fd, env, readyTimeoutMs)
+    state = effectiveReadyTimeoutMs !== undefined
+      ? await launchDaemonProcess(args, log?.fd, env, effectiveReadyTimeoutMs)
       : env === undefined
         ? await launchDaemonProcess(args, log?.fd)
         : await launchDaemonProcess(args, log?.fd, env);

@@ -274,6 +274,14 @@ describe('ingest destination', () => {
     expect(changedUrl.kind === 'ingest' && changedUrl.value.savedAt).toBeGreaterThan(afterProject);
   });
 
+  it('normalizes trailing whitespace and slashes when saving ingestUrl', async () => {
+    await writeIngestDestination({ ...ingest, ingestUrl: 'https://INGEST.example.com/v1/otlp/ ' });
+    const choice = await readBackgroundChoice();
+    expect(choice.kind).toBe('ingest');
+    if (choice.kind !== 'ingest') return;
+    expect(choice.value.ingestUrl).toBe('https://ingest.example.com/v1/otlp');
+  });
+
   it('exposes a receiver owner hash no email can produce', () => {
     expect(RECEIVER_OWNER_HASH).toMatch(/^[0-9a-f]{64}$/);
     expect(ownerHash('user@example.com')).not.toBe(RECEIVER_OWNER_HASH);

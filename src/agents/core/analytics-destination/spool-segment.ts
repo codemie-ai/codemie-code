@@ -15,11 +15,11 @@ function canonicalEnvironment(environmentUrl: string): string {
 }
 
 /**
- * Canonical ingest receiver base URL for spool segmentation: lowercased scheme + host with default
- * port normalized (via WHATWG `URL`) and trailing slashes stripped, while preserving interior path
- * slashes identically to `ingestSender`'s wire `routeBase` (`ingestUrl.replace(/\/+$/, '')`).
+ * Canonical ingest receiver route base used for both spool segmentation and outgoing request construction:
+ * trims surrounding whitespace, lowercases scheme + host with default port normalized (via WHATWG `URL`),
+ * and strips trailing slashes while preserving path casing and interior path slashes.
  */
-function canonicalIngestEnvironment(environmentUrl: string): string {
+export function normalizeIngestUrl(environmentUrl: string): string {
   const trimmed = environmentUrl.trim();
   try {
     const u = new URL(trimmed);
@@ -32,6 +32,8 @@ function canonicalIngestEnvironment(environmentUrl: string): string {
     return trimmed.replace(/\/+$/, '');
   }
 }
+
+const canonicalIngestEnvironment = normalizeIngestUrl;
 
 /** Ingest destination fields that define the spool segment identity (excludes secret header values, flush interval, consent, savedAt). */
 export interface IngestSegmentInput {
