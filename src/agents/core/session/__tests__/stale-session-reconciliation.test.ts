@@ -789,7 +789,7 @@ describe('reconcileOtherSessions', () => {
   });
 
   it('closes locally a record whose finalize fails with a counted answer with its budget spent; the next pass reaches an older record', async () => {
-    const start = Date.parse('2026-10-01T10:00:00Z');
+    const start = Date.now() - 10 * HOUR;
     const failing = Array.from({ length: 5 }, (_, i) =>
       record({ startTime: start + i * HOUR, activityStartedAt: start + i * HOUR + 60_000, ...spentBudget() }));
     failing.forEach((r) => save(r));
@@ -809,7 +809,7 @@ describe('reconcileOtherSessions', () => {
     expect(failing.map((r) => existsSync(join(sessionsDir, `${r.sessionId}.json`)))).toEqual([false, false, false, false, false]);
     expect(hook.deliverSession).not.toHaveBeenCalled();
     expect(load(failing[0].sessionId, 'completed_')).toMatchObject({
-      status: 'completed', reason: 'interrupted', endTime: Date.parse('2026-10-01T10:01:00Z'), deliveryRealAttempts: 4,
+      status: 'completed', reason: 'interrupted', endTime: start + 60_000, deliveryRealAttempts: 4,
       droppedReason: 'retry budget exhausted',
     });
   });
