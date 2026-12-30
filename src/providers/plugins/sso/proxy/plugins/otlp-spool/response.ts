@@ -20,6 +20,8 @@ export interface SendOutcome {
   policyVersion?: string;
   /** 422 final refusal of the publication contract: the range is dropped and the session stops with a notice. */
   final?: true;
+  /** The backend refused the request's authentication and the sender does not retry it in the same pass. */
+  authRejected?: true;
   /** 503 hold status: not retried as an ordinary failure; the first one raises a notice. */
   hold?: true;
 }
@@ -201,6 +203,7 @@ export function decodeResponse(status: number, contentType: string, body: BodyRe
     const why = reasonOf(reason);
     return accepted === 0 && why ? { kind: 'discarded', reason: why, accepted } : { kind: 'ok', accepted: accepted as number | undefined };
   }
+  if (strict && /\b(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) return unverified;
   if (body.bytes.length === 0) return { kind: 'ok' }; // a genuine empty Export*ServiceResponse
   const partial = otlpPartial(body.bytes, contentType);
   if (partial === 'malformed') return unverified;

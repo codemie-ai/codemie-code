@@ -16,10 +16,12 @@ const mocks = vi.hoisted(() => ({
   hasActiveAnalyticsConnector: vi.fn(),
   countUnresolvedStarts: vi.fn(),
   readStoredDestination: vi.fn(),
+  readBackgroundChoice: vi.fn(),
   readConnectionRecord: vi.fn(),
   readState: vi.fn(),
   readDaemonStatus: vi.fn(),
   isOlderDaemon: vi.fn(),
+  isOlderVersionDaemon: vi.fn(),
   resolveHookCredentials: vi.fn(),
   readAnswer: vi.fn(),
   summarizeSpoolDelivery: vi.fn(),
@@ -35,6 +37,7 @@ vi.mock('@/agents/core/evidence/consent-store.js', () => ({ listConsents: mocks.
 vi.mock('@/utils/logger.js', () => ({ logger: { debug: vi.fn() } }));
 vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
   readStoredDestination: mocks.readStoredDestination,
+  readBackgroundChoice: mocks.readBackgroundChoice,
   storedDestinationPath: () => '/home/.codemie/background-destination.json',
 }));
 vi.mock('../daemon-manager.js', () => ({
@@ -42,6 +45,7 @@ vi.mock('../daemon-manager.js', () => ({
   readState: mocks.readState,
   readDaemonStatus: mocks.readDaemonStatus,
   isOlderDaemon: mocks.isOlderDaemon,
+  isOlderVersionDaemon: mocks.isOlderVersionDaemon,
 }));
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: mocks.resolveHookCredentials }));
 vi.mock('@/agents/core/evidence/project-consent.js', () => ({
@@ -68,6 +72,7 @@ const withLines = (...lines: Array<ReturnType<typeof sessionLine>>) => ({ lines,
 describe('analyticsProjectFindings: no destination stored (an upgraded home)', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.readBackgroundChoice.mockResolvedValue({ kind: 'none' });
     mocks.readStoredDestination.mockResolvedValue({ kind: 'none' });
     mocks.readConnectionRecord.mockResolvedValue(RECORD);
     mocks.readState.mockResolvedValue(null);
@@ -193,6 +198,7 @@ describe('analyticsProjectFindings: no destination stored (an upgraded home)', (
 describe('analyticsProjectFindings: a stored destination', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.readBackgroundChoice.mockResolvedValue({ kind: 'none' });
     mocks.readStoredDestination.mockResolvedValue({ kind: 'stored', value: STORED });
     mocks.readConnectionRecord.mockResolvedValue(RECORD);
     mocks.readState.mockResolvedValue(null);
@@ -294,5 +300,41 @@ describe('analyticsProjectFindings: a stored destination', () => {
     const older = findings.find((f) => /older CLI/.test(f.message));
     expect(older).toMatchObject({ level: 'warn', fix: { command: 'codemie proxy restart' } });
     expect(older?.message).toMatch(/stored consent "no"/);
+  });
+});
+
+describe('analyticsProjectFindings: ingest destination stored', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.hasActiveAnalyticsConnector.mockResolvedValue(true);
+    mocks.readBackgroundChoice.mockResolvedValue({
+      kind: 'ingest',
+      value: { ingestUrl: 'https://ingest.example.com/v1', project: 'IP', consent: 'yes', receiverAssignsOwner: true, savedAt: 1 },
+    });
+    mocks.readStoredDestination.mockResolvedValue({ kind: 'none' });
+    mocks.readConnectionRecord.mockResolvedValue(null);
+    mocks.readDaemonStatus.mockResolvedValue({ running: false, state: null });
+    mocks.isOlderDaemon.mockResolvedValue(false);
+    mocks.isOlderVersionDaemon.mockResolvedValue(false);
+    mocks.projectSessionLines.mockResolvedValue({ lines: [], olderDaemon: false });
+  });
+
+  it('a running ingest daemon of this CLI is not called older: it writes no consent protocol, so only its version counts', async () => {
+    mocks.readDaemonStatus.mockResolvedValue({ running: true, state: { mode: 'ingest', version: '0.17.9' } });
+    mocks.isOlderDaemon.mockResolvedValue(true); // what the consent-protocol rule says of a daemon with none
+    const findings = await analyticsProjectFindings();
+    expect(findings.some((f) => /older CLI/.test(f.message))).toBe(false);
+  });
+
+  it('a running ingest daemon of an older version is still named', async () => {
+    mocks.readDaemonStatus.mockResolvedValue({ running: true, state: { mode: 'ingest', version: '0.1.0' } });
+    mocks.isOlderVersionDaemon.mockResolvedValue(true);
+    const findings = await analyticsProjectFindings();
+    expect(findings.find((f) => /older CLI \(0\.1\.0\)/.test(f.message))).toMatchObject({ level: 'warn' });
+  });
+
+  it('reports the ingest mode line instead of "No background destination"', async () => {
+    const lines = await analyticsProjectLines();
+    expect(lines).toEqual(['Mode: ingest https://ingest.example.com/v1 | project: IP | consent: yes | owner: receiver assigns the owner']);
   });
 });

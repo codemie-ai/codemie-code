@@ -251,18 +251,81 @@ describe('proxy status --json: stopped shape (no live daemon)', () => {
     await clearState(defaultStateFile);
   });
 
-  it('emits exactly {"status":"stopped"} as pretty JSON when nothing is running', async () => {
+  it('emits versioned schemaVersion 1 stopped payload as pretty JSON when nothing is running', async () => {
     const proxy = createProxyCommand();
     await proxy.parseAsync(['status', '--json'], { from: 'user' });
 
     expect(logSpy).toHaveLength(1);
     const parsed = JSON.parse(logSpy[0]);
-    expect(parsed).toEqual({ status: 'stopped' });
+    expect(parsed).toEqual({
+      schemaVersion: 1,
+      status: 'stopped',
+      destination: { kind: 'none' },
+      claudeOtlp: {
+        hooksInstalled: false,
+        maxHookTimeoutSec: null,
+        otelEndpointConfigured: false,
+      },
+    });
     // No health-derived fields leak into the stopped payload.
     expect(parsed).not.toHaveProperty('url');
     expect(parsed).not.toHaveProperty('port');
     expect(parsed).not.toHaveProperty('level');
     expect(parsed).not.toHaveProperty('analytics');
+  });
+
+  it('includes ingest destination (without secret headers) and claudeOtlp summary in stopped JSON', async () => {
+    const { writeIngestDestination, storedDestinationPath } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { getClaudeSettingsPath } = await import('@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js');
+    const { mkdir, writeFile, rm } = await import('node:fs/promises');
+    const { dirname } = await import('node:path');
+    const settingsPath = getClaudeSettingsPath();
+    await writeIngestDestination({
+      ingestUrl: 'https://ingest.example.com/analytics',
+      project: 'codeminions',
+      consent: 'yes',
+      receiverAssignsOwner: true,
+      ingestHeaders: { Authorization: 'Bearer super-secret-value' },
+      flushIntervalSeconds: 15,
+    });
+    await mkdir(dirname(settingsPath), { recursive: true });
+    await writeFile(settingsPath, JSON.stringify({
+      hooks: {
+        PreToolUse: [{ matcher: '', hooks: [{ type: 'command', command: '/usr/bin/codemie hook --agent claude-code-otlp', timeout: 10 }] }],
+        Stop: [{ matcher: '', hooks: [{ type: 'command', command: '/usr/bin/codemie hook --agent claude-code-otlp', timeout: 8 }] }],
+      },
+      env: {
+        OTEL_EXPORTER_OTLP_ENDPOINT: 'http://127.0.0.1:4999/v1/analytics/otlp',
+        OTEL_EXPORTER_OTLP_HEADERS: 'Authorization=Bearer codemie-proxy',
+      },
+    }), 'utf-8');
+    try {
+      const proxy = createProxyCommand();
+      await proxy.parseAsync(['status', '--json'], { from: 'user' });
+
+      expect(logSpy).toHaveLength(1);
+      expect(logSpy[0]).not.toContain('super-secret-value');
+      const parsed = JSON.parse(logSpy[0]);
+      expect(parsed).toEqual({
+        schemaVersion: 1,
+        status: 'stopped',
+        destination: {
+          kind: 'ingest',
+          ingestUrl: 'https://ingest.example.com/analytics',
+          project: 'codeminions',
+          receiverAssignsOwner: true,
+          flushIntervalSeconds: 15,
+        },
+        claudeOtlp: {
+          hooksInstalled: true,
+          maxHookTimeoutSec: 10,
+          otelEndpointConfigured: true,
+        },
+      });
+    } finally {
+      await rm(storedDestinationPath(), { force: true });
+      await rm(settingsPath, { force: true });
+    }
   });
 
   it('prints "Status: stopped" in text mode and, with no state and no connection record, only that connect is to run (no delivery line)', async () => {

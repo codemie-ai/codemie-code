@@ -38,6 +38,7 @@ import {
 } from '../../../cli/commands/proxy/connectors/claude-code-otlp.js';
 import { readManagedSettingsEnv, readSettingsEnv, settingsLayerPaths } from '../../core/claude-settings.js';
 import { hasOwnCollector } from './own-collector.js';
+import { CLAUDE_MCP_CONFIG } from './claude.mcp-config.js';
 
 /**
  * Claude Code's OTel settings for a launch with a session proxy, or null without one. The connector's whole fixed set
@@ -313,24 +314,8 @@ export const ClaudePluginMetadata: AgentMetadata = {
     skillsEntryFile: 'SKILL.md',
   },
 
-  // MCP configuration paths for Claude Code
-  // - Local: ~/.claude.json → projects[cwd].mcpServers (project-specific, private)
-  // - Project: .mcp.json → mcpServers (shared with team)
-  // - User: ~/.claude.json → mcpServers (top-level, available across all projects)
-  mcpConfig: {
-    local: {
-      path: '~/.claude.json',
-      jsonPath: 'projects.{cwd}.mcpServers',
-    },
-    project: {
-      path: '.mcp.json',
-      jsonPath: 'mcpServers',
-    },
-    user: {
-      path: '~/.claude.json',
-      jsonPath: 'mcpServers',
-    },
-  },
+  // MCP configuration paths for Claude Code (claude.mcp-config.ts)
+  mcpConfig: CLAUDE_MCP_CONFIG,
 
   lifecycle: {
     // Default hooks for ALL providers (provider-agnostic)

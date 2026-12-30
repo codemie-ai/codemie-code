@@ -114,6 +114,13 @@ query parameter is still secret — every printed or logged string that may cont
 goes through `redactSecrets()` (`src/cli/commands/analytics/sync/redact.ts`) first, and
 `status`/the install summary show only the webhook's host.
 
+**Exception — credential-less ingest headers.** `codemie proxy connect --claude-otlp --credential-less --ingest-header "<Name>: <value>"`
+stores static request headers in `~/.codemie/background-destination.json` (mode `0o600`, atomic write), not
+`CredentialStore`, so unattended headless containers (e.g. CodeMinions sandboxes with no OS keychain) can restart the
+ingest daemon and forward telemetry without keychain prompts. Header values are never printed or logged (`status`,
+`doctor`, mode line, and validation errors emit header names only), and `Cookie`, `Set-Cookie`, `Host`,
+`Content-Length`, `Transfer-Encoding`, `Content-Type`, and `X-CodeMie-*` names are refused.
+
 The same exception covers `codemie analytics sync bootstrap`'s lead state,
 `~/.codemie/analytics-sync-bootstrap.json` (mode `0o600`, written via `writePrivateJson()` in
 `src/cli/commands/analytics/sync/private-file.ts`). It holds the full webhook URL, including

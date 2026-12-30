@@ -20,13 +20,15 @@ import { rawProjectHeader } from '@/utils/header-value.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { countUnresolvedStarts } from '@/agents/core/evidence/unresolved-start.js';
 import {
+  readBackgroundChoice,
   readStoredDestination,
   storedDestinationPath,
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { ingestModeLine } from './ingest-connect.js';
 import { coldStartTarget } from './cold-start-target.js';
 import { hasActiveAnalyticsConnector } from './analytics-connectors.js';
-import { isOlderDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
+import { isOlderDaemon, isOlderVersionDaemon, readConnectionRecord, readDaemonStatus } from './daemon-manager.js';
 import { CONSENT_GRANT_COMMAND } from './connect-consent.js';
 import { RESEND_COMMAND } from './analytics-targets.js';
 import { projectSessionLines } from './session-lines.js';
@@ -70,6 +72,12 @@ function heldCounter(): HeldCount {
 export async function analyticsProjectFindings(opts: { profile?: string } = {}): Promise<AnalyticsProjectFinding[]> {
   try {
     if (!(await hasActiveAnalyticsConnector())) return [];
+    const choice = await readBackgroundChoice();
+    if (choice.kind === 'ingest') {
+      const older = await olderDaemonFinding();
+      const ingest: AnalyticsProjectFinding = { level: 'ok', message: ingestModeLine(choice.value) };
+      return older ? [ingest, older] : [ingest];
+    }
     const stored = await readStoredDestination();
     const record = await readConnectionRecord();
     const held = heldCounter();
@@ -171,7 +179,9 @@ async function recordFindings(explicitProfile: string | undefined, held: HeldCou
 async function olderDaemonFinding(): Promise<AnalyticsProjectFinding | undefined> {
   try {
     const { running, state } = await readDaemonStatus();
-    if (!running || !state || !(await isOlderDaemon(state))) return undefined;
+    if (!running || !state) return undefined;
+    // A no-upstream daemon (`mode` set) writes no consent protocol: only its version says whether it is older.
+    if (!(await (state.mode ? isOlderVersionDaemon(state) : isOlderDaemon(state)))) return undefined;
     const version = state.version ? ` (${state.version})` : '';
     return {
       level: 'warn',

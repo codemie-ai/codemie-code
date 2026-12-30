@@ -11,6 +11,7 @@ import {
   writeConnectionRecord,
   type DaemonState,
 } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { reportDaemonProfileIdentity } from '../../../agents/core/launch-identity.js';
 import { prepareDaemonLaunch, shouldWriteConnectionRecord, spawnForProfile } from './launch-daemon.js';
@@ -26,7 +27,7 @@ import { isRestartableState, startFromState } from './otlp-cold-start.js';
 import { printAnalyticsProject } from './analytics-project-report.js';
 import { profileDirToRecord } from './profile-scope.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { isLocalFolderMachine, projectReplacingLocalFolder, replaceLocalFolder } from './local-replacement.js';
+import { isLocalFolderMachine, projectReplacingLocalFolder, refuseProfileOverIngest, replaceLocalFolder } from './local-replacement.js';
 
 export interface ProxyStartOptions {
   port?: string;
@@ -56,6 +57,7 @@ export function parsePortOption(value: string | undefined, fallback: number): nu
 export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   // Read before any status check, which can delete the state file the port is read from.
   const requestedPort = opts.port ? parsePortOption(opts.port, DEFAULT_DAEMON_PORT) : await requestedDaemonPort();
+  if (opts.profile !== undefined) await refuseProfileOverIngest(`codemie proxy start --profile ${opts.profile}`);
   // Loaded by name, as `proxy connect` loads it: without one the environment overrides the profile's values, and the
   // next connect would restart the daemon.
   const profileName = opts.profile ?? await ConfigLoader.getActiveProfileName(process.cwd());
@@ -106,7 +108,7 @@ export async function startProxy(opts: ProxyStartOptions): Promise<void> {
   const start = async (): Promise<DaemonState> => {
     const { running, state } = await checkStatus();
     // A live local daemon is replaced by this profile's, as an older daemon is: not a daemon conflict.
-    if (running && state?.mode === 'local') await stopDaemon();
+    if (running && state && !isProfileDaemon(state)) await stopDaemon();
     else if (running && state) {
       if (!daemonMatchesRequest(state, requestedDaemon)) {
         throw new ConfigurationError(formatDaemonConflict(state));

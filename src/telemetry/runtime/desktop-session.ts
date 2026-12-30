@@ -7,7 +7,7 @@ import { restoreCompletedFiles } from '@/telemetry/runtime/completed-files.js';
 import { logger } from '@/utils/logger.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { AnalyticsSourceError } from '@/utils/errors.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readStoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { detectGitBranch, detectGitRemoteRepo, processStartedAt } from '@/utils/processes.js';
 
 /** How often a live daemon retries delivering its undelivered records; these retries spend no attempt. */

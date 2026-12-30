@@ -5,9 +5,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Session } from '@/agents/core/session/types.js';
 import type { DesktopTelemetryRuntimeConfig } from '@/telemetry/runtime/types.js';
-import type { StoredDestinationRead } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import type { StoredDestinationRead } from '@/agents/core/analytics-destination/stored-destination.js';
 
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+vi.mock('@/agents/core/analytics-destination/stored-destination.js', () => ({
   readStoredDestination: vi.fn(async (): Promise<StoredDestinationRead> => ({ kind: 'none' }))
 }));
 
@@ -25,7 +25,7 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }
 }));
 
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readStoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 import { ConfigLoader } from '@/utils/config.js';
 import { AnalyticsSourceError } from '@/utils/errors.js';
 import { detectAttribution, followFolder, hasActivityAfter } from '../desktop-session.js';

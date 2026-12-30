@@ -173,4 +173,219 @@ describe('OtlpPlugin — the interceptor walks its own destination segment', () 
 
     expect((await readdir(dir)).sort()).toEqual(['s-own.hooks.ndjson', 's-own.status']);
   });
+
+  it('after switching from login to ingest, the ingest daemon walks only its ingest segment and never sends an unsent root login backlog', async () => {
+    const { writeIngestDestination } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { ingestSpoolSegment } = await import('@/agents/core/analytics-destination/spool-segment.js');
+    const { createStatus, writeStatus } = await import('../otlp-spool/session-status.js');
+    const { withSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+
+    const ingestRecord = {
+      ingestUrl: 'https://ingest.example.com/cli-analytics',
+      receiverAssignsOwner: false,
+      ingestHeaders: { Authorization: 'Bearer ingest-token' },
+    };
+    await writeIngestDestination(ingestRecord);
+    const segment = ingestSpoolSegment(ingestRecord);
+
+    // An open session collected unsent login events at the spool root before switching to ingest.
+    await seedRoot('s-open');
+    const rootStatusBefore = await readFile(join(spool, 's-open.status'));
+    // After switching to ingest, the same open session posts a new event which claims s-open as `ingest` and spools into the ingest segment.
+    const segDir = join(spool, segment);
+    await mkdir(segDir, { recursive: true });
+    const ingestEvent = { type: 'agent.tool.end', session_id: 's-open', event_id: 'evt-after-switch' };
+    await writeFile(join(segDir, 's-open.hooks.ndjson'), `${JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify(ingestEvent) })}\n`);
+    await withSpoolSegment(segment, () => writeStatus('s-open', createStatus()));
+    await writeFile(
+      join(spool, 's-open.destination.json'),
+      JSON.stringify({ project: '', environmentUrl: ingestRecord.ingestUrl, owner: 'receiver', collection: 'ingest' })
+    );
+
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentialRefresher: undefined,
+      config: { ingestIntake: true, analyticsKey: 'ingest-key' },
+    } as never);
+
+    await interceptor.onProxyStop?.();
+
+    const posts = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit).method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0][0])).toBe('https://ingest.example.com/cli-analytics/event-hooks');
+    expect(String((posts[0][1] as RequestInit).body)).toContain('evt-after-switch');
+    expect(String((posts[0][1] as RequestInit).body)).not.toContain('Proj Root');
+    // The root login backlog was never touched or sent to the ingest URL.
+    expect(await readFile(join(spool, 's-open.status'))).toEqual(rootStatusBefore);
+  });
+
+  it('after switching from ingest to login, the login daemon sends new root events for an open session while leaving its earlier ingest segment untouched', async () => {
+    const { ingestSpoolSegment } = await import('@/agents/core/analytics-destination/spool-segment.js');
+    const { createStatus, writeStatus } = await import('../otlp-spool/session-status.js');
+    const { withSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+
+    const ingestRecord = { ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true };
+    const segment = ingestSpoolSegment(ingestRecord);
+    const segDir = join(spool, segment);
+    await mkdir(segDir, { recursive: true });
+    await writeFile(
+      join(segDir, 's-open.hooks.ndjson'),
+      `${JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify({ type: 'agent.tool.end', session_id: 's-open', event_id: 'evt-ingest-before' }) })}\n`
+    );
+    await withSpoolSegment(segment, () => writeStatus('s-open', createStatus()));
+    const segStatusBefore = await readFile(join(segDir, 's-open.status'));
+    await writeFile(
+      join(spool, 's-open.destination.json'),
+      JSON.stringify({ project: '', environmentUrl: ingestRecord.ingestUrl, owner: 'receiver', collection: 'ingest' })
+    );
+
+    // After switching back to login, the login daemon spools new events for the same open session at the spool root.
+    await seedRoot('s-open');
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentialRefresher: { get: () => credentials },
+      config: { analyticsKey: 'test-launch-key' },
+    } as never);
+
+    await interceptor.onProxyStop?.();
+
+    const posts = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit).method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0][0])).toBe('https://daemon.example.com/v1/analytics/cli-analytics/event-hooks');
+    expect(String((posts[0][1] as RequestInit).body)).toContain('Proj Root');
+    expect(String((posts[0][1] as RequestInit).body)).not.toContain('evt-ingest-before');
+    // The earlier ingest segment remains byte-for-byte untouched on disk.
+    expect(await readFile(join(segDir, 's-open.status'))).toEqual(segStatusBefore);
+  });
+
+  it('resuming a session with a prior login binding after switching to ingest spools into the active ingest segment and delivers to the ingest URL', async () => {
+    const { writeIngestDestination } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+
+    // Prior signed-in session proxy already claimed s-resumed in its login segment and wrote the root destination file.
+    const loginSegDir = await seed('s-resumed', DEST);
+    const loginStatusBefore = await readFile(join(loginSegDir, 's-resumed.status'));
+
+    // Switch machine to ingest destination.
+    const ingestRecord = {
+      ingestUrl: 'https://ingest.example.com/cli-analytics',
+      receiverAssignsOwner: false,
+      ingestHeaders: { Authorization: 'Bearer tok' },
+    };
+    await writeIngestDestination(ingestRecord);
+
+    const interceptor = new OtlpPlugin().createInterceptor({
+      credentialRefresher: undefined,
+      config: { ingestIntake: true, analyticsKey: 'ingest-key' },
+    } as never);
+    // Send a real intake request through the ingest interceptor for the resumed session.
+    const { PassThrough } = await import('node:stream');
+    const body = Buffer.from(JSON.stringify({
+      agentName: 'claude-code-otlp',
+      hookEvents: [{ type: 'agent.tool.end', session_id: 's-resumed', event_id: 'evt-resumed-ingest' }],
+    }));
+    const res = Object.assign(new PassThrough(), {
+      statusCode: 0,
+      setHeader: vi.fn(),
+      writeHead(code: number) { this.statusCode = code; return this; },
+    });
+    const ctx = {
+      method: 'POST',
+      url: '/v1/analytics/hooks',
+      headers: { 'content-type': 'application/json' },
+      requestBody: body,
+      metadata: { gatewayKeyValidated: true },
+    };
+    const handled = await interceptor.handleRequest?.(ctx as never, {} as never, res as never, {} as never);
+    expect(handled).toBe(true);
+    expect(res.statusCode).toBe(202);
+
+    await interceptor.onProxyStop?.();
+
+    const posts = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit).method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0][0])).toBe('https://ingest.example.com/cli-analytics/event-hooks');
+    expect(String((posts[0][1] as RequestInit).body)).toContain('evt-resumed-ingest');
+    // The earlier login segment was not touched or overwritten.
+    expect(await readFile(join(loginSegDir, 's-resumed.status'))).toEqual(loginStatusBefore);
+  });
+
+  it('resuming a session after switching from ingest A to ingest B spools into ingest B segment and delivers to ingest B', async () => {
+    const { writeIngestDestination } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { OtlpPlugin } = await import('../otlp.plugin.js');
+    const { PassThrough } = await import('node:stream');
+
+    const ingestA = {
+      ingestUrl: 'https://ingest-a.example.com/cli-analytics',
+      receiverAssignsOwner: false,
+      ingestHeaders: { Authorization: 'Bearer tok-a' },
+    };
+    await writeIngestDestination(ingestA);
+
+    const makeRes = () => Object.assign(new PassThrough(), {
+      statusCode: 0,
+      setHeader: vi.fn(),
+      writeHead(code: number) { this.statusCode = code; return this; },
+    });
+
+    const interceptorA = new OtlpPlugin().createInterceptor({
+      credentialRefresher: undefined,
+      config: { ingestIntake: true, analyticsKey: 'ingest-key-a' },
+    } as never);
+    const resA = makeRes();
+    await interceptorA.handleRequest?.(
+      {
+        method: 'POST',
+        url: '/v1/analytics/hooks',
+        headers: { 'content-type': 'application/json' },
+        requestBody: Buffer.from(JSON.stringify({
+          agentName: 'claude-code-otlp',
+          hookEvents: [{ type: 'agent.tool.end', session_id: 's-switch', event_id: 'evt-ingest-a' }],
+        })),
+        metadata: { gatewayKeyValidated: true },
+      } as never,
+      {} as never,
+      resA as never,
+      {} as never
+    );
+    expect(resA.statusCode).toBe(202);
+
+    // Switch to ingest B without draining ingest A.
+    const ingestB = {
+      ingestUrl: 'https://ingest-b.example.com/cli-analytics',
+      receiverAssignsOwner: false,
+      ingestHeaders: { Authorization: 'Bearer tok-b' },
+    };
+    await writeIngestDestination(ingestB);
+
+    const interceptorB = new OtlpPlugin().createInterceptor({
+      credentialRefresher: undefined,
+      config: { ingestIntake: true, analyticsKey: 'ingest-key-b' },
+    } as never);
+    const resB = makeRes();
+    await interceptorB.handleRequest?.(
+      {
+        method: 'POST',
+        url: '/v1/analytics/hooks',
+        headers: { 'content-type': 'application/json' },
+        requestBody: Buffer.from(JSON.stringify({
+          agentName: 'claude-code-otlp',
+          hookEvents: [{ type: 'agent.tool.end', session_id: 's-switch', event_id: 'evt-ingest-b' }],
+        })),
+        metadata: { gatewayKeyValidated: true },
+      } as never,
+      {} as never,
+      resB as never,
+      {} as never
+    );
+    expect(resB.statusCode).toBe(202);
+
+    await interceptorB.onProxyStop?.();
+
+    const posts = fetchMock.mock.calls.filter(([, init]) => (init as RequestInit).method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(String(posts[0][0])).toBe('https://ingest-b.example.com/cli-analytics/event-hooks');
+    expect(String((posts[0][1] as RequestInit).body)).toContain('evt-ingest-b');
+    expect(String((posts[0][1] as RequestInit).body)).not.toContain('evt-ingest-a');
+  });
 });

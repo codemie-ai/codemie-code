@@ -11,7 +11,7 @@ import type { ProviderTemplate } from '../../core/types.js';
 import type { AgentConfig } from '../../../agents/core/types.js';
 import { registerProvider } from '../../core/decorators.js';
 import { withExtensionPluginDir } from '../../core/default-agent-hooks.js';
-import { ensureApiBase } from '../../core/codemie-auth-helpers.js';
+import { ensureApiBase } from '../../core/codemie-url.js';
 
 export const AnthropicSubscriptionTemplate = registerProvider<ProviderTemplate>({
   name: 'anthropic-subscription',

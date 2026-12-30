@@ -64,7 +64,7 @@ export interface CollectionDoctorSection {
 
 export interface AnalyticsCollection {
   /** Which collection this is: the machine's background destination, whatever the launch says. */
-  kind: 'backend' | 'local';
+  kind: 'backend' | 'local' | 'ingest';
   /** The policy the hook adapters collect under. */
   hookPolicy(): CollectionPolicy;
   /**
