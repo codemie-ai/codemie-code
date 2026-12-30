@@ -1,0 +1,402 @@
+{
+  "schema": 1,
+  "ticket": "cowork-cost",
+  "generated": "2026-12-24T09:31:39.597Z",
+  "budget": {
+    "cap": 15,
+    "planned": 12,
+    "candidates": 16
+  },
+  "cases": [
+    {
+      "id": "cowork-cost_TC_001",
+      "title": "Two-turn Cowork session is counted once at the right cost (reported steps)",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": [
+        "AC1",
+        "AC2",
+        "AC3"
+      ],
+      "preconditions": [
+        "one tracked Claude Desktop Cowork session whose audit.jsonl holds synthetic data, in an empty temporary home directory",
+        "two result lines: 3,519/140/53,198/18,784 then 3,527/408/167,050/19,349 (input/output/cache read/cache write), all writes 1-hour, served by bedrock/eu.anthropic.claude-sonnet-5-5"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0 and the session is in the report as claude-desktop"
+        },
+        {
+          "action": "read the session tokens",
+          "expected": "3,527 / 408 / 167,050 / 19,349, not the sum of both lines (7,046 / 548 / 220,248 / 38,133)"
+        },
+        {
+          "action": "read the session cost and the report total",
+          "expected": "both are $0.1157585; $0.1369293 no longer appears"
+        }
+      ],
+      "verification": {
+        "approach": "compare the exported report with the figures in the ticket",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_002",
+      "title": "5-minute and 1-hour cache writes use their own prices",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC2"
+      ],
+      "preconditions": [
+        "three Cowork sessions, 10,000 cache writes each: all 5-minute, all 1-hour, 4,000 5-minute plus 6,000 1-hour; plain claude-sonnet-5-5 price"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0, three priced sessions"
+        },
+        {
+          "action": "read the three costs",
+          "expected": "$0.025, $0.040 and $0.034"
+        },
+        {
+          "action": "read the report total",
+          "expected": "$0.099, the sum of the three"
+        }
+      ],
+      "verification": {
+        "approach": "hand-computed from the list price: $2.50 and $4.00 per million writes",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_003",
+      "title": "Regional price applies only to regional backends",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "three Cowork sessions with the same final totals (3,527/408/167,050/19,349, 1-hour writes), served by bedrock/eu., bedrock/global. and a backend with no name in the file"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0, three priced sessions"
+        },
+        {
+          "action": "read the three costs",
+          "expected": "eu $0.1157585; global and unnamed $0.105235"
+        },
+        {
+          "action": "read the model rows",
+          "expected": "each session has one row, claude-sonnet-5-5"
+        }
+      ],
+      "verification": {
+        "approach": "the eu cost is 10% above the plain list price",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_004",
+      "title": "One-turn Cowork session uses the 1-hour and regional prices",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1",
+        "AC2",
+        "AC3"
+      ],
+      "preconditions": [
+        "one tracked Claude Desktop Cowork session whose audit.jsonl holds synthetic data, in an empty temporary home directory",
+        "one result line: 3,519/140/53,198/18,784, all writes 1-hour, eu backend"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "read tokens and cost",
+          "expected": "3,519 / 140 / 53,198 / 18,784 and $0.09778318"
+        }
+      ],
+      "verification": {
+        "approach": "hand-computed from the eu list price",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_005",
+      "title": "Older file without the cache lifetime split keeps the 5-minute price",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "one tracked Claude Desktop Cowork session whose audit.jsonl holds synthetic data, in an empty temporary home directory",
+        "the two result lines of the ticket without the ephemeral fields, eu backend"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "read tokens and cost",
+          "expected": "3,527 / 408 / 167,050 / 19,349, no 1-hour writes, $0.08383265"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Assumption D",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_006",
+      "title": "Haiku 4.5 gets the regional price when only one name has a date",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [
+        "AC3"
+      ],
+      "preconditions": [
+        "two Cowork sessions served by the eu Haiku 4.5 backend: undated name in the totals with a dated name on the answers, and the reverse"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0, two priced sessions"
+        },
+        {
+          "action": "read both costs",
+          "expected": "$0.0143 each, not the plain $0.0130"
+        }
+      ],
+      "verification": {
+        "approach": "1,000 input, 200 output, 10,000 cache read, 5,000 1-hour writes at the eu Haiku 4.5 price",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_007",
+      "title": "Six turns with two models and a [1m] model name",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC1",
+        "AC3"
+      ],
+      "preconditions": [
+        "one tracked Claude Desktop Cowork session whose audit.jsonl holds synthetic data, in an empty temporary home directory",
+        "six growing result lines; claude-sonnet-5-5[1m] in all, claude-haiku-4-5 from the third; eu backends"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "read the model rows",
+          "expected": "Sonnet 600/300/6,000/1,200 and Haiku 40/20/0/0, the last totals only"
+        },
+        {
+          "action": "read the cost",
+          "expected": "$0.010714"
+        }
+      ],
+      "verification": {
+        "approach": "hand-computed; also plan, Assumption B",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_008",
+      "title": "A last result with no usage does not erase earlier turns",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "two Cowork sessions with the totals of the ticket, then a last result line that is empty in one and all zero in the other"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0, two priced sessions"
+        },
+        {
+          "action": "read tokens and cost",
+          "expected": "3,527 / 408 / 167,050 / 19,349 and $0.1157585 in both"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Review Focus: last result zeroed or empty",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_009",
+      "title": "Usage before and after a mid-session reset is counted",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "one tracked Claude Desktop Cowork session whose audit.jsonl holds synthetic data, in an empty temporary home directory",
+        "the two result lines of the ticket, then one that starts again at 100/10/0/500"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "read tokens and cost",
+          "expected": "3,627 / 418 / 167,050 / 19,849 and $0.1182885"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Review Focus: /clear mid-session",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_010",
+      "title": "Repeated streaming lines do not decide the price",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "one tracked Claude Desktop Cowork session whose audit.jsonl holds synthetic data, in an empty temporary home directory",
+        "two requests served by the eu backend, one by the global backend that is written on three lines"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "read the cost",
+          "expected": "$0.1157585 (regional), not $0.105235"
+        }
+      ],
+      "verification": {
+        "approach": "plan, Assumption C and Review Focus",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_011",
+      "title": "Claude Desktop Code session without result lines is still summed per request",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": [
+        "one tracked Claude Desktop session with a Claude Code transcript: two requests, the first written on two lines; eu backend"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "exit code 0"
+        },
+        {
+          "action": "read tokens and cost",
+          "expected": "150 / 30 / 3,000 / 800 (500 of the writes 1-hour) and $0.004015"
+        }
+      ],
+      "verification": {
+        "approach": "the ticket says the Code tab is not affected",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    },
+    {
+      "id": "cowork-cost_TC_012",
+      "title": "Local report and CLI Analytics show the same cost for a live session",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": [
+        "AC4"
+      ],
+      "preconditions": [
+        "a real Cowork session with several turns, recorded by CLI Analytics on the Preview environment",
+        "signed in to the Preview environment"
+      ],
+      "steps": [
+        {
+          "action": "run `codemie analytics --last 1h --export json -o report.json`",
+          "expected": "the report lists the session"
+        },
+        {
+          "action": "open the same session in CLI Analytics",
+          "expected": "tokens and cost are equal, background requests excluded"
+        }
+      ],
+      "verification": {
+        "approach": "compare the two reports; needs a live session and the shared Preview environment",
+        "observable": true
+      },
+      "disposition": {
+        "value": "automate",
+        "reason": "run by verification"
+      }
+    }
+  ]
+}

@@ -84,21 +84,36 @@ export function resolveCommandFields(prompt: string): CommandFields {
 // The app also appends blocks after the user's text (<system_notification> session-rename reminder,
 // <app_user_message_source_json>), which must not leak into the stored prompt either.
 // Only complete blocks at the very start/end are removed, so a user's own mention of these tags is kept.
+// Desktop 1.4.3 follows <app_user_message_source_json> with plain text and adds <canvas-context> with terminal metadata,
+// so a block of either tag that starts its own line after the user's text swallows the rest of the text. A mention inside
+// a line, or at the very start, is the user's own and is kept.
+// It also leads with an "Attached folder: <path>" line when a folder was attached; only a line ended by a newline counts,
+// so a user sentence that merely starts that way is kept.
 const DESKTOP_WRAPPER_TAGS = 'copilot_[a-z0-9_]+|current_datetime|branch_rename_request';
-const DESKTOP_TRAILER_TAGS = 'system_notification|app_[a-z0-9_]+';
+const DESKTOP_TRAILER_TAGS = 'system_notification|canvas-context|app_[a-z0-9_]+';
+const DESKTOP_ATTACHED_FOLDER = 'Attached folders?(?:\\s*:\\s*|\\s+)(?=["\'`]?(?:[A-Za-z]:[\\\\/]|[\\\\/~]))[^\\n]*\\n';
 const DESKTOP_PREAMBLE_RE = new RegExp(
-  `^\\s*(?:<(${DESKTOP_WRAPPER_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1>\\s*)+`,
+  `^\\s*(?:(?:<(${DESKTOP_WRAPPER_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1>|${DESKTOP_ATTACHED_FOLDER})\\s*)+`,
   'i'
 );
+// With no user text, the source-json block is the first thing left after the preamble strip (which also eats the newline before it).
+// Requiring `{` after the tag keeps a user's own mention of it.
+const DESKTOP_LEADING_SOURCE_JSON_RE = /^\s*<app_user_message_source_json>\s*\{[\s\S]*$/i;
+const DESKTOP_APP_TAIL_RE = /\n[ \t]*<(?:app_user_message_source_json|canvas-context)(?![\w-])[\s\S]*$/i;
 // A trailing block may not contain another opening of its own tag, so a mid-text mention cannot swallow the user's text.
 const DESKTOP_TRAILER_RE = new RegExp(
   `(?:<(${DESKTOP_TRAILER_TAGS})\\b[^>]*>(?:(?!<\\1\\b)[\\s\\S])*?<\\/\\1>\\s*)+$`,
   'i'
 );
 
-/** Removes the desktop app's leading and trailing internal context blocks from a user prompt. */
+/** Removes the desktop app's leading and trailing internal context from a user prompt. */
 export function stripDesktopWrappers(text: string): string {
-  return text.replace(DESKTOP_PREAMBLE_RE, '').replace(DESKTOP_TRAILER_RE, '').trim();
+  return text
+    .replace(DESKTOP_PREAMBLE_RE, '')
+    .replace(DESKTOP_LEADING_SOURCE_JSON_RE, '')
+    .replace(DESKTOP_APP_TAIL_RE, '')
+    .replace(DESKTOP_TRAILER_RE, '')
+    .trim();
 }
 
 // For slash commands (/review, /security-review, /fleet, ...) Copilot swaps the typed command for an internal
