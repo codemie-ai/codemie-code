@@ -6,7 +6,7 @@
  * unbundled entry, and the launchers must use it when it exists.
  * @group unit
  */
-import { beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -98,7 +98,7 @@ describe('the hook bundle build', () => {
   });
 });
 
-/** A copy of bin/ over a dist/ that has no bundle (links to the real files), so `bin/codemie.js hook` takes the unbundled path. */
+/** A copy of bin/ and dist/cli/ (without the bundle or its chunks) over symlinked sibling dist/ dirs, so Node resolves `import.meta.url` inside `pkg/dist/cli` and genuinely takes the unbundled path. */
 function packageWithoutBundle(work: string): string {
   const pkg = join(work, 'pkg');
   mkdirSync(join(pkg, 'dist/cli'), { recursive: true });
@@ -106,13 +106,19 @@ function packageWithoutBundle(work: string): string {
   cpSync(join(root, 'package.json'), join(pkg, 'package.json'));
   symlinkSync(join(root, 'node_modules'), join(pkg, 'node_modules'));
   for (const name of readdirSync(dist)) if (name !== 'cli') symlinkSync(join(dist, name), join(pkg, 'dist', name));
-  for (const name of readdirSync(join(dist, 'cli'))) if (name !== 'hook.bundle.mjs') symlinkSync(join(dist, 'cli', name), join(pkg, 'dist/cli', name));
+  for (const name of readdirSync(join(dist, 'cli'))) {
+    if (name === 'hook.bundle.mjs' || /^hook\.chunk-.+\.mjs$/.test(name)) continue;
+    cpSync(join(dist, 'cli', name), join(pkg, 'dist/cli', name), { recursive: true });
+  }
   return pkg;
 }
 
 describe.skipIf(!built)('the hook bundle behaves like the unbundled entry', () => {
   const work = mkdtempSync(join(tmpdir(), 'hook-bundle-'));
   const packageDir = packageWithoutBundle(work);
+  afterAll(() => {
+    rmSync(work, { recursive: true, force: true });
+  });
   // UserPromptSubmit is left out: without credentials it starts a real browser sign-in, which a test must not do.
   const events = ['PreToolUse', 'PostToolUse', 'Stop', 'SessionStart', 'SessionEnd'];
 
@@ -192,6 +198,33 @@ process.on('exit', () => process.stderr.write('MODULES ' + JSON.stringify([...ur
     const loadedBytes = names.reduce((total, name) => total + statSync(join(root, name)).size, 0);
     expect(loadedBytes, `${names.length} files`).toBeLessThanOrEqual(1500 * 1024);
     expect(names.filter(name => /hook\.chunk-/.test(name)).map(name => readFileSync(join(root, name), 'utf-8')).join('\n')).not.toContain('class AgentRegistry');
-    rmSync(work, { recursive: true, force: true });
+  });
+
+  it.skipIf(typeof (nodeModule as { registerHooks?: unknown }).registerHooks !== 'function')('the unbundled copy runs hook-entry.js and does not load hook.bundle.mjs', () => {
+    const home = mkdtempSync(join(work, 'home-'));
+    const preload = join(work, 'count-unbundled.mjs');
+    writeFileSync(preload, `import { registerHooks } from 'node:module';
+const urls = new Set();
+registerHooks({ load(url, context, next) { urls.add(url); return next(url, context); } });
+process.on('exit', () => process.stderr.write('MODULES ' + JSON.stringify([...urls])));
+`);
+    const result = spawnSync(process.execPath, ['--import', preload, join(packageDir, 'bin/codemie.js'), 'hook', '--agent', 'claude-code-otlp'], {
+      input: JSON.stringify({ hook_event_name: 'PreToolUse', session_id: 's1', cwd: home }),
+      env: {
+        PATH: process.env.PATH,
+        HOME: home,
+        CODEMIE_HOME: join(home, '.codemie'),
+        CODEMIE_SESSION_ANALYTICS_URL: 'http://127.0.0.1:9',
+        CODEMIE_SESSION_ANALYTICS_KEY: 'k',
+        CODEMIE_SESSION_ANALYTICS_HOOKS: 'claude-code-otlp',
+      },
+      encoding: 'utf-8',
+    });
+    expect(result.status).toBe(0);
+    const urls = JSON.parse(result.stderr.slice(result.stderr.indexOf('MODULES ') + 8)) as string[];
+    const paths = urls.filter(u => u.startsWith('file:')).map(u => fileURLToPath(u).split(sep).join('/'));
+    expect(paths.some(p => p.endsWith('/dist/cli/hook.bundle.mjs'))).toBe(false);
+    expect(paths.some(p => /\/dist\/cli\/hook\.chunk-/.test(p))).toBe(false);
+    expect(paths.some(p => p.endsWith('/dist/cli/hook-entry.js'))).toBe(true);
   });
 });

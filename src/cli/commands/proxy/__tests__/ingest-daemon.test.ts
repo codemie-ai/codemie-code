@@ -120,6 +120,32 @@ describe('ensureIngestOtlpProxy', () => {
     expect(spawned).toEqual([]);
     expect(existsSync(join(home, 'proxy-daemon.json'))).toBe(false);
   });
+  it('uses an ingest lock wait budget well below the 10s credential-less hook timeout', async () => {
+    await useHome();
+    await recordIngest();
+    const lockBudgets: number[] = [];
+    vi.doMock('../daemon-lock.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../daemon-lock.js')>();
+      return {
+        ...actual,
+        withDaemonLock: vi.fn((budgetMs: number, fn: () => Promise<unknown>) => {
+          lockBudgets.push(budgetMs);
+          return actual.withDaemonLock(budgetMs, fn);
+        }),
+      };
+    });
+    try {
+      const { ensureIngestOtlpProxy, INGEST_DAEMON_LOCK_HOOK_BUDGET_MS } = await import('../ingest-daemon.js');
+      expect(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS).toBeLessThan(10_000);
+      expect(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS).toBeGreaterThan(0);
+
+      await ensureIngestOtlpProxy();
+
+      expect(lockBudgets).toEqual([INGEST_DAEMON_LOCK_HOOK_BUDGET_MS]);
+    } finally {
+      vi.doUnmock('../daemon-lock.js');
+    }
+  });
 });
 
 describe('the login cold start', () => {

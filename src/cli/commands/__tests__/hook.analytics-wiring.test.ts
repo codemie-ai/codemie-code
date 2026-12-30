@@ -614,4 +614,37 @@ describe('a hook of the local folder posts to a local daemon alone', () => {
     expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(true);
     expect(received).toEqual([{ agentName: 'claude-code-otlp', hookEvents: [{ type: 'agent.prompt.submit', session_id: 's1' }] }]);
   });
+
+  describe('a hook of an ingest record posts to an ingest daemon alone', () => {
+    beforeEach(() => {
+      writeFileSync(
+        join(isolated.home, 'background-destination.json'),
+        JSON.stringify({ version: 3, kind: 'ingest', ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true, savedAt: 1 })
+      );
+    });
+
+    it('a login daemon state → the batch is not posted and not accepted', async () => {
+      state({ targetUrl: 'https://codemie.example.invalid', provider: 'ai-run-sso', profile: 'work' });
+      const send = await sender();
+
+      expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(false);
+      expect(received).toEqual([]);
+    });
+
+    it('a local daemon state → the batch is not posted and not accepted', async () => {
+      state({ mode: 'local' });
+      const send = await sender();
+
+      expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(false);
+      expect(received).toEqual([]);
+    });
+
+    it('an ingest daemon state → the batch is posted to it and accepted', async () => {
+      state({ mode: 'ingest' });
+      const send = await sender();
+
+      expect(await send([{ type: 'agent.prompt.submit', session_id: 's1' }], 'claude-code-otlp')).toBe(true);
+      expect(received).toEqual([{ agentName: 'claude-code-otlp', hookEvents: [{ type: 'agent.prompt.submit', session_id: 's1' }] }]);
+    });
+  });
 });

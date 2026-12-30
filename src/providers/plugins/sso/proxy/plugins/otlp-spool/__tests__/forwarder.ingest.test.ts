@@ -88,13 +88,13 @@ async function seed(sessionId: string, segment: string | undefined, collection: 
   }
 }
 
-/** One tick as the daemon runs it for the ingest sender: the walk of its segment, no credentials. */
+/** One tick as the daemon runs it for the ingest sender: the walk of its segment only (never root), no credentials. */
 async function tickIngest(sender: import('../sender.js').Sender): Promise<void> {
   const { walkSpool } = await import('../spool-walk.js');
   const { processSessionTick } = await import('../tick-processor.js');
   await walkSpool(sender.segment, async (ids) => {
     await Promise.all(ids.map((id) => processSessionTick(id, undefined, { sender })));
-  });
+  }, { root: false });
 }
 
 const posts = (): Array<{ url: string; headers: Record<string, string>; body: unknown }> =>
@@ -357,7 +357,7 @@ describe('forwarding as an ingest sender', () => {
     expect(posts()).toEqual([]);
   });
 
-  it('a login sender skips a session of the ingest collection', async () => {
+  it('a login sender skips a session of the ingest collection inside a segment', async () => {
     await seed('s1', segment, 'ingest');
     const { loginSender } = await import('../sender.js');
     const { processSessionTick } = await import('../tick-processor.js');
@@ -365,6 +365,49 @@ describe('forwarding as an ingest sender', () => {
     await withSpoolSegment(segment, () => processSessionTick('s1', login, { sender: loginSender(login, segment) }));
 
     expect(posts()).toEqual([]);
+  });
+
+  it('an ingest sender never sends a root-spooled session even if its shared destination record names ingest (login -> ingest switch)', async () => {
+    await seed('s-open', undefined, 'ingest');
+    const { processSessionTick } = await import('../tick-processor.js');
+    await processSessionTick('s-open', undefined, { sender: await senderOf() });
+
+    expect(posts()).toEqual([]);
+  });
+
+  it('after switching from ingest to login, the login daemon sends new events spooled at the root even while the session destination record still names ingest', async () => {
+    const { readState } = await import('@/cli/commands/proxy/daemon-manager.js');
+    vi.mocked(readState).mockResolvedValue({ url: 'http://127.0.0.1:1', targetUrl: 'https://own.example.com' } as never);
+    // Earlier ingest activity claimed the session as `ingest` in the shared `.destination.json`.
+    await writeFile(
+      join(base, 's-open.destination.json'),
+      JSON.stringify({ project: '', environmentUrl: INGEST, owner: 'receiver', collection: 'ingest' })
+    );
+    // After switching back to login, the login daemon spools new events for the same open session at the spool root.
+    await writeFile(
+      join(base, 's-open.hooks.ndjson'),
+      `${JSON.stringify({ agentName: 'claude-code-otlp', hookEvent: JSON.stringify({ type: 'agent.tool.end', session_id: 's-open', event_id: 'evt-login-after-switch', codemie_project_name: 'Proj Login' }) })}\n`
+    );
+    await writeFile(join(base, 's-open.otel_logs.bin'), LOGS_BYTES);
+    const { createStatus, writeStatus } = await import('../session-status.js');
+    await writeStatus('s-open', createStatus());
+
+    const { loginSender } = await import('../sender.js');
+    const { processSessionTick } = await import('../tick-processor.js');
+    // Root tick with a no-email cookie login (legacy wire, sends directly to the login environment).
+    const plainLogin = toSSOAuth(
+      { type: 'cookie', record: { cookies: { session: 'c' }, apiUrl: 'https://own.example.com' } } as Parameters<typeof toSSOAuth>[0],
+      'https://own.example.com'
+    );
+    await processSessionTick('s-open', plainLogin, { sender: loginSender(plainLogin, undefined) });
+
+    const sent = posts();
+    expect(sent.map((p) => p.url).sort()).toEqual([
+      'https://own.example.com/v1/analytics/cli-analytics/event-hooks',
+      'https://own.example.com/v1/analytics/cli-analytics/logs',
+    ]);
+    const hooksPost = sent.find((p) => p.url.endsWith('/event-hooks'));
+    expect(String(hooksPost?.body)).toContain('evt-login-after-switch');
   });
 
   it('AC10: an acknowledged logs send whose cursor write is skipped resends the identical bytes', async () => {

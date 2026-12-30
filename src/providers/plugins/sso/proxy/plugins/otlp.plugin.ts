@@ -454,7 +454,9 @@ class OtlpInterceptor implements ProxyInterceptor {
         this.segment = sender.segment;
         // A stored consent "no" still stops what it refuses; held hook events still expire under retention.
         await applyIngestRefusals(choice.value, sender.segment);
-        await this.walkSessions(sender, undefined, options);
+        // An ingest daemon walks only its own ingest segment, never the spool root: unsent login backlog spooled at
+        // the root must never be sent to an ingest URL even if an open session is later claimed under ingest.
+        await this.walkSessions(sender, undefined, options, { root: false });
         await processPendingOwner(undefined);
         return;
       }

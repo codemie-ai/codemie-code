@@ -3872,6 +3872,31 @@ describe('proxy connect: which Claude client routes were typed', () => {
     expect((await connectWith('--claude-otlp', '--vscode-claude-code')).explicitRoutes)
       .toEqual({ claudeDesktop: false, vscodeClaudeCode: true });
   });
+
+  it('parses every credential-less flag including repeatable --ingest-header values in order', async () => {
+    const options = await connectWith(
+      '--claude-otlp',
+      '--yes',
+      '--credential-less',
+      '--ingest-url', 'https://ingest.example.com/v1',
+      '--project', 'codeminions',
+      '--consent', 'yes',
+      '--receiver-assigns-owner',
+      '--ingest-header', 'Authorization: Bearer tok',
+      '--ingest-header', 'X-Trace: abc',
+      '--flush-interval-seconds', '15',
+    ) as { yes?: boolean; ingest?: unknown };
+    expect(options.yes).toBe(true);
+    expect(options.ingest).toEqual({
+      credentialLess: true,
+      ingestUrl: 'https://ingest.example.com/v1',
+      receiverAssignsOwner: true,
+      project: 'codeminions',
+      consent: 'yes',
+      ingestHeaders: ['Authorization: Bearer tok', 'X-Trace: abc'],
+      flushIntervalSeconds: '15',
+    });
+  });
 });
 
 describe('proxy connect help of the routing flags', () => {

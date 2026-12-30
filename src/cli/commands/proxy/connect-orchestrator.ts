@@ -113,7 +113,7 @@ import { printAnalyticsProject } from './analytics-project-report.js';
 import { profileDirToRecord } from './profile-scope.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { confirmLocalReplacement, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
+import { confirmLocalReplacement, isIngestMachine, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   PROFILE_SOURCE_LABELS,
@@ -1279,9 +1279,15 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       commandExample,
       ...(opts.keepRecordedProfile && { keepRecordedProfile: true }),
     };
-    // Over the local folder every connect replaces it with the project: the one daemon has one destination.
+    // Over the local folder or an ingest record every connect replaces it with the project: the one daemon has one
+    // destination (otherwise a Desktop/VS Code connect leaves the ingest record behind and the next hook replaces the
+    // profile daemon with a no-upstream ingest daemon).
     localFolder = await isLocalFolderMachine();
-    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets) || localFolder, destinationOptions);
+    const ingestMachine = !localFolder && (await isIngestMachine());
+    const resolved = await resolveConnectProfile(
+      hasBackgroundConnector(activeTargets) || localFolder || ingestMachine,
+      destinationOptions
+    );
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));

@@ -43,6 +43,18 @@ describe('parseIngestHeaders', () => {
     if (!r.ok) expect(r.reason).toContain(name);
   });
 
+  it.each(['X-CodeMie-Client', 'x-codemie-project', 'X-CodeMie-Session-Id', 'X-CODEMIE-ROUTED-VIA-CODEMIE'])(
+    'rejects reserved protocol/attribution header %s',
+    (name) => {
+      const r = parseIngestHeaders([`${name}: spoofed`]);
+      expect(r.ok).toBe(false);
+      if (!r.ok) {
+        expect(r.reason).toContain(name);
+        expect(r.reason).not.toContain('spoofed');
+      }
+    }
+  );
+
   it('rejects the same header twice, whatever the case', () => {
     expect(parseIngestHeaders(['X-A: 1', 'x-a: 2']).ok).toBe(false);
   });
@@ -59,6 +71,8 @@ describe('validIngestHeaders (the stored form)', () => {
     ['null', null],
     ['a non-string value', { A: 1 }],
     ['a forbidden name', { Cookie: 'x' }],
+    ['a reserved X-CodeMie-* name', { 'X-CodeMie-Client': 'spoofed' }],
+    ['a lowercase reserved x-codemie-* name', { 'x-codemie-project': 'spoofed' }],
     ['a bad name', { 'A B': 'x' }],
     ['a blank value', { A: ' ' }],
     ['a line break', { A: 'a\nb' }],

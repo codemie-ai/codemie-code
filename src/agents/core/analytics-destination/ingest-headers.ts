@@ -18,10 +18,14 @@ const CONTROL = /[\u0000-\u0008\u000a-\u001f\u007f]/;
 /** Headers the daemon's request must not take from the command line (lower case). */
 const FORBIDDEN: ReadonlySet<string> = new Set(['cookie', 'set-cookie', 'host', 'content-length', 'transfer-encoding']);
 
+/** Reserved protocol/attribution header prefix that `--ingest-header` must not override. */
+const RESERVED_PREFIX = 'x-codemie-';
+
 /** Why `name: value` cannot be a header, naming the name only; `null` when it can. */
 function problemWith(name: string, value: string): string | null {
   if (!TOKEN.test(name)) return 'the header name must be made of letters, digits and !#$%&\'*+-.^_`|~ only';
-  if (FORBIDDEN.has(name.toLowerCase())) return `${name} cannot be set`;
+  const lower = name.toLowerCase();
+  if (FORBIDDEN.has(lower) || lower.startsWith(RESERVED_PREFIX)) return `${name} cannot be set`;
   if (value.trim() === '') return `${name} has an empty value`;
   if (CONTROL.test(value)) return `${name} has a value with a control character`;
   return null;

@@ -26,6 +26,11 @@ export async function isLocalFolderMachine(): Promise<boolean> {
   return (await readBackgroundChoice()).kind === 'local-folder';
 }
 
+/** Whether the machine's background record is a credential-less ingest URL. */
+export async function isIngestMachine(): Promise<boolean> {
+  return (await readBackgroundChoice()).kind === 'ingest';
+}
+
 /**
  * A profile daemon is refused on a machine whose background record is an ingest URL: it would send as the ingest
  * sender until the next hook replaced it. `proxy connect` replaces the ingest record; `start | restart --profile` does not.

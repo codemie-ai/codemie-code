@@ -369,40 +369,155 @@ describe('proxy connect --credential-less: a valid call', () => {
 });
 
 describe('proxy connect --credential-less: a failed connect leaves the machine as it was', () => {
-  const PREVIOUS = '{"version":2,"project":"p","environmentUrl":"https://codemie.example.com/api","owner":"o","loginUrl":"https://codemie.example.com","savedAt":1}';
+  const PREVIOUS = '{"version":1,"project":"p","environmentUrl":"https://codemie.example.com/api","owner":"o","loginUrl":"https://codemie.example.com","savedAt":1}';
+  const PRIOR_SETTINGS = JSON.stringify({
+    env: { CUSTOM_FLAG: 'keep' },
+    hooks: {
+      UserPromptSubmit: [{ hooks: [{ type: 'command', command: 'codemie hook --agent claude-code-otlp', timeout: 180 }] }],
+    },
+  });
 
-  async function seedLogin(): Promise<Awaited<ReturnType<typeof paths>>> {
+  async function seedLogin(withSettings = false): Promise<Awaited<ReturnType<typeof paths>>> {
     const p = await paths();
     const { mkdirSync } = await import('node:fs');
+    const { dirname } = await import('node:path');
     mkdirSync(join(home, '.codemie'), { recursive: true });
     writeFileSync(p.record, PREVIOUS);
     writeFileSync(p.connection, '{"profile":"old"}');
+    if (withSettings) {
+      mkdirSync(dirname(p.settings), { recursive: true });
+      writeFileSync(p.settings, PRIOR_SETTINGS);
+    }
     return p;
   }
 
-  it.each([
-    ['/health does not answer', () => fetchMock.mockImplementation(async () => { throw new TypeError('fetch failed'); })],
-    ['the daemon does not start', () => startIngestDaemon.mockImplementation(async () => { throw new Error('port busy'); })],
-  ])('%s: the previous record and connection record are restored and the ingest daemon is stopped', async (_name, arrange) => {
-    const p = await seedLogin();
-    arrange();
+  it('refuses replacing an existing login project record without --overwrite before writing anything', async () => {
+    const p = await seedLogin(true);
 
     const outcome = await connect({}, { project: 'minion-1' });
 
     expect(outcome.wired).toBe(false);
     expect(process.exitCode).toBe(1);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toContain('--overwrite');
+    expect(startIngestDaemon).not.toHaveBeenCalled();
+    expect(fetchMock).not.toHaveBeenCalled();
     expect(readFileSync(p.record, 'utf-8')).toBe(PREVIOUS);
     expect(readFileSync(p.connection, 'utf-8')).toBe('{"profile":"old"}');
+    expect(readFileSync(p.settings, 'utf-8')).toBe(PRIOR_SETTINGS);
+  });
+
+  it('the daemon does not start (with --overwrite): restores the previous login record and connection record after reaching startIngestDaemon', async () => {
+    const p = await seedLogin(true);
+    startIngestDaemon.mockImplementation(async () => { throw new Error('port busy'); });
+
+    const outcome = await connect({ overwrite: true }, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(startIngestDaemon).toHaveBeenCalledTimes(1);
+    expect(readFileSync(p.record, 'utf-8')).toBe(PREVIOUS);
+    expect(readFileSync(p.connection, 'utf-8')).toBe('{"profile":"old"}');
+    expect(readFileSync(p.settings, 'utf-8')).toBe(PRIOR_SETTINGS);
     expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
   });
 
-  it('a first connect that fails leaves no record behind', async () => {
+  it('/health does not answer (with --overwrite): restores the previous login record, connection record and Claude settings after reaching fetch', async () => {
+    const p = await seedLogin(true);
+    fetchMock.mockImplementation(async () => { throw new TypeError('fetch failed'); });
+
+    const outcome = await connect({ overwrite: true }, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(startIngestDaemon).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(readFileSync(p.record, 'utf-8')).toBe(PREVIOUS);
+    expect(readFileSync(p.connection, 'utf-8')).toBe('{"profile":"old"}');
+    expect(readFileSync(p.settings, 'utf-8')).toBe(PRIOR_SETTINGS);
+    expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+  });
+
+  it('a first connect that fails at /health leaves neither record nor settings.json behind', async () => {
     const p = await paths();
     fetchMock.mockImplementation(async () => new Response('no', { status: 503 }));
 
     await connect({}, { project: 'minion-1' });
 
+    expect(fetchMock).toHaveBeenCalledTimes(1);
     expect(existsSync(p.record)).toBe(false);
+    expect(existsSync(p.settings)).toBe(false);
+  });
+
+  it('does not stop an already-running ingest daemon that was adopted by a failed connect', async () => {
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    const adoptedState = { ...STATE, pid: process.pid };
+    writeFileSync(join(home, '.codemie', 'proxy-daemon.json'), JSON.stringify(adoptedState));
+    startIngestDaemon.mockResolvedValue(adoptedState);
+    fetchMock.mockImplementation(async () => new Response('no', { status: 503 }));
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(stopIngestDaemon).not.toHaveBeenCalled();
+  });
+
+  it('restarts a previously live login daemon if a failed connect stopped it', async () => {
+    await seedLogin(true);
+    const previousLoginState = {
+      pid: 999_999,
+      port: 4001,
+      url: 'http://127.0.0.1:4001',
+      profile: 'work',
+      gatewayKey: 'gk',
+      provider: 'ai-run-sso',
+      targetUrl: 'https://codemie.example.com/api',
+      version: '0.17.0',
+      startedAt: 'x',
+    };
+    const isDaemonAlive = vi.fn().mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    const startFromState = vi.fn(async () => previousLoginState);
+    vi.doMock('../daemon-manager.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../daemon-manager.js')>()),
+      readState: vi.fn(async () => previousLoginState),
+      isDaemonAlive,
+    }));
+    vi.doMock('../otlp-cold-start.js', async (importOriginal) => ({
+      ...(await importOriginal<typeof import('../otlp-cold-start.js')>()),
+      isRestartableState: vi.fn(() => true),
+      startFromState,
+    }));
+    fetchMock.mockImplementation(async () => new Response('no', { status: 503 }));
+
+    try {
+      const outcome = await connect({ overwrite: true }, { project: 'minion-1' });
+
+      expect(outcome.wired).toBe(false);
+      expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+      expect(startFromState).toHaveBeenCalledWith(previousLoginState, 4001);
+    } finally {
+      vi.doUnmock('../daemon-manager.js');
+      vi.doUnmock('../otlp-cold-start.js');
+    }
+  });
+
+  it('warns with the pending session count when reconnecting with different ingest settings strands an earlier segment', async () => {
+    const { writeIngestDestination } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { ingestSpoolSegment } = await import('@/agents/core/analytics-destination/spool-segment.js');
+    const { mkdirSync } = await import('node:fs');
+    const prior = { ingestUrl: INGEST_URL, project: 'proj-a', receiverAssignsOwner: true };
+    await writeIngestDestination(prior);
+    const priorSegment = ingestSpoolSegment(prior);
+    const segDir = join(home, '.codemie', 'proxy', 'otlp-spool', priorSegment);
+    mkdirSync(segDir, { recursive: true });
+    writeFileSync(join(segDir, 'sess-stranded.hooks.ndjson'), '{"hookEvent":"{}"}\n');
+
+    const outcome = await connect({}, { project: 'proj-b', receiverAssignsOwner: true });
+
+    expect(outcome.wired).toBe(true);
+    expect(warns.some((w) => w.includes('1 pending ingest session(s)') && w.includes(priorSegment))).toBe(true);
   });
 });
 

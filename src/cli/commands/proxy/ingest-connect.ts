@@ -10,10 +10,12 @@ import { logger } from '@/utils/logger.js';
 import { isSensitiveKey, sanitizeLogArgs } from '@/utils/security.js';
 import { resolveMarkers } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder.js';
 import { localSpoolRoot } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/analytics-folder-paths.js';
-import { listSessionIdsStrict } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
+import { listSessionIdsStrict, withSpoolSegment } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-paths.js';
 import { createStatus, readStatus } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-status.js';
 import { hasPendingData, readSpoolState } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/spool-state.js';
 import { withLocalSpool } from '@/cli/commands/shared/analytics-collection/local-spool.js';
+import { ingestSpoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
+import { getClaudeSettingsPath } from '@/agents/plugins/claude-code-otlp/claude-code-otlp.allowlist.js';
 import {
   FLUSH_INTERVAL_MAX_SECONDS,
   FLUSH_INTERVAL_MIN_SECONDS,
@@ -25,7 +27,8 @@ import {
   type IngestDestination,
 } from '@/agents/core/analytics-destination/stored-destination.js';
 import { ingestHeaderNames, parseIngestHeaders, type IngestHeaders } from '@/agents/core/analytics-destination/ingest-headers.js';
-import { CONNECTION_FILE, type DaemonState } from './daemon-manager.js';
+import { CONNECTION_FILE, isDaemonAlive, readState, type DaemonState } from './daemon-manager.js';
+import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { DaemonStartTimeoutError } from './daemon-process.js';
 import { SHALLOW_TIMEOUT_MS } from './health-check.js';
 import { startIngestDaemon, stopIngestDaemon } from './ingest-daemon.js';
@@ -133,20 +136,57 @@ async function readRaw(path: string): Promise<string | null> {
 }
 
 /** A file put back as `raw` was, or removed when it was absent. */
-async function restoreRaw(path: string, raw: string | null): Promise<void> {
+async function restoreRaw(path: string, raw: string | null, mode?: number): Promise<void> {
   if (raw === null) await rm(path, { force: true });
-  else await writeFile(path, raw, { encoding: 'utf-8', mode: 0o600 });
+  else await writeFile(path, raw, mode !== undefined ? { encoding: 'utf-8', mode } : 'utf-8');
+}
+
+interface RollbackSnapshot {
+  destination: string | null;
+  connection: string | null;
+  claudeSettingsPath: string;
+  claudeSettings: string | null;
+  settingsTouched: boolean;
+  previousDaemon: DaemonState | null;
+  previousDaemonLive: boolean;
+  /** True when this run spawned/replaced the daemon (false when an already-running ingest daemon was adopted). */
+  daemonStartedByRun: boolean;
+}
+
+/** Best-effort restart of the daemon that was running before a failed credential-less connect stopped it. */
+async function restartPreviousDaemon(previous: DaemonState): Promise<void> {
+  if (previous.mode === 'ingest') {
+    await startIngestDaemon(previous.port);
+    return;
+  }
+  if (previous.mode === 'local') {
+    const { startLocalDaemon } = await import('./local-daemon.js');
+    await startLocalDaemon(previous.port);
+    return;
+  }
+  const { isRestartableState, startFromState } = await import('./otlp-cold-start.js');
+  if (!isRestartableState(previous)) return;
+  await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, () => startFromState(previous, previous.port));
 }
 
 /**
- * What a failed connect puts back: the previous destination record and connection record, and no ingest daemon of this
- * run. Best effort: a step that fails is logged, the rest still run.
+ * What a failed connect puts back: stops an ingest daemon only if this run started/replaced it, restores the previous
+ * destination record, connection record, and Claude settings snapshot, and restarts any previous live daemon that this
+ * run stopped. Best effort: a step that fails is logged, the rest still run.
  */
-async function rollback(previous: { destination: string | null; connection: string | null }): Promise<void> {
+async function rollback(snapshot: RollbackSnapshot): Promise<void> {
+  const shouldStopIngest = snapshot.daemonStartedByRun || !snapshot.previousDaemonLive || snapshot.previousDaemon?.mode !== 'ingest';
   const steps: Array<() => Promise<unknown>> = [
-    () => stopIngestDaemon(),
-    () => restoreRaw(storedDestinationPath(), previous.destination),
-    () => restoreRaw(CONNECTION_FILE, previous.connection),
+    ...(shouldStopIngest ? [() => stopIngestDaemon()] : []),
+    () => restoreRaw(storedDestinationPath(), snapshot.destination, 0o600),
+    () => restoreRaw(CONNECTION_FILE, snapshot.connection, 0o600),
+    ...(snapshot.settingsTouched ? [() => restoreRaw(snapshot.claudeSettingsPath, snapshot.claudeSettings)] : []),
+    ...(snapshot.previousDaemonLive && snapshot.previousDaemon
+      ? [async () => {
+          if (await isDaemonAlive(snapshot.previousDaemon!)) return;
+          await restartPreviousDaemon(snapshot.previousDaemon!);
+        }]
+      : []),
   ];
   for (const step of steps) {
     try {
@@ -191,6 +231,40 @@ async function countPendingLocalSessions(): Promise<number> {
     }
     return pending;
   });
+}
+
+/** Count of sessions in a given ingest spool segment that still hold undrained or held analytics data. */
+async function countPendingSegmentSessions(segment: string): Promise<number> {
+  return withSpoolSegment(segment, async () => {
+    const ids = await listSessionIdsStrict();
+    let pending = 0;
+    for (const sessionId of ids) {
+      const status = (await readStatus(sessionId)) ?? createStatus();
+      const spool = await readSpoolState(sessionId, status);
+      if (hasPendingData(spool)) pending += 1;
+    }
+    return pending;
+  });
+}
+
+/** Warns when reconnecting with different ingest settings leaves pending sessions in the previous segment. */
+async function warnStrandedIngestSegment(previousSegment: string): Promise<void> {
+  try {
+    const pendingSessions = await countPendingSegmentSessions(previousSegment);
+    if (pendingSessions <= 0) return;
+    logger.warn(
+      '[proxy] reconnecting with new ingest settings leaves pending sessions in the previous spool segment',
+      ...sanitizeLogArgs({ pendingSessions, previousSegment })
+    );
+    console.warn(
+      chalk.yellow(
+        `Warning: ${pendingSessions} pending ingest session(s) remain in previous spool segment ${previousSegment}; ` +
+          'they will not be forwarded under the new ingest settings and will expire under retention.'
+      )
+    );
+  } catch (error) {
+    logger.debug('[proxy] could not inspect previous ingest spool segment for pending sessions', ...sanitizeLogArgs(error));
+  }
 }
 
 /**
@@ -250,13 +324,32 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     ...(flushIntervalSeconds !== undefined && { flushIntervalSeconds }),
   };
   const previousChoice = await readBackgroundChoice();
+  if (previousChoice.kind === 'project' && !opts.overwrite) {
+    return fail(
+      'This machine is connected to a CodeMie login analytics destination. Pass --overwrite to replace it with a credential-less ingest URL.'
+    );
+  }
   const wasLocalFolder = previousChoice.kind === 'local-folder';
+  const previousIngestSegment = previousChoice.kind === 'ingest' ? ingestSpoolSegment(previousChoice.value) : undefined;
+  const nextIngestSegment = ingestSpoolSegment(record);
   const flushIntervalChanged =
     previousChoice.kind === 'ingest' && previousChoice.value.flushIntervalSeconds !== record.flushIntervalSeconds;
-  const previous = { destination: await readRaw(storedDestinationPath()), connection: await readRaw(CONNECTION_FILE) };
+  const claudeSettingsPath = getClaudeSettingsPath();
+  const previousDaemon = await readState();
+  const previousDaemonLive = Boolean(previousDaemon && (await isDaemonAlive(previousDaemon)));
+  const snapshot: RollbackSnapshot = {
+    destination: await readRaw(storedDestinationPath()),
+    connection: await readRaw(CONNECTION_FILE),
+    claudeSettingsPath,
+    claudeSettings: await readRaw(claudeSettingsPath),
+    settingsTouched: false,
+    previousDaemon,
+    previousDaemonLive,
+    daemonStartedByRun: false,
+  };
   /** A failure after the first write: the machine is put back as it was, then the reason is reported. */
   const failAndRollback = async (reason: string, exitCode = 1): Promise<ConnectOutcome> => {
-    await rollback(previous);
+    await rollback(snapshot);
     return fail(reason, exitCode);
   };
 
@@ -264,6 +357,7 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
   try {
     await writeIngestDestination(record);
     state = flushIntervalChanged ? await startIngestDaemon(undefined, { restart: true }) : await startIngestDaemon();
+    snapshot.daemonStartedByRun = !previousDaemonLive || state.pid !== previousDaemon?.pid;
   } catch (error) {
     logger.warn('[proxy] Credential-less connect failed', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
     const exitCode = error instanceof DaemonStartTimeoutError ? EXIT_CODE_DAEMON_SLOW_START : 1;
@@ -273,6 +367,7 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     );
   }
 
+  snapshot.settingsTouched = true;
   const written = await runClaudeCodeOtlp({
     overwrite: opts.overwrite,
     scope: record.project !== undefined ? 'project' : 'user',
@@ -280,7 +375,7 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     credentialLess: true,
   });
   if (!written.ok) {
-    await rollback(previous);
+    await rollback(snapshot);
     process.exitCode = 1;
     return NOTHING_WIRED;
   }
@@ -302,8 +397,11 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
   if (unhealthy) {
     return failAndRollback(unhealthy.reason, unhealthy.timedOut ? EXIT_CODE_DAEMON_SLOW_START : 1);
   }
-  // Connected: only now the login connection record goes and a local folder is settled.
+  // Connected: only now the login connection record goes, a local folder is settled, and stranded ingest backlog warned.
   await removeConnectionRecord();
   if (wasLocalFolder) await settleLocalFolder();
+  if (previousIngestSegment && previousIngestSegment !== nextIngestSegment) {
+    await warnStrandedIngestSegment(previousIngestSegment);
+  }
   return { wired: true, targets: new Set(['claudeCodeOtlp']) };
 }

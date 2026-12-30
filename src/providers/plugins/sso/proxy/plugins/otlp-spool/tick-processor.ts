@@ -305,8 +305,13 @@ async function processLockedTick(
   // One analytics endpoint per tick, validated against the credential identity before any network call.
   // A segment session answers to its recorded destination (no record: held alone); a root session to the daemon's.
   const sender = options.sender ?? loginSender(credentials as SSOAuth, currentSpoolSegment());
-  // A session answers to the collection its destination record names: the other collection's sender leaves it alone.
-  if ((await sessionCollection(sessionId)) !== sender.kind) return;
+  // Decide collection ownership by where the data was spooled: the spool root belongs to login daemons (an ingest
+  // sender never sends root files, and after an ingest -> login switch the login daemon sends new events it spools at
+  // the root even when the session's shared destination record still names `ingest` for the earlier segment). Inside a
+  // destination segment, the recorded collection still gates which sender may send it.
+  const inSegment = currentSpoolSegment() !== undefined;
+  if (!inSegment && sender.kind === 'ingest') return;
+  if (inSegment && (await sessionCollection(sessionId)) !== sender.kind) return;
   const endpoint = senderIsStale(sender) ? undefined : await resolveSessionEndpoint(sessionId, sender);
   if (endpoint === null) return holdEndpointMismatch(sessionId);
   const reprobe = (await readStatus(sessionId))?.holds?.session?.reason === 'organization_encoding_unsupported';

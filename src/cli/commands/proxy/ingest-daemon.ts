@@ -10,8 +10,14 @@ import { readBackgroundChoice } from '@/agents/core/analytics-destination/stored
 import { isDaemonAlive, readState, stopDaemon, type DaemonState } from './daemon-manager.js';
 import { forgetStartFailure } from './daemon-process.js';
 import { isOlderVersionDaemon } from './daemon-compat.js';
-import { DAEMON_LOCK_COMMAND_BUDGET_MS, DAEMON_LOCK_HOOK_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
+import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
+
+/**
+ * Lock wait budget for the ingest hook launcher: credential-less connect caps every hook timeout at 10s, so the lock
+ * wait must stay well under 10s to let the hook finish or fail open before Claude Code kills it.
+ */
+export const INGEST_DAEMON_LOCK_HOOK_BUDGET_MS = 5_000;
 
 /*
  * The hook's launcher runs on every agent tool call and almost always finds the daemon live, so the modules that only
@@ -91,7 +97,7 @@ export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> 
     return;
   }
   if (await startFailedRecently()) return;
-  await withDaemonLock(DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
+  await withDaemonLock(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
     const current = await readState();
     if (current && (await isLiveIngest(current))) {
       await forgetStartFailure();
