@@ -270,7 +270,7 @@ describe('createOtlpIntake — ingest daemon intake', () => {
     const segment = spoolSegment(DEST);
     expect(res.statusCode).toBe(202);
     expect(await readdir(join(home, 'proxy', 'otlp-spool', segment))).toContain(`${SESSION}.hooks.ndjson`);
-    expect(JSON.parse(await readFile(join(home, 'proxy', 'otlp-spool', `${SESSION}.destination.json`), 'utf-8'))).toEqual(DEST);
+    expect(JSON.parse(await readFile(join(home, 'proxy', 'otlp-spool', segment, `${SESSION}.destination.json`), 'utf-8'))).toEqual(DEST);
   });
 
   it('still needs the gateway key', async () => {

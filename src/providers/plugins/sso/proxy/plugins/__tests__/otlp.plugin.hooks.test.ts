@@ -197,7 +197,8 @@ describe('OtlpPlugin — an ingest daemon config (ingestIntake) spools into the 
     expect(expected).toBeDefined();
     expect(segments).toEqual([expected]);
     const { sessionCollection } = await import('../otlp-spool/session-destination.js');
-    expect(await sessionCollection(SESSION)).toBe('ingest');
+    const { withSpoolSegment } = await import('../otlp-spool/spool-paths.js');
+    expect(await withSpoolSegment(expected!, () => sessionCollection(SESSION))).toBe('ingest');
   });
 
   it('without ingestIntake the same record is not an intake: nothing is spooled under the ingest segment', async () => {
