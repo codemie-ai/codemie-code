@@ -8,7 +8,7 @@
 
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, readFileSync, rmSync, existsSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, dirname } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -140,7 +140,7 @@ describe('bin/relaunch.js', () => {
     expect(res.code).toBe(0);
     const seen = JSON.parse(readFileSync(out, 'utf-8'));
     expect(seen.argv).toEqual(['dump', out, '--flag', 'two words']);
-    expect(seen.cwd.toLowerCase()).toBe(cwd.toLowerCase());
+    expect(realpathSync(seen.cwd).toLowerCase()).toBe(realpathSync(cwd).toLowerCase());
     expect(seen.marker).toBe('1');
     expect(seen.probe).toBe('kept');
   });

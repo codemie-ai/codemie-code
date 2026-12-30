@@ -216,7 +216,8 @@ function formatSource(source: string): string {
  */
 export function createPluginCommand(): Command {
   const plugin = new Command('plugin')
-    .description('Manage native plugins (Anthropic format)');
+    .description('Manage native plugins (Anthropic format)')
+    .addHelpText('after', '\nSee also: codemie orca-plugin (install the bundled Orca plugin)\n');
 
   plugin.addCommand(createPluginListCommand());
   plugin.addCommand(createPluginInstallCommand());

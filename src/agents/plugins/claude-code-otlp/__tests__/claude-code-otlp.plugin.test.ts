@@ -2,6 +2,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BackendPolicy } from '@/agents/core/collection-policy.js';
+import { withConfirmedNames } from '@/agents/core/confirmed-names.js';
 const backendPolicy = new BackendPolicy();
 let codemieHome = '';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -2321,6 +2322,55 @@ describe('ClaudeCodeOtlpPlugin agent.prompt.submit enrichment', () => {
       );
       const [forwarded] = forwardedEvents();
       expect(forwarded).toMatchObject({ analytics_reduction: true, prompt_body: '' });
+    });
+
+    it.each([
+      ['PreToolUse', 'REDACTED:SKILL-NAME'],
+      ['PostToolUse', 'my skill'],
+    ])('on %s sends the skill name "my skill" as %s (EPMCDME-19112)', async (hook, expected) => {
+      await plugin.processOtlpEvent(
+        JSON.stringify({
+          session_id: `names-${hook}`, transcript_path: '', cwd: project, hook_event_name: hook,
+          tool_name: 'Skill', tool_use_id: 't1', tool_input: { skill: 'my skill' }, tool_response: {}, agent_type: 'my reviewer',
+        }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+      const [forwarded] = forwardedEvents();
+      expect(forwarded).toMatchObject({ analytics_reduction: true, skill_name: expected, agent_type: 'my reviewer' });
+    });
+
+    // The proof is found by the identity of the event object: a copy made anywhere between the pass and the reducer loses it.
+    it.each([
+      ['Stop', openMainTranscriptPassMock, {}],
+      ['SubagentStop', openSubagentPassMock, { agent_id: 'sub-1', agent_type: 'my reviewer', agent_transcript_path: '/tmp/agent-sub-1.jsonl' }],
+    ])('keeps the names a transcript pass proved on %s and replaces the others (EPMCDME-19112)', async (hook, passMock, extra) => {
+      const session = `proven-${hook}`;
+      const scope = new Set(['scope_name']);
+      passMock.mockResolvedValueOnce({
+        events: [
+          withConfirmedNames({ type: 'agent.usage.request', session_id: session, scope_name: 'my skill' }, { fields: scope }),
+          { type: 'agent.usage.request', session_id: session, scope_name: 'review the SECRET contract' },
+          withConfirmedNames(
+            {
+              type: 'agent.subagent.usage', session_id: session,
+              skills: { 'my skill': 1, 'review the SECRET contract': 1 }, usage: [{ scope_name: 'my reviewer' }],
+            },
+            { keys: { skills: new Set(['my skill']) }, rowFields: { usage: scope } }
+          ),
+        ],
+        finalize: async () => {},
+      });
+      await plugin.processOtlpEvent(
+        JSON.stringify({ session_id: session, transcript_path: '/tmp/transcript.jsonl', cwd: project, hook_event_name: hook, ...extra }),
+        { policy: backendPolicy, ensureOtlpProxy, forwardOtlpEventsToSpool }
+      );
+
+      const sent = forwardedEvents();
+      expect(sent.filter((e) => e['type'] === 'agent.usage.request').map((e) => e['scope_name'])).toEqual(['my skill', 'REDACTED:SCOPE-NAME']);
+      expect(sent.find((e) => e['type'] === 'agent.subagent.usage')).toMatchObject({
+        skills: { 'my skill': 1, 'REDACTED:SKILLS': 1 }, usage: [{ scope_name: 'my reviewer' }],
+      });
+      expect(JSON.stringify(sent)).not.toContain('SECRET');
     });
 
     it('leaves the event without analytics_reduction when the project is not flagged', async () => {

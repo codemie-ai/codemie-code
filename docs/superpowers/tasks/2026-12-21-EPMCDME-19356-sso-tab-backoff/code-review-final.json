@@ -1,0 +1,441 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "request-changes",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved fix-up closing CR-001..CR-011"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose Fix all: CR-001..CR-011 fix-now"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved fix-up closing CR-001..CR-011"
+    }
+  ],
+  "reviewed_head": "c07be8b29c73a955f39bbed8afe1135cbacd134e",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "All four lenses and the standards audit ran against the story; every AC and 2026-12-21 decision passes, but 3 blocking findings remain: the documented 500-line file limit broken by sso.detached-login.ts (513 lines), a new deep relative import in awaiting-login-listener.ts, and no test pinning that a failed or timed-out sign-in keeps the unanswered streak the 5-tab cap relies on. 11 findings include 8 advisory; 2 deferred (pre-existing over-50-line functions onUpstreamResponse and CodeMieSSO.authenticate) in code-review-deferred.local.md; 8 candidates dismissed as noise.",
+  "confidence": "high",
+  "check_confidence": null,
+  "risk_flags": [
+    "auth (SSO login lock shared with older CLI installs, proxy request headers forwarded upstream)"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 3,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/awaiting-login-listener.ts",
+      "line": 24,
+      "title": "Deep relative import of request-origin module",
+      "problem": "AGENTS.md Common Pitfalls lists deep relative imports (../../..) as something to avoid in favour of the @/ alias. The new import of HEALTH_CHECK_HEADER/signInOriginOfPath uses '../../../providers/plugins/sso/proxy/request-origin.js', while health-check.ts imports the same module via @/ in this same change. No lint rule enforces it.",
+      "impact": "Documented project convention broken by a line this change introduces; the standards audit marks the code-quality standard blocking for the gate. No runtime effect.",
+      "recommendation": "Import HEALTH_CHECK_HEADER and signInOriginOfPath from '@/providers/plugins/sso/proxy/request-origin.js', as health-check.ts does for the same module.",
+      "status": "fixed",
+      "fix": {
+        "change": "awaiting-login-listener.ts imports request-origin through the @/ alias",
+        "test": "src/cli/commands/proxy/__tests__/awaiting-login-listener.test.ts (unchanged, green)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/__tests__/sso.auth.test.ts",
+      "line": 335,
+      "title": "No test pins streak kept on failed sign-in",
+      "problem": "Regression gap: CodeMieSSO.authenticate (sso.auth.ts:115-119) calls clearUnansweredStreak only when the callback succeeded and credentials were stored. sso.auth.test.ts mocks clearUnansweredStreak and only asserts toHaveBeenCalledTimes(1) on the success path (:315, :335); no test runs authenticate down a failed or timed-out callback and asserts it is not called. The backoff suite in sso.detached-login.test.ts stamps failures with releaseLoginLockOnFailure directly and never goes through authenticate.",
+      "impact": "The detached sign-in child (src/bin/sso-login.ts) runs authenticate while its own lock is still live. If the call ever moves outside the success guard, every unanswered tab clears the streak, background traffic reopens a tab every 15 minutes forever and the 5-attempt cap never applies, with no test failing. The code is correct today; the gap is on the guard the story's cap depends on.",
+      "recommendation": "In sso.auth.test.ts, run sso.authenticate with waitForCallback mocked to resolve { success: false, error: 'timeout' } (and one case where it rejects) and assert expect(clearUnansweredStreak).not.toHaveBeenCalled().",
+      "status": "fixed",
+      "fix": {
+        "change": "sso.auth.test pins that a failed or rejected sign-in callback never clears the unanswered streak; child_process.spawn mocked so the file opens no real browser tab",
+        "test": "sso.auth.test.ts > keeps the streak when the sign-in callback fails / rejects"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/sso.detached-login.ts",
+      "title": "sso.detached-login.ts exceeds 500-line limit",
+      "problem": "code-quality.md Code Structure Guidelines require files under 500 lines; this change adds backgroundHeldBack, clearUnansweredStreak and the streak plumbing and takes the file from 448 to 513 lines. No lint rule (max-lines) enforces it.",
+      "impact": "Documented code-quality rule broken by lines this change introduces; the standards audit marks the code-quality standard blocking for the gate.",
+      "recommendation": "Move clearUnansweredStreak and backgroundHeldBack (pure lock-state logic) into src/providers/plugins/sso/sso.login-lock.ts, which already holds unansweredStreak/backoffMs/streakField, bringing sso.detached-login.ts back under 500 lines.",
+      "status": "fixed",
+      "fix": {
+        "change": "writeLockAtomically, sameLock, serialiseLockDecision, backgroundHeldBack, clearUnansweredStreak and LOCK_MAX_AGE_MS moved to sso.login-lock.ts (clearUnansweredStreak re-exported); sso.detached-login.ts 513 -> 437 lines",
+        "test": "sso.detached-login.test.ts and sso.auth-gate.lock.test.ts (green)"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/__tests__/sso.auth-gate.lock.test.ts",
+      "line": 103,
+      "title": "isProcessAlive mock implementation leaks between tests",
+      "problem": "The test 'starts a sign-in for a prompt while background sign-ins are backing off' sets vi.mocked(isProcessAlive).mockImplementation(...) and nothing restores it: beforeEach only calls vi.clearAllMocks(), which clears calls but keeps implementations.",
+      "impact": "Later tests in the file see isProcessAlive return false for pid 999999 instead of the default true. No test uses that pid today, so nothing fails now; a future test that does would depend on test order.",
+      "recommendation": "Use mockImplementationOnce, or reset the mock (vi.mocked(isProcessAlive).mockReset() / restore the default) in beforeEach.",
+      "status": "fixed",
+      "fix": {
+        "change": "sso.auth-gate.lock.test beforeEach restores the isProcessAlive default implementation",
+        "test": "sso.auth-gate.lock.test.ts > starts the next test with every sign-in process alive again"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/sso-session-expiry.plugin.ts",
+      "line": 239,
+      "title": "Health-check branch bypasses the loop guard",
+      "problem": "onUpstreamResponse sends a marked health check to answerHealthCheck (line 239) before the loop-guard check (line 243), and answerHealthCheck calls markAnalyticsAuthInvalid on every rejected check. Before this change a 401 repeated after a sign-in that returned the same credentials was passed through without marking.",
+      "impact": "Narrow trigger: the backend rejects the credential a completed sign-in just stored (the case the loop guard exists for). Then each watcher tick writes a fresh auth-status marker newer than the sign-in, so the prompt hook gate (sso.auth-gate.ts:158-174) blocks every prompt and starts a 'user' sign-in that cannot help. Analytics sync may already mark in that state.",
+      "recommendation": "In the health-check branch, return the 401 without markAnalyticsAuthInvalid when suppressedByLoopGuard() is true (without recording rejected401), so the watcher does not re-arm the hook gate the guard is holding back.",
+      "status": "fixed",
+      "fix": {
+        "change": "answerHealthCheck returns the 401 without markAnalyticsAuthInvalid when the loop guard holds a non-redirect 401",
+        "test": "sso-session-expiry.plugin.test.ts > loop guard > answers a health check it holds back with the 401 but writes no marker"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/request-origin.ts",
+      "line": 16,
+      "title": "Model-call suffix list misses some paths",
+      "problem": "signInOriginOfPath matches exact suffixes only, so a model call on a path it does not list (a trailing slash such as /v1/messages/, or /v1/embeddings) is classed 'background'. After 5 unanswered attempts such a request gets cooldown and opens no tab.",
+      "impact": "Reachability unconfirmed: no agent client was found sending these paths through the SSO proxy. If one does, a user's own request is held back by the background cap, against the 'user requests never held back' decision.",
+      "recommendation": "Normalise a trailing slash before matching, and decide with the product owner whether /embeddings counts as a model call; add the cases to request-origin.test.ts.",
+      "status": "fixed",
+      "fix": {
+        "change": "signInOriginOfPath strips trailing slashes and counts /embeddings as a model call (no existing path list in the repo to reuse)",
+        "test": "request-origin.test.ts > /v1/messages/, /v1/chat/completions/?x=1, /v1/embeddings, /v1/embeddings/ are user-driven"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.detached-login.ts",
+      "line": 211,
+      "title": "Unanswered streak is shared across CodeMie URLs",
+      "problem": "The single sso-login.lock carries one priorUnanswered for every URL. blockingOutcome applies backgroundHeldBack without the URL check its succeeded-lock branch uses (line 196), and clearUnansweredStreak or any 'user' start clears it whatever the URL.",
+      "impact": "Narrow trigger: a user with two CodeMie URLs both expired. URL A's ignored tabs hold back or cap background sign-ins for URL B, and a completed sign-in to B lets A open up to 5 more background tabs. User-initiated requests are unaffected.",
+      "recommendation": "Apply the streak only when the lock's url matches the request URL (normalizeUrlForKey), as the succeededAt branch does, or record the decision that the streak is global.",
+      "status": "fixed",
+      "fix": {
+        "change": "Documented the shared streak as intended (unansweredStreak doc, blockingOutcome comment, docs/AUTHENTICATION.md): per-URL counts in one lock would reset each other and never cap",
+        "test": "sso.detached-login.test.ts > counts unanswered sign-ins of every CodeMie URL together"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.detached-login.ts",
+      "line": 335,
+      "title": "clearUnansweredStreak races lock replacement",
+      "problem": "clearUnansweredStreak reads the lock and then rewrites it with writeLockAtomically outside serialiseLockDecision and without re-checking sameLock. If another process replaces a dead lock and spawns a sign-in between the read and the write, the old content (with startedAt 0) overwrites the new live lock.",
+      "impact": "Narrow trigger: `codemie profile login` completing within the same few milliseconds that another process replaces a stale lock. The new attempt's lock is lost, so a second tab can open and that child cannot stamp its success.",
+      "recommendation": "Run the read-modify-write inside serialiseLockDecision and re-read before writing: if (!sameLock(await readLock(lockPath), lock)) return;",
+      "status": "fixed",
+      "fix": {
+        "change": "clearUnansweredStreak runs inside serialiseLockDecision and re-reads the lock, writing only when sameLock still holds",
+        "test": "sso.detached-login.test.ts > leaves alone a lock another process put in place while the streak was being cleared"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.detached-login.ts",
+      "line": 399,
+      "title": "Failed spawn restarts the background backoff",
+      "problem": "discardAttempt keeps the streak with failedAt: Date.now(), and lastAttemptAt uses failedAt, so backgroundHeldBack measures the backoff from a spawn failure that opened no tab. The doc comment says such an attempt 'adds nothing to the streak'; it does not add to the count but does restart the clock.",
+      "impact": "Narrow trigger: the sign-in child fails to spawn while a streak exists. Background sign-ins are then held back for up to another 60 minutes; user-initiated sign-ins are not affected.",
+      "recommendation": "Keep the replaced attempt's lastAttemptAt when discarding (carry its failedAt/startedAt instead of Date.now()), or document that a failed spawn restarts the backoff.",
+      "status": "fixed",
+      "fix": {
+        "change": "acquireLock returns the replaced lock; discardAttempt stamps failedAt with its lastAttemptAt instead of Date.now()",
+        "test": "sso.detached-login.test.ts > does not restart the backoff for a sign-in that could not be spawned"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.detached-login.ts",
+      "line": 420,
+      "title": "startDetachedSsoLogin defaults origin to 'user'",
+      "problem": "The new origin parameter defaults to 'user', the permissive value that skips the backoff and the cap and resets the streak.",
+      "impact": "No behaviour consequence today: all three callers pass an origin explicitly (proxy-daemon.ts:216, sso-session-expiry.plugin.ts:263, sso.auth-gate.ts:174). A future caller that omits it silently bypasses the backoff.",
+      "recommendation": "Make origin a required parameter so the compiler flags every call site.",
+      "status": "fixed",
+      "fix": {
+        "change": "startDetachedSsoLogin origin defaults to 'background'; existing tests that meant a user start pass 'user'",
+        "test": "sso.detached-login.test.ts > treats a call that names no origin as background"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/sso.login-lock.ts",
+      "line": 30,
+      "title": "Older installs drop the unanswered streak",
+      "problem": "Older CLI versions' readLock whitelist does not keep priorUnanswered, and an older daemon still running after the upgrade calls startDetachedSsoLogin(url) without an origin and keeps opening tabs for health checks. The acceptance lens recorded this limit against AC4.",
+      "impact": "Narrow trigger: a pre-upgrade proxy daemon still running, or a second older install sharing ~/.codemie. The streak resets on each old-version attempt, so the backoff never escalates and the 5-tab cap is not reached until the old daemon restarts (daemon-compat.ts detects older daemons).",
+      "recommendation": "Confirm the upgrade path restarts an older daemon (daemon-compat.ts), and if it does not, say in docs/AUTHENTICATION.md that `codemie proxy restart` is needed for the fix to apply.",
+      "status": "fixed",
+      "fix": {
+        "change": "Sidecar sso-login.lock.streak records the streak of the last lock this version wrote; this version always writes priorUnanswered (0 included), so a lock without it is an older version's and readLock gives it the recorded streak unless a sign-in completed since; docs say to run codemie proxy restart after upgrading",
+        "test": "sso.detached-login.test.ts > a lock rewritten by an older version > carries the streak this version recorded / drops it after a completed sign-in / after codemie profile login"
+      },
+      "disposition": {
+        "rationale": "fix all chosen",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [
+    {
+      "id": "DF-001",
+      "severity": "major",
+      "file": "src/providers/plugins/sso/proxy/plugins/sso-session-expiry.plugin.ts",
+      "line": 207,
+      "title": "onUpstreamResponse exceeds the 50-line function limit",
+      "problem": "code-quality.md requires functions under 50 lines; onUpstreamResponse is ~69 lines after this change adds the health-check branch.",
+      "preexisting": "Already ~66 lines before this change; the change adds 3 lines and did not create the violation."
+    },
+    {
+      "id": "DF-002",
+      "severity": "major",
+      "file": "src/providers/plugins/sso/sso.auth.ts",
+      "line": 53,
+      "title": "CodeMieSSO.authenticate exceeds the 50-line function limit",
+      "problem": "code-quality.md requires functions under 50 lines; authenticate is ~99 lines after this change adds the clearUnansweredStreak block.",
+      "preexisting": "Already ~95 lines before this change; the change adds 4 lines and did not create the violation."
+    }
+  ],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "Expected: while nobody is at the machine an expired session opens at most one sign-in tab; the next opens only when the user acts",
+      "status": "pass",
+      "notes": "Superseded by AC2/AC4 and the 2026-12-21 decisions (backoff 15/30/60 min, cap 5); watcher opens none, background held by backgroundHeldBack, cap MAX_UNANSWERED_BACKGROUND=5"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: watcher health check meeting an expired session starts no browser sign-in; daemon state records 'SSO session expired'",
+      "status": "pass",
+      "notes": "watcher noSignIn marker; answerHealthCheck returns synthetic 401 without sign-in; listener skips sign-in for the marker; covered by watcher, plugin and listener tests"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: after an unanswered/failed background sign-in, background requests open no tab for >=15 min, doubling per further attempt up to 1 hour",
+      "status": "pass",
+      "notes": "backoffMs = min(15min*2^(streak-1), 60min); blockingOutcome returns cooldown for background origin; test 'waits 15, 30, then 60 minutes (capped)'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: with the backoff active, a user prompt or `codemie profile login` starts a sign-in at once or reuses the one in progress",
+      "status": "pass",
+      "notes": "auth gate passes 'user', which skips backgroundHeldBack; live child reuse via in-progress; profile login never takes the lock; pre-existing 30s cooldown still applies"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: session expired and user idle 2 hours: at most 4 sign-in tabs in that time",
+      "status": "pass",
+      "notes": "Watcher opens none; background tabs at ~0, +15, +30, +60 min gives 4 in 2h; holds for processes on this version only (see CR-011)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: after the user completes a sign-in the proxy recovers on the same port without a restart",
+      "status": "pass",
+      "notes": "Recovery path unchanged; proxy-daemon.test.ts still asserts restart on state.port after the background-origin check"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: unit tests cover the watcher, the session-expiry plugin (marked health check gets 401 without sign-in) and the login lock",
+      "status": "pass",
+      "notes": "watcher.test.ts, sso-session-expiry.plugin.test.ts, sso.detached-login.test.ts, sso.auth-gate.lock.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: the prompt-time hook auth gate is user-initiated (bypasses the backoff)",
+      "status": "pass",
+      "notes": "ensureCodeMieSsoAuth calls startDetachedSsoLogin(loginUrl, 'user'), shared by the copilot OTLP gates"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: `codemie profile login` is user-initiated (bypasses the backoff)",
+      "status": "pass",
+      "notes": "CodeMieSSO.authenticate never takes the lock and calls clearUnansweredStreak on success"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: LLM completion requests through the proxy (/v1/messages, chat/completions and equivalent model-call paths) are user-initiated",
+      "status": "pass",
+      "notes": "signInOriginOfPath maps the model-call suffixes to 'user'; used by the plugin and the awaiting-login listener; request-origin.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: the watcher health check is background and starts no sign-in at all",
+      "status": "pass",
+      "notes": "Same evidence as AC1"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: other deep checks (doctor, connect) are background, subject to the backoff",
+      "status": "pass",
+      "notes": "doctor and connect call checkProxyHealth without noSignIn; /v1/llm_models maps to 'background'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: analytics/telemetry and OTLP are background, subject to the backoff",
+      "status": "pass",
+      "notes": "/v1/analytics/* never starts a sign-in in the listener and is handled locally by the full proxy"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: any other non-LLM path is background, subject to the backoff",
+      "status": "pass",
+      "notes": "signInOriginOfPath defaults to 'background'; covered in request-origin.test.ts"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: at most 5 unanswered background sign-ins per expired session; afterwards background callers open no tab until the user acts",
+      "status": "pass",
+      "notes": "backgroundHeldBack true once streak >= 5; test 'refuses a 6th background sign-in after 5 unanswered ones'"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: no time-based reset of the count",
+      "status": "pass",
+      "notes": "unansweredStreak has no time term; test keeps a 3-day-old streak"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: the count resets on a user-initiated start",
+      "status": "pass",
+      "notes": "tryCreateLock carries the streak only for background origin; tests assert priorUnanswered undefined after a user start"
+    },
+    {
+      "kind": "story-ac",
+      "item": "Decision: the count resets on a completed sign-in, including `codemie profile login`",
+      "status": "pass",
+      "notes": "succeededAt zeroes the streak; releaseLoginLockOnSuccess omits priorUnanswered; clearUnansweredStreak from authenticate; failure path untested (CR-002)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "4 subjects use <type>(<scope>): <subject> with allowed type fix and scopes proxy/providers, imperative, 69-80 chars (limit 100); every body has a Refs: EPMCDME-19356 footer"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "Met: .js imports, import type, return types, JSDoc, naming. Unmet: sso.detached-login.ts 448->513 lines (>500); onUpstreamResponse and authenticate over 50 lines (pre-existing); new ../../../ import"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "x-codemie-health-check is a local marker with no identity, stripped before upstream by both interceptors; listener checks the gateway key first; no secrets in logs; priorUnanswered is a counter"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran against the story; every AC and 2026-12-21 decision passes, but 3 blocking findings remain: the documented 500-line file limit broken by sso.detached-login.ts (513 lines), a new deep relative import in awaiting-login-listener.ts, and no test pinning that a failed or timed-out sign-in keeps the unanswered streak the 5-tab cap relies on. 11 findings include 8 advisory; 2 deferred (pre-existing over-50-line functions onUpstreamResponse and CodeMieSSO.authenticate) in code-review-deferred.local.md; 8 candidates dismissed as noise.",
+    "confidence": "high",
+    "risk_flags": [
+      "auth (SSO login lock shared with older CLI installs, proxy request headers forwarded upstream)"
+    ]
+  }
+}

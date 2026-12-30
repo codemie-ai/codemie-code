@@ -414,6 +414,16 @@ export async function runAnalytics(options: AnalyticsOptions, source: AnalyticsS
       });
       const payload = await redactPayloadPerSession(builtPayload, options);
 
+      // The local Orca worker needs exact paths for scope and transcript identity. Keep them
+      // on its private parent channel, separate from the reduced JSON and HTML payloads.
+      if (process.send && process.env.CODEMIE_ORCA_SESSION_IPC === '1' && exportFormat === 'json') {
+        const identities = builtPayload.sessions.flatMap((session, index) =>
+          payload.sessions[index] === session ? [] : [{
+            id: session.sessionId, project: session.project, transcript: session.agentSessionFile,
+          }]);
+        process.send({ type: 'orca.sessionIdentity', identities });
+      }
+
       const targets = resolveOutputTargets(exportFormat, output, process.cwd(), userEmail);
       let htmlPath = targets.html;
       let jsonPath = targets.json;

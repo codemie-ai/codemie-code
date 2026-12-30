@@ -1,6 +1,6 @@
 {
   "name": "@codemieai/code",
-  "version": "0.17.9",
+  "version": "0.17.10",
   "description": "Unified AI coding assistant CLI - Manage Claude Code, Gemini & custom agents. Multi-provider support (OpenAI, Azure, LiteLLM, SSO). Built-in CodeMie agent with file operations & git integration.",
   "type": "module",
   "main": "dist/index.js",
@@ -32,6 +32,7 @@
     "scripts",
     "src/workflows/templates/**/*.yml",
     "src/utils/tips.json",
+    "orca-plugin",
     "README.md",
     "CHANGELOG.md",
     "LICENSE"
@@ -48,6 +49,7 @@
     "dev": "tsc --watch",
     "test": "vitest run --project unit && vitest run --project cli && vitest run --project agent",
     "test:coverage": "vitest run --project unit --coverage",
+    "test:orca-plugin": "cd orca-plugin/codemie && node --test",
     "test:watch": "vitest --watch",
     "test:ui": "vitest --ui",
     "typecheck": "tsc --noEmit",
@@ -59,7 +61,7 @@
     "commitlint:last": "commitlint --from HEAD~1 --to HEAD --verbose",
     "validate:secrets": "node scripts/validate-secrets.js",
     "license-check": "node scripts/license-check.js",
-    "ci": "npm run license-check && npm run prices:check && npm run lint && npm run build && vitest run --project unit && vitest run --project cli",
+    "ci": "npm run license-check && npm run prices:check && npm run lint && npm run build && vitest run --project unit && vitest run --project cli && npm run test:orca-plugin",
     "ci:full": "npm run commitlint:last && npm run ci",
     "prepare": "husky",
     "prepublishOnly": "node scripts/check-litellm-prices.mjs --max-age-days 14 && npm run build",

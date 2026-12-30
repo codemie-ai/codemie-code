@@ -109,6 +109,9 @@ jobs:
       - name: Run integration tests
         run: npx vitest run --project cli
 
+      - name: Run Orca plugin tests
+        run: npm run test:orca-plugin
+
   test-windows:
     name: Test (Windows)
     runs-on: windows-latest
@@ -146,3 +149,6 @@ jobs:
 
       - name: Run integration tests
         run: npx vitest run --project cli
+
+      - name: Run Orca plugin tests
+        run: npm run test:orca-plugin

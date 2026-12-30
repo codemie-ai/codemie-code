@@ -97,6 +97,8 @@ export class ProxyWatcher {
         port: this.opts.port,
         gatewayKey: this.opts.gatewayKey,
         deep: this.opts.deep ?? true,
+        // The watcher checks on a timer, with nobody at the screen: an expired session must not open a sign-in tab.
+        noSignIn: true,
       });
 
       if (result.healthy) {

@@ -25,6 +25,7 @@ import { createSoundCommand } from './commands/sound.js';
 import { createSkillCommand } from './commands/skill.js';
 import { createSkillsCommand } from './commands/skills/index.js';
 import { createPluginCommand } from './commands/plugin.js';
+import { createOrcaPluginCommand } from './commands/orca-plugin.js';
 import { createOpencodeMetricsCommand } from './commands/opencode-metrics.js';
 import { createTestMetricsCommand } from './commands/test-metrics.js';
 import { createModelsCommand } from './commands/models.js';
@@ -110,6 +111,7 @@ Profile selection:
   program.addCommand(createSkillCommand());
   program.addCommand(createSkillsCommand());
   program.addCommand(createPluginCommand());
+  program.addCommand(createOrcaPluginCommand());
   program.addCommand(createOpencodeMetricsCommand());
   program.addCommand(createTestMetricsCommand());
   program.addCommand(createModelsCommand());

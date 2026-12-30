@@ -92,7 +92,7 @@ describe('ensureCodeMieSsoAuth', () => {
     const result = await ensureCodeMieSsoAuth(configured);
 
     expect(result).toEqual({ ok: false, reason: 'no valid CodeMie SSO credentials found', loginOutcome: 'in-progress' });
-    expect(startDetachedSsoLogin).toHaveBeenCalledWith(configured.ssoUrl);
+    expect(startDetachedSsoLogin).toHaveBeenCalledWith(configured.ssoUrl, 'user');
   });
 
   it('reports rejected credentials and starts a sign-in when the marker is present', async () => {
@@ -310,7 +310,7 @@ describe('ensureCodeMieSsoAuth', () => {
       const result = await ensureCodeMieSsoAuth({ provider: 'ai-run-sso', baseUrl: PROD, ssoUrl: PREVIEW });
 
       expect(result.ok).toBe(false);
-      expect(startDetachedSsoLogin).toHaveBeenCalledWith(PROD);
+      expect(startDetachedSsoLogin).toHaveBeenCalledWith(PROD, 'user');
     });
 
     it("does not accept another environment's workspace login for the profile", async () => {
@@ -321,7 +321,7 @@ describe('ensureCodeMieSsoAuth', () => {
       const result = await ensureCodeMieSsoAuth({ provider: 'ai-run-sso', baseUrl: PROD, ssoUrl: PREVIEW });
 
       expect(result.ok).toBe(false);
-      expect(startDetachedSsoLogin).toHaveBeenCalledWith(PROD);
+      expect(startDetachedSsoLogin).toHaveBeenCalledWith(PROD, 'user');
     });
 
     it('reads the profile URL from CODEMIE_PROFILE_CONFIG in the supplied env', async () => {

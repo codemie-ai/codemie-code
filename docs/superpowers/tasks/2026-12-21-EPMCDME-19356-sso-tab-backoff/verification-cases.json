@@ -1,0 +1,215 @@
+{
+  "schema": 1,
+  "ticket": "sso-tab-backoff",
+  "generated": "2026-12-21T22:06:50Z",
+  "budget": { "cap": 15, "planned": 13, "candidates": 17 },
+  "cases": [
+    {
+      "id": "sso-tab-backoff_TC_001",
+      "title": "Idle proxy daemon with an expired session: watcher health checks open no sign-in tab",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "regression",
+      "ac_refs": ["AC1", "AC4"],
+      "preconditions": [
+        "proxy daemon started from the built CLI with a stored SSO cookie the upstream no longer accepts",
+        "upstream answers every request with an oauth2-proxy redirect to /oauth2/start",
+        "no sign-in lock on disk; browser opener stubbed and counted"
+      ],
+      "steps": [
+        { "action": "start the proxy daemon and leave it idle for at least two watcher ticks (about 70 s)", "expected": "the daemon stays up on its port" },
+        { "action": "read the upstream request log", "expected": "the watcher's deep checks reached the upstream as GET /v1/llm_models without the x-codemie-health-check header" },
+        { "action": "count sign-in processes and browser opens", "expected": "zero sign-in processes started, zero browser opens, no sign-in lock written" },
+        { "action": "read the daemon state file", "expected": "health is unhealthy and healthReason contains 'SSO session expired'; the reported symptom (a new tab every few minutes while idle) does not occur" }
+      ],
+      "verification": { "approach": "count spawn events from the opener stub, read the mock upstream's request log and the daemon state file", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_002",
+      "title": "First background expiry opens one tab; background requests inside the 15-minute backoff open none",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC2"],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "with no lock on disk, send GET /v1/llm_models through the proxy with the gateway key", "expected": "401 with the session-expired text; exactly one sign-in process and one browser open" },
+        { "action": "replace the lock with one unanswered attempt (dead process) that failed 14 minutes ago, then send GET /v1/llm_models", "expected": "401 saying the previous sign-in did not complete; no new browser open" },
+        { "action": "replace the lock with one unanswered attempt that failed 16 minutes ago, then send GET /v1/llm_models", "expected": "401 saying a sign-in window was opened; exactly one new browser open; the new lock carries priorUnanswered 1" }
+      ],
+      "verification": { "approach": "pre-written lock files with past timestamps in the scratch CODEMIE_HOME; count opener-stub events per step", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_003",
+      "title": "Background backoff doubles to 30 then 60 minutes and stays capped at 60",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC2", "AC4"],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "lock with streak 2 (priorUnanswered 1) whose attempt started 29 minutes ago; send GET /v1/llm_models", "expected": "no browser open" },
+        { "action": "same lock started 31 minutes ago; send GET /v1/llm_models", "expected": "one browser open" },
+        { "action": "lock with streak 3 started 59 minutes ago, then 61 minutes ago; send GET /v1/llm_models each time", "expected": "no open at 59 minutes, one open at 61 minutes" },
+        { "action": "lock with streak 4 started 59 minutes ago, then 61 minutes ago; send GET /v1/llm_models each time", "expected": "no open at 59 minutes, one open at 61 minutes (the wait stays 60, not 120); tabs at 0, 15, 45 and 105 minutes give at most 4 in 2 hours" }
+      ],
+      "verification": { "approach": "pre-written lock files with past timestamps; opener-stub event count per step", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_004",
+      "title": "After 5 unanswered sign-ins background traffic opens no tab, even a day later",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["Decision: cap of 5 unanswered background sign-ins", "Decision: no time-based reset"],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "lock with streak 5 (priorUnanswered 4) whose attempt started 24 hours ago; send GET /v1/llm_models", "expected": "401, no browser open" },
+        { "action": "send POST /v1/messages/count_tokens through the proxy", "expected": "401, no browser open (token counting is background traffic)" }
+      ],
+      "verification": { "approach": "pre-written lock file; opener-stub event count", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_005",
+      "title": "A model call through the proxy starts a sign-in at once during the backoff and at the cap, and resets the count",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3", "Decision: LLM completion requests are user-initiated", "Decision: count resets on a user-initiated start"],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "lock with streak 1 that failed 2 minutes ago (backoff active); send POST /v1/messages", "expected": "401 saying a sign-in window was opened; one browser open; new lock has priorUnanswered 0" },
+        { "action": "lock with streak 5 started 24 hours ago (cap reached); send POST /v1/chat/completions?x=1", "expected": "one browser open at once; new lock has priorUnanswered 0" }
+      ],
+      "verification": { "approach": "pre-written lock files; opener-stub event count and the lock written after each request", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_006",
+      "title": "A model call while a sign-in is running reuses it instead of opening a second tab",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3"],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "a sign-in process started by the proxy is still waiting for its callback"],
+      "steps": [
+        { "action": "send POST /v1/messages while the sign-in process is alive", "expected": "401 saying a browser sign-in is already in progress; no new browser open" }
+      ],
+      "verification": { "approach": "opener-stub event count before and after; 401 message text", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_007",
+      "title": "Prompt-time hook auth gate starts a sign-in at once while background sign-ins are capped",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3", "Decision: prompt-time hook auth gate is user-initiated"],
+      "preconditions": ["stored SSO cookie for the mock CodeMie URL", "the expired-session marker written by the proxy", "lock with streak 5 (cap reached)", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "run `codemie hook` with a UserPromptSubmit event for an SSO session on the mock URL", "expected": "exit code 2 (prompt blocked) with stderr saying a sign-in window was opened" },
+        { "action": "count browser opens and read the lock", "expected": "one browser open; the lock was replaced with priorUnanswered 0" }
+      ],
+      "verification": { "approach": "CLI exit code and stderr; opener-stub count; lock file", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_008",
+      "title": "`codemie profile login` opens a sign-in at once at the cap, and its completion resets the count",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC3", "Decision: codemie profile login is user-initiated", "Decision: count resets on a completed sign-in, including codemie profile login"],
+      "preconditions": ["lock with streak 5 from a finished attempt", "browser opener stubbed and counted", "upstream accepts the fresh cookie the callback delivers"],
+      "steps": [
+        { "action": "run `codemie profile login --url <mock>`", "expected": "'Opening browser for authentication' printed and one browser open at once" },
+        { "action": "deliver the sign-in callback with a fresh cookie", "expected": "exit 0 with 'SSO authentication successful'" },
+        { "action": "read the lock and the streak record", "expected": "priorUnanswered 0 and startedAt 0 in the lock; no streak record file" },
+        { "action": "expire the session again and send a background GET /v1/llm_models through a proxy daemon", "expected": "one browser open (background sign-ins are no longer held back)" }
+      ],
+      "verification": { "approach": "CLI output and exit code; lock and streak files; opener-stub count", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_009",
+      "title": "Completing the proxy-started sign-in recovers the proxy on the same port without a restart",
+      "priority": "P1",
+      "layer": "e2e_cli",
+      "source": "ac",
+      "ac_refs": ["AC5"],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "send POST /v1/messages so the proxy starts a sign-in", "expected": "401 and one browser open" },
+        { "action": "deliver the sign-in callback with a fresh cookie the upstream accepts", "expected": "the sign-in process exits 0 and the lock records succeededAt" },
+        { "action": "send POST /v1/messages again on the same port", "expected": "200 from the upstream; daemon pid and port unchanged" },
+        { "action": "wait for the next watcher tick and read the state file", "expected": "health is ok again" }
+      ],
+      "verification": { "approach": "HTTP status through the proxy; daemon pid/port from the state file; lock file", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_010",
+      "title": "Daemon holding the port without credentials applies request origin, then swaps the proxy in after sign-in",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": ["AC3", "AC5"],
+      "preconditions": ["proxy daemon started with no stored SSO credentials (awaiting-login listener)", "lock with streak 1 that failed 2 minutes ago", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "send GET /v1/llm_models with the gateway key", "expected": "401, no browser open" },
+        { "action": "send POST /v1/analytics/events with the gateway key", "expected": "no browser open" },
+        { "action": "send POST /v1/messages with the gateway key", "expected": "401 saying a sign-in window was opened; one browser open" },
+        { "action": "deliver the sign-in callback with a fresh cookie and wait for the watcher", "expected": "the real proxy answers on the same port: POST /v1/messages returns 200" }
+      ],
+      "verification": { "approach": "HTTP status and text; opener-stub count; same port before and after", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_011",
+      "title": "A lock written by an older CLI still holds background sign-ins back",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "browser opener stubbed and counted"],
+      "steps": [
+        { "action": "write an old-format lock (no priorUnanswered, dead process) started 3 minutes ago; send GET /v1/llm_models", "expected": "401, no browser open" },
+        { "action": "write the same lock started 16 minutes ago; send GET /v1/llm_models", "expected": "one browser open" }
+      ],
+      "verification": { "approach": "plan Review Focus 1; pre-written old-format lock; opener-stub count", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_012",
+      "title": "Two background requests arriving together after the backoff open exactly one tab",
+      "priority": "P2",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["proxy daemon running against the expired-session upstream", "lock with streak 1 that failed 16 minutes ago"],
+      "steps": [
+        { "action": "send two GET /v1/llm_models requests concurrently", "expected": "both get 401; exactly one browser open; one answer says a window was opened, the other that a sign-in is already in progress" }
+      ],
+      "verification": { "approach": "plan Review Focus 2; opener-stub count; 401 texts", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    },
+    {
+      "id": "sso-tab-backoff_TC_013",
+      "title": "JWT-auth proxy strips the health-check marker before the request goes upstream",
+      "priority": "P3",
+      "layer": "e2e_cli",
+      "source": "mr-diff",
+      "ac_refs": [],
+      "preconditions": ["proxy daemon started with --auth-method jwt and a stored JWT for the mock URL"],
+      "steps": [
+        { "action": "send GET /v1/llm_models with the gateway key and the x-codemie-health-check header", "expected": "the upstream request log shows the request without the x-codemie-health-check header" }
+      ],
+      "verification": { "approach": "plan Review Focus 4; mock upstream request log", "observable": true },
+      "disposition": { "value": "automate", "reason": "run by verification" }
+    }
+  ]
+}

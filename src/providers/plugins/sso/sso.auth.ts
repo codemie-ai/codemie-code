@@ -19,6 +19,7 @@ import { logger } from '../../../utils/logger.js';
 import { deriveExpiresAt } from './auth/strategies/cookie.strategy.js';
 import { storeSSOAuth, clearSSOAuth, hasUsableCookies, buildCookieHeader } from './auth/index.js';
 import type { SSOLoginResult } from './auth/index.js';
+import { clearUnansweredStreak } from './sso.detached-login.js';
 
 function escapeHtml(str: string): string {
   return str
@@ -112,6 +113,10 @@ export class CodeMieSSO {
 
       // 5. Store credentials if successful. The resolver picks cookie vs JWT and clears the other type's slot.
       const auth = result.success ? await storeSSOAuth(result, this.codeMieUrl) : null;
+      if (auth) {
+        // Someone answered a sign-in: background requests may open a tab again the next time the session expires
+        await clearUnansweredStreak();
+      }
       // Establish the signed-in email now (best-effort; a failed lookup is retried at most every 30 s by the hook/daemon)
       const verified = auth ? await withVerifiedOwner(auth) : null;
       if (verified) {

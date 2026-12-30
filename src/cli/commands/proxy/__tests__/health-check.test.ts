@@ -75,6 +75,24 @@ describe('checkProxyHealth', () => {
     expect((init.headers as Record<string, string>).Authorization).toBe('Bearer my-key');
   });
 
+  it.each([
+    ['noSignIn: true', { noSignIn: true }, '1'],
+    ['no noSignIn', {}, undefined],
+  ] as const)('deep: marks the models request as a health check only when asked (%s)', async (_case, extra, marker) => {
+    const fetchSpy = vi.fn(async (url: unknown) => {
+      if (HEALTH(url)) return { ok: true, status: 200 };
+      return { ok: true, status: 200, headers: mkHeaders('application/json') };
+    });
+    globalThis.fetch = fetchSpy as unknown as typeof globalThis.fetch;
+
+    await checkProxyHealth({ port: 4001, gatewayKey: 'k', deep: true, ...extra });
+
+    const modelsCall = fetchSpy.mock.calls.find(([u]) => MODELS(u));
+    const headers = (modelsCall![1] as RequestInit).headers as Record<string, string>;
+    expect(headers['x-codemie-health-check']).toBe(marker);
+    expect(headers.Authorization).toBe('Bearer k');
+  });
+
   it('deep: unauthorized when /v1/llm_models returns 401', async () => {
     globalThis.fetch = vi.fn(async (url: unknown) => {
       if (HEALTH(url)) return { ok: true, status: 200 };

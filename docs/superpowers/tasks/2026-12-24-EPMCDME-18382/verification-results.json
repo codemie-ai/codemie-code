@@ -1,0 +1,94 @@
+{
+  "schema": 1,
+  "head": "45e15ba510b0082bd856d52ff208548457af01b8",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC2",
+      "reason": "unit-test criterion: covered by the unit gate"
+    }
+  ],
+  "results": [
+    {
+      "id": "native-install-spaced-paths_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "agy install method returned 9.8.7; stand-in run with --version from a spaced path",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "kimi install method returned 9.8.7; stand-in run with --version from a spaced path",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "claude install method returned 9.8.7; stand-in run with --version from a spaced path",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "returned 9.8.7 from a path with spaces, parentheses and ampersand",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "~ verify path: success, 9.8.7",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "bare command name: success, 9.8.7",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit-1 stand-in: success false, no version, two attempts",
+      "evidence": [
+        "evidence.local/native-install-spaced-paths_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "native-install-spaced-paths_TC_008",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "no executor for this surface: Windows machine",
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}

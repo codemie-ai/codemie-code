@@ -1,0 +1,32 @@
+{
+  "schema": 1,
+  "task": "Fix codemie install agy/kimi/claude reporting failure for install paths with spaces by running absolute verify paths without a shell, with Windows and POSIX unit tests.",
+  "generated": "2026-12-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 1, "label": "XS" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 2, "label": "S" },
+    "file_change_estimate": { "score": 1, "label": "XS" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 1, "label": "XS" }
+  },
+  "total": 8,
+  "size": "XS",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "writing-plans",
+  "key_reasoning": [
+    { "dimension": "requirements_clarity", "reason": "Acceptance criteria and expected behaviour are stated. Minor points to confirm: Claude on Windows verifies by bare name via PATH (different cause), and the other shell-splitting callers (codemie mcp, doctor Python check) are outside the install criteria." },
+    { "dimension": "technical_risk", "reason": "Closest pattern is the existing no-shell version checks in the agy, kimi and claude plugins, which already handle spaced paths. Bumped for the enumerated spaced-path cases on two platforms with no existing verification test to copy. Scope assumes the fix stays in verifyInstallation in native-installer and leaves the shared exec primitive unchanged; changing exec would widen the reach." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from XS to S: acceptance criteria enumerate Windows and POSIX spaced-path cases and no existing test covers install verification"
+  ],
+  "split_recommendation": null
+}

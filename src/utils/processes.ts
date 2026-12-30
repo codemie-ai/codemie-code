@@ -11,7 +11,7 @@ import os from 'node:os';
 import { logger } from './logger.js';
 import { exec, type ExecOptions, type ExecResult } from './exec.js';
 import { extractRepository } from './paths.js';
-import { getNpmPrefixArgs } from '@/utils/npm-prefix.js';
+import { getNpmGlobalConfigArgs, getNpmPrefixArgs } from '@/utils/npm-prefix.js';
 
 const execAsync = promisify(childProcessExec);
 
@@ -199,6 +199,8 @@ export interface NpmInstallOptions extends NpmOptions {
   version?: string;
   /** Force install (useful for updates where directory conflicts occur) */
   force?: boolean;
+  /** Install into this npm prefix instead of the one the running CodeMie belongs to */
+  prefix?: string;
 }
 
 /**
@@ -407,7 +409,10 @@ export async function installGlobal(
       shell: isWindows // npm is a .cmd file on Windows
     };
 
-    const args = ['install', '-g', ...(await getNpmPrefixArgs())];
+    const prefixArgs = options.prefix
+      ? ['--prefix', options.prefix, ...(await getNpmGlobalConfigArgs())]
+      : await getNpmPrefixArgs();
+    const args = ['install', '-g', ...prefixArgs];
     if (options.force) {
       args.push('--force');
     }
