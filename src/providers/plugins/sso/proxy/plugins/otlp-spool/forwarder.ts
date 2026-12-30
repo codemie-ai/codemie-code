@@ -66,6 +66,10 @@ async function postToBackend(
 ): Promise<WireResponse> {
   const headers = sender.headers();
   Object.assign(headers, extra);
+  // Replace any case-variant of Content-Type (e.g. from a pre-existing stored record) so Fetch never joins two values.
+  for (const key of Object.keys(headers)) {
+    if (key.toLowerCase() === 'content-type') delete headers[key];
+  }
   headers['Content-Type'] = contentType;
 
   const controller = new AbortController();

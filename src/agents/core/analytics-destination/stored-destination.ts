@@ -109,11 +109,13 @@ function validLocalFolderRecord(v: unknown): boolean {
   );
 }
 
-/** The ingest URL is plain http(s) with a host and no userinfo, query or fragment. */
+/** The ingest URL is plain http(s) with a host and no userinfo, query or fragment (including bare `?` or `#`). */
 export function validIngestUrl(v: unknown): boolean {
   if (!nonBlank(v)) return false;
+  const raw = v as string;
+  if (raw.includes('?') || raw.includes('#')) return false;
   try {
-    const u = new URL(v as string);
+    const u = new URL(raw);
     return (u.protocol === 'http:' || u.protocol === 'https:') && !!u.hostname && !u.username && !u.password && !u.search && !u.hash;
   } catch {
     return false;

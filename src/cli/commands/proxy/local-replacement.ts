@@ -15,6 +15,7 @@ import { confirmNo } from '@/cli/commands/shared/analytics-collection/local-inst
 import {
   readBackgroundChoice,
   writeStoredDestination,
+  type IngestDestination,
   type StoredDestination,
 } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import { withLocalSpool } from '@/cli/commands/shared/analytics-collection/local-spool.js';
@@ -29,6 +30,64 @@ export async function isLocalFolderMachine(): Promise<boolean> {
 /** Whether the machine's background record is a credential-less ingest URL. */
 export async function isIngestMachine(): Promise<boolean> {
   return (await readBackgroundChoice()).kind === 'ingest';
+}
+
+/** The stored credential-less ingest record, or `null` when the machine is not in ingest mode. */
+export async function readIngestDestination(): Promise<IngestDestination | null> {
+  const choice = await readBackgroundChoice();
+  return choice.kind === 'ingest' ? choice.value : null;
+}
+
+/**
+ * Shows that the project replaces the credential-less ingest destination and asks (`y/N`); `--yes` answers yes.
+ * With no terminal and no `--yes` throws a `ConfigurationError`: nothing changes.
+ */
+export async function confirmIngestReplacement(
+  ingestUrl: string,
+  destination: Omit<StoredDestination, 'savedAt'>,
+  yes: boolean,
+  command: string
+): Promise<boolean> {
+  const line =
+    `Project \`${sanitizeDisplayText(destination.project)}\` (\`${sanitizeDisplayText(destination.environmentUrl)}\`) replaces ` +
+    `the credential-less ingest destination (\`${sanitizeDisplayText(ingestUrl)}\`).`;
+  if (!yes && isNonInteractiveEnvironment()) {
+    throw new ConfigurationError(
+      `${line}\nReplacing the ingest destination needs confirmation, but no interactive terminal is available. Nothing was changed.\n` +
+        renderHint({ reason: 'Confirm it with --yes', command: `${command} --yes` })
+    );
+  }
+  console.log(line);
+  if (yes) return true;
+  if (await confirmNo('Replace the ingest destination with this project?')) return true;
+  console.log('The ingest destination was not replaced. Nothing was changed.');
+  return false;
+}
+
+/**
+ * Replaces an ingest destination under the same daemon lock as starting the profile daemon, so no hook can run
+ * between daemon start and destination write and replace the profile daemon with an ingest one.
+ */
+export async function replaceIngestDestination<T>(
+  destination: Omit<StoredDestination, 'savedAt'>,
+  start: () => Promise<T>
+): Promise<T> {
+  if ((await readState())?.mode === 'ingest') await stopDaemon();
+  const pidBefore = (await readState())?.pid;
+  const started = await start();
+  try {
+    await writeStoredDestination(destination);
+  } catch (error) {
+    if (pidBefore === undefined || (await readState())?.pid !== pidBefore) {
+      try {
+        await stopDaemon();
+      } catch (stopError) {
+        logger.debug('[proxy] stopping the started daemon failed', ...sanitizeLogArgs(stopError));
+      }
+    }
+    throw error;
+  }
+  return started;
 }
 
 /**

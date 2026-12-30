@@ -14,10 +14,16 @@ import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js'
 import { refreshClaudeCodeOtlpEndpoint } from './connectors/claude-code-otlp-endpoint.js';
 
 /**
- * Lock wait budget for the ingest hook launcher: credential-less connect caps every hook timeout at 10s, so the lock
- * wait must stay well under 10s to let the hook finish or fail open before Claude Code kills it.
+ * Overall budget for the ingest hook launcher (lock acquisition + daemon replacement + readiness). Credential-less
+ * connect caps every hook timeout at 10s, so staying within 7.5s leaves headroom for hook evaluation and local POST.
  */
-export const INGEST_DAEMON_LOCK_HOOK_BUDGET_MS = 5_000;
+export const INGEST_HOOK_LAUNCHER_BUDGET_MS = 7_500;
+
+/**
+ * Maximum lock wait portion of {@link INGEST_HOOK_LAUNCHER_BUDGET_MS}, leaving time for daemon spawn/readiness if the
+ * lock holder did not leave a live ingest daemon behind.
+ */
+export const INGEST_DAEMON_LOCK_HOOK_BUDGET_MS = 4_000;
 
 /*
  * The hook's launcher runs on every agent tool call and almost always finds the daemon live, so the modules that only
@@ -76,17 +82,20 @@ export function ingestDaemonEnv(
  * key of the state left behind, else the shared one. Writes no connection record. Called under the daemon lock.
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
-export async function spawnIngestDaemon(port: number, opts: { unprovenPause?: boolean } = {}): Promise<DaemonState> {
+export async function spawnIngestDaemon(
+  port: number,
+  opts: { unprovenPause?: boolean; readyTimeoutMs?: number } = {}
+): Promise<DaemonState> {
   const choice = await readBackgroundChoice();
   const env = choice.kind === 'ingest' ? ingestDaemonEnv(choice.value.flushIntervalSeconds) : undefined;
   return (await import('./local-daemon.js')).spawnNoUpstreamDaemon('ingest', port, { ...opts, ...(env !== undefined ? { env } : {}) });
 }
 
 /**
- * The hook's launcher of the credential-less collection: a live ingest daemon is adopted; otherwise, under the daemon
- * lock with the hook's budget, the state is read again and `stillIngest` asked again (the record may have changed
- * meanwhile) — when it still answers true, and no start failed less than 30 s ago, the ingest daemon replaces whatever
- * runs, on the requested port. A lock still held after its budget throws to the hook, which goes on without the daemon.
+ * The hook's launcher of the credential-less collection: a live ingest daemon is adopted; otherwise, under a single
+ * overall deadline ({@link INGEST_HOOK_LAUNCHER_BUDGET_MS}), it acquires the daemon lock, re-checks state and
+ * `stillIngest`, and spawns the ingest daemon within the remaining deadline budget so lock wait + startup never
+ * exceed the 10s hook timeout.
  * @throws {ToolExecutionError} when the pid on Windows cannot be proven to be the proxy daemon
  */
 export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> = ingestRecorded): Promise<void> {
@@ -97,7 +106,9 @@ export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> 
     return;
   }
   if (await startFailedRecently()) return;
-  await withDaemonLock(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS, async () => {
+  const deadline = Date.now() + INGEST_HOOK_LAUNCHER_BUDGET_MS;
+  const lockBudget = Math.min(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS, Math.max(0, deadline - Date.now()));
+  await withDaemonLock(lockBudget, async () => {
     const current = await readState();
     if (current && (await isLiveIngest(current))) {
       await forgetStartFailure();
@@ -106,7 +117,9 @@ export async function ensureIngestOtlpProxy(stillIngest: () => Promise<boolean> 
     }
     if (!(await stillIngest())) return;
     if (await startFailedRecently()) return;
-    await spawnIngestDaemon(current?.port ?? (await requestedPort()), { unprovenPause: true });
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return;
+    await spawnIngestDaemon(current?.port ?? (await requestedPort()), { unprovenPause: true, readyTimeoutMs: remaining });
   });
 }
 

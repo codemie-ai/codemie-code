@@ -120,10 +120,11 @@ describe('ensureIngestOtlpProxy', () => {
     expect(spawned).toEqual([]);
     expect(existsSync(join(home, 'proxy-daemon.json'))).toBe(false);
   });
-  it('uses an ingest lock wait budget well below the 10s credential-less hook timeout', async () => {
+  it('uses an overall launcher budget well below 10s across lock wait and daemon startup readiness', async () => {
     await useHome();
     await recordIngest();
     const lockBudgets: number[] = [];
+    const readyTimeouts: Array<number | undefined> = [];
     vi.doMock('../daemon-lock.js', async (importOriginal) => {
       const actual = await importOriginal<typeof import('../daemon-lock.js')>();
       return {
@@ -134,16 +135,30 @@ describe('ensureIngestOtlpProxy', () => {
         }),
       };
     });
+    vi.doMock('../local-daemon.js', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('../local-daemon.js')>();
+      return {
+        ...actual,
+        spawnNoUpstreamDaemon: vi.fn((mode: 'local' | 'ingest', port: number, opts?: { readyTimeoutMs?: number }) => {
+          readyTimeouts.push(opts?.readyTimeoutMs);
+          return actual.spawnNoUpstreamDaemon(mode, port, opts);
+        }),
+      };
+    });
     try {
-      const { ensureIngestOtlpProxy, INGEST_DAEMON_LOCK_HOOK_BUDGET_MS } = await import('../ingest-daemon.js');
-      expect(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS).toBeLessThan(10_000);
-      expect(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS).toBeGreaterThan(0);
+      const { ensureIngestOtlpProxy, INGEST_DAEMON_LOCK_HOOK_BUDGET_MS, INGEST_HOOK_LAUNCHER_BUDGET_MS } = await import('../ingest-daemon.js');
+      expect(INGEST_HOOK_LAUNCHER_BUDGET_MS).toBeLessThan(10_000);
+      expect(INGEST_DAEMON_LOCK_HOOK_BUDGET_MS).toBeLessThanOrEqual(INGEST_HOOK_LAUNCHER_BUDGET_MS);
 
       await ensureIngestOtlpProxy();
 
       expect(lockBudgets).toEqual([INGEST_DAEMON_LOCK_HOOK_BUDGET_MS]);
+      expect(readyTimeouts).toHaveLength(1);
+      expect(readyTimeouts[0]).toBeGreaterThan(0);
+      expect(readyTimeouts[0]).toBeLessThanOrEqual(INGEST_HOOK_LAUNCHER_BUDGET_MS);
     } finally {
       vi.doUnmock('../daemon-lock.js');
+      vi.doUnmock('../local-daemon.js');
     }
   });
 });

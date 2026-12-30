@@ -113,7 +113,14 @@ import { printAnalyticsProject } from './analytics-project-report.js';
 import { profileDirToRecord } from './profile-scope.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { confirmLocalReplacement, isIngestMachine, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
+import {
+  confirmIngestReplacement,
+  confirmLocalReplacement,
+  isLocalFolderMachine,
+  readIngestDestination,
+  replaceIngestDestination,
+  replaceLocalFolder,
+} from './local-replacement.js';
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   PROFILE_SOURCE_LABELS,
@@ -1283,9 +1290,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     // destination (otherwise a Desktop/VS Code connect leaves the ingest record behind and the next hook replaces the
     // profile daemon with a no-upstream ingest daemon).
     localFolder = await isLocalFolderMachine();
-    const ingestMachine = !localFolder && (await isIngestMachine());
+    const ingestRecord = !localFolder ? await readIngestDestination() : null;
     const resolved = await resolveConnectProfile(
-      hasBackgroundConnector(activeTargets) || localFolder || ingestMachine,
+      hasBackgroundConnector(activeTargets) || localFolder || ingestRecord !== null,
       destinationOptions
     );
     config = resolved.config;
@@ -1347,6 +1354,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     connectDestination = 'stored' in resolved ? await confirmConnectDestination(resolved, destinationOptions) : undefined;
     if (connectDestination === null) return failBeforeDispatch();
     if (localFolder && connectDestination && !(await confirmLocalReplacement(connectDestination.destination, Boolean(opts.yes), commandExample))) {
+      return failBeforeDispatch();
+    }
+    if (
+      ingestRecord &&
+      connectDestination &&
+      !(await confirmIngestReplacement(ingestRecord.ingestUrl, connectDestination.destination, Boolean(opts.yes), commandExample))
+    ) {
       return failBeforeDispatch();
     }
 
@@ -1418,11 +1432,17 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       // A "no" answered now or already stored: an older daemon must not run its shutdown flush under the old rules.
       agreement?.answer === 'no' || agreement?.storedNo === true
     );
-    const replacing = localFolder ? connectDestination : undefined;
+    const replacingLocal = localFolder ? connectDestination : undefined;
+    const replacingIngest = ingestRecord ? connectDestination : undefined;
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () =>
-      replacing ? replaceLocalFolder(replacing.destination, ensure) : ensure());
-    // The replacement wrote the project record: the saver finds nothing left to save.
-    if (replacing) connectDestination = { ...replacing, changed: false };
+      replacingLocal
+        ? replaceLocalFolder(replacingLocal.destination, ensure)
+        : replacingIngest
+          ? replaceIngestDestination(replacingIngest.destination, ensure)
+          : ensure());
+    // The replacement wrote the project record inside the daemon lock: the saver finds nothing left to save.
+    const replaced = replacingLocal ?? replacingIngest;
+    if (replaced) connectDestination = { ...replaced, changed: false };
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
   } catch (error) {

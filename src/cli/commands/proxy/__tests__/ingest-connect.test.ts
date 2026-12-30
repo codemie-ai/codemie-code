@@ -34,7 +34,7 @@ function targets(over: Partial<ConnectOptions['targets']> = {}): ConnectOptions[
   };
 }
 
-const pair: IngestConnectArgs = { credentialLess: true, ingestUrl: INGEST_URL, receiverAssignsOwner: false };
+const pair: IngestConnectArgs = { credentialLess: true, ingestUrl: INGEST_URL, receiverAssignsOwner: true };
 
 async function connect(over: Partial<ConnectOptions> = {}, ingest: Partial<IngestConnectArgs> = {}) {
   const { connectTargets } = await import('../connect-orchestrator.js');
@@ -115,15 +115,19 @@ describe('proxy connect --credential-less: rejects before writing', () => {
     ['no Claude Code target', { targets: targets({ claudeCodeOtlp: false }) }, {}],
     ['a URL with userinfo', {}, { ingestUrl: 'https://user:pw@ingest.example.com/api' }],
     ['a URL with a query', {}, { ingestUrl: 'https://ingest.example.com/api?x=1' }],
+    ['a URL ending in a bare ?', {}, { ingestUrl: 'https://ingest.example.com/api?' }],
+    ['a URL ending in a bare #', {}, { ingestUrl: 'https://ingest.example.com/api#' }],
     ['a non-http(s) URL', {}, { ingestUrl: 'ftp://ingest.example.com/api' }],
     ['an unparsable URL', {}, { ingestUrl: 'not a url' }],
     ['a consent other than yes|no', {}, { consent: 'maybe' }],
     ['a blank project', {}, { project: '  ' }],
+    ['--project without --receiver-assigns-owner', {}, { project: 'minion-1', receiverAssignsOwner: false }],
     ['--ingest-header without the pair', {}, { credentialLess: false, ingestUrl: undefined, ingestHeaders: ['Authorization: Bearer x'] }],
     ['--ingest-header without --ingest-url', {}, { ingestUrl: undefined, ingestHeaders: ['Authorization: Bearer x'] }],
     ['--ingest-header without --credential-less', {}, { credentialLess: false, ingestHeaders: ['Authorization: Bearer x'] }],
     ['an --ingest-header without a colon', {}, { ingestHeaders: ['Authorization Bearer x'] }],
     ['a forbidden --ingest-header', {}, { ingestHeaders: ['Cookie: a=b'] }],
+    ['a content-type --ingest-header', {}, { ingestHeaders: ['content-type: text/plain'] }],
     ['a bad --ingest-header name', {}, { ingestHeaders: ['A B: x'] }],
     ['--flush-interval-seconds without the pair', {}, { credentialLess: false, ingestUrl: undefined, flushIntervalSeconds: '15' }],
     ['--flush-interval-seconds without --ingest-url', {}, { ingestUrl: undefined, flushIntervalSeconds: '15' }],
@@ -175,7 +179,7 @@ describe('proxy connect --credential-less: a valid call', () => {
       return STATE;
     });
 
-    await connect({}, { project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
+    await connect({ overwrite: true }, { project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
 
     const record = JSON.parse(readFileSync(p.record, 'utf-8'));
     expect(record).toMatchObject({ version: 3, kind: 'ingest', ingestUrl: INGEST_URL, project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
@@ -188,7 +192,7 @@ describe('proxy connect --credential-less: a valid call', () => {
   });
 
   it('writes every codemie hook with a timeout of at most 10s: no sign-in ever waits in a credential-less collection', async () => {
-    await connect({}, { project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
+    await connect({ overwrite: true }, { project: 'minion-1', consent: 'yes', receiverAssignsOwner: true });
 
     const hooks = JSON.parse(readFileSync((await paths()).settings, 'utf-8')).hooks as Record<string, Array<{ hooks: Array<{ command: string; timeout: number }> }>>;
     const codemie = Object.values(hooks).flatMap((groups) => groups.flatMap((g) => g.hooks))
@@ -262,8 +266,8 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(line).toContain('receiver assigns the owner');
   });
 
-  it('without --receiver-assigns-owner the line says no owner exists and nothing is sent', async () => {
-    await connect({}, { project: 'minion-1' });
+  it('without --receiver-assigns-owner (and no --project) the line says no owner exists and nothing is sent', async () => {
+    await connect({}, { receiverAssignsOwner: false });
 
     const line = logs.find((l) => l.includes('Mode:'))!;
     expect(line).toContain('consent: not recorded');
@@ -300,18 +304,27 @@ describe('proxy connect --credential-less: a valid call', () => {
     expect(errors[0]).toContain('port busy');
   });
 
-  it('exits 75 (EXIT_CODE_DAEMON_SLOW_START) when daemon startup times out', async () => {
+  it('exits 75 (EXIT_CODE_DAEMON_SLOW_START) when daemon startup times out and kills the slow-starting child pid in rollback', async () => {
+    const { spawn } = await import('node:child_process');
     const { DaemonStartTimeoutError } = await import('../daemon-process.js');
     const { EXIT_CODE_DAEMON_SLOW_START } = await import('../ingest-connect.js');
     expect(EXIT_CODE_DAEMON_SLOW_START).toBe(75);
-    startIngestDaemon.mockImplementation(async () => { throw new DaemonStartTimeoutError(10_000); });
+    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' });
+    const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+    startIngestDaemon.mockImplementation(async () => { throw new DaemonStartTimeoutError(10_000, child.pid); });
 
-    const outcome = await connect({}, { project: 'minion-1' });
+    try {
+      const outcome = await connect({}, { project: 'minion-1' });
 
-    expect(outcome.wired).toBe(false);
-    expect(process.exitCode).toBe(75);
-    expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
-    expect(errors).toHaveLength(1);
+      expect(outcome.wired).toBe(false);
+      expect(process.exitCode).toBe(75);
+      expect(stopIngestDaemon).toHaveBeenCalledTimes(1);
+      expect(errors).toHaveLength(1);
+      await exited;
+      expect(child.killed || child.exitCode !== null || child.signalCode !== null).toBe(true);
+    } finally {
+      child.kill('SIGKILL');
+    }
   });
 
   it('exits 75 (EXIT_CODE_DAEMON_SLOW_START) when /health times out', async () => {
@@ -405,6 +418,50 @@ describe('proxy connect --credential-less: a failed connect leaves the machine a
     expect(readFileSync(p.record, 'utf-8')).toBe(PREVIOUS);
     expect(readFileSync(p.connection, 'utf-8')).toBe('{"profile":"old"}');
     expect(readFileSync(p.settings, 'utf-8')).toBe(PRIOR_SETTINGS);
+  });
+
+  it('refuses replacing a saved proxy-connection.json without --overwrite even when no background destination record exists', async () => {
+    const p = await paths();
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    writeFileSync(p.connection, JSON.stringify({ version: 1, profile: 'work', updatedAt: '2026-12-30T00:00:00Z' }));
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(errors[0]).toContain('--overwrite');
+    expect(startIngestDaemon).not.toHaveBeenCalled();
+    expect(existsSync(p.record)).toBe(false);
+    expect(existsSync(p.connection)).toBe(true);
+  });
+
+  it('refuses replacing a live profile daemon without --overwrite even when no destination or connection record exists', async () => {
+    const p = await paths();
+    const { mkdirSync } = await import('node:fs');
+    mkdirSync(join(home, '.codemie'), { recursive: true });
+    writeFileSync(
+      join(home, '.codemie', 'proxy-daemon.json'),
+      JSON.stringify({
+        pid: process.pid,
+        port: 4001,
+        url: 'http://127.0.0.1:4001',
+        profile: 'work',
+        gatewayKey: 'gk',
+        provider: 'ai-run-sso',
+        targetUrl: 'https://codemie.example.com/api',
+        version: '0.17.0',
+        startedAt: 'x',
+      })
+    );
+
+    const outcome = await connect({}, { project: 'minion-1' });
+
+    expect(outcome.wired).toBe(false);
+    expect(process.exitCode).toBe(1);
+    expect(errors[0]).toContain('--overwrite');
+    expect(startIngestDaemon).not.toHaveBeenCalled();
+    expect(existsSync(p.record)).toBe(false);
   });
 
   it('the daemon does not start (with --overwrite): restores the previous login record and connection record after reaching startIngestDaemon', async () => {

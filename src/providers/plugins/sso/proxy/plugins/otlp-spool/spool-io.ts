@@ -24,7 +24,7 @@ import { scanHookReduction } from './reduction-scan.js';
 import { appendNativeLocked, holdOrSettleReductionLocked, nativeDecisionLocked, reduceUnforwardedNativeLocked, settleHeldNativeSafelyLocked } from './native-telemetry.js';
 
 export { forwarderIdentity, pendingHooksMarkedLocked } from './spool-evidence.js';
-export { appendNativeTelemetry, holdOrSettleReductionLocked, settleHeldNativeLocked, settleReductionNowLocked } from './native-telemetry.js';
+export { appendNativeTelemetry, holdOrSettleReductionLocked, settleHeldNativeLocked } from './native-telemetry.js';
 
 const NEWLINE = 0x0a;
 

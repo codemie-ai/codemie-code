@@ -27,7 +27,8 @@ import {
   type IngestDestination,
 } from '@/agents/core/analytics-destination/stored-destination.js';
 import { ingestHeaderNames, parseIngestHeaders, type IngestHeaders } from '@/agents/core/analytics-destination/ingest-headers.js';
-import { CONNECTION_FILE, isDaemonAlive, readState, type DaemonState } from './daemon-manager.js';
+import { CONNECTION_FILE, isDaemonAlive, readConnectionRecord, readState, type DaemonState } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 import { DAEMON_LOCK_COMMAND_BUDGET_MS, withDaemonLock } from './daemon-lock.js';
 import { DaemonStartTimeoutError } from './daemon-process.js';
 import { SHALLOW_TIMEOUT_MS } from './health-check.js';
@@ -74,6 +75,9 @@ export function ingestConnectRejection(opts: ConnectOptions, args: IngestConnect
   if (!t.claudeCodeOtlp || other) return 'a credential-less connect configures Claude Code analytics only (--claude-otlp)';
   if (args.consent !== undefined && args.consent !== 'yes' && args.consent !== 'no') return '--consent must be yes or no';
   if (args.project !== undefined && args.project.trim() === '') return '--project must not be blank';
+  if (args.project !== undefined && !args.receiverAssignsOwner) {
+    return '--project with --credential-less requires --receiver-assigns-owner (without an owner, nothing would be collected)';
+  }
   if (args.flushIntervalSeconds !== undefined && parseFlushIntervalSeconds(args.flushIntervalSeconds) === null) {
     return `--flush-interval-seconds must be an integer between ${FLUSH_INTERVAL_MIN_SECONDS} and ${FLUSH_INTERVAL_MAX_SECONDS}`;
   }
@@ -151,6 +155,32 @@ interface RollbackSnapshot {
   previousDaemonLive: boolean;
   /** True when this run spawned/replaced the daemon (false when an already-running ingest daemon was adopted). */
   daemonStartedByRun: boolean;
+  /** PID of a slow-starting ingest child that timed out before writing its state file, to terminate on rollback. */
+  timedOutPid?: number;
+}
+
+/** Stops a slow-starting child process by pid so it cannot later overwrite the restored daemon's state file. */
+async function terminateTimedOutChild(pid: number): Promise<void> {
+  try {
+    process.kill(pid, 'SIGTERM');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ESRCH') return;
+    throw err;
+  }
+  const deadline = Date.now() + 1_500;
+  while (Date.now() < deadline) {
+    await new Promise<void>((r) => setTimeout(r, 50));
+    try {
+      process.kill(pid, 0);
+    } catch {
+      return;
+    }
+  }
+  try {
+    process.kill(pid, 'SIGKILL');
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ESRCH') throw err;
+  }
 }
 
 /** Best-effort restart of the daemon that was running before a failed credential-less connect stopped it. */
@@ -177,6 +207,7 @@ async function restartPreviousDaemon(previous: DaemonState): Promise<void> {
 async function rollback(snapshot: RollbackSnapshot): Promise<void> {
   const shouldStopIngest = snapshot.daemonStartedByRun || !snapshot.previousDaemonLive || snapshot.previousDaemon?.mode !== 'ingest';
   const steps: Array<() => Promise<unknown>> = [
+    ...(snapshot.timedOutPid !== undefined ? [() => terminateTimedOutChild(snapshot.timedOutPid!)] : []),
     ...(shouldStopIngest ? [() => stopIngestDaemon()] : []),
     () => restoreRaw(storedDestinationPath(), snapshot.destination, 0o600),
     () => restoreRaw(CONNECTION_FILE, snapshot.connection, 0o600),
@@ -324,9 +355,16 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     ...(flushIntervalSeconds !== undefined && { flushIntervalSeconds }),
   };
   const previousChoice = await readBackgroundChoice();
-  if (previousChoice.kind === 'project' && !opts.overwrite) {
+  const previousDaemon = await readState();
+  const previousDaemonLive = Boolean(previousDaemon && (await isDaemonAlive(previousDaemon)));
+  const previousConnection = await readConnectionRecord();
+  const hasLoginSetup =
+    previousChoice.kind === 'project' ||
+    previousConnection !== null ||
+    (previousDaemonLive && previousDaemon !== null && isProfileDaemon(previousDaemon));
+  if (hasLoginSetup && !opts.overwrite) {
     return fail(
-      'This machine is connected to a CodeMie login analytics destination. Pass --overwrite to replace it with a credential-less ingest URL.'
+      'This machine is connected to a CodeMie login profile or analytics destination. Pass --overwrite to replace it with a credential-less ingest URL.'
     );
   }
   const wasLocalFolder = previousChoice.kind === 'local-folder';
@@ -335,8 +373,6 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
   const flushIntervalChanged =
     previousChoice.kind === 'ingest' && previousChoice.value.flushIntervalSeconds !== record.flushIntervalSeconds;
   const claudeSettingsPath = getClaudeSettingsPath();
-  const previousDaemon = await readState();
-  const previousDaemonLive = Boolean(previousDaemon && (await isDaemonAlive(previousDaemon)));
   const snapshot: RollbackSnapshot = {
     destination: await readRaw(storedDestinationPath()),
     connection: await readRaw(CONNECTION_FILE),
@@ -360,6 +396,9 @@ export async function runIngestConnect(opts: ConnectOptions, args: IngestConnect
     snapshot.daemonStartedByRun = !previousDaemonLive || state.pid !== previousDaemon?.pid;
   } catch (error) {
     logger.warn('[proxy] Credential-less connect failed', ...sanitizeLogArgs({ error: error instanceof Error ? error.message : String(error) }));
+    if (error instanceof DaemonStartTimeoutError && error.pid !== undefined) {
+      snapshot.timedOutPid = error.pid;
+    }
     const exitCode = error instanceof DaemonStartTimeoutError ? EXIT_CODE_DAEMON_SLOW_START : 1;
     return failAndRollback(
       error instanceof ConfigurationError ? error.message : `the ingest daemon was not started: ${error instanceof Error ? error.message : String(error)}`,

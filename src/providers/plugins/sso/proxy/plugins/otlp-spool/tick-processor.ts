@@ -40,7 +40,7 @@ import { isPreEpoch, readOrCreateEpoch, sessionBirthMs } from './epoch.js';
 import { classifySession, resolveSessionEndpoint, sessionPolicyState, type AnalyticsEndpoint } from './classification.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { publicationMode } from './publication-mode.js';
-import { applyRefusals } from './consent-refusal.js';
+import { applyIngestSegmentRefusals, applyRefusals } from './consent-refusal.js';
 import { answerKeyOf } from '@/agents/core/evidence/project-consent.js';
 import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
 import { readStoredDestination, type IngestDestination } from '@/agents/core/analytics-destination/stored-destination.js';
@@ -265,8 +265,13 @@ export async function applyStoredDestinationRefusals(): Promise<number> {
  * receiver's owner on the ingest URL. Never throws.
  */
 export async function applyIngestRefusals(record: IngestDestination, segment: string | undefined): Promise<number> {
+  if (record.consent !== 'no' || !record.project || !segment) return 0;
   try {
-    return await applyRefusals({ owner_hash: RECEIVER_OWNER_HASH, api_identity: apiIdentity(record.ingestUrl) }, segment ? { segment } : {});
+    return await applyIngestSegmentRefusals(
+      { owner_hash: RECEIVER_OWNER_HASH, api_identity: apiIdentity(record.ingestUrl) },
+      record.project,
+      segment
+    );
   } catch {
     return 0;
   }

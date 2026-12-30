@@ -37,7 +37,7 @@ describe('parseIngestHeaders', () => {
     expect(r.reason).not.toContain('s3cr3t');
   });
 
-  it.each(['Cookie', 'set-cookie', 'HOST', 'Content-Length', 'transfer-encoding'])('rejects the forbidden header %s', (name) => {
+  it.each(['Cookie', 'set-cookie', 'HOST', 'Content-Length', 'transfer-encoding', 'Content-Type', 'content-type'])('rejects the forbidden header %s', (name) => {
     const r = parseIngestHeaders([`${name}: x`]);
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.reason).toContain(name);
@@ -71,6 +71,7 @@ describe('validIngestHeaders (the stored form)', () => {
     ['null', null],
     ['a non-string value', { A: 1 }],
     ['a forbidden name', { Cookie: 'x' }],
+    ['a lowercase content-type name', { 'content-type': 'text/plain' }],
     ['a reserved X-CodeMie-* name', { 'X-CodeMie-Client': 'spoofed' }],
     ['a lowercase reserved x-codemie-* name', { 'x-codemie-project': 'spoofed' }],
     ['a bad name', { 'A B': 'x' }],

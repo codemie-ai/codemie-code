@@ -357,17 +357,6 @@ async function settleReductionLocked(sessionId: string, status: SessionStatus, l
 }
 
 /**
- * Settles an undecided reduction decision now, without a hook, as an expired wait does (fail-closed). For a destination
- * that tracks every session, whose sessions may have no hook at all. Mutates and persists `status` only when it settled
- * something; true then. A session a hook already decided or scanned is left alone. Caller holds the session lock.
- */
-export async function settleReductionNowLocked(sessionId: string, status: SessionStatus): Promise<boolean> {
-  if (status.reduction || status.projectScanned || status.reductionSettled) return false;
-  await settleReductionLocked(sessionId, status, 'the destination tracks every session: reduction decision settled without a hook');
-  return true;
-}
-
-/**
  * Fits the offsets a status keeps into a rewritten stream (the end of a failing range, the size at the last SessionEnd) to
  * its new end: line ends inside the tail did not move, so only an offset at the old end `from`, or past the new end `to`,
  * changes. Left as it was, a retention expiry would put the cursor past the file.

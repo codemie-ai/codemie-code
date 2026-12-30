@@ -445,4 +445,61 @@ describe('forwarding as an ingest sender', () => {
     expect(ids(again[0].body)).toEqual(ids(first[0].body));
     expect(await readFile(join(base, segment, 's1.hooks.ndjson'), 'utf-8')).toBe(hookLine('s1', 'evt-1'));
   });
+
+  it('replaces any lowercase content-type header from a pre-existing stored record instead of duplicating Content-Type', async () => {
+    const { ingestSender } = await import('../sender.js');
+    const legacyWithLowerCt = ingestSender({
+      ...RECORD,
+      ingestHeaders: { 'content-type': 'text/plain', Authorization: 'Bearer tok' },
+    });
+    await seed('s-ct', legacyWithLowerCt.segment, 'ingest');
+    await tickIngest(legacyWithLowerCt);
+
+    const sent = posts();
+    expect(sent.length).toBeGreaterThan(0);
+    for (const { headers } of sent) {
+      const ctKeys = Object.keys(headers).filter((k) => k.toLowerCase() === 'content-type');
+      expect(ctKeys).toEqual(['Content-Type']);
+      expect(headers['Content-Type']).not.toContain('text/plain');
+    }
+  });
+
+  it('applyIngestRefusals with consent "no" stops and deletes governed ingest sessions in the ingest segment', async () => {
+    const { existsSync } = await import('node:fs');
+    const { ingestSender } = await import('../sender.js');
+    const { applyIngestRefusals } = await import('../tick-processor.js');
+    const { createOrRead, recordKey } = await import('@/agents/core/evidence/record-store.js');
+    const { stopReason } = await import('@/agents/core/evidence/stop-marker.js');
+    const { writeStatus, createStatus } = await import('../session-status.js');
+    const { withSpoolSegment } = await import('../spool-paths.js');
+
+    const record = { ...RECORD, project: 'codeminions', consent: 'no' as const };
+    const sender = ingestSender(record);
+    const seg = sender.segment as string;
+    await seed('s-gov', seg, 'ingest', 'codeminions');
+    const status = createStatus();
+    status.holds = { session: { reason: 'work_consent_required', since: Date.now() } };
+    await withSpoolSegment(seg, () => writeStatus('s-gov', status));
+    const id = sender.identity as { api_identity: string; owner_hash: string };
+    const key = recordKey(id.api_identity, id.owner_hash, 's-gov');
+    await createOrRead(key, {
+      session_id: 's-gov',
+      launch_mode: 'native',
+      routed_via_codemie: false,
+      routing_proof: 'proven',
+      project: 'codeminions',
+      project_source: 'profile',
+      api_identity: id.api_identity,
+      owner_hash: id.owner_hash,
+      funding_route: 'subscription',
+      collection_generation: 0,
+    });
+
+    const removed = await applyIngestRefusals(record, seg);
+
+    expect(removed).toBe(1);
+    expect(await stopReason(key)).toBe('consent_revoked');
+    expect(existsSync(join(base, seg, 's-gov.hooks.ndjson'))).toBe(false);
+    expect(existsSync(join(base, seg, 's-gov.status'))).toBe(false);
+  });
 });

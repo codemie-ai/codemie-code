@@ -13,7 +13,7 @@ import { sanitizeLogArgs } from '@/utils/security.js';
 import { ConfigurationError } from '@/utils/errors.js';
 import { maskOtlpJson } from './otlp-json-masking.js';
 import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
-import { claimSessionDestination } from './otlp-spool/session-destination.js';
+import { claimSegmentDestination, claimSessionDestination } from './otlp-spool/session-destination.js';
 import { appendNativeTelemetry, appendSpool } from './otlp-spool/spool-io.js';
 import { hookEventReduced } from './otlp-spool/session-project.js';
 import { noteJsonRequestSeen, noteProtobufDropped } from './otlp-spool/protobuf-drop.js';
@@ -215,8 +215,12 @@ class SpoolIntake implements OtlpIntake {
       if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
       const configured = await this.parts.ingestDestination();
       if (!configured) throw new ConfigurationError('The background destination is no longer an ingest URL.');
-      const destination = await claimSessionDestination(sessionId, configured);
-      return withSpoolSegment(spoolSegment(destination), fn);
+      // Always spool into the active ingest segment and record its destination inside that segment so resumed sessions
+      // after a login->ingest or ingestA->ingestB switch never land in an older segment this daemon does not walk.
+      return withSpoolSegment(spoolSegment(configured), async () => {
+        await claimSegmentDestination(sessionId, configured);
+        return fn();
+      });
     }
     if (!session) return fn();
     // The id may come from a request body and names a file: one that is not a safe file name is refused here, whatever
