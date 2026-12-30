@@ -96,6 +96,9 @@ const DESKTOP_PREAMBLE_RE = new RegExp(
   `^\\s*(?:(?:<(${DESKTOP_WRAPPER_TAGS})\\b[^>]*>[\\s\\S]*?<\\/\\1>|${DESKTOP_ATTACHED_FOLDER})\\s*)+`,
   'i'
 );
+// With no user text, the source-json block is the first thing left after the preamble strip (which also eats the newline before it).
+// Requiring `{` after the tag keeps a user's own mention of it.
+const DESKTOP_LEADING_SOURCE_JSON_RE = /^\s*<app_user_message_source_json>\s*\{[\s\S]*$/i;
 const DESKTOP_APP_TAIL_RE = /\n[ \t]*<(?:app_user_message_source_json|canvas-context)(?![\w-])[\s\S]*$/i;
 // A trailing block may not contain another opening of its own tag, so a mid-text mention cannot swallow the user's text.
 const DESKTOP_TRAILER_RE = new RegExp(
@@ -107,6 +110,7 @@ const DESKTOP_TRAILER_RE = new RegExp(
 export function stripDesktopWrappers(text: string): string {
   return text
     .replace(DESKTOP_PREAMBLE_RE, '')
+    .replace(DESKTOP_LEADING_SOURCE_JSON_RE, '')
     .replace(DESKTOP_APP_TAIL_RE, '')
     .replace(DESKTOP_TRAILER_RE, '')
     .trim();

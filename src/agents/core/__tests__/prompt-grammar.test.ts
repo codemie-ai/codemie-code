@@ -141,6 +141,23 @@ describe('stripDesktopWrappers', () => {
       expect(stripDesktopWrappers('<copilot_tauri_workspace>x</copilot_tauri_workspace>\nAttached folder: /a\n')).toBe('');
     });
 
+    it.each([
+      ['a folder line, then the source-json block and its text', `Attached folder: /Users/dev/proj\n${sourceJson}\n${sourceSentence}`],
+      ['a copilot_* block, then the source-json block and its text', `<copilot_tauri_workspace>x</copilot_tauri_workspace>\n${sourceJson}\n${sourceSentence}`],
+      ['a folder line, a copilot_* block, then the source-json block', `Attached folder: ~/proj\n<copilot_artifacts>x</copilot_artifacts>\n${sourceJson}\n${sourceSentence}`],
+      ['the source-json block and its text alone', `${sourceJson}\n${sourceSentence}`],
+      ['an unclosed source-json block alone', '<app_user_message_source_json>{"source":"us'],
+      ['a CRLF-separated folder line and source-json block', `Attached folder: /a\r\n${sourceJson}\r\n${sourceSentence}`],
+    ])('returns an empty string for %s', (_name, input) => {
+      expect(stripDesktopWrappers(input)).toBe('');
+    });
+
+    it('keeps a user mention of the source-json tag that has no JSON after it', () => {
+      const input = '<app_user_message_source_json> why is this emitted?';
+      expect(stripDesktopWrappers(input)).toBe(input);
+      expect(stripDesktopWrappers(`Attached folder: /a\n${input}`)).toBe(input);
+    });
+
     it('leaves a prompt without any desktop context unchanged', () => {
       expect(stripDesktopWrappers('  Fix the bug  ')).toBe('Fix the bug');
     });
