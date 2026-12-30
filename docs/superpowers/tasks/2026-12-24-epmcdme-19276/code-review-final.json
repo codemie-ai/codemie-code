@@ -1,0 +1,229 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User checked the CR-002 fix diff and approved"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User chose fix CR-002 only; the other six are fix-later"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User checked the CR-002 fix diff and approved"
+    }
+  ],
+  "reviewed_head": "94e0a842bc034ef858a603302ff6dc44467a5bd8",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Both lenses of the compact profile ran and no blocking finding survived: AC1, AC2, AC3 and AC5 pass by reading, and AC4 awaits a live comparison in Stage 7. All 7 findings are advisory (0 deferred, 0 dismissed); three of them are limits the plan states. Confidence is medium because most of their triggers depend on audit.jsonl shapes that no available sample can confirm.",
+  "confidence": "medium",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 336,
+      "title": "Incomplete 1-hour count charged at 5-minute rate",
+      "problem": "sdkUsageSnapshot takes the 1-hour cache writes only from cacheCreationEphemeral1hInputTokens. When that count is missing or lower than the real 1-hour writes, the difference is treated as 5-minute writes, even if the assistant lines carry the split.",
+      "impact": "Cost is too low for the unattributed writes. Trigger: a session run partly on an older Claude version that did not record the split. Reachability unconfirmed: no sample file shows it.",
+      "recommendation": "Take the larger of the rollup's 1-hour count and the 1-hour writes summed from the deduplicated assistant lines, capped at the total cache writes.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 364,
+      "title": "Date suffix mismatch loses the regional price",
+      "problem": "comparableModelName strips provider prefixes and [1m] but not a snapshot date. A rollup key claude-haiku-4-5-20251001 does not match an assistant line's claude-haiku-4-5, or the reverse, so the backend id is not found.",
+      "impact": "That model's regional usage is charged the global price, about 10% too low. Trigger: the two names differ only by the date. Reachability unconfirmed: no sample shows the names differing.",
+      "recommendation": "Try an exact match first, then compare both names without a trailing -YYYYMMDD, and add a unit test.",
+      "status": "fixed",
+      "fix": {
+        "change": "findBackendId tries the exact comparable name, then a name differing only by a -YYYYMMDD date on one side",
+        "test": "usage-readers.test.ts: 'with a snapshot date in the model name'"
+      },
+      "disposition": {
+        "rationale": "User chose to fix it: Claude Desktop offers claude-haiku-4-5 while replies name the dated model",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 398,
+      "title": "Mixed backends priced under one id",
+      "problem": "When one model was served by several backends, all its usage is priced under the id with the most distinct requests. A tie goes to the id read last, with sub-agent transcripts read after the main one. Requests without the header are not counted in the vote.",
+      "impact": "Cost is off by at most the regional premium on the minority share. Trigger: one session's model routed to both a regional and a global backend. The approved plan states this limit.",
+      "recommendation": "If mixed routing turns out to be common, split the rollup usage across backend ids in proportion to their assistant-line usage.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 422,
+      "title": "Backend id without a price row becomes unpriced",
+      "problem": "addSegment always replaces the rollup key with the backend id and does not check that the id has a price. resolvePrice falls back to the plain model for known prefixes (Bedrock, azure, vertex_ai, anthropic), but not for an unknown prefix or a custom alias.",
+      "impact": "A model that was priced under its plain name is reported as unpriced at $0. Trigger: x-litellm-model-name holds an alias or prefix the price lookup does not know. The report does name the model as unpriced.",
+      "recommendation": "Use the backend id only when resolvePrice finds a row for it; otherwise keep the rollup's own key.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 434,
+      "title": "Missing model counts other models twice",
+      "problem": "isSdkTotalReset reports a reset for the whole snapshot when any single model is missing or dropped. If one model is missing from a rollup while another keeps growing, the whole previous snapshot is added again.",
+      "impact": "The still-growing model's earlier tokens are counted twice. Reachability unconfirmed: a true running total never loses a model, and no sample or documented case shows a partial rollup.",
+      "recommendation": "Once a real multi-turn audit.jsonl is available, check whether partial rollups occur; if they do, detect resets per model and carry a missing model forward.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 434,
+      "title": "Reset with higher totals goes undetected",
+      "problem": "A reset is detected only when a count drops. If the first result after a reset is already higher than the previous one in every count, it is read as a continuation.",
+      "impact": "All usage before the reset is missing from tokens and cost. Trigger: a mid-session /clear after a short turn, followed by a turn larger in all four counts. The approved plan states this limit.",
+      "recommendation": "If the file carries a marker for a restarted session, such as a new init line, use it as a second reset signal.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/analytics/cost/usage-readers.ts",
+      "line": 434,
+      "title": "Small dip counts as a full reset",
+      "problem": "Any drop in one count is treated as a restart from zero, so the whole previous snapshot is added even when the total only fell back slightly.",
+      "impact": "Nearly all earlier usage is counted twice. Trigger: a session resumes from saved totals slightly older than its last result line. The approved plan states this limit, and no sample shows it happening.",
+      "recommendation": "Tell a restart from a small step back, for example by comparing how far the total fell, and keep the higher totals for a small dip.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "story-ac",
+      "item": "AC1: A Cowork session with several turns shows each turn's tokens once",
+      "status": "pass",
+      "notes": "The last modelUsage total is kept; earlier totals are added only on a detected reset. The ticket's two results give 3,527 / 408 / 167,050 / 19,349."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: 1-hour and 5-minute cache writes are charged at their own prices",
+      "status": "pass",
+      "notes": "sdkUsageSnapshot reads cacheCreationEphemeral1hInputTokens; costBreakdown prices it at the 1-hour rate and the rest at the 5-minute rate."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: A session served by bedrock/eu.… models is charged the regional price",
+      "status": "pass",
+      "notes": "Rollup keys are renamed to x-litellm-model-name, which resolves to the eu.anthropic price row."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: For the same Cowork session, the local report and CLI Analytics show the same cost (background requests excluded)",
+      "status": "pending-stage-7",
+      "notes": "The ticket's figures give $0.1157585, equal to CLI Analytics; a comparison on a live session is still to be done."
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: A unit test covers a file with two or more result lines and a 1-hour cache write",
+      "status": "pass",
+      "notes": "Covered in usage-readers.test.ts and cost-enricher.test.ts; not executed in this review."
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit is not part of the compact profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit is not part of the compact profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit is not part of the compact profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Both lenses of the compact profile ran and no blocking finding survived: AC1, AC2, AC3 and AC5 pass by reading, and AC4 awaits a live comparison in Stage 7. All 7 findings are advisory (0 deferred, 0 dismissed); three of them are limits the plan states. Confidence is medium because most of their triggers depend on audit.jsonl shapes that no available sample can confirm.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

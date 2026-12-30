@@ -37,6 +37,11 @@ describe('normalizeModelName', () => {
     );
   });
 
+  it('strips a Bedrock version without a revision', () => {
+    expect(normalizeModelName('bedrock/eu.anthropic.claude-opus-4-6-v1')).toBe('claude-opus-4-6');
+    expect(normalizeModelName('anthropic.claude-opus-4-6-v1')).toBe('claude-opus-4-6');
+  });
+
   it('strips the Kimi Code vendor prefix', () => {
     expect(normalizeModelName('kimi-code/kimi-for-coding')).toBe('kimi-for-coding');
     expect(normalizeModelName('kimi-code/kimi-k2')).toBe('kimi-k2');

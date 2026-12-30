@@ -43,14 +43,15 @@ export function normalizeModelName(modelName: string): string {
   // data) — and with or without AWS's own `-v1:0` inference-profile version suffix. The
   // suffix is optional because Switchyard's own Bedrock aliases (e.g.
   // `bedrock/us.anthropic.claude-sonnet-5`, seen on a "capable"-tier routed turn) carry no
-  // version at all, unlike a native AWS SDK Bedrock id.
+  // version at all, unlike a native AWS SDK Bedrock id. Its `:0` revision is optional too:
+  // AWS names some models without one (`anthropic.claude-opus-4-6-v1`).
   // Formats:
   // - converse/region.provider.model-v1:0
   // - region.provider.model-v1:0
   // - bedrock/region.provider.model
   // - bedrock/converse/region.provider.model-v1:0
   // Make region segment optional to match bare Bedrock ids like anthropic.claude-haiku-4-5-20251001-v1:0
-  const bedrockMatch = modelName.match(/^(?:bedrock\/)?(?:converse\/)?(?:[a-z0-9-]+\.)?anthropic\.(claude-[a-z0-9-]+?)(?:-v\d+:\d+)?$/);
+  const bedrockMatch = modelName.match(/^(?:bedrock\/)?(?:converse\/)?(?:[a-z0-9-]+\.)?anthropic\.(claude-[a-z0-9-]+?)(?:-v\d+(?::\d+)?)?$/);
   if (bedrockMatch) {
     return bedrockMatch[1]; // Returns: claude-haiku-4-5-20251001
   }
