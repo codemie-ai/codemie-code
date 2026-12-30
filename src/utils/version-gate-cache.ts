@@ -7,8 +7,8 @@
  * below-floor runtime offline — without a server endpoint and without waiting for another 426.
  *
  * KISS: one small JSON file in the CodeMie home; best-effort in both directions (a cache that
- * cannot be written or read never changes proxy behaviour or doctor's verdict beyond falling
- * back to the embedded floor).
+ * cannot be written or read never changes proxy behaviour; doctor reports the floor as unknown
+ * and passes rather than guessing one).
  */
 
 import fs from 'fs/promises';
