@@ -16,6 +16,9 @@ vi.mock('../../core/BaseAgentAdapter.js', () => ({
   },
 }));
 
+const { resolveOpenCodeResume } = vi.hoisted(() => ({ resolveOpenCodeResume: vi.fn() }));
+vi.mock('../opencode/opencode.resume-resolver.js', () => ({ resolveOpenCodeResume }));
+
 // Mock binary resolution
 vi.mock('../codemie-code-binary.js', () => ({
   resolveCodemieOpenCodeBinary: vi.fn(() => '/mock/bin/codemie'),
@@ -270,11 +273,97 @@ describe('CodeMieCodePlugin', () => {
     });
   });
 
+  describe('resolveResumeOwnership', () => {
+    const input = { resumeId: 'ses_abc', cwd: '/w', env: {}, viaResumeFlag: true };
+
+    it('a plain native --session launch passes through without the resolver', async () => {
+      resolveOpenCodeResume.mockClear();
+      expect(await plugin.resolveResumeOwnership({ ...input, viaResumeFlag: false })).toEqual({ supported: false });
+      expect(resolveOpenCodeResume).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['ses_ id', 'ses_abc'],
+      ['unknown id', 'nope'],
+      ['CodeMie id', 'b7e2c1d0-1111-4222-8333-444455556666'],
+    ])('delegates a %s to the shared resolver with the agent name and storage path', async (_label, resumeId) => {
+      const result = { supported: true, owned: true, nativeResumeId: 'ses_abc' };
+      resolveOpenCodeResume.mockResolvedValue(result);
+
+      expect(await plugin.resolveResumeOwnership({ ...input, resumeId })).toBe(result);
+      expect(resolveOpenCodeResume).toHaveBeenCalledWith({
+        resumeId,
+        agentName: 'codemie-code',
+        storagePath: '/mock/.codemie/opencode-storage/opencode/storage',
+      });
+    });
+  });
+
   describe('getExtensionInstaller', () => {
     it('returns undefined', () => {
       const installer = plugin.getExtensionInstaller();
       expect(installer).toBeUndefined();
     });
+  });
+});
+
+describe('CodeMieCodePluginMetadata enrichArgs --resume', () => {
+  const enrich = (args: string[]): string[] =>
+    CodeMieCodePluginMetadata.lifecycle!.enrichArgs!(args, {} as never);
+
+  it('emits the top-level -s form when only --resume is given', () => {
+    expect(enrich(['--resume', 'ses_abc'])).toEqual(['-s', 'ses_abc']);
+  });
+
+  it('keeps pure flags after -s', () => {
+    expect(enrich(['--resume', 'ses_abc', '--debug'])).toEqual(['-s', 'ses_abc', '--debug']);
+  });
+
+  it('wraps --resume with --task as run --session <id> <task>', () => {
+    expect(enrich(['--resume', 'ses_abc', '--task', 'fix it'])).toEqual(['run', '--session', 'ses_abc', 'fix it']);
+  });
+
+  it('wraps --resume with a bare message as run --session <id> <message>', () => {
+    expect(enrich(['hello', '--resume', 'ses_abc'])).toEqual(['run', '--session', 'ses_abc', 'hello']);
+  });
+
+  it('puts --session after an explicit run subcommand and never forwards --resume', () => {
+    expect(enrich(['run', 'hello', '--resume', 'ses_abc'])).toEqual(['run', '--session', 'ses_abc', 'hello']);
+  });
+
+  it('leaves other owned subcommands untouched', () => {
+    expect(enrich(['chat', '--resume', 'ses_abc'])).toEqual(['chat', '--resume', 'ses_abc']);
+  });
+
+  it('keeps -s for a flag value that is not a message (--model foo)', () => {
+    expect(enrich(['--resume', 'ses_x', '--model', 'foo'])).toEqual(['-s', 'ses_x', '--model', 'foo']);
+  });
+
+  it('does not count a dangling --task without a value as a message', () => {
+    expect(enrich(['--resume', 'ses_x', '--task'])).toEqual(['-s', 'ses_x', '--task']);
+  });
+
+  it('takes the id from --resume=<id>', () => {
+    expect(enrich(['--resume=ses_x'])).toEqual(['-s', 'ses_x']);
+  });
+
+  it('does not take a following flag as the --resume id', () => {
+    expect(enrich(['--resume', '--debug'])).not.toContain('-s');
+    expect(enrich(['--resume', '--debug'])).toContain('--debug');
+  });
+
+  it('lets --resume win over an existing --session pair, with one --session in argv', () => {
+    const out = enrich(['--session', 'ses_old', '--resume', 'ses_new', 'hello']);
+    expect(out).toEqual(['run', '--session', 'ses_new', 'hello']);
+    expect(out.filter((a) => a === '--session')).toHaveLength(1);
+  });
+
+  it('drops an existing --session=<v> form too', () => {
+    expect(enrich(['--session=ses_old', '--resume', 'ses_new'])).toEqual(['-s', 'ses_new']);
+  });
+
+  it('leaves a plain --session without --resume unchanged', () => {
+    expect(enrich(['--session', 'ses_abc'])).toEqual(['run', '--session', 'ses_abc']);
   });
 });
 

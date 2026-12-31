@@ -553,6 +553,7 @@ export class AgentCLI {
               resumeId,
               cwd: process.cwd(),
               env: process.env,
+              viaResumeFlag: Boolean(options.resume),
             });
           } catch (error) {
             logger.debug('[AgentCLI] Resume ownership resolver failed; proceeding without validation', {
@@ -560,6 +561,11 @@ export class AgentCLI {
               resumeId,
               error: error instanceof Error ? error.message : String(error),
             });
+          }
+
+          if (ownership?.failure) {
+            console.error(chalk.red(`\n✗ ${ownership.failure}\n`));
+            process.exit(1);
           }
 
           const isExternal = ownership?.supported === true && ownership.owned === false;

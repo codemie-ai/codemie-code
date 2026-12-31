@@ -1,0 +1,118 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18529-opencode-session-resume",
+  "head": "4612e14aeead3cd916422fb4685d0da4ace29270",
+  "runner": "npm",
+  "started_at": "2026-12-21T14:20:00Z",
+  "completed_at": "2026-12-21T14:28:00Z",
+  "status": "BLOCKED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3239,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 22796,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8599,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10006,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 148159,
+      "command": "npx vitest run --project unit --maxWorkers=4",
+      "exit_code": 0
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "FAIL",
+      "duration_ms": 78659,
+      "command": "npx vitest run --project cli",
+      "exit_code": 1,
+      "notes": "2 failed: cli-startup-update-relaunch AC4 (exit 1 vs 0); completion/documented-setup bash (_python_argcomplete_global expected). Likely environment (WSL) related; unverified vs main."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 225,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "HEAD~1..HEAD only"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "npm run validate:secrets",
+      "exit_code": null,
+      "notes": "Docker daemon not running; start Docker to run locally. CI runs it unconditionally."
+    },
+    {
+      "id": "pre-commit-aggregate",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npm run check:pre-commit",
+      "exit_code": null,
+      "notes": "covered by lint + typecheck gates"
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npm run ci",
+      "exit_code": null,
+      "notes": "covered by individual gates"
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "npx lint-staged",
+      "exit_code": null,
+      "notes": "needs staged files; lint gate covers"
+    },
+    {
+      "id": "windows-tests",
+      "source": "ci",
+      "status": "N/A",
+      "duration_ms": 0,
+      "command": "vitest on windows-latest",
+      "exit_code": null,
+      "notes": "needs Windows runner; only CI can settle"
+    }
+  ],
+  "failures": {
+    "integration": "- Checking OpenAI Codex CLI...\n- Checking Repository & Workflows...\n- Checking SpecKit...\n- Checking BMAD Method...\n- Checking Codebase Memory MCP...\n- Checking CodeGraph...\n- Checking Graphify...\n- Checking Proxy...\n \u276f |cli| tests/integration/cli-startup-update-relaunch.test.ts (8 tests | 1 failed) 35035ms\n       \u00d7 update exits 0 and installs once (AC4) 2814ms\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af Failed Tests 2 \u23af\u23af\u23af\u23af\u23af\u23af\u23af\n\n FAIL  |cli| tests/integration/cli-startup-update-relaunch.test.ts > startup auto-update relaunch > payload that adds an export to a module the launcher already loaded > update exits 0 and installs once (AC4)\nAssertionError: expected 1 to be +0 // Object.is equality\n\n- Expected\n+ Received\n\n- 0\n+ 1\n\n \u276f tests/integration/cli-startup-update-relaunch.test.ts:69:24\n     67|\n     68|       expectNoStaleModuleCrash(res);\n     69|       expect(res.code).toBe(0);\n       |                        ^\n     70|       expect(fixture.installCount()).toBe(1);\n     71|     });\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[1/2]\u23af\n\n FAIL  |cli| tests/integration/completion/documented-setup.test.ts > documented bash completion setup > a new shell loads the file on first completion and completes codemie <Tab>, codemie --<Tab> and codemie completion <Tab>\nAssertionError: expected [ '_comp_complete_load', \u2026(1) ] to include '_python_argcomplete_global'\n \u276f tests/integration/completion/documented-setup.test.ts:234:59\n    232|     );\n    233|     expect(out.get('before')).toBe('');\n    234|     expect(['_comp_complete_load', '_completion_loader']).toContain(ou\u2026\n       |                                                           ^\n    235|     expect(out.get('after')).toBe('complete -F _codemie codemie');\n    236|     expect(out.get('words')?.split(',')).toEqual(expect.arrayContainin\u2026\n\n\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af\u23af[2/2]\u23af\n\n\n Test Files  2 failed | 84 passed | 4 skipped (90)\n      Tests  2 failed | 761 passed | 59 skipped (822)\n   Start at  14:26:41\n   Duration  78.23s (transform 43.94s, setup 1.49s, import 84.89s, tests 771.97s, environment 15ms)\n\n"
+  }
+}

@@ -1,0 +1,29 @@
+{
+  "schema": 1,
+  "task": "Make --resume in codemie-code and opencode accept the banner CodeMie session id and a native OpenCode ses_* id, resolve it to the OpenCode session, error clearly on unknown id, with unit tests.",
+  "generated": "2026-12-18T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 3, "label": "M" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 3, "label": "M" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 2, "label": "S" }
+  },
+  "total": 16,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "technical_risk", "reason": "Closest pattern is the claude/agy resolveResumeOwnership hook over session-ownership.resolveResumeSession, but it is unverified that session records hold a ses_* id in correlation.agentSessionId for codemie-code runs (placeholder in ensure-session, multiple ses ids per run); the OpenCode DB may need querying. The unknown-id error also changes the current pass-through behaviour of the shared AgentCLI hook. The -s vs --silent collision limits which flag may be emitted." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

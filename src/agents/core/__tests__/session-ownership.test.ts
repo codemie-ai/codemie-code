@@ -6,6 +6,7 @@ import {
   scanSessionsForClaudeId,
   resolveClaudeResumeSession,
   resolveResumeSession,
+  matchCodemieRecords,
 } from '../session/session-ownership.js';
 
 const TMP = join(tmpdir(), `codemie-ownership-test-${process.pid}`);
@@ -248,5 +249,25 @@ describe('resolveResumeSession', () => {
 
     expect(resolveResumeSession('conv-1', isAgy, TMP).owned).toBe(true);
     expect(resolveClaudeResumeSession('conv-1', TMP).owned).toBe(false);
+  });
+});
+
+describe('matchCodemieRecords', () => {
+  it('prefers the exact displayed-id record over a newer one', () => {
+    const records = [
+      { fileName: 'abc.json', record: { sessionId: 'abc' }, mtimeMs: 1 },
+      { fileName: 'abc-2.json', record: { sessionId: 'abc' }, mtimeMs: 9 },
+    ];
+    const match = matchCodemieRecords(records, 'abc');
+    expect(match?.loaded.fileName).toBe('abc.json');
+    expect(match?.owned).toBe(true);
+  });
+
+  it('marks external-resume records as not owned and returns undefined when none match', () => {
+    const records = [
+      { fileName: 'x.json', record: { sessionId: 'x', origin: 'external-resume' }, mtimeMs: 1 },
+    ];
+    expect(matchCodemieRecords(records, 'x')?.owned).toBe(false);
+    expect(matchCodemieRecords(records, 'nope')).toBeUndefined();
   });
 });

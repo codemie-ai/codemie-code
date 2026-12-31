@@ -25,6 +25,7 @@ import type {
   OpenCodeAssistantMessage,
   OpenCodePart,
 } from './opencode-message-types.js';
+import { queryDbViaNativeStrict, inlineParams, type SqlParam } from './opencode.sqlite-strict.js';
 import { V2_CONVERSATION_TYPES, messageFromV2Row, partsFromV2Row, type V2MessageRow } from './opencode.storage-v2.js';
 
 /**
@@ -60,9 +61,6 @@ export function getDbPathFromStorage(storagePath: string): string | null {
   return existsSync(dbPath) ? dbPath : null;
 }
 
-/** Values accepted as bound SQL parameters. */
-type SqlParam = string | number;
-
 /**
  * Execute a read-only SQLite query using Node.js native node:sqlite (Node.js 22.5+).
  *
@@ -79,29 +77,10 @@ async function queryDbViaNative<T>(
   params: SqlParam[]
 ): Promise<T[] | null> {
   try {
-    const { DatabaseSync } = await import('node:sqlite');
-    const db = new DatabaseSync(dbPath, { open: true, readOnly: true });
-    try {
-      const stmt = db.prepare(sql);
-      return stmt.all(...params) as unknown as T[];
-    } finally {
-      db.close();
-    }
+    return await queryDbViaNativeStrict<T>(dbPath, sql, params);
   } catch {
     return null;
   }
-}
-
-/**
- * Inline bound parameters into a SQL string for the sqlite3 CLI fallback,
- * which has no parameter-binding interface.
- */
-function inlineParams(sql: string, params: SqlParam[]): string {
-  let index = 0;
-  return sql.replace(/\?/g, () => {
-    const value = params[index++];
-    return typeof value === 'number' ? String(value) : `'${escapeSqlString(String(value))}'`;
-  });
 }
 
 /**
@@ -151,9 +130,9 @@ async function queryDb<T>(dbPath: string, sql: string, params: SqlParam[] = []):
  * v1 (the built-in codemie-code agent) writes `session` / `message` / `part`. A database upgraded
  * from v1 keeps its old tables with stale rows, so v2 wins whenever its tables exist.
  */
-type StorageSchema = 'v1' | 'v2';
+export type StorageSchema = 'v1' | 'v2';
 
-const SCHEMA_TABLES: Record<StorageSchema, { session: string; message: string }> = {
+export const SCHEMA_TABLES: Record<StorageSchema, { session: string; message: string }> = {
   v1: { session: 'session', message: 'message' },
   v2: { session: 'session_v2', message: 'session_message' },
 };
@@ -291,14 +270,6 @@ export async function readSessionIdsWithMessages(
     [...sessionIds, window.since, ...(window.until === undefined ? [] : [window.until])]
   );
   return new Set(rows.map((row) => row.session_id));
-}
-
-/**
- * Escape a string for safe use in SQL single-quoted literals.
- * Only needed for the sqlite3 CLI fallback, which cannot bind parameters.
- */
-function escapeSqlString(value: string): string {
-  return value.replace(/'/g, "''");
 }
 
 /**

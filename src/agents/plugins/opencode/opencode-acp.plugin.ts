@@ -1,4 +1,4 @@
-import type { AgentMetadata } from '../../core/types.js';
+import type { AgentMetadata, ResumeOwnershipResult } from '../../core/types.js';
 import { OpenCodePlugin, OpenCodePluginMetadata } from './opencode.plugin.js';
 
 /**
@@ -72,5 +72,10 @@ export class OpenCodeAcpPlugin extends OpenCodePlugin {
     super();
     // Override metadata with ACP-specific values
     (this as any).metadata = OpenCodeAcpPluginMetadata;
+  }
+
+  /** ACP clients drive sessions themselves: no `--resume` ownership or id mapping. */
+  async resolveResumeOwnership(): Promise<ResumeOwnershipResult> {
+    return { supported: false };
   }
 }

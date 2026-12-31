@@ -758,6 +758,8 @@ export interface ResumeOwnershipInput {
   resumeId: string;
   cwd: string;
   env: NodeJS.ProcessEnv;
+  /** True when the id came from the wrapper's `--resume` flag, false for an agent-native form such as `--session`. */
+  viaResumeFlag?: boolean;
 }
 
 export interface ResumeOwnershipResult {
@@ -770,6 +772,8 @@ export interface ResumeOwnershipResult {
   nativeResumeId?: string;
   fallbackResumeCommand?: string;
   auditData?: Record<string, unknown>;
+  /** Message to print before exiting 1: the id cannot be resumed (no prompt, no launch). */
+  failure?: string;
 }
 
 export enum AgentAdapterType {

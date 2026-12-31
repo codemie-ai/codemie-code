@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "generated": "2026-12-21T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 16,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "AgentCLI, session-ownership, new OpenCode resume resolver, storage probe, strict sqlite helper, codemie-code/opencode/opencode-acp plugins, shared ResumeOwnershipResult type; single subsystem (agents), new resolver abstraction." },
+    { "dimension": "technical_risk", "reason": "No exact precedent for strict (failure-distinguishing) reads of OpenCode sqlite/JSON storage; node:sqlite with sqlite3 CLI fallback needing param inlining/escaping; id lookup with bound parameters; multi-candidate ranking. Non-critical path, read-only, easy rollback." },
+    { "dimension": "file_change_estimate", "reason": "16 files changed per diffstat (7 source modified/new, 6+ test files, ~1009 insertions), mapping to XXL by count though most are tests and changes are localized under src/agents." }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

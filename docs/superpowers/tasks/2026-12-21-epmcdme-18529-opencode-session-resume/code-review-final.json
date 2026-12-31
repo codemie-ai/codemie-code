@@ -1,0 +1,468 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved CR-001..CR-005; CR-006..CR-012 deferred by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-001..005 and CR-011 (recency-scoped); defer CR-006..010, CR-012"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved CR-001..CR-005; CR-006..CR-012 deferred by user"
+    }
+  ],
+  "reviewed_head": "4612e14aeead3cd916422fb4685d0da4ace29270",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "All 4 blocking findings (CR-001..CR-004) verified resolved at HEAD from current source; advisory CR-005 also resolved. Targeted verifier only; no new findings discovered, CR-006..CR-012 deferred and not rechecked.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [
+    "public-api",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 4,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/core/AgentCLI.ts",
+      "line": 527,
+      "title": "Plain --session now triggers resume resolver",
+      "problem": "When --resume is absent, extractNativeResumeId (codemie-code: --session; opencode: --session/-s) feeds nativeResumeId, so resolveResumeOwnership now runs for a plain --session <ses_*> launch. Spec NG6 says plain --session keeps today's behaviour. Read at AgentCLI.ts:526-568 and both plugins' extractNativeResumeId.",
+      "impact": "A ses_ id absent from records and storage now exits 1 with 'No session found' (was pass-through); a storage-only id now shows the external-resume prompt and blocks ingestion. Previously working launches regress. No test covers this path.",
+      "recommendation": "Skip the resolver for native --session/-s ids (no options.resume) on codemie-code and opencode, or treat not-found as unsupported there. Add a test for plain --session.",
+      "status": "resolved",
+      "check_notes": "AgentCLI.ts:556 passes viaResumeFlag; both plugins return supported:false when absent",
+      "fix": {
+        "change": "AgentCLI passes viaResumeFlag; codemie-code and opencode plugins skip the resolver (supported:false) for native --session/-s",
+        "test": "codemie-code-plugin.test.ts, opencode-session-flag.test.ts plain --session cases"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/codemie-code.plugin.ts",
+      "line": 89,
+      "title": "Flag value counted as message in enrichResumeArgs",
+      "problem": "hasMessage is rest.includes('--task') || rest.some(arg => !arg.startsWith('-')). The value of any flag (e.g. --model foo) counts as a message, and a valueless trailing --task counts too. Tests cover only valueless flags.",
+      "impact": "'--resume ses_x --model foo' becomes 'run --session ses_x --model foo' (no message) instead of '-s ses_x --model foo' (TUI); a dangling --task is passed to run. Realistic path for users combining --resume with --model.",
+      "recommendation": "Detect a message only from positionals (skipping values of value-taking flags) or a --task with a following value; add tests with --model.",
+      "status": "resolved",
+      "check_notes": "hasMessageArg skips flag values; dangling --task not a message (codemie-code.plugin.ts:84)",
+      "fix": {
+        "change": "hasMessageArg ignores flag values; dangling --task not a message",
+        "test": "codemie-code-plugin.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/opencode/opencode.resume-resolver.ts",
+      "line": 119,
+      "title": "Record without ses_ ids chosen over sibling generation",
+      "problem": "matchCodemieRecords ranks matching records by usableNativeId (correlation.agentSessionId), unrelated to the sync.conversations ses_ ids the resolver needs. When several generation records share a sessionId and the winner has no ses_ candidates, resolveCodemieId fails although a sibling has them.",
+      "impact": "Spurious 'no recorded OpenCode session id' failure, or wrong generation resumed. Trigger needs multiple generation records for one CodeMie id (the matcher comments say they exist); reachability partly confirmed from session-ownership.ts:75-85.",
+      "recommendation": "Rank matches by presence of ses_ candidates in the OpenCode resolver (filter records with candidatesOf(record).length > 0 before picking); fail only when none has any.",
+      "status": "resolved",
+      "check_notes": "resolveCodemieId ranks only records with ses_ candidates (resolver:121-125)",
+      "fix": {
+        "change": "resolveCodemieId ranks only records with ses_ candidates",
+        "test": "opencode.resume-resolver.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/plugins/opencode/opencode.sqlite-reader.ts",
+      "line": 504,
+      "title": "sqlite-reader.ts exceeds 500-line limit",
+      "problem": "code-quality.md says files should be under 500 lines; this change added queryDbStrict, queryDbViaNativeStrict and exports, taking the file from 461 to 504 lines.",
+      "impact": "Documented code-quality limit exceeded by the change; code-quality is a blocking standard.",
+      "recommendation": "Move queryDbStrict and queryDbViaNativeStrict, or the schema table constants, into a small sibling module so the file is under 500 lines.",
+      "status": "resolved",
+      "check_notes": "sqlite-reader.ts now 432 lines; strict helpers in opencode.sqlite-strict.ts (79)",
+      "fix": {
+        "change": "strict query helpers moved to opencode.sqlite-strict.ts; reader now 432 lines",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/codemie-code.plugin.ts",
+      "line": 72,
+      "title": "takeResumeId misses --resume= and flag-as-id forms",
+      "problem": "takeResumeId matches only the separate-token '--resume <id>'; '--resume=<id>' is forwarded raw, '--resume --debug' takes --debug as the id, and '--session' plus '--resume' yields a duplicate --session.",
+      "impact": "Narrow trigger: AgentCLI/Commander normally consumes --resume first, so args rarely arrive in these forms; reachability unconfirmed.",
+      "recommendation": "Match /^--resume=/ and reject a next token starting with '-'; avoid emitting a second --session.",
+      "status": "resolved",
+      "check_notes": "takeResumeId handles --resume= and rejects dash-prefixed next token",
+      "disposition": {
+        "rationale": "user chose: same takeResumeId/enrichResumeArgs block and test file as CR-002; handle --resume=<id>, reject a next token starting with '-', and never emit a second --session; keep NG6 for plain --session",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.resume-resolver.ts",
+      "line": 134,
+      "title": "Silent fallback when probe fails on multi-candidate",
+      "problem": "With several candidates and a probe state of unreadable or absent, updated is undefined and pickCandidate falls back to conversationId or the greater id string, logging nothing.",
+      "impact": "May resume an older session without telling the user; only when storage is unreadable or the session rows are gone. Workaround: pass the ses_ id directly.",
+      "recommendation": "Log (debug at least) the fallback, and consider surfacing a warning.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.resume-resolver.ts",
+      "line": 136,
+      "title": "Single candidate never probed against storage",
+      "problem": "A single candidate is returned without any storage check, by spec ('single candidate no storage read'). A deleted or nonexistent OpenCode session is not caught.",
+      "impact": "opencode errors after launch for a deleted session; narrow trigger, user can retry with another id.",
+      "recommendation": "Optionally probe the chosen id when storage is readable and fail if it is missing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.resume-resolver.ts",
+      "line": 146,
+      "title": "Cross-agent id gives generic not-found message",
+      "problem": "Records are filtered to agentName equal to the launching agent, so a session created by codemie-code cannot be resumed from opencode and vice versa; the failure is the generic 'No session found'.",
+      "impact": "User cannot tell why the id is unknown; workaround is to launch the creating agent. Reachability unconfirmed beyond the filter itself.",
+      "recommendation": "Mention in the failure that ids are matched per agent, or look for the id among other agents' records to name the cause.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.resume-storage.ts",
+      "title": "probeDb IN list unbounded",
+      "problem": "probeDb builds IN (?, ?, ...) with one placeholder per candidate; historyIndexByConversation can grow without bound, and the sqlite3 CLI fallback inlines params into the command line.",
+      "impact": "Above the SQLite variable or command-length limit the probe reports unreadable and resolution silently degrades to unprobed ordering. Needs very large histories; reachability unconfirmed.",
+      "recommendation": "Chunk the id list.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.resume-storage.ts",
+      "title": "probeJson reads every project serially",
+      "problem": "probeJson reads <storage>/session/<project>/<id>.json for every project directory times every id, with no cap; a non-ENOENT/ENOTDIR error in one project marks the probe unreadable when nothing is found.",
+      "impact": "Slow on many projects; a stray unreadable directory can turn 'not found' into 'cannot be read'. Reachability unconfirmed.",
+      "recommendation": "Cap or parallelise the scan; ignore per-project errors when other projects were readable.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.resume-storage.ts",
+      "title": "probeSessions reports ok on JSON hit despite db failure",
+      "problem": "probeSessions treats a found id as ok even when probeDb failed, and chooses v2 or v1 table only by existence of session_v2, so a v1-upgraded db with stale rows is preferred.",
+      "impact": "Corrupt db hidden when the JSON store has a hit; a newer db row may be missed. Narrow trigger, reachability unconfirmed.",
+      "recommendation": "Surface a db failure in the probe result and look up v2 ids in both tables.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "user deferred: fix-up agent kept attempting the excluded v1/v2 both-tables lookup; CR-011 changes reverted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/opencode/opencode.sqlite-reader.ts",
+      "title": "Node 20 without sqlite3 CLI cannot check storage-only ids",
+      "problem": "queryDbStrict falls back to the sqlite3 CLI only on ERR_UNKNOWN_BUILTIN_MODULE (Node 20 has no node:sqlite). A missing CLI makes a ses_ id not in any record fail with 'storage cannot be read'. The CLI path has no test.",
+      "impact": "Resume of storage-only ses_ ids depends on the sqlite3 binary on Node 20; workaround is installing sqlite3. How exec reports a missing binary is unconfirmed.",
+      "recommendation": "Test the CLI path and make the missing-binary message explicit.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: --resume <banner CodeMie id> resumes its OpenCode session; latest time.updated wins",
+      "status": "pass",
+      "notes": "resolveCodemieId + pickCandidate; see CR-003 for generation edge case"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: --resume <ses_*> resumes via -s or run --session, never passed as --resume",
+      "status": "pass",
+      "notes": "enrichResumeArgs; see CR-002"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: exit 1, three distinct messages, codemie-code and opencode only",
+      "status": "pass",
+      "notes": "messages match spec; AgentCLI exits before prompt"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: unit tests cover id forms, unknown id, behaviour rows, recency, fallback, tie-break",
+      "status": "pass",
+      "notes": "resolver, storage, plugin and AgentCLI tests present"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: --resume with no value keeps '--resume requires a session id'",
+      "status": "pass",
+      "notes": "regression test added"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: other agents and flows behave as before",
+      "status": "partial",
+      "notes": "plain --session on codemie-code/opencode changed (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "NG6: plain --session without --resume keeps today's behaviour",
+      "status": "fail",
+      "notes": "extractNativeResumeId feeds the resolver; unknown id exits 1 (CR-001)"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 2: matcher exported and shared; claude/agy unchanged",
+      "status": "pass",
+      "notes": "matchCodemieRecords shared"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 3: candidates match ^ses_[A-Za-z0-9]+$; most recent wins; fallbacks",
+      "status": "pass",
+      "notes": "candidatesOf/pickCandidate"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 4: own-record ses_ hit owned; else read-only storage; unreadable is error",
+      "status": "pass",
+      "notes": "resolveSesId, probeSessions"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 5: result table, failure field, never throws, opencode-acp unsupported",
+      "status": "pass",
+      "notes": "types.ts, resolver try/catch, acp override"
+    },
+    {
+      "kind": "spec",
+      "item": "Behaviour 6: enrichArgs handles --resume itself; owned subcommand keeps branch",
+      "status": "pass",
+      "notes": "codemie-code.plugin.ts enrichArgs"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1: codemie-code --resume <banner id> resumes matching OpenCode session",
+      "status": "pass",
+      "notes": "see CR-003 for edge case"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2: codemie-code --resume <ses_*> resumes; --resume not passed to run",
+      "status": "pass",
+      "notes": "see CR-002"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC3: codemie-opencode --resume <id> with either form resumes",
+      "status": "pass",
+      "notes": "OpenCodePlugin.resolveResumeOwnership"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC4: unknown id gives clear message naming the id, non-zero exit, no help",
+      "status": "pass",
+      "notes": "No session found for id <id>"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5: --resume with no value shows existing error",
+      "status": "pass",
+      "notes": "regression test added"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6: other agents unchanged",
+      "status": "partial",
+      "notes": "plain --session path changed (CR-001)"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7: unit tests cover both id forms and unknown id",
+      "status": "pass",
+      "notes": "plugin and resolver tests"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "6 subjects in range all match <type>(<scope>): <subject>; type feat, scope agents is in the allowed list, imperative, under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "partial",
+      "notes": "code-quality.md says files under 500 lines; opencode.sqlite-reader.ts grew from 461 to 504 lines in this change. Otherwise naming, .js imports, explicit export return types, no any."
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "No security-practices.md rule broken. SQL values bound or inlined safely, table name from constant map, ids restricted by ^ses_[A-Za-z0-9]+$, DB opened read-only."
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Plain --session on codemie-code/opencode now runs the resume resolver (spec NG6 fails), plus a flag-value-as-message bug, a generation-record mis-pick, and a 504-line file. 4 blocking, 8 advisory (storage-probe paths read only partly, reachability unconfirmed), 0 deferred, 7 dismissed; see code-review-dismissed.local.md.",
+    "confidence": "medium",
+    "risk_flags": [
+      "public-api",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "medium",
+    "level": "medium",
+    "components": [
+      {
+        "name": "CLI resume block",
+        "level": "medium",
+        "why": "new not-found exit before the external-resume prompt; shared by every agent",
+        "files": 1
+      },
+      {
+        "name": "Session ownership and resume contract",
+        "level": "medium",
+        "why": "record loader exported, optional not-found field on the resume result; the owned flag gates ingestion",
+        "files": 2
+      },
+      {
+        "name": "OpenCode resume lookup",
+        "level": "medium",
+        "why": "new lookup over session records and OpenCode storage, resolver for opencode",
+        "files": 7
+      },
+      {
+        "name": "codemie-code plugin",
+        "level": "medium",
+        "why": "--resume mapping to --session, resolver, top-level --session without a task",
+        "files": 1
+      }
+    ],
+    "critical_hits": [],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      ".codemie/codemie-cli.config.json",
+      "src/agents/core/__tests__/AgentCLI-resume.test.ts",
+      "src/agents/core/__tests__/session-ownership.test.ts",
+      "src/agents/plugins/__tests__/codemie-code-plugin.test.ts",
+      "src/agents/plugins/__tests__/opencode-session-flag.test.ts"
+    ],
+    "outside_plan": [
+      ".codemie/codemie-cli.config.json"
+    ],
+    "confirmed": false,
+    "effect": "no step-down: medium"
+  }
+}
