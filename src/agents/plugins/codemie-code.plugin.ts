@@ -17,7 +17,7 @@ import { getReasoningSanitizerPluginUrl, cleanupReasoningSanitizerPlugin } from 
 import { resolveCodemieBinary, resolveHookCommand } from '../../utils/hook-command.js';
 import type { HookProcessingConfig } from '../../cli/commands/hook.js';
 import { toBedrockModelId } from '../../providers/plugins/bedrock/bedrock.utils.js';
-import { MAX_ENV_SIZE, writeConfigToTempFile } from '../core/temp-config.js';
+import { runOpenCodeBeforeRun, type OpenCodeConfigProfile } from '../core/opencode-config-builder.js';
 import { ensureSessionFile } from '../core/session/ensure-session.js';
 
 /**
@@ -36,6 +36,8 @@ export function buildDefaultHooks(binary: string): Record<string, unknown[]> {
 }
 
 // Must match the @codemieai/codemie-opencode dependency in package.json.
+// A move to an OpenCode 2 base is the trigger to recheck the subagent depth key, the hooks-plugin API,
+// the reasoning sanitizer and the storage paths. See EPMCDME-16953 and EPMCDME-15657.
 const CODEMIE_CODE_SUPPORTED_VERSION = '0.0.47';
 
 // Rule for any later XDG redirect (e.g. XDG_STATE_HOME): capture the user's value in beforeRun, restore it in enrichArgs.
@@ -75,101 +77,135 @@ function buildHookConfig(env: NodeJS.ProcessEnv, sessionId: string): HookProcess
   };
 }
 
-/**
- * Normalize the Ollama base URL to include /v1 suffix.
- * Non-ollama providers get the default localhost URL.
- */
-function resolveOllamaBaseUrl(baseUrl: string, provider: string | undefined): string {
-  if (provider !== 'ollama') return 'http://localhost:11434/v1';
-  if (baseUrl.endsWith('/v1') || baseUrl.includes('/v1/')) return baseUrl;
-  return `${baseUrl.replace(/\/$/, '')}/v1`;
-}
+// Resolve binary at load time, fallback to 'codemie'
+const resolvedBinary = resolveCodemieOpenCodeBinary();
 
 /**
- * Build the OpenCode config object that gets passed to the whitelabel binary.
+ * What codemie-code hands the shared config builder. Where this differs from the opencode
+ * profile, `divergences` names it; see docs/AGENTS.md (OpenCode section).
  *
  * Models are split into two groups:
  * - chatModels: routed via codemie-proxy/litellm (Chat Completions API)
  * - responsesApiModels: routed via OpenCode's built-in openai CUSTOM_LOADER (Responses API)
  */
-function buildOpenCodeConfig(params: {
-  proxyBaseUrl: string | undefined;
-  litellmBaseUrl: string | undefined;
-  litellmApiKey: string | undefined;
-  ollamaBaseUrl: string;
-  activeProvider: string;
-  modelId: string;
-  timeout: number;
-  providerOptions?: any;
-  chatModels: Record<string, unknown>;
-  responsesApiModels: Record<string, unknown>;
-  responsesApiBaseUrl: string | undefined;
-}): Record<string, unknown> {
-  const hasResponsesApiModels = Object.keys(params.responsesApiModels).length > 0;
-  return {
-    enabled_providers: ['codemie-proxy', 'openai', 'ollama', 'amazon-bedrock', 'litellm'],
-    share: 'disabled',
-    provider: {
-      ...(params.proxyBaseUrl && {
-        'codemie-proxy': {
-          npm: '@ai-sdk/openai-compatible',
-          name: 'CodeMie SSO',
-          options: {
-            baseURL: `${params.proxyBaseUrl}/`,
-            apiKey: 'proxy-handled',
-            timeout: params.timeout,
-            ...(params.providerOptions?.headers && { headers: params.providerOptions.headers })
-          },
-          models: params.chatModels
+const CODEMIE_CODE_CONFIG_PROFILE: OpenCodeConfigProfile = {
+  agentTag: 'codemie-code',
+  enabledProviders: ['codemie-proxy', 'openai', 'ollama', 'amazon-bedrock', 'litellm'],
+  chatProviderId: 'codemie-proxy',
+  // OpenCode's built-in openai CUSTOM_LOADER — uses @ai-sdk/openai sdk.responses()
+  // which calls POST /v1/responses instead of /v1/chat/completions.
+  // whitelist: suppress the built-in openai model list (GPT-4, GPT-4o, etc.);
+  // OpenCode merges user models with models.dev — whitelist restricts to ours only.
+  responsesProvider: {
+    id: 'openai',
+    whitelist: true,
+    // Always set regardless of selected model — fixes model-switching bug where switching
+    // from a Claude model to a GPT model mid-session would miss the CUSTOM_LOADER.
+    baseUrl: (ctx) => ctx.proxyBaseUrl || (ctx.isLiteLLM ? ctx.baseUrl : undefined),
+  },
+  litellmBlock: true,
+
+  async loadModels(baseUrl, env, selectedModel) {
+    // Live model catalogue from the CodeMie API; falls back to the static configs on any error.
+    const allModels = await fetchDynamicModelConfigs(baseUrl, env, selectedModel);
+    // Dynamic catalogue first, then the static getModelConfig for unknown ids.
+    return {
+      modelConfig: allModels[selectedModel] ?? getModelConfig(selectedModel),
+      chatModels: getChatCompletionsModelConfigs(allModels),
+      responsesApiModels: getResponsesApiModelConfigs(allModels),
+    };
+  },
+
+  bedrockModelId: toBedrockModelId,
+
+  activeProvider: (ctx) => determineActiveProvider(ctx.provider),
+
+  plugins: () => {
+    // Always inject plugins (hooks + reasoning sanitizer)
+    const hooksPluginUrl = getHooksPluginFileUrl();
+    const sanitizerPluginUrl = getReasoningSanitizerPluginUrl();
+    return [hooksPluginUrl, sanitizerPluginUrl];
+  },
+
+  async beforeBaseUrlCheck(env) {
+    capturedUserXdgConfigHome = { value: process.env.XDG_CONFIG_HOME };
+    env.XDG_CONFIG_HOME = getOpenCodeConfigBase();
+    logger.debug(`[codemie-code] Setting XDG_CONFIG_HOME=${env.XDG_CONFIG_HOME} to isolate OpenCode config`);
+
+    const sessionId = env.CODEMIE_SESSION_ID;
+    if (sessionId) {
+      // ensureSessionFile handles its own errors internally
+      await ensureSessionFile(sessionId, env, BUILTIN_AGENT_NAME);
+    }
+  },
+
+  onResolved(ctx) {
+    if (ctx.responsesBaseUrl && Object.keys(ctx.responsesApiModels).length > 0) {
+      ctx.env.OPENAI_API_KEY = 'proxy-handled';
+      logger.debug('[codemie-code] Enabling openai CUSTOM_LOADER for Responses API models');
+    }
+  },
+
+  async beforeApply(env) {
+    // --- Hooks injection ---
+    const codemieBinary = await resolveCodemieBinary();
+    const defaultHooks: Record<string, unknown[]> = buildDefaultHooks(codemieBinary);
+
+    // 2. Merge profile hooks on top of defaults
+    let mergedHooks = { ...defaultHooks };
+    if (env.CODEMIE_PROFILE_CONFIG) {
+      try {
+        const profileConfig = JSON.parse(env.CODEMIE_PROFILE_CONFIG);
+        if (profileConfig.hooks && typeof profileConfig.hooks === 'object') {
+          mergedHooks = { ...defaultHooks, ...profileConfig.hooks };
+          logger.debug('[codemie-code] Merged profile hooks with defaults');
         }
-      }),
-      // OpenCode's built-in openai CUSTOM_LOADER — uses @ai-sdk/openai sdk.responses()
-      // which calls POST /v1/responses instead of /v1/chat/completions
-      ...(params.responsesApiBaseUrl && hasResponsesApiModels && {
-        openai: {
-          // OpenCode orders provider groups by name; a distinct, longer name keeps this group below
-          // the 'CodeMie SSO' group that holds the routers (equal names left the order arbitrary).
-          name: 'CodeMie SSO (Responses API)',
-          // whitelist: suppress the built-in openai model list (GPT-4, GPT-4o, etc.)
-          // OpenCode merges user models with models.dev — whitelist restricts to ours only
-          whitelist: Object.keys(params.responsesApiModels),
-          options: {
-            baseURL: `${params.responsesApiBaseUrl}/`,
-            apiKey: 'proxy-handled',
-            timeout: params.timeout,
-            ...(params.providerOptions?.headers && { headers: params.providerOptions.headers })
-          },
-          models: params.responsesApiModels
-        }
-      }),
-      ...(params.litellmBaseUrl && {
-        litellm: {
-          npm: '@ai-sdk/openai-compatible',
-          name: 'LiteLLM',
-          options: {
-            baseURL: `${params.litellmBaseUrl.replace(/\/$/, '')}/`,
-            apiKey: params.litellmApiKey || 'not-required',
-            timeout: params.timeout,
-          },
-          models: params.chatModels
-        }
-      }),
-      ollama: {
-        npm: '@ai-sdk/openai-compatible',
-        name: 'Ollama',
-        options: {
-          baseURL: `${params.ollamaBaseUrl}/`,
-          apiKey: 'ollama',
-          timeout: params.timeout,
+      } catch (error) {
+        const msg = error instanceof Error ? error.message : String(error);
+        logger.debug(`[codemie-code] Profile config parse failed (non-blocking): ${msg}`);
+      }
+    }
+
+    // 2b. Merge plugin hooks (lower priority than profile hooks)
+    try {
+      const { resolvePlugins, readPluginSettings } = await import('../../plugins/core/index.js');
+      const { mergeHooks } = await import('../../plugins/loaders/hooks-loader.js');
+      const pluginSettings = await readPluginSettings();
+      const resolvedPlugins = await resolvePlugins({ cwd: process.cwd(), settings: pluginSettings });
+
+      for (const plugin of resolvedPlugins) {
+        if (plugin.enabled && plugin.hooks) {
+          mergedHooks = mergeHooks(mergedHooks as any, plugin.hooks) as any;
+          logger.debug(`[codemie-code] Merged hooks from plugin "${plugin.manifest.name}"`);
         }
       }
-    },
-    model: `${params.activeProvider}/${params.modelId}`
-  };
-}
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      logger.debug(`[codemie-code] Plugin hooks merge failed (non-blocking): ${msg}`);
+    }
 
-// Resolve binary at load time, fallback to 'codemie'
-const resolvedBinary = resolveCodemieOpenCodeBinary();
+    env.OPENCODE_HOOKS = JSON.stringify({ hooks: mergedHooks });
+
+    // --- Storage path configuration ---
+    // This ensures codemie-opencode writes sessions to a location we can discover
+    // OpenCode will use: ${XDG_DATA_HOME}/opencode/storage/
+    // Which becomes: ~/.codemie/opencode-storage/opencode/storage/
+    env.XDG_DATA_HOME = getOpenCodeStorageBase();
+    logger.debug(`[codemie-code] Setting XDG_DATA_HOME=${env.XDG_DATA_HOME} for OpenCode sessions`);
+  },
+
+  divergences: [
+    { aspect: 'profile hooks replace per event', kind: 'unexplained', note: 'opencode appends; plugin-system hooks merge is codemie-code only' },
+    { aspect: 'provider set and ids', kind: 'unexplained', note: 'built-in openai group (no npm), litellm block, OPENAI_API_KEY=proxy-handled' },
+    { aspect: 'active provider', kind: 'unexplained', note: 'chosen from the provider alone; opencode also switches to the Responses group when the model starts there' },
+    { aspect: 'small_model, #variant, run model env', kind: 'unexplained', note: 'opencode only; codemie-code sets none of them' },
+    { aspect: 'Responses provider base URL', kind: 'unexplained', note: 'proxy URL, or the profile base URL under litellm (opencode: proxy URL only, litellm goes through the proxy)' },
+    { aspect: 'plugins', kind: 'unexplained', note: 'hooks file URL plus reasoning sanitizer' },
+    { aspect: 'hook command and timeouts', kind: 'unexplained', note: 'resolved binary, SessionStart/SessionEnd' },
+    { aspect: 'directories', kind: 'unexplained', note: 'XDG_CONFIG_HOME before the early returns, XDG_DATA_HOME only on the base-URL path; user XDG_CONFIG_HOME restored in enrichArgs' },
+    { aspect: 'early-return order', kind: 'unexplained', note: 'no hooks and no data dir without a base URL' },
+  ],
+};
 
 /**
  * Environment variable contract between the umbrella CLI and whitelabel binary.
@@ -252,145 +288,8 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
     },
 
     async beforeRun(env: NodeJS.ProcessEnv, config: AgentConfig) {
-      capturedUserXdgConfigHome = { value: process.env.XDG_CONFIG_HOME };
-      env.XDG_CONFIG_HOME = getOpenCodeConfigBase();
-      logger.debug(`[codemie-code] Setting XDG_CONFIG_HOME=${env.XDG_CONFIG_HOME} to isolate OpenCode config`);
-
-      const sessionId = env.CODEMIE_SESSION_ID;
-      if (sessionId) {
-        // ensureSessionFile handles its own errors internally
-        await ensureSessionFile(sessionId, env, BUILTIN_AGENT_NAME);
-      }
-
-      const provider = env.CODEMIE_PROVIDER;
-      const baseUrl = env.CODEMIE_BASE_URL;
-
-      if (!baseUrl) {
-        return env;
-      }
-
-      if (!baseUrl.startsWith('http://') && !baseUrl.startsWith('https://')) {
-        logger.warn(`Invalid CODEMIE_BASE_URL format: ${baseUrl}`, { agent: 'codemie-code' });
-        return env;
-      }
-
-      // Model selection priority: env var > config > default
-      const selectedModel = env.CODEMIE_MODEL || config?.model || 'gpt-5-2-2025-12-11';
-
-      // Fetch live model catalogue from the CodeMie API.
-      // Falls back to the static OPENCODE_MODEL_CONFIGS on any error.
-      const allModels = await fetchDynamicModelConfigs(baseUrl, env, selectedModel);
-
-      // Use dynamic catalogue first, then fall back to static getModelConfig for unknown IDs.
-      const modelConfig = allModels[selectedModel] ?? getModelConfig(selectedModel);
-      const { providerOptions } = modelConfig;
-      const chatModels = getChatCompletionsModelConfigs(allModels);
-      const responsesApiModels = getResponsesApiModelConfigs(allModels);
-
-      const isBedrock = provider === 'bedrock';
-      const isLiteLLM = provider === 'litellm';
-      const proxyBaseUrl = provider !== 'ollama' && !isBedrock && !isLiteLLM ? baseUrl : undefined;
-      const ollamaBaseUrl = resolveOllamaBaseUrl(baseUrl, provider);
-      const activeProvider = determineActiveProvider(provider);
-      const timeout = providerOptions?.timeout ?? parseInt(env.CODEMIE_TIMEOUT || '600') * 1000;
-      const modelId = isBedrock
-        ? toBedrockModelId(modelConfig.id, env.AWS_REGION || env.CODEMIE_AWS_REGION)
-        : modelConfig.id;
-
-      // Responses API base URL: use proxyBaseUrl for SSO/bearer-auth, or baseUrl for LiteLLM.
-      // Always set regardless of selected model — fixes model-switching bug where switching
-      // from a Claude model to a GPT model mid-session would miss the CUSTOM_LOADER.
-      const responsesApiBaseUrl = proxyBaseUrl || (isLiteLLM ? baseUrl : undefined);
-      if (responsesApiBaseUrl && Object.keys(responsesApiModels).length > 0) {
-        env.OPENAI_API_KEY = 'proxy-handled';
-        logger.debug('[codemie-code] Enabling openai CUSTOM_LOADER for Responses API models');
-      }
-
-      const openCodeConfig = buildOpenCodeConfig({
-        proxyBaseUrl,
-        litellmBaseUrl: isLiteLLM ? baseUrl : undefined,
-        litellmApiKey: isLiteLLM ? env.CODEMIE_API_KEY : undefined,
-        ollamaBaseUrl, activeProvider, modelId, timeout, providerOptions,
-        chatModels, responsesApiModels, responsesApiBaseUrl
-      });
-
-      // --- Hooks injection ---
-      const codemieBinary = await resolveCodemieBinary();
-      const defaultHooks: Record<string, unknown[]> = buildDefaultHooks(codemieBinary);
-
-      // 2. Merge profile hooks on top of defaults
-      let mergedHooks = { ...defaultHooks };
-      if (env.CODEMIE_PROFILE_CONFIG) {
-        try {
-          const profileConfig = JSON.parse(env.CODEMIE_PROFILE_CONFIG);
-          if (profileConfig.hooks && typeof profileConfig.hooks === 'object') {
-            mergedHooks = { ...defaultHooks, ...profileConfig.hooks };
-            logger.debug('[codemie-code] Merged profile hooks with defaults');
-          }
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          logger.debug(`[codemie-code] Profile config parse failed (non-blocking): ${msg}`);
-        }
-      }
-
-      // 2b. Merge plugin hooks (lower priority than profile hooks)
-      try {
-        const { resolvePlugins, readPluginSettings } = await import('../../plugins/core/index.js');
-        const { mergeHooks } = await import('../../plugins/loaders/hooks-loader.js');
-        const pluginSettings = await readPluginSettings();
-        const resolvedPlugins = await resolvePlugins({ cwd: process.cwd(), settings: pluginSettings });
-
-        for (const plugin of resolvedPlugins) {
-          if (plugin.enabled && plugin.hooks) {
-            mergedHooks = mergeHooks(mergedHooks as any, plugin.hooks) as any;
-            logger.debug(`[codemie-code] Merged hooks from plugin "${plugin.manifest.name}"`);
-          }
-        }
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        logger.debug(`[codemie-code] Plugin hooks merge failed (non-blocking): ${msg}`);
-      }
-
-      env.OPENCODE_HOOKS = JSON.stringify({ hooks: mergedHooks });
-
-      // 3. Always inject plugins (hooks + reasoning sanitizer)
-      (openCodeConfig as Record<string, any>).plugin = (openCodeConfig as Record<string, any>).plugin || [];
-      const plugins = (openCodeConfig as Record<string, any>).plugin as string[];
-
-      const hooksPluginUrl = getHooksPluginFileUrl();
-      plugins.push(hooksPluginUrl);
-      logger.debug(`[codemie-code] Injected hooks plugin: ${hooksPluginUrl}`);
-
-      const sanitizerPluginUrl = getReasoningSanitizerPluginUrl();
-      plugins.push(sanitizerPluginUrl);
-      logger.debug(`[codemie-code] Injected reasoning-sanitizer plugin: ${sanitizerPluginUrl}`);
-
-      // --- Storage path configuration ---
-      // Configure storage path for OpenCode sessions
-      // This ensures codemie-opencode writes sessions to a location we can discover
-      // OpenCode will use: ${XDG_DATA_HOME}/opencode/storage/
-      // Which becomes: ~/.codemie/opencode-storage/opencode/storage/
-      env.XDG_DATA_HOME = getOpenCodeStorageBase();
-
-      logger.debug(`[codemie-code] Setting XDG_DATA_HOME=${env.XDG_DATA_HOME} for OpenCode sessions`);
-
-      env.OPENCODE_DISABLE_SHARE = 'true';
-      const configJson = JSON.stringify(openCodeConfig);
-
-      if (configJson.length > MAX_ENV_SIZE) {
-        logger.warn(`Config size (${configJson.length} bytes) exceeds env var limit (${MAX_ENV_SIZE}), using temp file fallback`, {
-          agent: 'codemie-code'
-        });
-
-        const configPath = writeConfigToTempFile(configJson, 'codemie-code');
-        logger.debug(`[codemie-code] Wrote config to temp file: ${configPath}`);
-
-        env.OPENCODE_CONFIG = configPath;
-        return env;
-      }
-
-      env.OPENCODE_CONFIG_CONTENT = configJson;
-      return env;
+      const silent = Boolean((this as { metadata?: { silentMode?: boolean } } | undefined)?.metadata?.silentMode ?? CodeMieCodePluginMetadata.silentMode);
+      return runOpenCodeBeforeRun(env, config, CODEMIE_CODE_CONFIG_PROFILE, { silent });
     },
 
     enrichArgs: (args: string[], _config: AgentConfig) => {

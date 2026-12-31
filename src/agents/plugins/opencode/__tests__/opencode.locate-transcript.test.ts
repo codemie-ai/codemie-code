@@ -13,6 +13,27 @@ vi.mock('@/utils/logger.js', () => ({
   logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), success: vi.fn() },
 }));
 
+// beforeRun below runs the real shared config builder; only what reaches the network, a binary
+// lookup or a generated plugin file is replaced.
+vi.mock('../opencode-dynamic-models.js', () => ({
+  fetchDynamicModelConfigs: vi.fn(() => Promise.resolve({})),
+}));
+vi.mock('../../codemie-code-hooks/index.js', () => ({
+  getHooksPluginFileUrl: vi.fn(() => 'file:///mock/hooks-plugin.js'),
+  cleanupHooksPlugin: vi.fn(),
+}));
+vi.mock('../../reasoning-sanitizer/index.js', () => ({
+  getReasoningSanitizerPluginUrl: vi.fn(() => 'file:///mock/reasoning-sanitizer.ts'),
+  cleanupReasoningSanitizerPlugin: vi.fn(),
+}));
+vi.mock('../../../../utils/hook-command.js', () => ({
+  resolveCodemieBinary: vi.fn(() => Promise.resolve('/mock/bin/codemie')),
+  resolveHookCommand: vi.fn((cmd: string) => cmd),
+}));
+vi.mock('../../../core/session/ensure-session.js', () => ({
+  ensureSessionFile: vi.fn(() => Promise.resolve()),
+}));
+
 // The user's own data home, as the process had it before any launch
 const previousXdgDataHome = process.env.XDG_DATA_HOME;
 const userDataHome = mkdtempSync(join(tmpdir(), 'opencode-user-data-'));
@@ -80,6 +101,23 @@ describe('OpenCodeSessionAdapter.locateTranscript', () => {
     const located = await new OpenCodeSessionAdapter(OpenCodePluginMetadata).locateTranscript(record('codemie-code'));
 
     expect(located).toEqual([inCodemieStorage]);
+    expect(located).not.toContain(inUserStorage);
+  });
+
+  it('locates a codemie-code record in the storage the shared config builder points XDG_DATA_HOME at', async () => {
+    delete process.env.OPENCODE_STORAGE_PATH;
+    const { CodeMieCodePluginMetadata } = await import('../../codemie-code.plugin.js');
+    const env = { CODEMIE_BASE_URL: 'http://localhost:3000' } as NodeJS.ProcessEnv;
+    await CodeMieCodePluginMetadata.lifecycle!.beforeRun!.call({ metadata: CodeMieCodePluginMetadata }, env, {} as never);
+
+    // The child's data home, as the builder set it, is where the run's sessions land
+    expect(env.XDG_DATA_HOME).toBe(join(codemieHome, 'opencode-storage'));
+    const inChildStorage = writeStoredSession(env.XDG_DATA_HOME as string, 'ses_codemie_run', projectDir);
+    const inUserStorage = writeStoredSession(userDataHome, 'ses_user', projectDir);
+
+    const located = await new OpenCodeSessionAdapter(OpenCodePluginMetadata).locateTranscript(record('codemie-code'));
+
+    expect(located).toEqual([inChildStorage]);
     expect(located).not.toContain(inUserStorage);
   });
 

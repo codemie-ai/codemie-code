@@ -1,0 +1,1526 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`codemie-code beforeRun baseline > base URL, Responses API model inline, default hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "baseline-responses-model",
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "codemie-proxy/baseline-responses-model",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "codemie-proxy": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > base URL, Responses API model inline, user hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "baseline-responses-model",
+  "CODEMIE_PROFILE_CONFIG": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "codemie-proxy/baseline-responses-model",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "codemie-proxy": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > base URL, chat model inline, default hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "baseline-chat-model",
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "codemie-proxy/baseline-chat-model",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "codemie-proxy": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > base URL, chat model inline, user hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "baseline-chat-model",
+  "CODEMIE_PROFILE_CONFIG": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "codemie-proxy/baseline-chat-model",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "codemie-proxy": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > base URL, config over 32 KiB goes to a file, default hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "<40K-MODEL-ID>",
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG": "<temp file>",
+  "OPENCODE_CONFIG file": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "model": "codemie-proxy/<40K-MODEL-ID>",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "codemie-proxy": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_CONFIG_CONTENT": {
+    "experimental": {
+      "subagent_depth": 2,
+    },
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > base URL, config over 32 KiB goes to a file, user hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "<40K-MODEL-ID>",
+  "CODEMIE_PROFILE_CONFIG": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG": "<temp file>",
+  "OPENCODE_CONFIG file": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "model": "codemie-proxy/<40K-MODEL-ID>",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "codemie-proxy": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://localhost:3000/",
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_CONFIG_CONTENT": {
+    "experimental": {
+      "subagent_depth": 2,
+    },
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > merges plugin hooks under the profile hooks 1`] = `
+{
+  "hooks": {
+    "PostToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "plugin-post",
+            "type": "command",
+          },
+        ],
+      },
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "command": "user-pre",
+            "type": "command",
+          },
+        ],
+      },
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "command": "/mock/bin/codemie hook",
+            "timeout": 10,
+            "type": "command",
+          },
+        ],
+      },
+      {
+        "hooks": [
+          {
+            "command": "plugin-end",
+            "type": "command",
+          },
+        ],
+      },
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "/mock/bin/codemie hook",
+            "timeout": 5,
+            "type": "command",
+          },
+        ],
+      },
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "command": "user-stop",
+            "type": "command",
+          },
+        ],
+      },
+    ],
+  },
+}
+`;
+
+exports[`codemie-code beforeRun baseline > no base URL, default hooks 1`] = `
+{
+  "OPENCODE_CONFIG_CONTENT": {
+    "experimental": {
+      "subagent_depth": 2,
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > no base URL, user hooks 1`] = `
+{
+  "CODEMIE_PROFILE_CONFIG": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "OPENCODE_CONFIG_CONTENT": {
+    "experimental": {
+      "subagent_depth": 2,
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > non-http base URL, default hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "ftp://nope",
+  "OPENCODE_CONFIG_CONTENT": {
+    "experimental": {
+      "subagent_depth": 2,
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > non-http base URL, user hooks 1`] = `
+{
+  "CODEMIE_BASE_URL": "ftp://nope",
+  "CODEMIE_PROFILE_CONFIG": {
+    "hooks": {
+      "PreToolUse": [
+        {
+          "hooks": [
+            {
+              "command": "user-pre",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "Stop": [
+        {
+          "hooks": [
+            {
+              "command": "user-stop",
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "OPENCODE_CONFIG_CONTENT": {
+    "experimental": {
+      "subagent_depth": 2,
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > replaces a default hook event the profile defines (replace per event, not append) 1`] = `
+{
+  "hooks": {
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "command": "user-end",
+            "type": "command",
+          },
+        ],
+      },
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "/mock/bin/codemie hook",
+            "timeout": 5,
+            "type": "command",
+          },
+        ],
+      },
+    ],
+  },
+}
+`;
+
+exports[`codemie-code beforeRun baseline > routes bedrock through the built-in provider 1`] = `
+{
+  "AWS_REGION": "us-east-1",
+  "CODEMIE_BASE_URL": "http://localhost:3000",
+  "CODEMIE_MODEL": "baseline-chat-model",
+  "CODEMIE_PROVIDER": "bedrock",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "amazon-bedrock/us.anthropic.baseline-chat-model-v1:0",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > routes litellm through its own provider block with the API key 1`] = `
+{
+  "CODEMIE_API_KEY": "k",
+  "CODEMIE_BASE_URL": "http://litellm.local/",
+  "CODEMIE_MODEL": "baseline-responses-model",
+  "CODEMIE_PROVIDER": "litellm",
+  "OPENAI_API_KEY": "proxy-handled",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "litellm/baseline-responses-model",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "litellm": {
+        "models": {
+          "baseline-chat-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-chat-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-chat-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "LiteLLM",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "k",
+          "baseURL": "http://litellm.local/",
+          "timeout": 600000,
+        },
+      },
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+      "openai": {
+        "models": {
+          "baseline-responses-model": {
+            "attachment": false,
+            "cost": {
+              "input": 1,
+              "output": 2,
+            },
+            "family": "baseline",
+            "id": "baseline-responses-model",
+            "knowledge": "2025-01-01",
+            "last_updated": "2025-01-01",
+            "limit": {
+              "context": 1000,
+              "output": 100,
+            },
+            "modalities": {
+              "input": [
+                "text",
+              ],
+              "output": [
+                "text",
+              ],
+            },
+            "name": "baseline-responses-model",
+            "open_weights": false,
+            "reasoning": true,
+            "release_date": "2025-01-01",
+            "temperature": true,
+            "tool_call": true,
+          },
+        },
+        "name": "CodeMie SSO (Responses API)",
+        "options": {
+          "apiKey": "proxy-handled",
+          "baseURL": "http://litellm.local//",
+          "headers": {
+            "X-Baseline": "1",
+          },
+          "timeout": 600000,
+        },
+        "whitelist": [
+          "baseline-responses-model",
+        ],
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;
+
+exports[`codemie-code beforeRun baseline > routes ollama through its own provider block 1`] = `
+{
+  "CODEMIE_BASE_URL": "http://localhost:11434",
+  "CODEMIE_MODEL": "baseline-chat-model",
+  "CODEMIE_PROVIDER": "ollama",
+  "OPENCODE_CONFIG_CONTENT": {
+    "enabled_providers": [
+      "codemie-proxy",
+      "openai",
+      "ollama",
+      "amazon-bedrock",
+      "litellm",
+    ],
+    "experimental": {
+      "subagent_depth": 2,
+    },
+    "model": "ollama/baseline-chat-model",
+    "plugin": [
+      "file:///mock/hooks-plugin.js",
+      "file:///mock/reasoning-sanitizer.ts",
+    ],
+    "provider": {
+      "ollama": {
+        "name": "Ollama",
+        "npm": "@ai-sdk/openai-compatible",
+        "options": {
+          "apiKey": "ollama",
+          "baseURL": "http://localhost:11434/v1/",
+          "timeout": 600000,
+        },
+      },
+    },
+    "share": "disabled",
+  },
+  "OPENCODE_DISABLE_SHARE": "true",
+  "OPENCODE_HOOKS": {
+    "hooks": {
+      "SessionEnd": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 10,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+      "SessionStart": [
+        {
+          "hooks": [
+            {
+              "command": "/mock/bin/codemie hook",
+              "timeout": 5,
+              "type": "command",
+            },
+          ],
+        },
+      ],
+    },
+  },
+  "XDG_CONFIG_HOME": "<ROOT>/codemie/opencode-config",
+  "XDG_DATA_HOME": "<ROOT>/codemie/opencode-storage",
+}
+`;

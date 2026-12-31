@@ -37,6 +37,8 @@ export interface AgentSmokeOptions {
   isolateHome?: boolean;
   /** Extra env for the spawned agent (e.g. GEMINI_CLI_TRUST_WORKSPACE). */
   extraEnv?: Record<string, string>;
+  /** Extra CLI args placed before `--task` (e.g. `['--reasoning-effort', 'high']`). */
+  extraArgs?: string[];
   /** Spawn timeout in ms (default 150s). */
   timeoutMs?: number;
   /**
@@ -102,7 +104,7 @@ export function runAgentTaskSmoke(opts: AgentSmokeOptions): AgentSmokeRun {
 
   const result = spawnSync(
     process.execPath,
-    [join(REPO_ROOT, 'bin', opts.binName), '--task', opts.prompt ?? 'Reply with only the single word READY'],
+    [join(REPO_ROOT, 'bin', opts.binName), ...(opts.extraArgs ?? []), '--task', opts.prompt ?? 'Reply with only the single word READY'],
     { cwd: testHome, env, encoding: 'utf-8', timeout: opts.timeoutMs ?? 150_000 },
   );
 
