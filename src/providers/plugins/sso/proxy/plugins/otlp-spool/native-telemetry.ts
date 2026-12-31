@@ -338,6 +338,10 @@ export async function holdOrSettleReductionLocked(
   }
   if (now - status.unboundSince < heldRetentionMs()) return 'unbound';
 
+  return settleReductionLocked(sessionId, status, 'no hook settled the reduction decision within the hold window; settled without one');
+}
+
+async function settleReductionLocked(sessionId: string, status: SessionStatus, logLine: string): Promise<'on' | 'off'> {
   const optedIn = await readOptedInProjects();
   const reduce = optedIn === 'unreadable' || optedIn.length > 0 || (await isReductionOn({ configDirs: [] }));
   status.reductionSettled = true;
@@ -348,7 +352,7 @@ export async function holdOrSettleReductionLocked(
   }
   delete status.unboundSince;
   await writeStatus(sessionId, status);
-  logger.warn('[otlp-spool] no hook settled the reduction decision within the hold window; settled without one', ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
+  logger.warn(`[otlp-spool] ${logLine}`, ...sanitizeLogArgs({ sessionId, reduction: reduce ? 'on' : 'off' }));
   return reduce ? 'on' : 'off';
 }
 

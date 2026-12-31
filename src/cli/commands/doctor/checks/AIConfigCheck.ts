@@ -26,7 +26,7 @@ export class AIConfigCheck implements HealthCheck {
       // profile is no problem: an info row.
       if (!hasAnyProfiles) {
         const { backgroundCollection } = await import('../../shared/analytics-collection/resolve.js');
-        if ((await backgroundCollection()).doctorSections) {
+        if ((await backgroundCollection()).kind === 'local') {
           details.push({ status: 'info', message: 'No CLI profile: the analytics of this machine go to the local folder' });
           return { name: this.name, success, details };
         }

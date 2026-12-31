@@ -1003,7 +1003,7 @@ describe('send outcomes and evidence requests (Task 13)', () => {
     await forwardSession('s1', true, credentials);
     expect(refreshPolicyMock).toHaveBeenCalledWith(
       { api_identity: 'https://api', owner_hash: 'h', profile: 'p' },
-      expect.objectContaining({ baseUrl: 'https://api', force: undefined })
+      expect.objectContaining({ routeBase: 'https://api/v1/analytics/cli-analytics', force: undefined })
     );
     expect(headersOf(0)['X-CodeMie-Policy-Version']).toBe('v1');
   });

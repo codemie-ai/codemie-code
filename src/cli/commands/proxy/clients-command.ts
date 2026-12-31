@@ -158,7 +158,7 @@ export function createProxyClientsCommand(): Command {
       }
       const text = formatRows(rows).join('\n');
       // On the local folder the steps that name `codemie proxy connect` name the lead's install line.
-      console.log((await backgroundCollection()).doctorSections ? localHint(text) : text);
+      console.log((await backgroundCollection()).kind === 'local' ? localHint(text) : text);
       printNext('proxy clients');
     });
 }

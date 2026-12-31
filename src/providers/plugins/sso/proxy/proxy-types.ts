@@ -14,6 +14,10 @@ export interface SessionAnalyticsDestination {
   project: string;
   environmentUrl: string;
   owner: string;
+  /** Whose collection the session belongs to: a CodeMie login (`login`) or an ingest URL (`ingest`). Absent = `login`. */
+  collection?: 'login' | 'ingest';
+  /** SHA-256 fingerprint of ingest identity fields (headers, project, receiverAssignsOwner) for spool segmentation. Never holds raw header values. */
+  ingestBinding?: string;
 }
 
 /**
@@ -53,6 +57,11 @@ export interface ProxyConfig {
    * not written.
    */
   localAnalyticsAdmits?: () => Promise<boolean>;
+  /**
+   * The ingest daemon's intake: each session is claimed for the ingest destination the background record names
+   * (collection `ingest`, no project, the receiver's owner) and spooled into that destination's segment.
+   */
+  ingestIntake?: true;
   telemetryPollIntervalMs?: number;
   telemetryInactivityTimeoutMs?: number;
   /** Shared Desktop attribution resolver; its presence enables Desktop repository lookup. */

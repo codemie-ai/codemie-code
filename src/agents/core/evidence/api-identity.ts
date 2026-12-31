@@ -23,3 +23,9 @@ export function apiIdentity(url: string): string {
 export function ownerHash(email: string): string {
   return createHash('sha256').update(email.trim().toLowerCase()).digest('hex');
 }
+
+/**
+ * Owner hash the ingest receiver assigns itself: sha256 of the label `codemie-ingest-receiver-assigned-owner`.
+ * The label has no `@`, so `ownerHash(email)` of a signed-in email never equals it.
+ */
+export const RECEIVER_OWNER_HASH = 'a5d7908714558456a5127cd716c712fc990100e2c9528bdc66d9a9d485c4ceb9';

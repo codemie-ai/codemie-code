@@ -28,6 +28,7 @@ import {
   membersOf,
   type AggregateId,
 } from './analytics-clients.js';
+import { readBackgroundChoice } from '../shared/analytics-collection/stored-destination.js';
 import { DEFAULT_GATEWAY_KEY, readState } from './daemon-manager.js';
 import { formatFlagRows } from './flag-list.js';
 import { confirmAction } from './confirm-action.js';
@@ -179,6 +180,11 @@ export async function disconnectCodexDesktop(): Promise<void> {
 export async function disconnectClaudeCodeOtlp(scope?: 'user' | 'project'): Promise<void> {
   try {
     const result = await removeClaudeCodeOtlpConfig({ scope });
+    // An ingest connect's daemon and record go with its last Claude Code entries, not with one project's allowlist entry.
+    if (result.mode !== 'entry-removed' && !(scope === 'project' && !result.removed) && (await readBackgroundChoice()).kind === 'ingest') {
+      const { removeIngestLeftovers } = await import('../shared/analytics-collection/ingest.js');
+      await removeIngestLeftovers();
+    }
 
     if (!result.removed) {
       const reason = result.reason ? ` (${result.reason})` : '';

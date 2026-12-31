@@ -116,3 +116,17 @@ describe('startProxy --profile', () => {
     expect(vi.mocked(s.daemon.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'g', writeRecord: true, profileDir: null });
   });
 });
+
+describe('startProxy --profile over an ingest record', () => {
+  it('is refused before anything changes: no daemon is stopped or spawned, the record is kept', async () => {
+    const s = await arrange('work', 'local', null);
+    const { writeIngestDestination, readBackgroundChoice } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
+
+    await expect(s.startProxy({ profile: 'work' })).rejects.toThrow(/ingest URL/);
+
+    expect(s.daemon.spawnDaemon).not.toHaveBeenCalled();
+    expect(s.daemon.stopDaemon).not.toHaveBeenCalled();
+    expect((await readBackgroundChoice()).kind).toBe('ingest');
+  });
+});

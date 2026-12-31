@@ -93,6 +93,8 @@ const UPSTREAM = 'https://codemie.example.com/code-assistant-api';
 /** A profile's LLM host: CODEMIE_BASE_URL when no proxy started, never a send path */
 const LLM_HOST = 'https://llm.example.com';
 const SECOND = 1000;
+/** A fixed calendar day 2 days before today: always in the past and always well within the 90-day evidence retention window. */
+const TEST_DAY = new Date(Date.now() - 2 * 24 * 60 * 60 * 1000).toISOString().slice(0, 10);
 
 let home: string;
 let sessionsDir: string;
@@ -139,7 +141,7 @@ function baseRecord(overrides: Partial<Session> = {}): Session {
     sessionId: newId(),
     agentName: 'claude',
     provider: 'ai-run-sso',
-    startTime: Date.parse('2026-10-01T10:00:00Z'),
+    startTime: Date.parse(`${TEST_DAY}T10:00:00Z`),
     workingDirectory: home,
     status: 'active',
     activeDurationMs: 0,
@@ -286,10 +288,10 @@ afterEach(() => {
 
 describe('SessionEnd with endTimeFromActivity (the synthetic end)', () => {
   it('ends at the last transcript record, caps the active time there and sends that one end', async () => {
-    const lastDelta = Date.parse('2026-10-01T10:30:00Z');
-    const transcript = writeTranscript(['2026-10-01T10:29:58Z', '2026-10-01T10:30:02Z']);
+    const lastDelta = Date.parse(`${TEST_DAY}T10:30:00Z`);
+    const transcript = writeTranscript([`${TEST_DAY}T10:29:58Z`, `${TEST_DAY}T10:30:02Z`]);
     const session = baseRecord({
-      activityStartedAt: Date.parse('2026-10-01T10:20:00Z'),
+      activityStartedAt: Date.parse(`${TEST_DAY}T10:20:00Z`),
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: transcript },
     });
     writeRecord(session);
@@ -297,10 +299,10 @@ describe('SessionEnd with endTimeFromActivity (the synthetic end)', () => {
 
     await processEvent(syntheticEnd(transcript), config(session));
 
-    const end = Date.parse('2026-10-01T10:30:02Z');
+    const end = Date.parse(`${TEST_DAY}T10:30:02Z`);
     const done = readRecord(session.sessionId, 'completed_');
     expect(done.endTime).toBe(end);
-    expect(done.activeDurationMs).toBe(end - Date.parse('2026-10-01T10:20:00Z'));
+    expect(done.activeDurationMs).toBe(end - Date.parse(`${TEST_DAY}T10:20:00Z`));
     expect(done.reason).toBe('interrupted');
     const [metric] = endMetrics();
     expect(metric.attributes.session_id).toBe('claude-native-1');
@@ -309,7 +311,7 @@ describe('SessionEnd with endTimeFromActivity (the synthetic end)', () => {
   });
 
   it('ends at the latest delta when the transcript is gone', async () => {
-    const lastDelta = Date.parse('2026-10-01T11:00:00Z');
+    const lastDelta = Date.parse(`${TEST_DAY}T11:00:00Z`);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: join(home, 'deleted.jsonl') },
     });
@@ -322,7 +324,7 @@ describe('SessionEnd with endTimeFromActivity (the synthetic end)', () => {
   });
 
   it('flushes a record that never had a Stop and ends it at its last record', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:05:00Z', '2026-10-01T10:06:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:05:00Z`, `${TEST_DAY}T10:06:00Z`]);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: transcript },
     });
@@ -330,27 +332,27 @@ describe('SessionEnd with endTimeFromActivity (the synthetic end)', () => {
 
     await processEvent(syntheticEnd(transcript), config(session));
 
-    expect(readRecord(session.sessionId, 'completed_').endTime).toBe(Date.parse('2026-10-01T10:06:00Z'));
+    expect(readRecord(session.sessionId, 'completed_').endTime).toBe(Date.parse(`${TEST_DAY}T10:06:00Z`));
     expect(readDeltas(session.sessionId, 'completed_').length).toBeGreaterThan(0);
   });
 
   it('a later record over the same transcript (a live --resume run) bounds the end; that record stays untouched', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:11:00Z', '2026-10-01T12:00:00Z', '2026-10-01T12:01:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:11:00Z`, `${TEST_DAY}T12:00:00Z`, `${TEST_DAY}T12:01:00Z`]);
     const correlation = { status: 'matched' as const, retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: transcript };
     const stranded = baseRecord({ correlation });
-    const resumed = baseRecord({ startTime: Date.parse('2026-10-01T11:59:00Z'), correlation });
+    const resumed = baseRecord({ startTime: Date.parse(`${TEST_DAY}T11:59:00Z`), correlation });
     writeRecord(stranded);
     writeRecord(resumed);
     const resumedBefore = readFileSync(join(sessionsDir, `${resumed.sessionId}.json`), 'utf-8');
 
     await processEvent(syntheticEnd(transcript), config(stranded));
 
-    expect(readRecord(stranded.sessionId, 'completed_').endTime).toBe(Date.parse('2026-10-01T10:11:00Z'));
+    expect(readRecord(stranded.sessionId, 'completed_').endTime).toBe(Date.parse(`${TEST_DAY}T10:11:00Z`));
     expect(readFileSync(join(sessionsDir, `${resumed.sessionId}.json`), 'utf-8')).toBe(resumedBefore);
   });
 
   it('a record with no transcript path takes the one its SessionEnd located', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:05:00Z', '2026-10-01T10:06:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:05:00Z`, `${TEST_DAY}T10:06:00Z`]);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: '' },
     });
@@ -364,7 +366,7 @@ describe('SessionEnd with endTimeFromActivity (the synthetic end)', () => {
   });
 
   it('a record that carries a transcript path keeps it whatever path its SessionEnd names', async () => {
-    const own = writeTranscript(['2026-10-01T10:05:00Z', '2026-10-01T10:06:00Z']);
+    const own = writeTranscript([`${TEST_DAY}T10:05:00Z`, `${TEST_DAY}T10:06:00Z`]);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: own },
     });
@@ -803,7 +805,7 @@ describe('delivery: the end metric marker, the pending lines and the rename', ()
   });
 
   it('inside a hook process the rename after delivery gives up a held metrics lock within the SessionEnd budget: the set live, the record completed', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), endMetricSentAt: Date.now() });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), endMetricSentAt: Date.now() });
     writeRecord(session);
     writeDeltas(session.sessionId, [{ timestamp: session.startTime + SECOND, syncStatus: 'synced', syncAttempts: 1 }]);
     // Another live process (this test's parent) holds the metrics lock throughout
@@ -826,7 +828,7 @@ describe('delivery: the end metric marker, the pending lines and the rename', ()
   });
 
   it('a delivered set with a torn metrics line and a torn conversation line is done: renamed to completed_', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), endMetricSentAt: Date.now() });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), endMetricSentAt: Date.now() });
     writeRecord(session);
     writeDeltas(session.sessionId, [{ timestamp: session.startTime + SECOND, syncStatus: 'synced', syncAttempts: 1 }]);
     appendFileSync(join(sessionsDir, `${session.sessionId}_metrics.jsonl`), '{"recordId":"torn\n');
@@ -875,25 +877,25 @@ describe('delivery: the end metric marker, the pending lines and the rename', ()
   it('an agent session id of "unknown" is no generation: two starts are two generations', async () => {
     const id = newId();
     const unknown = { status: 'matched' as const, retryCount: 0, agentSessionId: 'unknown' };
-    const older = baseRecord({ sessionId: id, status: 'completed', startTime: Date.parse('2026-10-01T09:00:00Z'), correlation: unknown });
+    const older = baseRecord({ sessionId: id, status: 'completed', startTime: Date.parse(`${TEST_DAY}T09:00:00Z`), correlation: unknown });
     writeRecord(older, 'completed_');
     const current = baseRecord({ sessionId: id, correlation: unknown });
     writeRecord(current);
 
     await processEvent({ ...syntheticEnd(), reason: 'exit', endTimeFromActivity: undefined }, config(current));
 
-    const movedPath = join(sessionsDir, `completed_${id}-${Date.parse('2026-10-01T09:00:00Z')}.json`);
+    const movedPath = join(sessionsDir, `completed_${id}-${Date.parse(`${TEST_DAY}T09:00:00Z`)}.json`);
     expect(existsSync(movedPath)).toBe(true);
     const moved = JSON.parse(readFileSync(movedPath, 'utf-8')) as Session;
-    expect(moved.startTime).toBe(Date.parse('2026-10-01T09:00:00Z'));
-    expect(readRecord(id, 'completed_').startTime).toBe(Date.parse('2026-10-01T10:00:00Z'));
+    expect(moved.startTime).toBe(Date.parse(`${TEST_DAY}T09:00:00Z`));
+    expect(readRecord(id, 'completed_').startTime).toBe(Date.parse(`${TEST_DAY}T10:00:00Z`));
   });
 
   it('a later launch delivers a record under the record\'s client and branch, not its own client and the checkout\'s branch', async () => {
     execFileSync('git', ['init', '-q', '-b', 'checkout-branch'], { cwd: home });
     const session = baseRecord({
       status: 'completed',
-      endTime: Date.parse('2026-10-01T10:30:00Z'),
+      endTime: Date.parse(`${TEST_DAY}T10:30:00Z`),
       clientType: 'codemie-claude-acp',
       gitBranch: 'record-branch',
     });
@@ -940,11 +942,11 @@ describe('SessionEnd inside the agent hook process', () => {
   }
 
   it('a /clear synthetic end inside the hook keeps the lower bound only (no later-record scan)', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:11:00Z', '2026-10-01T12:00:00Z', '2026-10-01T12:01:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:11:00Z`, `${TEST_DAY}T12:00:00Z`, `${TEST_DAY}T12:01:00Z`]);
     const correlation = { status: 'matched' as const, retryCount: 0, agentSessionId: 'gen-hook', agentSessionFile: transcript };
     const previous = baseRecord({ correlation });
     writeRecord(previous);
-    writeRecord(baseRecord({ startTime: Date.parse('2026-10-01T11:59:00Z'), correlation }));
+    writeRecord(baseRecord({ startTime: Date.parse(`${TEST_DAY}T11:59:00Z`), correlation }));
 
     await runHook({
       hook_event_name: 'SessionStart',
@@ -956,7 +958,7 @@ describe('SessionEnd inside the agent hook process', () => {
     }, previous);
 
     const moved = JSON.parse(readFileSync(join(sessionsDir, `completed_${previous.sessionId}-gen-hook.json`), 'utf-8')) as Session;
-    expect(moved.endTime).toBe(Date.parse('2026-10-01T12:01:00Z'));
+    expect(moved.endTime).toBe(Date.parse(`${TEST_DAY}T12:01:00Z`));
   });
 
   it('skips the whole finalization when another process holds the reconcile lock, and exits 0', async () => {
@@ -1300,7 +1302,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('generation B\'s SessionEnd over generation A\'s completed_ record only: a fresh record of B finalized with B\'s transcript and delivered under B\'s native id; A\'s set only moved to its generation name', async () => {
-    const a = baseRecord({ status: 'completed', agentHome: '/run/agent-home', endTime: Date.parse('2026-10-01T10:30:00Z'), endMetricSentAt: Date.parse('2026-10-01T10:30:01Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
+    const a = baseRecord({ status: 'completed', agentHome: '/run/agent-home', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), endMetricSentAt: Date.parse(`${TEST_DAY}T10:30:01Z`), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
     const id = a.sessionId;
     writeRecord(a, 'completed_');
     writeDeltas(id, [{ timestamp: a.startTime + SECOND, syncStatus: 'synced' }], 'completed_');
@@ -1320,7 +1322,7 @@ describe('SessionEnd inside the agent hook process', () => {
 
   it('generation B\'s SessionEnd over generation A\'s live active record (A\'s finalizer never came, the lock free): A closed over its own transcript, its end metric and lines sent under A\'s id, moved aside; B\'s fresh record finalized and delivered with B\'s transcript', async () => {
     clearLogs();
-    const aTranscript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:11:00Z', '2026-10-01T10:12:00Z', '2026-10-01T10:13:00Z']);
+    const aTranscript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:11:00Z`, `${TEST_DAY}T10:12:00Z`, `${TEST_DAY}T10:13:00Z`]);
     const aLines = [`msg-${idCounter}-1`, `msg-${idCounter}-3`];
     const a = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a', agentSessionFile: aTranscript } });
     const id = a.sessionId;
@@ -1332,11 +1334,11 @@ describe('SessionEnd inside the agent hook process', () => {
 
     expect(endMetrics().map((m) => m.attributes.session_id)).toEqual(['gen-a', 'claude-native-next']);
     expect(JSON.parse(readFileSync(join(sessionsDir, `completed_${id}-gen-a.json`), 'utf-8'))).toMatchObject({
-      status: 'completed', endTime: Date.parse('2026-10-01T10:13:00Z'), correlation: { agentSessionId: 'gen-a' },
+      status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:13:00Z`), correlation: { agentSessionId: 'gen-a' },
     });
     expect(readDeltas(`${id}-gen-a`, 'completed_').map((d) => [d.recordId, d.syncStatus])).toEqual(aLines.map((line) => [line, 'synced']));
     expect(readRecord(id, 'completed_')).toMatchObject({
-      status: 'completed', startTime: Date.parse('2026-10-01T10:13:00Z'), correlation: { agentSessionId: 'claude-native-next', agentSessionFile: transcript },
+      status: 'completed', startTime: Date.parse(`${TEST_DAY}T10:13:00Z`), correlation: { agentSessionId: 'claude-native-next', agentSessionFile: transcript },
     });
     expect(readDeltas(id, 'completed_').map((d) => [d.recordId, d.syncStatus])).toEqual(bLines.map((line) => [line, 'synced']));
     expect(existsSync(join(sessionsDir, `${id}.json`))).toBe(false);
@@ -1345,7 +1347,7 @@ describe('SessionEnd inside the agent hook process', () => {
 
   it('two hook processes of B at once over A\'s live active record: the first closes A and writes B\'s record under the same lock hold; the second, its lock attempt landing after that, finds B\'s own record under the lock and closes nothing', async () => {
     clearLogs();
-    const aTranscript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:13:00Z']);
+    const aTranscript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:13:00Z`]);
     const a = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a', agentSessionFile: aTranscript } });
     const id = a.sessionId;
     writeRecord(a);
@@ -1401,8 +1403,8 @@ describe('SessionEnd inside the agent hook process', () => {
     expect(freshSavesOfB).toEqual(['under the lock']);
     expect(endMetrics().map((m) => m.attributes.session_id)).toEqual(['gen-a']);
     expect(readdirSync(sessionsDir).filter((name) => name.startsWith(`completed_${id}`) && name.endsWith('.json'))).toEqual([`completed_${id}-gen-a.json`]);
-    expect(readRecord(id)).toMatchObject({ status: 'active', startTime: Date.parse('2026-10-01T10:13:00Z'), correlation: { agentSessionId: 'claude-native-next' } });
-    expect(gate.bStartTime).toBe(Date.parse('2026-10-01T10:13:00Z'));
+    expect(readRecord(id)).toMatchObject({ status: 'active', startTime: Date.parse(`${TEST_DAY}T10:13:00Z`), correlation: { agentSessionId: 'claude-native-next' } });
+    expect(gate.bStartTime).toBe(Date.parse(`${TEST_DAY}T10:13:00Z`));
     expect(readDeltas(id).map((d) => d.recordId)).toEqual([firstLine, 'msg-late-1']);
     expect(vi.mocked(logger.info).mock.calls.some(([line]) => String(line).includes(`${id}.json already holds the record of claude-native-next; nothing closed`))).toBe(true);
   });
@@ -1410,7 +1412,7 @@ describe('SessionEnd inside the agent hook process', () => {
   it.each([
     ['not a number', 'x'],
     ['in the future', Date.parse('2099-01-01T00:00:00Z')],
-    ['in the past', Date.parse('2026-10-01T09:00:00Z')],
+    ['in the past', Date.parse(`${TEST_DAY}T09:00:00Z`)],
   ])('a SessionStart payload carrying a startTime (%s) starts now', async (_label, startTime) => {
     const session = baseRecord();
     const before = Date.now();
@@ -1432,7 +1434,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('generation B\'s SessionEnd over generation A\'s live completed record left undelivered (the server answers now): A\'s end metric and line delivered under A\'s id, moved aside under its generation name; B finalized', async () => {
-    const a = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
+    const a = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
     const id = a.sessionId;
     writeRecord(a);
     writeDeltas(id, [{ timestamp: a.startTime + SECOND }]);
@@ -1458,7 +1460,7 @@ describe('SessionEnd inside the agent hook process', () => {
 
   it('generation B\'s SessionEnd over generation A\'s live completed record left undelivered, the server down (503): A stays queued under a name the start pass lists, unmarked; the next healthy start delivers it', async () => {
     realBackoff = true; // the SessionEnd budget or the deadline ends inside a real retry backoff
-    const a = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
+    const a = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
     const id = a.sessionId;
     writeRecord(a);
     writeDeltas(id, [{ timestamp: a.startTime + SECOND }]);
@@ -1491,16 +1493,16 @@ describe('SessionEnd inside the agent hook process', () => {
 
   /** B's live record with its sidecars, and A's closed set under `completed_<id><aSuffix>.json` (its generation name by default). */
   function closedAUnderLiveB(aSuffix = '-gen-a'): { b: Session; aTranscript: string; bytes: () => string[] } {
-    const aTranscript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:11:00Z']);
+    const aTranscript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:11:00Z`]);
     const b = baseRecord({
-      startTime: Date.parse('2026-10-01T10:20:00Z'),
+      startTime: Date.parse(`${TEST_DAY}T10:20:00Z`),
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-next', agentSessionFile: join(home, 'b.jsonl') },
     });
     const id = b.sessionId;
     writeRecord(b);
     writeDeltas(id, [{ timestamp: b.startTime + SECOND }]);
     writeFileSync(join(sessionsDir, `${id}_conversation.jsonl`), '{}\n');
-    const a = baseRecord({ sessionId: id, status: 'completed', endTime: Date.parse('2026-10-01T10:11:00Z'), endMetricSentAt: Date.parse('2026-10-01T10:11:01Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a', agentSessionFile: aTranscript } });
+    const a = baseRecord({ sessionId: id, status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:11:00Z`), endMetricSentAt: Date.parse(`${TEST_DAY}T10:11:01Z`), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a', agentSessionFile: aTranscript } });
     writeFileSync(join(sessionsDir, `completed_${id}${aSuffix}.json`), JSON.stringify(a));
     // The session's own files; the transcript ownership marker the router stamps on any Stop is not a record
     const bytes = () => readdirSync(sessionsDir).filter((name) => name.includes(id) && !name.endsWith('-codemie-marker.json')).sort().map((name) => `${name}:${readFileSync(join(sessionsDir, name), 'utf-8')}`);
@@ -1549,7 +1551,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a SessionEnd whose final pass meets a metrics lock held past the budget stays active, sends nothing; the next start finalizes it with the line it missed', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:05:00Z', '2026-10-01T10:06:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:05:00Z`, `${TEST_DAY}T10:06:00Z`]);
     const missedRecordId = (JSON.parse(readFileSync(transcript, 'utf-8').split('\n')[1]) as { uuid: string }).uuid;
     const session = baseRecord({
       ownerPid: 999_999,
@@ -1579,13 +1581,13 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a synthetic SessionEnd (end at the last activity) whose final pass meets a metrics lock held past the budget stays active, sends nothing; the next start finalizes it with the line it missed', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:05:00Z', '2026-10-01T10:06:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:05:00Z`, `${TEST_DAY}T10:06:00Z`]);
     const missedRecordId = (JSON.parse(readFileSync(transcript, 'utf-8').split('\n')[1]) as { uuid: string }).uuid;
     const session = baseRecord({
       ownerPid: 999_999,
       ownerStartedAt: Date.now() - 3600 * SECOND,
       activeDurationMs: 60_000,
-      activityStartedAt: Date.parse('2026-10-01T10:05:00Z'),
+      activityStartedAt: Date.parse(`${TEST_DAY}T10:05:00Z`),
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: transcript },
     });
     writeRecord(session);
@@ -1600,7 +1602,7 @@ describe('SessionEnd inside the agent hook process', () => {
     const kept = readRecord(session.sessionId);
     expect(kept.status).toBe('active');
     expect(kept.activeDurationMs).toBe(60_000);
-    expect(kept.activityStartedAt).toBe(Date.parse('2026-10-01T10:05:00Z'));
+    expect(kept.activityStartedAt).toBe(Date.parse(`${TEST_DAY}T10:05:00Z`));
     expect(endMetrics()).toEqual([]);
     expect(readdirSync(sessionsDir).filter((n) => n.startsWith(`completed_${session.sessionId}`))).toEqual([]);
 
@@ -1667,7 +1669,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start whose request the server never answers spends no real attempt; no later start renames the record unsent', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     // The server never answers; only the attempt's 10 s deadline ends a request
     vi.mocked(globalThis.fetch).mockImplementation((_url, init) => {
@@ -1710,7 +1712,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start with no stored credentials leaves an undelivered record in place: no request, no attempt, never renamed unsent', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     const { resolveAnalyticsSSOAuth } = await import('../../../providers/plugins/sso/auth/index.js');
     const storedAuth = vi.mocked(resolveAnalyticsSSOAuth).getMockImplementation();
@@ -1731,7 +1733,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start while the analytics auth of this host is marked invalid leaves an undelivered record in place: no request, no attempt; delivered once a re-login clears the mark', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     const nextStart = { CODEMIE_URL: HOST, CODEMIE_BASE_URL: API, CODEMIE_TARGET_API_URL: UPSTREAM, CODEMIE_PROFILE_NAME: 'work', CODEMIE_CLI_VERSION: '9.9.9' };
     // The server rejects the stored cookies once: the analytics auth of this send path is marked invalid
@@ -1754,7 +1756,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start whose end metric meets rejected credentials (401) spends no attempt; the record is kept for a re-login', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     respond = () => new Response(JSON.stringify({ message: 'unauthorized' }), { status: 401, headers: { 'content-type': 'application/json' } });
     const nextStart = { CODEMIE_URL: HOST, CODEMIE_BASE_URL: API, CODEMIE_TARGET_API_URL: UPSTREAM, CODEMIE_PROFILE_NAME: 'work', CODEMIE_CLI_VERSION: '9.9.9' };
@@ -1768,7 +1770,7 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a start whose end metric meets a permission denial (403) spends no real attempt and marks no credentials invalid', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     respond = () => new Response(JSON.stringify({ message: 'forbidden' }), { status: 403, headers: { 'content-type': 'application/json' } });
     const nextStart = { CODEMIE_URL: HOST, CODEMIE_BASE_URL: API, CODEMIE_TARGET_API_URL: UPSTREAM, CODEMIE_PROFILE_NAME: 'work', CODEMIE_CLI_VERSION: '9.9.9' };
@@ -1781,10 +1783,10 @@ describe('SessionEnd inside the agent hook process', () => {
   });
 
   it('a stranded record whose delta sync meets rejected credentials (401) gets its finalize attempt back; the record is kept', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({
       ownerPid: 999_999,
-      ownerStartedAt: Date.parse('2026-10-01T09:00:00Z'),
+      ownerStartedAt: Date.parse(`${TEST_DAY}T09:00:00Z`),
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: transcript },
     });
     writeRecord(session);
@@ -2056,7 +2058,7 @@ describe('SessionEnd inside the agent hook process', () => {
 
   it('a /clear over a live active generation whose close fails its status write: that generation is closed locally before it moves, a fresh record its own', async () => {
     clearLogs();
-    const lastDelta = Date.parse('2026-10-01T10:40:00Z');
+    const lastDelta = Date.parse(`${TEST_DAY}T10:40:00Z`);
     const a = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-status-fail', agentSessionFile: join(home, 'gen-status-fail.jsonl') } });
     writeRecord(a);
     writeDeltas(a.sessionId, [{ timestamp: a.startTime + SECOND }, { timestamp: lastDelta }]);
@@ -2093,7 +2095,7 @@ describe('SessionEnd inside the agent hook process', () => {
 
   it('a /clear over a live active generation whose close fails its status write while the server accepts the delivery: closed locally at its last delta, moved aside, a fresh record its own', async () => {
     clearLogs();
-    const lastDelta = Date.parse('2026-10-01T10:40:00Z');
+    const lastDelta = Date.parse(`${TEST_DAY}T10:40:00Z`);
     const a = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-status-fail-sent', agentSessionFile: join(home, 'gen-status-fail-sent.jsonl') } });
     writeRecord(a);
     writeDeltas(a.sessionId, [{ timestamp: a.startTime + SECOND }, { timestamp: lastDelta }]);
@@ -2214,7 +2216,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
   }
 
   it('an active generation gets its synthetic end over its own transcript, moves aside, and a fresh record starts at the /clear', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-one', agentSessionFile: transcript },
     });
@@ -2225,7 +2227,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
 
     const moved = JSON.parse(readFileSync(join(sessionsDir, `completed_${session.sessionId}-gen-one.json`), 'utf-8')) as Session;
     expect(moved.status).toBe('completed');
-    expect(moved.endTime).toBe(Date.parse('2026-10-01T10:12:00Z'));
+    expect(moved.endTime).toBe(Date.parse(`${TEST_DAY}T10:12:00Z`));
     const fresh = readRecord(session.sessionId);
     expect(fresh.status).toBe('active');
     expect(fresh.startTime).toBeGreaterThanOrEqual(before);
@@ -2233,7 +2235,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
   });
 
   it('an active generation\'s close and the fresh record are written under holds of the reconcile lock, the start id after the send: A\'s end, its moves and B\'s two saves all land while the lock exists', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-held-once', agentSessionFile: transcript } });
     const id = session.sessionId;
     writeRecord(session);
@@ -2353,7 +2355,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
 
   it('an active generation the full close leaves unclosed is closed locally, left queued unmarked under a name the start pass lists; a fresh record its own, starting at the /clear', async () => {
     clearLogs();
-    const lastDelta = Date.parse('2026-10-01T10:40:00Z');
+    const lastDelta = Date.parse(`${TEST_DAY}T10:40:00Z`);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-unclosed', agentSessionFile: join(home, 'gen-unclosed.jsonl') },
     });
@@ -2569,7 +2571,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
     ['active', 'gen-other-active'],
     ['completed', 'gen-other-completed'],
   ] as const)('a %s generation of another CodeMie host is sent nothing through this launch, moved, not marked dropped', async (status, generation) => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({
       status,
       ...(status === 'completed' ? { endTime: Date.now() } : {}),
@@ -2760,7 +2762,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
   });
 
   it('source=resume with a new session_id over an active generation closes it over its own transcript, moves it aside, and a fresh record starts at the /resume', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-resumed-over', agentSessionFile: transcript } });
     writeRecord(session);
     const before = Date.now();
@@ -2778,7 +2780,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
     const movedPath = join(sessionsDir, `completed_${session.sessionId}-gen-resumed-over.json`);
     expect(existsSync(movedPath)).toBe(true);
     const moved = JSON.parse(readFileSync(movedPath, 'utf-8')) as Session;
-    expect(moved).toMatchObject({ status: 'completed', endTime: Date.parse('2026-10-01T10:12:00Z'), reason: 'interrupted' });
+    expect(moved).toMatchObject({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:12:00Z`), reason: 'interrupted' });
     expect(endMetrics().map((m) => m.attributes.session_id)).toEqual(['gen-resumed-over']);
     const fresh = readRecord(session.sessionId);
     expect(fresh).toMatchObject({ status: 'active', correlation: { agentSessionId: 'claude-native-next' } });
@@ -2786,14 +2788,14 @@ describe('SessionStart source=clear closes the previous generation', () => {
   });
 
   it('source=resume back to generation A, already closed and moved aside, over B\'s live record: B closed over its own transcript and moved aside, a fresh record of A\'s second stretch takes A\'s later Stop and SessionEnd; A\'s first set untouched', async () => {
-    const bTranscript = writeTranscript(['2026-10-01T10:20:00Z', '2026-10-01T10:22:00Z']);
+    const bTranscript = writeTranscript([`${TEST_DAY}T10:20:00Z`, `${TEST_DAY}T10:22:00Z`]);
     const b = baseRecord({
-      startTime: Date.parse('2026-10-01T10:20:00Z'),
+      startTime: Date.parse(`${TEST_DAY}T10:20:00Z`),
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-next', agentSessionFile: bTranscript },
     });
     const id = b.sessionId;
     writeRecord(b);
-    const a = baseRecord({ sessionId: id, status: 'completed', endTime: Date.parse('2026-10-01T10:11:00Z'), endMetricSentAt: Date.parse('2026-10-01T10:11:01Z'), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
+    const a = baseRecord({ sessionId: id, status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:11:00Z`), endMetricSentAt: Date.parse(`${TEST_DAY}T10:11:01Z`), correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a' } });
     writeRecord(a, 'completed_');
     writeDeltas(id, [{ timestamp: a.startTime + SECOND, syncStatus: 'synced' }], 'completed_');
     for (const suffix of ['.json', '_metrics.jsonl']) {
@@ -2807,7 +2809,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
 
     expect(existsSync(join(sessionsDir, `completed_${id}-claude-native-next.json`))).toBe(true);
     const movedB = readRecord(`${id}-claude-native-next`, 'completed_');
-    expect(movedB).toMatchObject({ status: 'completed', endTime: Date.parse('2026-10-01T10:22:00Z'), correlation: { agentSessionId: 'claude-native-next' } });
+    expect(movedB).toMatchObject({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:22:00Z`), correlation: { agentSessionId: 'claude-native-next' } });
     const fresh = readRecord(id);
     expect(fresh).toMatchObject({ status: 'active', correlation: { agentSessionId: 'gen-a' } });
     expect(fresh.startTime).toBeGreaterThanOrEqual(before);
@@ -2832,7 +2834,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
   });
 
   it('an active generation under a lock let go right after the SessionStart\'s first try: fully closed under the lock its wait then takes (end metric sent, moved aside, not marked dropped); the fresh record, written under that same hold, starts at the /clear, not at the idle generation\'s last activity', async () => {
-    const aTranscript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:13:00Z']);
+    const aTranscript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:13:00Z`]);
     const session = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-late-free', agentSessionFile: aTranscript } });
     writeRecord(session);
     const lockPath = join(sessionsDir, `${session.sessionId}.reconcile.lock`);
@@ -2867,7 +2869,7 @@ describe('SessionStart source=clear closes the previous generation', () => {
 
     expect(endMetrics().map((m) => m.attributes.session_id)).toEqual(['gen-late-free']);
     const moved = JSON.parse(readFileSync(join(sessionsDir, `completed_${session.sessionId}-gen-late-free.json`), 'utf-8')) as Session;
-    expect(moved).toMatchObject({ status: 'completed', reason: 'interrupted', endTime: Date.parse('2026-10-01T10:13:00Z') });
+    expect(moved).toMatchObject({ status: 'completed', reason: 'interrupted', endTime: Date.parse(`${TEST_DAY}T10:13:00Z`) });
     expect(moved.endMetricSentAt).toBeTypeOf('number');
     expect(moved.droppedAt).toBeUndefined();
     const fresh = readRecord(session.sessionId);
@@ -2898,7 +2900,7 @@ describe('a later event of generation B over generation A\'s record establishes 
 
   it.each(['matched', 'pending'] as const)('Stop of B over A\'s live completed record (correlation %s; delivered, not renamed): A moved aside under its generation name, a fresh record of B starting at A\'s end holds B\'s lines', async (correlationStatus) => {
     const a = generationA({
-      status: 'completed', agentHome: '/run/agent-home', endTime: Date.parse('2026-10-01T10:30:00Z'), endMetricSentAt: Date.parse('2026-10-01T10:30:01Z'),
+      status: 'completed', agentHome: '/run/agent-home', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), endMetricSentAt: Date.parse(`${TEST_DAY}T10:30:01Z`),
       correlation: { status: correlationStatus, retryCount: 0, agentSessionId: 'gen-a' },
     });
     const id = a.sessionId;
@@ -2912,7 +2914,7 @@ describe('a later event of generation B over generation A\'s record establishes 
     expect(existsSync(join(sessionsDir, `completed_${id}-gen-a.json`))).toBe(true);
     expect(existsSync(join(sessionsDir, `completed_${id}_metrics.jsonl`))).toBe(false);
     expect(readDeltas(`${id}-gen-a`, 'completed_').map((d) => d.recordId)).toEqual([`rec-${id}-0`]);
-    expect(readRecord(id)).toMatchObject({ status: 'active', agentHome: '/run/agent-home', startTime: Date.parse('2026-10-01T10:30:00Z'), correlation: { agentSessionId: 'claude-native-next', agentSessionFile: transcript } });
+    expect(readRecord(id)).toMatchObject({ status: 'active', agentHome: '/run/agent-home', startTime: Date.parse(`${TEST_DAY}T10:30:00Z`), correlation: { agentSessionId: 'claude-native-next', agentSessionFile: transcript } });
     expect(readDeltas(id).map((d) => d.recordId)).toEqual(bLines);
   });
 
@@ -2948,7 +2950,7 @@ describe('a later event of generation B over generation A\'s record establishes 
   });
 
   it('Stop of B over A\'s live idle active record (no delta, no activity mark): A closed at its last transcript record, B\'s fresh record starts there', async () => {
-    const aTranscript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:13:00Z']);
+    const aTranscript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:13:00Z`]);
     const a = generationA({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-a', agentSessionFile: aTranscript } });
     const id = a.sessionId;
     writeRecord(a);
@@ -2956,12 +2958,12 @@ describe('a later event of generation B over generation A\'s record establishes 
 
     await processEvent(eventOfB('Stop', transcript), config(a));
 
-    expect(JSON.parse(readFileSync(join(sessionsDir, `completed_${id}-gen-a.json`), 'utf-8'))).toMatchObject({ endTime: Date.parse('2026-10-01T10:13:00Z') });
-    expect(readRecord(id)).toMatchObject({ status: 'active', startTime: Date.parse('2026-10-01T10:13:00Z'), correlation: { agentSessionId: 'claude-native-next' } });
+    expect(JSON.parse(readFileSync(join(sessionsDir, `completed_${id}-gen-a.json`), 'utf-8'))).toMatchObject({ endTime: Date.parse(`${TEST_DAY}T10:13:00Z`) });
+    expect(readRecord(id)).toMatchObject({ status: 'active', startTime: Date.parse(`${TEST_DAY}T10:13:00Z`), correlation: { agentSessionId: 'claude-native-next' } });
   });
 
   it.each(['live', 'completed_'] as const)('UserPromptSubmit of B over A\'s %s record writes no activityStartedAt anywhere; the auth gate still runs', async (where) => {
-    const a = generationA(where === 'live' ? {} : { status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const a = generationA(where === 'live' ? {} : { status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(a, where === 'live' ? '' : 'completed_');
     const prompt = eventOfB('UserPromptSubmit', join(home, 'b-transcript.jsonl'));
     const withKey = config(a, { apiKey: 'test-key' });
@@ -2978,7 +2980,7 @@ describe('a later event of generation B over generation A\'s record establishes 
   });
 
   it('SubagentStop of B over A\'s completed_ record only: deferred while the lock is held, nothing written; once it is free a fresh record of B, A\'s completed_ set unchanged', async () => {
-    const a = generationA({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), endMetricSentAt: Date.parse('2026-10-01T10:30:01Z') });
+    const a = generationA({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), endMetricSentAt: Date.parse(`${TEST_DAY}T10:30:01Z`) });
     const id = a.sessionId;
     writeRecord(a, 'completed_');
     writeDeltas(id, [{ timestamp: a.startTime + SECOND, syncStatus: 'synced' }], 'completed_');
@@ -3111,7 +3113,7 @@ describe('the exit notice', () => {
 
   it('a record the start pass dropped with its retry budget spent: droppedAt on its completed_ record, one dropped line', async () => {
     const startedAt = Date.now();
-    const capped = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), deliveryRealAttempts: 3, deliveryFailingSince: Date.now() - 25 * 60 * 60 * SECOND });
+    const capped = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), deliveryRealAttempts: 3, deliveryFailingSince: Date.now() - 25 * 60 * 60 * SECOND });
     writeRecord(capped);
     const own = baseRecord({ ownerPid: process.pid });
     writeRecord(own);
@@ -3132,7 +3134,7 @@ describe('the exit notice', () => {
     { lines: ['failed'], dropped: true },
     { lines: ['pending', 'success'], dropped: false },
   ])('a record with its budget spent whose conversation payload lines are $lines: dropped $dropped at the rename', async ({ lines, dropped }) => {
-    const capped = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), endMetricSentAt: Date.now(), deliveryRealAttempts: 3, deliveryFailingSince: Date.now() - 25 * 60 * 60 * SECOND });
+    const capped = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), endMetricSentAt: Date.now(), deliveryRealAttempts: 3, deliveryFailingSince: Date.now() - 25 * 60 * 60 * SECOND });
     writeRecord(capped);
     writeDeltas(capped.sessionId, [{ timestamp: capped.startTime + SECOND, syncStatus: 'synced' }]);
     writeFileSync(join(sessionsDir, `${capped.sessionId}_conversation.jsonl`), lines.map((status) => `${JSON.stringify({
@@ -3224,7 +3226,7 @@ describe('the exit notice', () => {
   it('five drops: three are named, then "and 2 more"; a session with a live and a completed_ file is listed once', async () => {
     const startedAt = Date.now();
     const own = baseRecord({ ownerPid: process.pid });
-    const drops = [1, 2, 3, 4, 5].map((i) => droppedRecord({ startTime: Date.parse('2026-10-01T10:00:00Z') + i * 60_000 }));
+    const drops = [1, 2, 3, 4, 5].map((i) => droppedRecord({ startTime: Date.parse(`${TEST_DAY}T10:00:00Z`) + i * 60_000 }));
     drops.forEach((d) => writeRecord(d, 'completed_'));
     // The first also keeps a live copy (an older generation of the same session)
     writeRecord({ ...drops[0], startTime: drops[0].startTime - 1000 });
@@ -3543,10 +3545,10 @@ describe('the launch\'s resume id on the record', () => {
 
 describe('a Stop hook on a completed record', () => {
   it('syncs nothing: no delta, no payload queued, the record byte-identical', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:01:00Z', '2026-10-01T10:02:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:01:00Z`, `${TEST_DAY}T10:02:00Z`]);
     const session = baseRecord({
       status: 'completed',
-      endTime: Date.parse('2026-10-01T10:03:00Z'),
+      endTime: Date.parse(`${TEST_DAY}T10:03:00Z`),
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'claude-native-1', agentSessionFile: transcript },
     });
     writeRecord(session);
@@ -3618,7 +3620,7 @@ describe('a plugin SessionEnd whose transcript pass throws', () => {
   });
 
   it('the file readable again at the own-record step: deltas and the conversation delivered exactly once, the active time counted once', async () => {
-    const activityStartedAt = Date.parse('2026-10-01T10:00:01Z'); // Before the last transcript record: a second count would add to the total
+    const activityStartedAt = Date.parse(`${TEST_DAY}T10:00:01Z`); // Before the last transcript record: a second count would add to the total
     const { session, transcript, env, end } = copilotRun({ activityStartedAt });
     const id = session.sessionId;
 
@@ -3732,7 +3734,7 @@ describe('a plugin SessionEnd whose transcript pass throws', () => {
   });
 
   it('a record already completed keeps the reason it closed with when the SessionEnd throws', async () => {
-    const { session, end } = copilotRun({ status: 'completed', reason: 'logout', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const { session, end } = copilotRun({ status: 'completed', reason: 'logout', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     rmSync(join(home, 'copilot', 'session-state'), { recursive: true });
 
     await end(3);
@@ -3835,7 +3837,7 @@ describe('EPMCDME-17068 regressions', () => {
   }
   const spentRecord = (): Session => baseRecord({
     status: 'completed',
-    endTime: Date.parse('2026-10-01T10:30:00Z'),
+    endTime: Date.parse(`${TEST_DAY}T10:30:00Z`),
     deliveryRealAttempts: 3,
     deliveryFailingSince: Date.now() - 25 * HOUR,
   });
@@ -3926,7 +3928,7 @@ describe('EPMCDME-17068 regressions', () => {
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     for (let i = 0; i < 4; i++) {
       const startedAt = Date.now();
-      const own = baseRecord({ startTime: Date.parse('2026-10-01T10:00:00Z') + i * 60_000 });
+      const own = baseRecord({ startTime: Date.parse(`${TEST_DAY}T10:00:00Z`) + i * 60_000 });
       ids.push(own.sessionId);
       writeRecord(own);
       await reconcileOtherSessions({ env: wrapperEnv, ownSessionId: own.sessionId }).done;
@@ -3978,7 +3980,7 @@ describe('EPMCDME-17068 regressions', () => {
   });
 
   it('/clear whose counted failure spends the budget drops the previous generation instead of re-queueing it', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-one', agentSessionFile: transcript },
       deliveryRealAttempts: 2,
@@ -4004,7 +4006,7 @@ describe('EPMCDME-17068 regressions', () => {
   });
 
   it('/clear during an outage keeps the previous generation queued and unmarked; the next healthy start delivers it', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-one', agentSessionFile: transcript } });
     writeRecord(session);
     respond = () => json(503, 'unavailable');
@@ -4040,7 +4042,7 @@ describe('EPMCDME-17068 regressions', () => {
 
   it('an outage longer than the window (CODEMIE_DELIVERY_RETRY_WINDOW_MS) with 3+ starts drops nothing; a counted failure after it does', async () => {
     vi.stubEnv('CODEMIE_DELIVERY_RETRY_WINDOW_MS', '50');
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     respond = () => json(503, 'unavailable');
     for (let i = 0; i < 4; i++) {
@@ -4056,7 +4058,7 @@ describe('EPMCDME-17068 regressions', () => {
     expect(readRecord(session.sessionId, 'completed_').endMetricSentAt).toBeTypeOf('number');
     expect(readRecord(session.sessionId, 'completed_').droppedAt).toBeUndefined();
 
-    const other = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), deliveryRealAttempts: 3, deliveryFailingSince: Date.now() - 200 });
+    const other = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), deliveryRealAttempts: 3, deliveryFailingSince: Date.now() - 200 });
     writeRecord(other);
     respond = () => json(404, 'not found');
     await startPass();
@@ -4064,7 +4066,7 @@ describe('EPMCDME-17068 regressions', () => {
   });
 
   it('one session from its first failing launch to its drop: queued lines while the window runs, then the dropped line naming it', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     respond = () => json(404, 'not found');
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -4100,7 +4102,7 @@ describe('EPMCDME-17068 regressions', () => {
 
   it('a record whose attempt this launch was cut by the exit deadline (no clock, no real attempt) is still reported queued', async () => {
     const startedAt = Date.now();
-    const cut = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z'), deliveryAttemptedAt: startedAt + 1 });
+    const cut = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`), deliveryAttemptedAt: startedAt + 1 });
     writeRecord(cut);
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
 
@@ -4110,9 +4112,9 @@ describe('EPMCDME-17068 regressions', () => {
   });
 
   it('a rejected conversation line of a session whose end metric then goes through is reported dropped, not lost with the rename', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
-    writeDeltas(session.sessionId, [{ timestamp: Date.parse('2026-10-01T10:10:00Z'), syncStatus: 'rejected' }]);
+    writeDeltas(session.sessionId, [{ timestamp: Date.parse(`${TEST_DAY}T10:10:00Z`), syncStatus: 'rejected' }]);
     respond = () => ok();
     const stderr = vi.spyOn(console, 'error').mockImplementation(() => {});
     const startedAt = Date.now();
@@ -4129,10 +4131,10 @@ describe('EPMCDME-17068 regressions', () => {
   });
 
   it('/clear during an outage over a generation whose stored budget is spent: no counted failure in this close, so it stays queued unmarked', async () => {
-    const transcript = writeTranscript(['2026-10-01T10:10:00Z', '2026-10-01T10:12:00Z']);
+    const transcript = writeTranscript([`${TEST_DAY}T10:10:00Z`, `${TEST_DAY}T10:12:00Z`]);
     const session = baseRecord({
       status: 'completed',
-      endTime: Date.parse('2026-10-01T10:30:00Z'),
+      endTime: Date.parse(`${TEST_DAY}T10:30:00Z`),
       deliveryRealAttempts: 3,
       deliveryFailingSince: Date.now() - 25 * HOUR,
       correlation: { status: 'matched', retryCount: 0, agentSessionId: 'gen-spent', agentSessionFile: transcript },
@@ -4157,7 +4159,7 @@ describe('EPMCDME-17068 regressions', () => {
   });
 
   it('an end metric the server rejects (JSON 400) is terminal: marked, the drop stamped, the record leaves the queue', async () => {
-    const session = baseRecord({ status: 'completed', endTime: Date.parse('2026-10-01T10:30:00Z') });
+    const session = baseRecord({ status: 'completed', endTime: Date.parse(`${TEST_DAY}T10:30:00Z`) });
     writeRecord(session);
     respond = () => json(400, 'bad request');
 

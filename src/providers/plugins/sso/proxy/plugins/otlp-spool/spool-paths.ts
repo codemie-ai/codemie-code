@@ -78,6 +78,11 @@ export function destinationRecordFile(sessionId: string): string {
   return join(spoolBaseRoot(), sessionId + DESTINATION_EXT);
 }
 
+/** The destination record scoped to the current spool segment (or spool root when outside a segment). */
+export function segmentDestinationRecordFile(sessionId: string): string {
+  return join(spoolRoot(), sessionId + DESTINATION_EXT);
+}
+
 /** OTEL binary streams (protobuf payloads produced by the agent runtime). */
 export const OTEL_STREAMS = ['logs', 'metrics', 'traces'] as const;
 export type OtelStream = (typeof OTEL_STREAMS)[number];

@@ -7,11 +7,13 @@ import type { ServerResponse } from 'http';
 import { createHash, timingSafeEqual } from 'node:crypto';
 import type { ProxyContext, SessionAnalyticsDestination } from '../proxy-types.js';
 import { isSafeSessionId } from '@/agents/core/session-id.js';
+import { spoolSegment } from '@/agents/core/analytics-destination/spool-segment.js';
 import { logger } from '@/utils/logger.js';
 import { sanitizeLogArgs } from '@/utils/security.js';
+import { ConfigurationError } from '@/utils/errors.js';
 import { maskOtlpJson } from './otlp-json-masking.js';
 import { OTEL_JSON_STREAM_BY_SIGNAL, withSpoolSegment } from './otlp-spool/spool-paths.js';
-import { claimSessionDestination } from './otlp-spool/session-destination.js';
+import { claimSegmentDestination, claimSessionDestination } from './otlp-spool/session-destination.js';
 import { appendNativeTelemetry, appendSpool } from './otlp-spool/spool-io.js';
 import { hookEventReduced } from './otlp-spool/session-project.js';
 import { noteJsonRequestSeen, noteProtobufDropped } from './otlp-spool/protobuf-drop.js';
@@ -58,6 +60,12 @@ export interface OtlpIntakeParts {
    * session that has none. Absent (the background daemon): the gateway key decides and the spool root is used.
    */
   sessionAnalytics?: { key: string; destination: SessionAnalyticsDestination };
+  /**
+   * The ingest daemon's intake (the gateway key decides, as for the background daemon): the destination each session is
+   * claimed for and spooled under, asked per write — `undefined` when the background record no longer names an ingest
+   * URL, and the write is then refused with an error.
+   */
+  ingestDestination?(): Promise<SessionAnalyticsDestination | undefined>;
 }
 
 export interface OtlpIntake {
@@ -203,12 +211,22 @@ class SpoolIntake implements OtlpIntake {
    */
   private async inSessionSegment<T>(sessionId: string, fn: () => Promise<T>): Promise<T> {
     const session = this.parts.sessionAnalytics;
+    if (!session && this.parts.ingestDestination) {
+      if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
+      const configured = await this.parts.ingestDestination();
+      if (!configured) throw new ConfigurationError('The background destination is no longer an ingest URL.');
+      // Always spool into the active ingest segment and record its destination inside that segment so resumed sessions
+      // after a login->ingest or ingestA->ingestB switch never land in an older segment this daemon does not walk.
+      return withSpoolSegment(spoolSegment(configured), async () => {
+        await claimSegmentDestination(sessionId, configured);
+        return fn();
+      });
+    }
     if (!session) return fn();
     // The id may come from a request body and names a file: one that is not a safe file name is refused here, whatever
     // the caller checked.
     if (!isSafeSessionId(sessionId)) throw new Error('Invalid session id');
     const destination = await claimSessionDestination(sessionId, session.destination);
-    const { spoolSegment } = await import('@/cli/commands/shared/analytics-collection/destination.js');
     return withSpoolSegment(spoolSegment(destination), fn);
   }
 
@@ -225,8 +243,7 @@ class SpoolIntake implements OtlpIntake {
   ): Promise<boolean> {
     const hold = batch.owner_pending;
     if (!hold || typeof hold.fields !== 'object' || hold.fields === null || Array.isArray(hold.fields)) return false;
-    const [{ spoolSegment }, { enqueuePendingOwner }, { apiIdentity }] = await Promise.all([
-      import('@/cli/commands/shared/analytics-collection/destination.js'),
+    const [{ enqueuePendingOwner }, { apiIdentity }] = await Promise.all([
       import('@/agents/core/evidence/owner-pending.js'),
       import('@/agents/core/evidence/api-identity.js'),
     ]);

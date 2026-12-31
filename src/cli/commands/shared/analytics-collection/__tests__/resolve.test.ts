@@ -267,3 +267,26 @@ describe('collectionMode', () => {
     expect(collectionMode(kind, launch)).toBe(mode);
   });
 });
+
+describe('backgroundCollection for an ingest record', () => {
+  it('is the ingest collection under the ingest policy', async () => {
+    const home = mkdtempSync(join(tmpdir(), 'resolve-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeIngestDestination } = await import('../stored-destination.js');
+      await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', project: 'p', receiverAssignsOwner: true });
+      const { backgroundCollection } = await import('../resolve.js');
+      const { IngestPolicy } = await import('../ingest-policy.js');
+
+      const collection = await backgroundCollection();
+
+      expect(collection.kind).toBe('ingest');
+      expect(collection.hookPolicy()).toBeInstanceOf(IngestPolicy);
+      expect(await collection.destination()).toBeNull();
+    } finally {
+      await (await import('@/utils/logger.js')).logger.close();
+      vi.unstubAllEnvs();
+      rmSync(home, { recursive: true, force: true });
+    }
+  });
+});

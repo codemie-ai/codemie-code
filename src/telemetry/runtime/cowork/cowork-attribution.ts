@@ -18,7 +18,7 @@ import { coworkServedMarkPath } from './cowork-served-mark.js';
 import { withSessionLock } from '@/providers/plugins/sso/proxy/plugins/otlp-spool/session-lock.js';
 import { AnalyticsSourceError } from '@/utils/errors.js';
 import { ConfigLoader } from '@/utils/config.js';
-import { readStoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
+import { readStoredDestination } from '@/agents/core/analytics-destination/stored-destination.js';
 
 export type CoworkProjectSource = 'linked_folder' | 'profile' | 'none';
 

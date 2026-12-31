@@ -252,9 +252,10 @@ export async function provenOnWindows(
 export async function terminateGracefully(
   state: DaemonState,
   readCurrent: () => Promise<StopStateRead>,
-  isPidAlive: (pid: number) => boolean
+  isPidAlive: (pid: number) => boolean,
+  gracefulTimeoutMs = 5_000
 ): Promise<boolean> {
-  // 1. Graceful: SIGTERM, wait up to 5s.
+  // 1. Graceful: SIGTERM, wait up to gracefulTimeoutMs (default 5s).
   try {
     process.kill(state.pid, 'SIGTERM');
   } catch (error) {
@@ -265,7 +266,8 @@ export async function terminateGracefully(
   }
   // The caller has proven the identity before this SIGTERM; the waits watch the pid alone, with no `ps` or `/health`
   // per tick.
-  for (let i = 0; i < 50; i++) {
+  const ticks = Math.max(0, Math.ceil(gracefulTimeoutMs / 100));
+  for (let i = 0; i < ticks; i++) {
     await new Promise<void>(r => setTimeout(r, 100));
     if (!isPidAlive(state.pid)) return true;
   }

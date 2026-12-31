@@ -157,7 +157,7 @@ describe('processSessionTick (OTEL-only invariant)', () => {
 
     await processSessionTick(SESSION, credentials);
 
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, credentials, undefined, expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, credentials, undefined, expect.anything(), expect.anything());
   });
 });
 
@@ -261,7 +261,7 @@ describe('processSessionTick (project gate)', () => {
 
     await processSessionTick(SESSION, credentials);
 
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
   });
 
   it('the final flush forwards an ended bound hooks-only session at once; an open one keeps waiting', async () => {
@@ -284,7 +284,7 @@ describe('processSessionTick (project gate)', () => {
     expect(forwardSession).not.toHaveBeenCalled();
 
     await processSessionTick(SESSION, credentials, { final: true });
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
   });
 
   describe('hooks-only forward when OTEL is not expected', () => {
@@ -310,7 +310,7 @@ describe('processSessionTick (project gate)', () => {
       const { forwardSession } = await import('../forwarder.js');
       await tickBound(hookLine('A', 'copilot-cli-otlp'));
 
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
       expect((await readStatusRaw()).waitTicks).toBe(0);
     });
 
@@ -319,7 +319,7 @@ describe('processSessionTick (project gate)', () => {
       const event = JSON.stringify({ type: 'agent.tool.end', session_id: SESSION, codemie_project_name: 'A' });
       await tickBound(JSON.stringify({ agentName: 'claude-code-otlp', otel: false, hookEvent: event }) + '\n');
 
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
     });
 
     it('sends hooks and OTEL together for claude-code-otlp when OTEL arrives within the wait', async () => {
@@ -330,7 +330,7 @@ describe('processSessionTick (project gate)', () => {
       await seed({ [`${SESSION}.otel_logs.bin`]: 'abcde' });
       const { processSessionTick } = await import('../tick-processor.js');
       await processSessionTick(SESSION, credentials);
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, false, credentials, undefined, expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, false, credentials, undefined, expect.anything(), expect.anything());
     });
 
     it('never forwards an OTEL-only session, whatever the hooks expectation', async () => {
@@ -354,7 +354,7 @@ describe('processSessionTick (project gate)', () => {
       await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A', 'copilot-cli-otlp') + end });
       await writeStatus(SESSION, { ...createStatus(), project: 'A', projectScanned: true });
       await processSessionTick(SESSION, credentials, { final: true });
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
     });
 
     it('the final flush forwards a not-ended hooks-only non-OTEL session at once (no end event needed)', async () => {
@@ -365,7 +365,7 @@ describe('processSessionTick (project gate)', () => {
       await seed({ [`${SESSION}.hooks.ndjson`]: hookLine('A', 'copilot-cli-otlp') });
       await writeStatus(SESSION, { ...createStatus(), project: 'A', projectScanned: true });
       await processSessionTick(SESSION, credentials, { final: true });
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
       expect((await readStatusRaw()).waitTicks).toBe(0);
     });
 
@@ -458,7 +458,7 @@ describe('processSessionTick (project gate)', () => {
 
       await processSessionTick(SESSION, credentials);
 
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, credentials, undefined, expect.anything(), expect.anything());
       const status = await readStatusRaw();
       expect(status.waitTicks).toBe(0);
       expect(status.cursors).toEqual({
@@ -573,7 +573,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     const { api_identity, owner_hash } = await identity();
     const fetchImpl = (async () =>
       new Response(JSON.stringify({ organizations: [], version: 'v1' }), { status: 200 })) as unknown as typeof fetch;
-    const policy = await refreshPolicy({ api_identity, owner_hash }, { baseUrl: API, headers: { Cookie: 'fabricated' }, fetchImpl });
+    const policy = await refreshPolicy({ api_identity, owner_hash }, { routeBase: `${API}/v1/analytics/cli-analytics`, headers: { Cookie: 'fabricated' }, fetchImpl });
     expect(policy.capability).toBe('evidence');
   }
 
@@ -627,7 +627,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
 
     await stamp('A');
     await tick();
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything(), expect.anything());
     const sent = await current();
     expect(sent).toMatchObject({ sendMode: 'evidence', project: 'A' });
     expect(sent.holds).toBeUndefined();
@@ -653,7 +653,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
 
       await stamp('A'); // the hold was the only thing in the way: the next tick sends without any wait
       await tick();
-      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+      expect(forwardSession).toHaveBeenCalledWith(SESSION, true, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything(), expect.anything());
     } finally {
       delete process.env.OTLP_ALLOW_HOOKS_ONLY_FORWARD;
     }
@@ -708,7 +708,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
 
     await tick();
     expect((await current()).sendMode).toBe('legacy');
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, undefined, expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, undefined, expect.anything(), expect.anything());
   });
 
   it('past heldRetentionMs the held range is dropped with the recorded loss reason no_evidence_timeout', async () => {
@@ -760,7 +760,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       await seedPending();
       await tick();
       expect(forwardSession).toHaveBeenCalledWith(SESSION, false, expect.anything(),
-        expect.objectContaining({ class: 'codemie' }), expect.anything());
+        expect.objectContaining({ class: 'codemie' }), expect.anything(), expect.anything());
       expect((await current()).sendMode).toBe('evidence'); // local guards retained even with legacy wire headers
       expect((await current()).holds?.session).toBeUndefined();
     });
@@ -843,7 +843,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     await writeStatus(SESSION, { ...createStatus(), projectScanned: true });
 
     await tick();
-    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything());
+    expect(forwardSession).toHaveBeenCalledWith(SESSION, false, evidenceCreds, expect.objectContaining({ class: 'unknown' }), expect.anything(), expect.anything());
     const status = await current();
     expect(status.sendMode).toBe('evidence');
     expect(status.project).toBeUndefined();
@@ -858,7 +858,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
     async function cachePolicy(policy: unknown, now?: number): Promise<void> {
       const { refreshPolicy } = await import('../policy-cache.js');
       const { api_identity, owner_hash } = await identity();
-      await refreshPolicy({ api_identity, owner_hash }, { baseUrl: API, headers: { Cookie: 'fabricated' }, fetchImpl: policyFetch(policy), now });
+      await refreshPolicy({ api_identity, owner_hash }, { routeBase: `${API}/v1/analytics/cli-analytics`, headers: { Cookie: 'fabricated' }, fetchImpl: policyFetch(policy), now });
     }
 
     afterEach(async () => {
@@ -927,7 +927,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       await tick();
       expect(forwardSession).toHaveBeenCalledWith(
         SESSION, false, evidenceCreds, expect.objectContaining({ class: 'corporate', policy_version: 'v7' }), expect.anything()
-      );
+      , expect.anything());
       expect((await current()).holds).toBeUndefined();
     });
 
@@ -950,7 +950,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       await tick();
       expect(forwardSession).toHaveBeenCalledWith(
         SESSION, false, evidenceCreds, expect.objectContaining({ class: 'corporate' }), expect.anything()
-      );
+      , expect.anything());
       expect((await current()).holds).toBeUndefined();
     });
 
@@ -1003,7 +1003,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
         if (corrupt === 'file') await writeFile(file, '{not json');
         else await mkdir(file); // read fails with EISDIR, not ENOENT
         // Capability downgrade: an authenticated 404 makes the backend legacy; no policy is usable.
-        await refreshPolicy({ api_identity, owner_hash }, { baseUrl: API, headers: { Cookie: 'x' }, fetchImpl: legacy, force: true });
+        await refreshPolicy({ api_identity, owner_hash }, { routeBase: `${API}/v1/analytics/cli-analytics`, headers: { Cookie: 'x' }, fetchImpl: legacy, force: true });
         vi.mocked(forwardSession).mockClear();
         await tick();
         expect((await current()).holds?.session?.reason).toBe('personal_not_forwardable');
@@ -1034,7 +1034,7 @@ describe('processSessionTick (evidence holds, stamp_pending, loss reasons)', () 
       await tick();
       expect(forwardSession).toHaveBeenCalledWith(
         SESSION, false, evidenceCreds, expect.objectContaining({ class: 'corporate' }), expect.objectContaining({ baseUrl: API })
-      );
+      , expect.anything());
     });
 
     it('IR-CLI003: real profile shapes resolve the analytics endpoint; mismatches still fail closed', async () => {
