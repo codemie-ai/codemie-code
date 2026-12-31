@@ -1,0 +1,161 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18383_background-skill-sync-ignores-the-launch-profile",
+  "head": "e7aa58a361ed18fef84bc4da4ae11fad38f4cd5e",
+  "runner": "npm",
+  "started_at": "2026-12-24T11:50:32Z",
+  "completed_at": "2026-12-24T11:54:57Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 1560,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2966,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 3634,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 7387,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 65311,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "906 files; 17706 passed, 15 skipped"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 96622,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "87 files passed, 3 skipped; 785 tests passed, 37 skipped by the suite itself; agent project excluded by run rule"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 856,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Exited 0 without scanning: 'No staged changes to scan'. The committed branch diff is covered by secrets-range."
+    },
+    {
+      "id": "commitlint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 373,
+      "command": "npm run commitlint:last",
+      "exit_code": 0
+    },
+    {
+      "id": "pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 9638,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "prices",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 196,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "In npm run ci, not listed as a guide gate"
+    },
+    {
+      "id": "orca-plugin",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 767,
+      "command": "cd orca-plugin/codemie && node --test",
+      "exit_code": 0,
+      "notes": "CI runs it as npm run test:orca-plugin; the script body was run directly (run rule bars npm run test*). 140 passed. Not a guide gate"
+    },
+    {
+      "id": "related-tests",
+      "source": "hook",
+      "status": "PASS",
+      "duration_ms": 74403,
+      "command": "npx vitest related --run --project unit --project cli --exclude 'tests/integration/agent-*.test.ts' --exclude tests/integration/cli-commands/models.test.ts <changed *.ts files>",
+      "exit_code": 0,
+      "notes": "lint-staged test step; restricted to --project unit and --project cli per run rules (the hook itself does not restrict projects). 10201 passed, 21 skipped"
+    },
+    {
+      "id": "commitlint-range",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 485,
+      "command": "npx --no -- commitlint --from 65bd8c9d788ad6524b49ac9a872f3aa86ecd7173 --to HEAD --verbose",
+      "exit_code": 0,
+      "notes": "All branch commits"
+    },
+    {
+      "id": "secrets-range",
+      "source": "ci",
+      "status": "PASS",
+      "command": "git diff 65bd8c9d788ad6524b49ac9a872f3aa86ecd7173...HEAD | docker run --rm -i -v <repo>/.gitleaks.toml:/gitleaks.toml ghcr.io/gitleaks/gitleaks:v8.30.1 detect --pipe --redact --verbose --config=/gitleaks.toml",
+      "exit_code": 0,
+      "notes": "Local stand-in for the CI secrets-detection job: branch diff only, no leaks found",
+      "duration_ms": 557
+    },
+    {
+      "id": "full-ci",
+      "source": "guide",
+      "status": "N/A",
+      "command": "npm run ci",
+      "notes": "Not run as one command (run rule); its steps license, prices, lint, build, unit, integration, orca-plugin each passed above"
+    },
+    {
+      "id": "windows-ci",
+      "source": "ci",
+      "status": "N/A",
+      "command": "test-windows job",
+      "notes": "Needs a windows-latest runner; only CI settles it"
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": "reusable-codeql.yml",
+      "notes": "GitHub-hosted CodeQL (actions language); only CI settles it"
+    },
+    {
+      "id": "pr-title",
+      "source": "ci",
+      "status": "N/A",
+      "command": "reusable-commit-lint.yml",
+      "notes": "No PR title exists yet; checked by CI on the PR"
+    }
+  ],
+  "failures": {}
+}

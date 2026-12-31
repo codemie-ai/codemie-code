@@ -89,6 +89,19 @@ function dirOfPath(file: string): string {
 }
 
 /**
+ * The launcher's resolved configuration, or undefined when the variable is missing or unreadable.
+ * The parse error is dropped: it can quote the token.
+ */
+function parseLaunchConfig(json: string | undefined): CodeMieConfigOptions | undefined {
+  if (!json) return undefined;
+  try {
+    return JSON.parse(json) as CodeMieConfigOptions;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Base class for all agent adapters
  * Implements common logic shared by external agents
  */
@@ -832,7 +845,12 @@ export abstract class BaseAgentAdapter implements AgentAdapter {
       console.log(''); // Empty line for spacing
 
       // Silently sync registered skills in background (fire-and-forget)
-      syncRegisteredSkills(profileName, process.cwd()).catch(() => {});
+      const launchConfig = parseLaunchConfig(env.CODEMIE_PROFILE_CONFIG);
+      if (launchConfig) {
+        syncRegisteredSkills(launchConfig, process.cwd()).catch(() => {});
+      } else {
+        logger.debug('[skills-sync] Skipped: no readable launch configuration');
+      }
     }
 
     // Transform CODEMIE_* → agent-specific env vars (based on envMapping)

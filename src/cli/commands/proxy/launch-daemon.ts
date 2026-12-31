@@ -24,7 +24,7 @@ export async function prepareDaemonLaunch(config: LoadedConfig, profile: string)
   await verifySsoCredentials(config.baseUrl, profile, config.codeMieUrl, config.provider);
 
   await Promise.allSettled([
-    syncRegisteredSkills(profile, process.cwd()),
+    syncRegisteredSkills(config, process.cwd()),
     syncPluginSkills(),
   ]);
 

@@ -30,19 +30,23 @@ export const HOSTED_WRITE_CLIENT_MARKER = 'codemie-cli';
  * Get authenticated CodeMieClient instance
  *
  * @param quiet - Suppress spinner and status messages
+ * @param config - Configuration to authenticate with; the active one is loaded when omitted
  * @returns Initialized CodeMieClient instance
  * @throws ConfigurationError if setup is incomplete or credentials are invalid
  */
-export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
+export async function getCodemieClient(
+  quiet = false,
+  config?: CodeMieConfigOptions
+): Promise<CodeMieClient> {
   let spinner;
   if (!quiet) {
     spinner = ora('Loading configuration...').start();
   }
 
   // 1. Load configuration
-  let config: CodeMieConfigOptions;
+  let activeConfig: CodeMieConfigOptions;
   try {
-    config = await ConfigLoader.load();
+    activeConfig = config ?? await ConfigLoader.load();
   } catch {
     if (spinner) {
       spinner.fail(chalk.red('Failed to load configuration'));
@@ -58,15 +62,15 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
   }
 
   // Profile baseUrl is tried first, workspace codeMieUrl is the fallback
-  const credentialLookupUrl = getPlatformUrl(config);
+  const credentialLookupUrl = getPlatformUrl(activeConfig);
 
   logger.debug('Attempting to retrieve SSO credentials', {
-    baseUrl: config.baseUrl,
+    baseUrl: activeConfig.baseUrl,
     credentialLookupUrl,
-    hasBaseUrl: !!config.baseUrl
+    hasBaseUrl: !!activeConfig.baseUrl
   });
 
-  const auth = await resolveSSOAuth(config);
+  const auth = await resolveSSOAuth(activeConfig);
 
   logger.debug('SSO credentials retrieval result', {
     hasCredentials: !!auth,
@@ -80,7 +84,7 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
     }
     logger.error('SSO credentials not found or incomplete', {
       credentials: auth ? 'exists but incomplete' : 'not found',
-      baseUrl: config.baseUrl
+      baseUrl: activeConfig.baseUrl
     });
     throw new SignInRequiredError(
       'SSO authentication required. Please run "codemie setup" with SSO provider first.',

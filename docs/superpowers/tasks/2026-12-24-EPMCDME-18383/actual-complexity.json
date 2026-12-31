@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-24T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 19,
+  "size": "M",
+  "band_range": "15-20",
+  "files_changed": 14,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    { "dimension": "file_change_estimate", "reason": "The diffstat reports 14 files, which is in the 11-15 band. The changed list is 7 production files and 7 test files, so the production footprint is smaller than the score suggests." },
+    { "dimension": "component_scope", "reason": "Skill sync, the shared auth and SDK client utilities, the agent launch core (AgentCLI, BaseAgentAdapter) and the proxy start/connect commands change together around passing the resolved launch configuration." },
+    { "dimension": "technical_risk", "reason": "The change decides which credentials and configuration authenticate a background call, including JWT precedence and not sending a JWT to a non-CodeMie provider. It reuses the existing authenticated client path and non-interactive option. The nearest calibration anchor, the project L example profile-provider-decoupling (23), needed a data migration and this change does not, which is consistent with M." }
+  ],
+  "red_flags_applied": [
+    "Component Scope bumped from M to L: touches core shared utilities (auth and SDK client)",
+    "Technical Risk bumped from M to L: affects authentication (also covers the security red flag, applied once)"
+  ],
+  "split_recommendation": null
+}

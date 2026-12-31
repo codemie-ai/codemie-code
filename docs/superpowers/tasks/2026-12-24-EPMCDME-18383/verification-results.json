@@ -1,0 +1,136 @@
+{
+  "schema": 1,
+  "head": "e7aa58a361ed18fef84bc4da4ae11fad38f4cd5e",
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC5 re-authentication retry",
+      "reason": "needs an interactive browser sign-in"
+    },
+    {
+      "item": "Unit tests cover criteria 1-5",
+      "reason": "unit-test criterion: covered by the unit gate"
+    }
+  ],
+  "results": [
+    {
+      "id": "EPMCDME-18383_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_001/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_002/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_003/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_004/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_005/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_006/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_007/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_008/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_009/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_010/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_011/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_012/output.txt"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "EPMCDME-18383_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "evidence": [
+        "evidence.local/EPMCDME-18383_TC_013/output.txt"
+      ],
+      "screenshot": null
+    }
+  ]
+}
