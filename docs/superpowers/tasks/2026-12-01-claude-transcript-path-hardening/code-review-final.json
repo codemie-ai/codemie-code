@@ -1,0 +1,130 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.final",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User approved after fix-up; CR-001 deferred as out of scope"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "Fix CR-002, CR-003; CR-001 deferred as out of scope"
+    },
+    {
+      "gate": "code-review.final",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User approved after fix-up; CR-001 deferred as out of scope"
+    }
+  ],
+  "reviewed_head": "ecb28e71f596f90f7b673fb07b825232d3707fa4",
+  "rounds": [
+    "final"
+  ],
+  "rationale": "Only the edge-case lens ran (compact profile, no spec), so confidence is low. 3 advisory findings (minor, non-blocking), 0 deferred, 2 dismissed (unreachable option, marker already written by the Stop/UserPromptSubmit hook).",
+  "confidence": "low",
+  "check_confidence": null,
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 0,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/hook.ts",
+      "line": 334,
+      "title": "SessionEnd without transcript_path stays pending",
+      "problem": "recordLocatedTranscript receives event.transcript_path only; when SessionEnd carries none and SessionStart left the record pending, the late-appearing transcript is never matched.",
+      "impact": "Narrow trigger: SessionEnd payload lacking transcript_path after a pending SessionStart. Correlation stays pending and the uploads detector skips the session. Reachability unconfirmed.",
+      "recommendation": "Fall back to record.runtimeCheckpoint?.transcriptPath when event.transcript_path is missing.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "out of ticket scope: SessionEnd without transcript_path is a different scenario",
+        "source": "hitl",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/hook.ts",
+      "line": 961,
+      "title": "Compact re-entry waits needlessly",
+      "problem": "On re-entry of a record already matched with agentSessionFile, the wait still runs when the file is momentarily absent; the existing correlation is preserved either way.",
+      "impact": "Narrow trigger: compact while the transcript is absent; costs up to 2s of hook time, no state corruption.",
+      "recommendation": "Skip waitForTranscript when existing?.correlation?.status === 'matched' && existing.correlation.agentSessionFile.",
+      "status": "fixed",
+      "fix": {
+        "change": "Skip the transcript wait when a live record is already matched to an agentSessionFile",
+        "test": "hook.transcript-correlation.test.ts: skips the wait on re-entry of a record already matched"
+      },
+      "disposition": {
+        "rationale": "needless 2s wait introduced by this change",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/hook.ts",
+      "line": 961,
+      "title": "Transcript wait can run under reconcile lock",
+      "problem": "createSessionRecordOverUnclosed calls createSessionRecord while holding the reconcile lock, so the up-to-2s wait for an absent transcript is spent inside the lock.",
+      "impact": "Narrow trigger: new-generation SessionStart over an unclosed record with an absent transcript; a competing hook may reach its lock deadline and skip its work.",
+      "recommendation": "Wait before acquiring the lock, or pass a shorter timeoutMs on that path.",
+      "status": "fixed",
+      "fix": {
+        "change": "Wait for the transcript before acquiring the reconcile lock; pass the result into createSessionRecord",
+        "test": "hook.transcript-correlation.test.ts: waits for the transcript before taking the reconcile lock"
+      },
+      "disposition": {
+        "rationale": "wait under reconcile lock introduced by this change",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "code-quality",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    },
+    {
+      "kind": "security",
+      "status": "na",
+      "notes": "Standards audit not part of this profile."
+    }
+  ],
+  "final_round": {
+    "decision": "approve",
+    "rationale": "Only the edge-case lens ran (compact profile, no spec), so confidence is low. 3 advisory findings (minor, non-blocking), 0 deferred, 2 dismissed (unreachable option, marker already written by the Stop/UserPromptSubmit hook).",
+    "confidence": "low",
+    "risk_flags": []
+  }
+}

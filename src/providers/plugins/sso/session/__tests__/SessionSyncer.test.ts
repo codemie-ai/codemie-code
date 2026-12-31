@@ -86,6 +86,26 @@ describe('SessionSyncer', () => {
     expect(mockSaveSession).not.toHaveBeenCalled();
   });
 
+  it('skips a pending Claude record without a transcript, then processes the same record once matched', async () => {
+    const pending = makeSession({ correlation: { status: 'pending', agentSessionId: 'agent-session-1', retryCount: 0 } });
+    mockLoadSession.mockResolvedValue(pending);
+
+    const { SessionSyncer } = await import('../SessionSyncer.js');
+    const syncer = new SessionSyncer();
+    const skipped = await syncer.sync('session-1', context);
+
+    expect(skipped.success).toBe(false);
+    expect(skipped.message).toContain('Session not correlated (status: pending)');
+    expect(mockMetricsProcess).not.toHaveBeenCalled();
+
+    mockLoadSession.mockResolvedValue(makeSession());
+    const processed = await syncer.sync('session-1', context);
+
+    expect(processed.success).toBe(true);
+    expect(mockMetricsProcess).toHaveBeenCalledTimes(1);
+    expect(mockConvProcess).toHaveBeenCalledTimes(1);
+  });
+
   it('runs processors normally for a codemie-owned session', async () => {
     mockLoadSession.mockResolvedValue(makeSession({ origin: 'codemie' }));
 
