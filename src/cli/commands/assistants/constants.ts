@@ -8,6 +8,9 @@ export const COMMAND_NAMES = {
 
 export const EXIT_PROMPTS = ['exit', 'quit', '/exit', '/quit'] as const;
 
+/** Largest message `assistants chat` reads from --message-file or stdin, counted in bytes */
+export const MESSAGE_INPUT_MAX_BYTES = 1024 * 1024;
+
 export const ROLES = {
   USER: 'User',
   ASSISTANT: 'Assistant'
@@ -40,7 +43,13 @@ export const MESSAGES = {
   CHAT: {
     COMMAND_DESCRIPTION: 'Send a message to a registered CodeMie assistant',
     ARGUMENT_ASSISTANT_ID: 'Assistant ID (if provided, runs in single-message mode)',
-    ARGUMENT_MESSAGE: 'Message to send (required when assistant-id is provided)',
+    ARGUMENT_MESSAGE: 'Message to send (required when assistant-id is provided); use - to read it from stdin',
+    OPTION_MESSAGE_FILE: 'Read the message text from this file; -f/--file uploads an attachment instead',
+    OPTION_FILE: 'Upload a file as an attachment (can be used multiple times)',
+    ERROR_MESSAGE_FILE_WITH_MESSAGE: '--message-file sets the message, so do not also pass a message or -',
+    ERROR_MESSAGE_SOURCE_NEEDS_ASSISTANT:
+      'A message from a file or stdin needs an assistant id. Use: codemie assistants chat <assistant-id> --message-file <path>',
+    ERROR_MESSAGE_EMPTY: 'The message is empty; nothing was sent.',
     HEADER: (name: string) => `\n💬 Chat with ${name}`,
     INSTRUCTIONS: 'Type your message and press Enter. Type "/exit" or "/quit" to end the conversation.\n',
     GOODBYE: '\nGoodbye!\n',

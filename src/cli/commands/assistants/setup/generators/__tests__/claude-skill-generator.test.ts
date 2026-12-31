@@ -106,6 +106,18 @@ describe('Claude Skill Generator', () => {
 				expect.stringContaining('description: A test assistant for unit testing'),
 				'utf-8'
 			);
+			expect(fs.writeFile).toHaveBeenCalledWith(
+				expect.any(String),
+				expect.stringContaining('--message-file'),
+				'utf-8'
+			);
+		});
+
+		it('should not leave stray tab indentation in the generated SKILL.md', async () => {
+			await registerClaudeSkill(mockAssistant);
+
+			const content = String(vi.mocked(fs.writeFile).mock.calls[0][1]);
+			expect(content).not.toMatch(/^\t/m);
 		});
 
 		it('should include correct command with assistant ID and conversation id flag', async () => {

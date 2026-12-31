@@ -186,6 +186,7 @@ describe('Claude Agent Generator', () => {
 
       // Assert
       expect(content).toContain('codemie assistants chat "asst-123" --conversation-id "<workflow-id>" "message"');
+      expect(content).toContain('--message-file');
     });
 
     it('should include example section', () => {

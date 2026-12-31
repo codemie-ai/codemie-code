@@ -1,0 +1,180 @@
+{
+  "schema": 1,
+  "head": "3e34eb25f361ce48c4c8cbb1a751932576261e04",
+  "app": {
+    "started_by_step": false,
+    "base_url": null,
+    "stopped": true
+  },
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [],
+  "results": [
+    {
+      "id": "assistant-chat-long-message_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; msgOver960=ok, exit0=ok, textEqualsFile=ok, replyPrinted=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_001/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_001/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; exit0=ok, textEqualsStdin=ok, replyPrinted=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_002/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_002/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; exit0=ok, textIsLiteral=ok, replyPrintedOnce=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_003/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_003/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; exit0=ok, uploadRequestSent=ok, chatHasOneFileName=ok, noUploadFailureNotice=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_004/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_004/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, failsFast=ok, hintTerminal=ok, hintMessageFile=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_005/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_005/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, notKilledByHarness=ok, endsAfterIdleTimeout=ok, hintMessageFile=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_006/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_006/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_007/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_007/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_008/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_008/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_009/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_009/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_010/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_010/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_011/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_011/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_012",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_012/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_012/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_013",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1Literal=ok, exit1Stdin=ok, errorTextBoth=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_013/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_013/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_014",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, expectedText=ok, noRequest=ok, noPicker=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_014/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_014/requests.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "assistant-chat-long-message_TC_015",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 1; exit1=ok, needsAssistantId=ok, noRequest=ok",
+      "evidence": [
+        "evidence.local/assistant-chat-long-message_TC_015/output.txt",
+        "evidence.local/assistant-chat-long-message_TC_015/requests.json"
+      ],
+      "screenshot": null
+    }
+  ]
+}

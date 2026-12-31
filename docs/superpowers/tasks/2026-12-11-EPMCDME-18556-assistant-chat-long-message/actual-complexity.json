@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 2, "label": "S" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 21,
+  "size": "L",
+  "band_range": "21-26",
+  "files_changed": 22,
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Four or more components across CLI and utility layers: the assistants chat command (chat/index.ts, types.ts, constants.ts), the new shared bounded reader src/utils/message-input.ts (file and stdin readers), and the skill/agent generators (assistant-skill-dir-generator.ts, claude-agent-generator.ts, claude-skill-generator.ts, codex-skill-generator.ts), plus tips.json and README. Multiple agents' generated guidance is affected. Not cross-service. Scored XL; the multi-agent generator impact is already reflected here, so no extra red-flag bump was applied."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No exact precedent for a bounded stdin reader: it adds stream lifecycle handling (data/end/error/close listeners, idle timeout, byte cap enforced while reading, TTY and already-closed detection) and a file reader that re-checks size after stat. Error paths are enumerated in the tests (cap, non-regular file, EISDIR, EACCES, ENOENT, idle timeout, premature close). Moderate, non-critical-path risk tied to an endpoint-security SIGKILL reproduction. Scored L."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "22 files changed per diffstat (22 files, 1200 insertions, 16 deletions): roughly 19 modified and 3 new (message-input.ts, message-input.test.ts, chat-message-source.test.ts), spanning src/cli/commands/assistants/, src/cli/commands/assistants/setup/generators/, src/utils/, tests/unit/, and docs/README/tips. Maps to XXL (16+ files)."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

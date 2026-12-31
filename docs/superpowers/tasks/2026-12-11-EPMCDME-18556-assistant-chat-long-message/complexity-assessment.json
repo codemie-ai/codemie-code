@@ -1,0 +1,40 @@
+{
+  "schema": 1,
+  "task": "Add a non-argv message source (--message-file <path> or stdin when the message argument is '-') to `codemie assistants chat`, update the skill/agent generator templates and checked-in skills that tell callers to put the full payload in one message argument, and optionally warn on message arguments longer than ~900 characters (EPMCDME-18556, Bug).",
+  "generated": "2026-12-11T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 4, "label": "L" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 4, "label": "L" },
+    "file_change_estimate": { "score": 5, "label": "XL" },
+    "dependencies":         { "score": 1, "label": "XS" },
+    "affected_layers":      { "score": 3, "label": "M" }
+  },
+  "total": 20,
+  "size": "M",
+  "size_legend": {
+    "XS": "6-9 — < half day — plan directly",
+    "S": "10-14 — 1 day — plan directly",
+    "M": "15-20 — 2-3 days — brainstorm first",
+    "L": "21-26 — 4-5 days — brainstorm first",
+    "XL": "27-31 — > 1 sprint — recommend splitting",
+    "XXL": "32-36 — > 1 sprint — must split"
+  },
+  "routing": "brainstorming",
+  "key_reasoning": [
+    {
+      "dimension": "component_scope",
+      "reason": "Spans the chat command (src/cli/commands/assistants/chat/index.ts, types.ts), the command constants (assistants/constants.ts), and four skill/agent generators (claude-skill, claude-agent, assistant-skill-dir, codex-skill) plus README and tips.json. The message-source branch at chat/index.ts:119 changes the meaning of the assistant-id-without-message case. Scored L (4) rather than M because the generators are separate components, although the change is one CLI surface. Calibration: consistent with the bundled m/epmcdme-10203 anchor (M = 2-3 components across 2 layers) plus the extra generator components; the project L example profile-provider-decoupling scored XL here for a wider subsystem spread, so this is one step below it."
+    },
+    {
+      "dimension": "technical_risk",
+      "reason": "No exact precedent for a message-file or '-' stdin input in the chat path. The only stdin reader is hand-rolled in src/cli/commands/hook.ts:155 and is not reusable as-is. Stdin blocking when no stdin is attached is an unresolved risk, and the file path read needs input handling. No behavioural tests exist for chatWithAssistant or sendSingleMessage. The failure reported in the ticket (SIGKILL at exec from endpoint-security software) is environmental and cannot be reproduced in this repo's CI. Scored L (4), consistent with the project L example profile-provider-decoupling, which scored technical risk L for having no exact precedent. No security red flag was bumped: the ticket states no explicit security requirement, and the closest pattern readFilesFromPaths (chat/claudeUploadsDetector.ts:250) already enforces a size cap and file checks. If the design adds an unbounded stdin read with no size cap, this could be re-scored (XL would give 21, still L)."
+    },
+    {
+      "dimension": "file_change_estimate",
+      "reason": "About 11 modified files minimum (chat/index.ts, chat/types.ts, assistants/constants.ts, four generators, three checked-in SKILL.md files: codemie-jira-assistant, codemie-onboarding, sonarqube-mcp-analyzer), plus README.md and src/utils/tips.json if the user-facing text is updated, plus 1-2 new files (a stdin/message-file reader and possibly a test). Four test files assert on template strings and will likely be touched. Band is XL on the modified count (11-15). The data-migration bump used in the project example does not apply here. Directories touched: src/cli/commands/assistants (chat, setup/generators, root), .claude/skills, repo root, src/utils."
+    }
+  ],
+  "red_flags_applied": [],
+  "split_recommendation": null
+}

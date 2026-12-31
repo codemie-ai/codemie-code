@@ -63,11 +63,11 @@ describe('Chat Command Structure', () => {
       const fileOption = command.options.find(opt => opt.long === '--file');
       expect(fileOption).toBeDefined();
       expect(fileOption?.short).toBe('-f');
-      expect(fileOption?.description).toBe('File path to upload (can be used multiple times)');
+      expect(fileOption?.description).toBe('Upload a file as an attachment (can be used multiple times)');
     });
 
     it('should have all expected options', () => {
-      expect(command.options).toHaveLength(5);
+      expect(command.options).toHaveLength(6);
     });
   });
 

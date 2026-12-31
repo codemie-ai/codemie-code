@@ -1,0 +1,156 @@
+{
+  "schema": 1,
+  "branch": "EPMCDME-18556_assistant-chat-long-command",
+  "head": "3e34eb25f361ce48c4c8cbb1a751932576261e04",
+  "runner": "npm",
+  "started_at": "2026-12-11T15:00:00Z",
+  "completed_at": "2026-12-11T15:10:42Z",
+  "status": "PASSED",
+  "drift_detected": false,
+  "gates": [
+    {
+      "id": "license-check",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 2048,
+      "command": "npm run license-check",
+      "exit_code": 0
+    },
+    {
+      "id": "lint",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 4910,
+      "command": "npm run lint",
+      "exit_code": 0
+    },
+    {
+      "id": "typecheck",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 5205,
+      "command": "npm run typecheck",
+      "exit_code": 0
+    },
+    {
+      "id": "build",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 8997,
+      "command": "npm run build",
+      "exit_code": 0
+    },
+    {
+      "id": "unit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 178755,
+      "command": "npx vitest run --project unit",
+      "exit_code": 0,
+      "notes": "827 files passed; 15797 tests passed, 13 individual tests skipped by their own specs"
+    },
+    {
+      "id": "integration",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 82570,
+      "command": "npx vitest run --project cli",
+      "exit_code": 0,
+      "notes": "66 files passed, 3 skipped; 528 tests passed, 1 expected fail, 37 skipped by their own specs"
+    },
+    {
+      "id": "secrets",
+      "source": "guide",
+      "status": "SKIPPED",
+      "duration_ms": 1395,
+      "command": "npm run validate:secrets",
+      "exit_code": 0,
+      "notes": "Self-skip: output reads 'No staged changes to scan', so the scan covered nothing. Local enablement: stage the branch changes and re-run; CI's reusable secrets-detection workflow is the authoritative check."
+    },
+    {
+      "id": "commitlint-range",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 455,
+      "command": "npm run commitlint:last",
+      "exit_code": 0,
+      "notes": "Command checks HEAD~1..HEAD only; guide Pass criteria say every commit in the range. Commits ahead of origin/main were not checked by this command."
+    },
+    {
+      "id": "prices-check",
+      "source": "ci",
+      "status": "PASS",
+      "duration_ms": 246,
+      "command": "npm run prices:check",
+      "exit_code": 0,
+      "notes": "Step of package.json 'ci' script; not invoked by .github/workflows/ci.yml. LiteLLM price data 1 day old."
+    },
+    {
+      "id": "check-pre-commit",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 10023,
+      "command": "npm run check:pre-commit",
+      "exit_code": 0
+    },
+    {
+      "id": "ci-full",
+      "source": "guide",
+      "status": "PASS",
+      "duration_ms": 272181,
+      "command": "npm run ci",
+      "exit_code": 0,
+      "notes": "Aggregate: license-check, prices:check, lint, build, unit and cli projects re-run in one pass"
+    },
+    {
+      "id": "lint-staged",
+      "source": "hook",
+      "status": "SKIPPED",
+      "duration_ms": 0,
+      "command": "npx lint-staged",
+      "exit_code": null,
+      "notes": "Self-skip: no files staged, so lint-staged had nothing to run on. Equivalent eslint and vitest-related checks are covered by the lint and unit gates over the full tree. Local enablement: stage files and run npx lint-staged."
+    },
+    {
+      "id": "commit-msg",
+      "source": "hook",
+      "status": "N/A",
+      "command": "npx --no -- commitlint --edit <message-file>",
+      "exit_code": null,
+      "notes": "Needs git's commit message file at commit time; not runnable without a pending commit. HEAD message checked by commitlint-range."
+    },
+    {
+      "id": "test-windows",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/ci.yml job test-windows (vitest unit and cli on windows-latest)",
+      "exit_code": null,
+      "notes": "Windows runner; not runnable on this macOS checkout. Unit and cli projects ran locally; CI will settle the Windows run."
+    },
+    {
+      "id": "secrets-detection",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/ci.yml job secrets-detection (codemie-ai/ci-workflows reusable-secrets-detection.yml@main)",
+      "exit_code": null,
+      "notes": "Remote reusable workflow; cannot run locally. Local secrets gate is SKIPPED (see secrets)."
+    },
+    {
+      "id": "pr-title-lint",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/pr-title-lint.yml (reusable-commit-lint.yml@main)",
+      "exit_code": null,
+      "notes": "Validates the PR title; requires an open PR. CI will settle it."
+    },
+    {
+      "id": "codeql",
+      "source": "ci",
+      "status": "N/A",
+      "command": ".github/workflows/codeql.yml",
+      "exit_code": null,
+      "notes": "Remote CodeQL analysis on PRs to main; cannot run locally. CI will settle it."
+    }
+  ],
+  "failures": {}
+}

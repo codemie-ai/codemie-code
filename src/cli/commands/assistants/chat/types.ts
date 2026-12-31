@@ -13,6 +13,7 @@ export interface ChatCommandOptions {
   loadHistory?: boolean;
   file?: string[];
   jwtToken?: string;
+  messageFile?: string;
 }
 
 /**
