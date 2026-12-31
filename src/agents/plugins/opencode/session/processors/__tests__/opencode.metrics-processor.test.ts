@@ -16,6 +16,7 @@ import { getSessionMetricsPath, getSessionPath } from '../../../../../core/sessi
 import type { ParsedSession } from '../../../../../core/session/BaseSessionAdapter.js';
 import type { ProcessingContext } from '../../../../../core/session/BaseProcessor.js';
 import type { MetricDelta } from '../../../../../core/metrics/types.js';
+import { messageFromV2Row, partsFromV2Row, type V2MessageRow } from '../../../opencode.storage-v2.js';
 
 const OC_SESSION_ID = 'ses_test';
 
@@ -288,5 +289,58 @@ describe('OpenCodeMetricsProcessor', () => {
       expect(delta).not.toHaveProperty('tokens');
       expect(delta).not.toHaveProperty('cost');
     }
+  });
+});
+
+// OpenCode v2 keeps a whole assistant turn in one row; the storage converter hands the processor
+// the same message and part shapes v1 produced. These cases cover that converter-to-processor seam.
+describe('OpenCodeMetricsProcessor over an OpenCode v2 assistant row', () => {
+  const editTool = (id: string, filePath: string, patch: string) => ({
+    type: 'tool',
+    id,
+    name: 'edit',
+    state: { status: 'completed', input: { filePath }, metadata: { filediff: { file: filePath, patch } } },
+    time: { created: 1_700_000_000_100, ran: 1_700_000_000_200, completed: 1_700_000_000_300 },
+  });
+
+  async function runV2Row(content: unknown[]): Promise<MetricDelta[]> {
+    const row: V2MessageRow = {
+      id: 'msg-v2',
+      session_id: OC_SESSION_ID,
+      type: 'assistant',
+      data: JSON.stringify({
+        time: { created: 1_700_000_000_000, completed: 1_700_000_000_400 },
+        model: { id: 'kimi-k2.7-code', providerID: 'codemie-proxy' },
+        content,
+      }),
+    };
+    return run(buildSession([messageFromV2Row(row) as never], { [row.id]: partsFromV2Row(row) as never }));
+  }
+
+  // @case codemie-code-cli-support-opencode_TC_004
+  it('reports the edited file with its lines added and removed', async () => {
+    const deltas = await runV2Row([
+      editTool('call-1', 'src/a.ts', '@@ -1 +1,3 @@\n+one\n+two\n+three\n-old'),
+    ]);
+
+    expect(fileOps(deltas)).toEqual([
+      expect.objectContaining({ type: 'edit', path: 'src/a.ts', linesAdded: 3, linesRemoved: 1 }),
+    ]);
+  });
+
+  // @case codemie-code-cli-support-opencode_TC_004
+  it('reports each edited file with its own counts when one row edits several files', async () => {
+    const deltas = await runV2Row([
+      editTool('call-1', 'src/a.ts', '@@ -1 +1,3 @@\n+one\n+two\n+three\n-old'),
+      editTool('call-2', 'src/b.ts', '@@ -1,2 +1 @@\n+new\n-gone one\n-gone two'),
+      editTool('call-3', 'src/c.ts', '@@ -1 +1,2 @@\n+x\n+y'),
+    ]);
+
+    const ops = fileOps(deltas);
+    expect(ops).toHaveLength(3);
+    expect(ops.find(op => op.path === 'src/a.ts')).toMatchObject({ type: 'edit', linesAdded: 3, linesRemoved: 1 });
+    expect(ops.find(op => op.path === 'src/b.ts')).toMatchObject({ type: 'edit', linesAdded: 1, linesRemoved: 2 });
+    expect(ops.find(op => op.path === 'src/c.ts')).toMatchObject({ type: 'edit', linesAdded: 2 });
+    expect(ops.find(op => op.path === 'src/c.ts')).not.toHaveProperty('linesRemoved');
   });
 });
