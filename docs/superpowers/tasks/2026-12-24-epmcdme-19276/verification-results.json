@@ -1,0 +1,145 @@
+{
+  "schema": 1,
+  "head": "94e0a842bc034ef858a603302ff6dc44467a5bd8",
+  "app": null,
+  "services": [],
+  "guide_gates": [],
+  "over_cap_reason": null,
+  "uncovered_criteria": [
+    {
+      "item": "AC5",
+      "reason": "unit-test criterion: covered by the unit gate"
+    }
+  ],
+  "results": [
+    {
+      "id": "cowork-cost_TC_001",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3527/408/167050/19349/19349 $0.1157585",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_001/output.txt",
+        "evidence.local/cowork-cost_TC_001/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_002",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 0/0/0/10000/0 $0.025; 0/0/0/10000/10000 $0.04; 0/0/0/10000/6000 $0.034",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_002/output.txt",
+        "evidence.local/cowork-cost_TC_002/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_003",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3527/408/167050/19349/19349 $0.1157585; 3527/408/167050/19349/19349 $0.105235; 3527/408/167050/19349/19349 $0.105235",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_003/output.txt",
+        "evidence.local/cowork-cost_TC_003/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_004",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3519/140/53198/18784/18784 $0.09778318",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_004/output.txt",
+        "evidence.local/cowork-cost_TC_004/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_005",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3527/408/167050/19349/0 $0.08383265",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_005/output.txt",
+        "evidence.local/cowork-cost_TC_005/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_006",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 1000/200/10000/5000/5000 $0.0143; 1000/200/10000/5000/5000 $0.0143",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_006/output.txt",
+        "evidence.local/cowork-cost_TC_006/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_007",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 640/320/6000/1200/1200 $0.010714",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_007/output.txt",
+        "evidence.local/cowork-cost_TC_007/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_008",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3527/408/167050/19349/19349 $0.1157585; 3527/408/167050/19349/19349 $0.1157585",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_008/output.txt",
+        "evidence.local/cowork-cost_TC_008/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_009",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3627/418/167050/19849/19849 $0.1182885",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_009/output.txt",
+        "evidence.local/cowork-cost_TC_009/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_010",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 3527/408/167050/19349/19349 $0.1157585",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_010/output.txt",
+        "evidence.local/cowork-cost_TC_010/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_011",
+      "layer": "e2e_cli",
+      "result": "passed",
+      "observed": "exit 0; 150/30/3000/800/500 $0.004015",
+      "evidence": [
+        "evidence.local/cowork-cost_TC_011/output.txt",
+        "evidence.local/cowork-cost_TC_011/report.json"
+      ],
+      "screenshot": null
+    },
+    {
+      "id": "cowork-cost_TC_012",
+      "layer": "e2e_cli",
+      "result": "not_run",
+      "reason": "non-local environment: CLI Analytics on Preview",
+      "evidence": [],
+      "screenshot": null
+    }
+  ]
+}

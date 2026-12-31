@@ -8,7 +8,7 @@ const coldStartProfileMock = vi.fn();
 vi.mock('@/cli/commands/proxy/daemon-manager.js', () => ({ readState: readStateMock, readConnectionRecord: readRecordMock }));
 vi.mock('@/cli/commands/proxy/otlp-cold-start.js', () => ({ resolveColdStartProfile: coldStartProfileMock }));
 const readStoredMock = vi.fn();
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({ readStoredDestination: readStoredMock }));
+vi.mock('@/agents/core/analytics-destination/stored-destination.js', () => ({ readStoredDestination: readStoredMock }));
 vi.mock('@/providers/plugins/sso/auth/index.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/providers/plugins/sso/auth/index.js')>()),
   resolveSSOAuthForUrl: getStoredCredentialsMock,
@@ -212,6 +212,60 @@ describe('resolveHookCredentials', () => {
     it('names no login when the stored login has no verified email', async () => {
       getStoredCredentialsMock.mockImplementation(async (url: string) => unverified(url));
       await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
+    });
+  });
+
+  describe('inside a JWT launch a session-proxy destination names the launch token', () => {
+    const environmentUrl = 'https://codemie.example.com/code-assistant-api';
+    const destination = { project: 'proj-a', environmentUrl, owner: 'service-account@example.com', source: 'session-proxy' as const };
+    const jwtWithClaims = (claims: Record<string, unknown>): string =>
+      ['{"alg":"none","typ":"JWT"}', JSON.stringify(claims)]
+        .map((part) => Buffer.from(part).toString('base64url'))
+        .join('.') + '.sig';
+    const saved: Record<string, string | undefined> = {};
+
+    beforeEach(() => {
+      readStateMock.mockRejectedValue(new Error('daemon state must not be read'));
+      for (const name of ['CODEMIE_AUTH_METHOD', 'CODEMIE_JWT_TOKEN']) saved[name] = process.env[name];
+      process.env.CODEMIE_AUTH_METHOD = 'jwt';
+    });
+    afterEach(() => {
+      for (const [name, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[name];
+        else process.env[name] = value;
+      }
+    });
+
+    it('takes the launch token on the destination environment when its email claim is the owner (any case)', async () => {
+      const token = jwtWithClaims({ email: 'Service-Account@Example.com' });
+      process.env.CODEMIE_JWT_TOKEN = token;
+
+      const auth = await resolveHookCredentials({ destination });
+
+      // The same credential the session proxy forwards with: explicit, on the destination's environment.
+      expect(auth).toMatchObject({ type: 'jwt', source: 'explicit', apiUrl: environmentUrl, identityToken: token });
+      expect(getStoredCredentialsMock).not.toHaveBeenCalled();
+      expect(readStateMock).not.toHaveBeenCalled();
+    });
+
+    it('names no login when the token belongs to another account, even with a stored login of the owner', async () => {
+      process.env.CODEMIE_JWT_TOKEN = jwtWithClaims({ email: 'other@example.com' });
+      getStoredCredentialsMock.mockImplementation(async (url: string) => ({ ...creds(url), email: 'service-account@example.com' }));
+
+      await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
+      expect(getStoredCredentialsMock).not.toHaveBeenCalled();
+    });
+
+    it('names no login when the token has no email claim', async () => {
+      process.env.CODEMIE_JWT_TOKEN = jwtWithClaims({ sub: 'no-email' });
+      await expect(resolveHookCredentials({ destination })).resolves.toBeNull();
+    });
+
+    it('a JWT auth method with no token keeps the stored-login path', async () => {
+      delete process.env.CODEMIE_JWT_TOKEN;
+      getStoredCredentialsMock.mockImplementation(async (url: string) => ({ ...creds(url), email: 'service-account@example.com' }));
+
+      await expect(resolveHookCredentials({ destination })).resolves.toMatchObject({ apiUrl: environmentUrl, type: 'cookie' });
     });
   });
 

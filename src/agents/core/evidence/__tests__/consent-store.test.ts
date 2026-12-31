@@ -13,7 +13,8 @@ import {
 } from '../consent-store.js';
 import { projectConsentPath, writeAnswer } from '../project-consent.js';
 import { connectAllFolders, connectFolder } from './work-consent-seed.js';
-import { apiIdentity, ownerHash } from '../api-identity.js';
+import { RECEIVER_OWNER_HASH, apiIdentity, ownerHash } from '../api-identity.js';
+import { writeIngestDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 
 let home: string;
 let work: string;
@@ -529,5 +530,97 @@ describe('consent-store: the re-check of a frozen folder reference', () => {
     expect(await consentStatus(ref, proxy, work)).toBe('revoked');
     await writeAnswer(own, 'yes');
     expect(await consentStatus(ref, proxy, work)).toBe('revoked');
+  });
+});
+
+describe('consent-store — the receiver-owned scope reads the ingest record', () => {
+  const INGEST_URL = 'https://ingest.example.com/api';
+  const ingestScope = { owner_hash: RECEIVER_OWNER_HASH, api_identity: apiIdentity(INGEST_URL), project: 'Sandbox' };
+
+  it('a recorded yes grants consent, frozen as a reference that holds', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const ref = await resolveConsent(ingestScope, work);
+    expect(ref).toMatch(/^[0-9a-f]{16}$/);
+    expect(await lookupConsent(ingestScope, undefined)).toMatchObject({ kind: 'found', ref });
+    expect(await consentStatus(ref as string, ingestScope, work)).toBe('holds');
+  });
+
+  it('a recorded no, no consent, another project or another ingest URL give none', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'no', receiverAssignsOwner: true });
+    expect(await resolveConsent(ingestScope, work)).toBeUndefined();
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', receiverAssignsOwner: true });
+    expect(await resolveConsent(ingestScope, work)).toBeUndefined();
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    expect(await resolveConsent({ ...ingestScope, project: 'other' }, work)).toBeUndefined();
+    expect(await resolveConsent({ ...ingestScope, api_identity: apiIdentity('https://other.example.com/api') }, work)).toBeUndefined();
+  });
+
+  it('never reads project-consent.json for that owner, and a withdrawn consent revokes the frozen reference', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const ref = (await resolveConsent(ingestScope, work)) as string;
+    await writeAnswer(ingestScope, 'yes');
+    expect(await resolveConsent(ingestScope, work)).toBe(ref);
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'no', receiverAssignsOwner: true });
+    expect(await consentStatus(ref, ingestScope, work)).toBe('revoked');
+  });
+
+  it('re-saving the ingest record with unchanged URL, project, and consent (e.g. changing flushIntervalSeconds) keeps the frozen reference holding', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const ref = (await resolveConsent(ingestScope, work)) as string;
+    await writeIngestDestination({ ingestUrl: `${INGEST_URL}/`, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true, flushIntervalSeconds: 15 });
+    expect(await resolveConsent(ingestScope, work)).toBe(ref);
+    expect(await consentStatus(ref, ingestScope, work)).toBe('holds');
+  });
+
+  it('disconnecting and reconnecting with the same ingest URL, project, and consent yes keeps the frozen reference holding', async () => {
+    const { storedDestinationPath } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { rmSync } = await import('node:fs');
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const ref = (await resolveConsent(ingestScope, work)) as string;
+
+    // Simulate proxy disconnect removing background-destination.json, then connecting again later.
+    rmSync(storedDestinationPath(), { force: true });
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+
+    expect(await resolveConsent(ingestScope, work)).toBe(ref);
+    expect(await consentStatus(ref, ingestScope, work)).toBe('holds');
+  });
+
+  it('switching from receiver A to B and back to A with consent yes keeps A frozen references holding', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const refA = (await resolveConsent(ingestScope, work)) as string;
+
+    await writeIngestDestination({ ingestUrl: 'https://receiver-b.example.com/api', project: 'Other', consent: 'yes', receiverAssignsOwner: true });
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+
+    expect(await resolveConsent(ingestScope, work)).toBe(refA);
+    expect(await consentStatus(refA, ingestScope, work)).toBe('holds');
+  });
+
+  it('an explicit consent no permanently revokes pre-withdrawal references even after re-granting yes, while new sessions stay stable across reconnects', async () => {
+    const { storedDestinationPath } = await import('@/agents/core/analytics-destination/stored-destination.js');
+    const { rmSync } = await import('node:fs');
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const beforeNo = (await resolveConsent(ingestScope, work)) as string;
+
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'no', receiverAssignsOwner: true });
+    expect(await consentStatus(beforeNo, ingestScope, work)).toBe('revoked');
+
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    const afterYes = (await resolveConsent(ingestScope, work)) as string;
+    expect(afterYes).not.toBe(beforeNo);
+    expect(await consentStatus(beforeNo, ingestScope, work)).toBe('revoked');
+    expect(await consentStatus(afterYes, ingestScope, work)).toBe('holds');
+
+    // Subsequent disconnect + connect keeps the post-regrant reference holding.
+    rmSync(storedDestinationPath(), { force: true });
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Sandbox', consent: 'yes', receiverAssignsOwner: true });
+    expect(await resolveConsent(ingestScope, work)).toBe(afterYes);
+    expect(await consentStatus(afterYes, ingestScope, work)).toBe('holds');
+  });
+
+  it('a login-keyed scope ignores the ingest record', async () => {
+    await writeIngestDestination({ ingestUrl: INGEST_URL, project: 'Proj-A', consent: 'yes', receiverAssignsOwner: true });
+    expect(await resolveConsent(scope, work)).toBeUndefined();
   });
 });

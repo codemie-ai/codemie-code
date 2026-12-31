@@ -94,6 +94,12 @@ describe('decodeResponse: unverified 2xx responses are never acknowledged', () =
       .toEqual({ kind: 'discarded', reason: 'nope', rejected: 2 });
   });
 
+  it('HTML 200 responses are rejected as response_malformed in strict mode (hooks and OTLP, non-empty and empty)', () => {
+    expect(decodeResponse(200, 'text/html', complete('<html>ok</html>'), true, true)).toEqual({ kind: 'failed', reason: 'response_malformed' });
+    expect(decodeResponse(200, 'text/html; charset=utf-8', complete('<html>ok</html>'), false, true)).toEqual({ kind: 'failed', reason: 'response_malformed' });
+    expect(decodeResponse(200, 'text/html', complete(''), false, true)).toEqual({ kind: 'failed', reason: 'response_malformed' });
+  });
+
   it('a body read failure (reset / timeout after headers) retries; an oversized body fails with its own reason; neither acknowledges', () => {
     expect(decodeResponse(200, PB, { state: 'failed', bytes: Buffer.alloc(0) }, false)).toEqual({ kind: 'retry', reason: 'response_read_failed' });
     expect(decodeResponse(200, PB, { state: 'truncated', bytes: Buffer.alloc(0) }, true)).toEqual({ kind: 'failed', reason: 'response_too_large' });

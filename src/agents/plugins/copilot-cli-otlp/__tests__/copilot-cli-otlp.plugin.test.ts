@@ -513,6 +513,49 @@ describe('CopilotCliOtlpPlugin desktop prompt preamble', () => {
     expect(event).not.toHaveProperty('prompt');
   });
 
+  const sourceSentence = 'This reference identifies this direct user message and its metadata.';
+
+  it('strips the attached-folder line and the text Desktop 1.4.3 adds after the source-json block', async () => {
+    const event = await forwardedPrompt(
+      `Attached folder: /Users/dev/qa-16523-plain\n\nQA16523_DESKTOP_P1. Read notes.txt and reply with its first line only.\n${sourceJson}\n${sourceSentence}`
+    );
+
+    expect(event.prompt).toBe('QA16523_DESKTOP_P1. Read notes.txt and reply with its first line only.');
+    expect(event.prompt_body).toBe('QA16523_DESKTOP_P1. Read notes.txt and reply with its first line only.');
+    expect(JSON.stringify(event)).not.toMatch(/Attached folder|qa-16523-plain|app_user_message_source_json|This reference identifies/);
+  });
+
+  it('strips a <canvas-context> block and its terminal metadata after the user text', async () => {
+    const event = await forwardedPrompt(
+      'QA16523_DESKTOP_P2. Reply with exactly BRAVO. Do not use tools.\n<canvas-context>\nterminal: zsh\ncwd: /Users/dev/proj\n</canvas-context>'
+    );
+
+    expect(event.prompt).toBe('QA16523_DESKTOP_P2. Reply with exactly BRAVO. Do not use tools.');
+    expect(event.prompt_body).toBe('QA16523_DESKTOP_P2. Reply with exactly BRAVO. Do not use tools.');
+    expect(JSON.stringify(event)).not.toMatch(/canvas-context|terminal: zsh|\/Users\/dev\/proj/);
+  });
+
+  it('does not take a story id from the attached-folder line or the canvas context', async () => {
+    const event = await forwardedPrompt(
+      'Attached folder: /Users/dev/EPMCDME-16018-qa\nreply with ok\n<canvas-context>branch EPMCDME-16457</canvas-context>'
+    );
+
+    expect(event.prompt).toBe('reply with ok');
+    expect(event.story_id).toBeFalsy();
+  });
+
+  it('keeps a user mention of <canvas-context> inside the text', async () => {
+    const mention = 'How do I parse <canvas-context> tags in my app? thanks';
+
+    expect((await forwardedPrompt(mention)).prompt).toBe(mention);
+  });
+
+  it('keeps a one-line user sentence that starts like an attached-folder line', async () => {
+    const sentence = 'Attached folder: /tmp is what I used, why is the list empty?';
+
+    expect((await forwardedPrompt(sentence)).prompt).toBe(sentence);
+  });
+
   it('keeps a user mention of a trailing-block tag in the middle or at the end of the text', async () => {
     const mention = 'What is <system_notification>x</system_notification> for? Also see <system_notification>';
     expect((await forwardedPrompt(mention)).prompt).toBe(mention);

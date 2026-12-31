@@ -367,6 +367,26 @@ describe('client-target table', () => {
     }
   });
 
+  it('on a home whose record is an ingest URL: the hints still name codemie proxy connect, not the local folder line', async () => {
+    const { mkdtemp, rm } = await import('node:fs/promises');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const home = await mkdtemp(join(tmpdir(), 'clients-ingest-'));
+    vi.stubEnv('CODEMIE_HOME', home);
+    try {
+      const { writeIngestDestination } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+      await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
+
+      const out = stripVTControlCharacters(await runClients([]));
+
+      expect(out).toContain('codemie proxy connect');
+      expect(out).not.toContain('your team lead shared');
+    } finally {
+      vi.unstubAllEnvs();
+      await rm(home, { recursive: true, force: true });
+    }
+  });
+
   it('gives the Insiders row its own routed note and leaves the stable row unaffected', async () => {
     collectAnalyticsClients.mockResolvedValue(ANALYTICS_ROWS.map((row) =>
       row.client === 'vscode-claude-code-insiders' ? { ...row, found: true, installed: true, connected: true, routed: true } : row));

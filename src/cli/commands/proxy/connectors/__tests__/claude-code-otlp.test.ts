@@ -9,6 +9,7 @@ import { join, resolve, sep } from 'node:path';
 
 import {
   CODEMIE_COMMAND_MARKER,
+  CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS,
   CODEMIE_ENV_KEYS,
   CODEMIE_HOOK_TIMEOUT_SECONDS,
   CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS,
@@ -279,6 +280,27 @@ describe('claude-code-otlp connector', () => {
         const settings = await readJson(join(homeDir, '.claude', 'settings.json'));
         expect(settings.hooks.PostCompact[0].hooks[0].async).toBe(true);
         expect(settings.hooks.PostCompact[0].hooks[0].timeout).toBe(CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS);
+      });
+
+      it('credential-less: writes every codemie hook with a timeout of at most 10s, PostCompact still async', async () => {
+        await writeClaudeCodeOtlpConfig({ credentialLess: true });
+
+        const settings = await readJson(join(homeDir, '.claude', 'settings.json'));
+        expect(CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS).toBeLessThanOrEqual(10);
+        for (const event of HOOK_EVENTS) {
+          expect(settings.hooks[event][0].hooks[0].timeout).toBe(CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS);
+        }
+        expect(settings.hooks.PostCompact[0].hooks[0].async).toBe(true);
+      });
+
+      it('a later connect with a login writes the sign-in timeouts back over the credential-less ones', async () => {
+        await writeClaudeCodeOtlpConfig({ credentialLess: true });
+        await writeClaudeCodeOtlpConfig();
+
+        const settings = await readJson(join(homeDir, '.claude', 'settings.json'));
+        expect(settings.hooks.UserPromptSubmit[0].hooks[0].timeout).toBe(CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS);
+        expect(settings.hooks.PostCompact[0].hooks[0].timeout).toBe(CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS);
+        expect(settings.hooks.Stop[0].hooks[0].timeout).toBe(CODEMIE_HOOK_TIMEOUT_SECONDS);
       });
 
       it('writes to the user-level settings and tracks the project root when scope is "project"', async () => {

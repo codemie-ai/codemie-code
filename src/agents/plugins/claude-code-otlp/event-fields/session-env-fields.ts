@@ -7,7 +7,7 @@ import { resolveHomeDir } from '@/utils/paths.js';
 import { getInstallationId } from '@/utils/config.js';
 import { getMCPConfigSummary } from '@/utils/mcp-config.js';
 import { resolveEnvFields } from '@/agents/core/event-fields/env-fields.js';
-import { ClaudePluginMetadata } from '@/agents/plugins/claude/claude.plugin.js';
+import { CLAUDE_MCP_CONFIG } from '@/agents/plugins/claude/claude.mcp-config.js';
 
 export interface SessionEnvFields {
   provider: string;
@@ -227,7 +227,7 @@ export async function resolveSessionEnvFields(
       Promise.resolve(resolveProviderAndHost()),
       resolveOutputStyle(cwd),
       resolveEnabledPluginKeys(cwd),
-      getMCPConfigSummary(ClaudePluginMetadata.mcpConfig, cwd),
+      getMCPConfigSummary(CLAUDE_MCP_CONFIG, cwd),
       // Absent on session-lifecycle hooks per the SDK's own BaseHookInput contract (only present
       // on tool-use-context hooks), so `effort` is hardcoded `''` here — not fabricated.
       resolveVolatileSessionEnvFields('', permissionMode),

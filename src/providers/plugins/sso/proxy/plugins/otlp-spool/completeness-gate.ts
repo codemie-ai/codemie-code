@@ -9,9 +9,10 @@
  * implements the per-project allowlist on the daemon side: the hook process
  * does not forward hooks for untracked projects, so their sessions reach
  * the daemon as OTEL only (OTLP carries no cwd and cannot be filtered here).
- * Never add a path that sends OTEL-only data (for example an "otel-only-force"
- * mirroring `hooks-only-force`) without first adding daemon-side project
- * filtering, or data from untracked projects will be sent to the backend.
+ * Never add any path that sends OTEL-only data without a valid hook/evidence
+ * stamp (for example an "otel-only-force" mirroring `hooks-only-force`) without
+ * first adding daemon-side project filtering, or data from untracked projects
+ * will be sent to the backend.
  */
 
 import { hooksOnlyForwardAllowed, hooksOnlyWaitTicks } from './spool-config.js';
