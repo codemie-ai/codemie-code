@@ -15,7 +15,7 @@
  * from it.
  */
 
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, vi } from 'vitest';
 import { transformFlags } from '../../core/flag-transform.js';
 import type { AgentConfig, AgentMetadata } from '../../core/types.js';
 import { ClaudePluginMetadata } from '../claude/claude.plugin.js';
@@ -25,6 +25,13 @@ import { OpenCodePluginMetadata } from '../opencode/opencode.plugin.js';
 import { KimiPluginMetadata } from '../kimi/kimi.plugin.js';
 import { PiPluginMetadata } from '../pi/pi.plugin.js';
 import { CopilotCliPluginMetadata } from '../copilot-cli/copilot-cli.plugin.js';
+import { CodeMieCodePluginMetadata } from '../codemie-code.plugin.js';
+
+// codemie-code resolves the whitelabel binary at module load; keep it off the real filesystem.
+vi.mock('../codemie-code-binary.js', () => ({
+  resolveCodemieOpenCodeBinary: () => '/mock/bin/codemie',
+  getPlatformPackage: () => '@codemieai/codemie-opencode-darwin-arm64',
+}));
 
 const config: AgentConfig = { provider: 'test', model: 'test-model' };
 
@@ -131,5 +138,17 @@ describe('flag-transform contract — --resume', () => {
     const out = await finalArgs(PiPluginMetadata, ['--task', 'do X', '--resume', 'abc-123']);
     expect(out).toContain('--resume');
     expect(out).not.toContain('--session-id'); // argv already selects a session
+  });
+
+  // The binary's `run` knows `--session`, not the wrapper's `--resume`; an unmapped --resume
+  // reaches it as an unknown flag and it answers with its help text (#724).
+  it('codemie-code: --resume ID → run --session ID', async () => {
+    expect(await finalArgs(CodeMieCodePluginMetadata, ['--resume', 'abc-123']))
+      .toEqual(['run', '--session', 'abc-123']);
+  });
+
+  it('codemie-code: --task X --resume ID → run --session ID X', async () => {
+    expect(await finalArgs(CodeMieCodePluginMetadata, ['--task', 'do X', '--resume', 'abc-123']))
+      .toEqual(['run', '--session', 'abc-123', 'do X']);
   });
 });

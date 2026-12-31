@@ -1,4 +1,4 @@
-import type { AgentMetadata, AgentConfig } from '../core/types.js';
+import type { AgentMetadata, AgentConfig, ResumeOwnershipInput, ResumeOwnershipResult } from '../core/types.js';
 import { existsSync } from 'fs';
 import { logger } from '../../utils/logger.js';
 import { getModelConfig, getChatCompletionsModelConfigs, getResponsesApiModelConfigs } from './opencode/opencode-model-configs.js';
@@ -218,6 +218,16 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
     { flags: '--plan-only', description: 'Plan without execution' },
     { flags: '--plugin-dir <path>', description: 'Load plugins from specified directory' }
   ],
+
+  // The binary's `run` takes the resume id as `--session`; it does not know the wrapper's
+  // `--resume` and answers an unknown flag with its help text. `resolveResumeOwnership` maps
+  // the id itself (the banner shows the CodeMie session UUID, not the `ses_` id).
+  flagMappings: {
+    '--resume': {
+      type: 'flag',
+      target: '--session',
+    },
+  },
 
   isBuiltIn: true,
 
@@ -482,7 +492,7 @@ export const CodeMieCodePluginMetadata: AgentMetadata = {
  * Wraps the @codemieai/codemie-opencode binary as the built-in agent
  */
 export class CodeMieCodePlugin extends BaseAgentAdapter {
-  private sessionAdapter: SessionAdapter;
+  private sessionAdapter: OpenCodeSessionAdapter;
 
   constructor() {
     super(CodeMieCodePluginMetadata);
@@ -551,6 +561,31 @@ export class CodeMieCodePlugin extends BaseAgentAdapter {
   /** A `--continue` / `-c` launch continues the last session without naming it. */
   continuesNativeSession(args: string[]): boolean {
     return hasFlagBeforeSeparator(args, ['--continue', '-c']);
+  }
+
+  /**
+   * The startup banner shows the CodeMie session UUID; opencode resumes by its own `ses_` id.
+   * Map the id given to `--resume` to the `ses_` id of the run it names, so the id shown can be
+   * resumed. A bare `ses_` id is already native — CodeMie records are named by the CodeMie UUID,
+   * never by the `ses_` id — so it needs no record of its own to be resumable.
+   */
+  async resolveResumeOwnership(input: ResumeOwnershipInput): Promise<ResumeOwnershipResult> {
+    const resumeId = input.resumeId;
+    const located = await this.sessionAdapter.locateSessionTranscript(resumeId);
+    const mappedNativeId = located?.sessionIds[0];
+    const nativeResumeId = mappedNativeId ?? (resumeId.startsWith('ses_') ? resumeId : undefined);
+
+    return {
+      supported: true,
+      owned: nativeResumeId !== undefined,
+      nativeResumeId,
+      fallbackResumeCommand: `codemie-code --session ${nativeResumeId ?? resumeId}`,
+      auditData: {
+        nativeAgent: 'codemie-code',
+        nativeResumeId: nativeResumeId ?? resumeId,
+        ...(located && { codemieSessionId: resumeId }),
+      },
+    };
   }
 
   /**
