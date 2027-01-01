@@ -15,6 +15,7 @@ import { ConfigurationError, SignInRequiredError } from './errors.js';
 import { logger } from './logger.js';
 import { applySystemProxyEnvironment } from './system-proxy.js';
 import { installNetworkErrorCapture } from './network-error-capture.js';
+import { installSdkProxyTunnel } from './sdk-proxy-tunnel.js';
 
 /**
  * Value of the `X-CodeMie-Client` header on hosted application writes.
@@ -105,6 +106,7 @@ export async function getCodemieClient(quiet = false): Promise<CodeMieClient> {
 
   // Must precede the constructor: axios.create() copies the default adapter.
   installNetworkErrorCapture();
+  installSdkProxyTunnel();
 
   // Imported here: the SDK is heavy and most modules that reach this file never build a client. A load failure
   // (broken or partial install, module resolution) is not a setup problem, so it keeps its own error and stack.
