@@ -21,6 +21,8 @@ import { logger } from '@/utils/logger.js';
 // statusline deploys as a sibling (see routing-headers.mjs's own header comment for why).
 import { parseRoutingHeaders, type RoutingDecision, type RoutingHeaderSource } from '../../../../utils/routing-headers.mjs';
 import { parseBackendModelName } from '../../../../utils/bedrock-pricing.mjs';
+import { normalizeModelName } from '@/utils/model-normalizer.js';
+import { resolvePrice } from '@/utils/pricing.js';
 import { resolveKimiModelId } from '@/agents/plugins/kimi/kimi.env-model.js';
 import { stepTime, type AgyParsedSession, type AgyStep } from '@/agents/plugins/agy/session/agy-transcript.js';
 
@@ -88,6 +90,8 @@ export interface UsageRecord extends RoutingDecision {
   /** Message epoch ms (for per-turn series); null when absent/unparseable. */
   ts: number | null;
   model: string;
+  /** The response's own model name, where `model` is the backend id instead. */
+  responseModel?: string;
   usage: TokenUsage;
   /** Canonical Claude transcript owner; preserved when replay supplies fuller usage. */
   ownerAgentId?: string;
@@ -207,7 +211,8 @@ export function extractClaudeUsageRecords(parsed: ParsedSession): UsageRecord[] 
       // needs that qualifier to detect Bedrock's regional pricing premium. `lookupPrice` strips
       // the same qualifier for the base-rate lookup, so this changes nothing about which rate a
       // model resolves to, only whether the region survives for the premium check.
-      const model = parseBackendModelName(raw.message) ?? raw.message?.model ?? 'unknown';
+      const responseModel = raw.message?.model;
+      const model = parseBackendModelName(raw.message) ?? responseModel ?? 'unknown';
       if (model === '<synthetic>') {
         continue; // synthetic system messages — not a billable model
       }
@@ -232,6 +237,7 @@ export function extractClaudeUsageRecords(parsed: ParsedSession): UsageRecord[] 
         key,
         ts,
         model,
+        ...(responseModel && responseModel !== model ? { responseModel } : {}),
         ownerAgentId: key === null ? ownerAgentId : ownership.responseOwners.get(key),
         usage: { input, output, cacheRead, cacheCreation, cacheCreation1h, total: input + output + cacheRead + cacheCreation },
         ...routing,
@@ -299,7 +305,7 @@ export function extractModelIdentityTimeline(parsed: ParsedSession): ModelIdenti
   return out;
 }
 
-/** Claude Agent SDK `result` line — the authoritative per-model usage rollup. */
+/** Claude Agent SDK `result` line — the authoritative per-model usage rollup, a running total. */
 interface ClaudeSdkResult {
   type?: string;
   modelUsage?: Record<
@@ -309,45 +315,208 @@ interface ClaudeSdkResult {
       outputTokens?: number;
       cacheReadInputTokens?: number;
       cacheCreationInputTokens?: number;
+      /** Cache-write lifetime split; absent, or an undercount, depending on the Claude Code version. */
+      cacheCreationEphemeral1hInputTokens?: number;
+      cacheCreationEphemeral5mInputTokens?: number;
     }
   >;
+}
+
+/** One `result` line's per-model totals, without `<synthetic>` and all-zero entries. */
+function sdkUsageSnapshot(modelUsage: NonNullable<ClaudeSdkResult['modelUsage']>): UsageMap {
+  const snapshot: UsageMap = new Map();
+  for (const [model, u] of Object.entries(modelUsage)) {
+    if (model === '<synthetic>') {
+      continue;
+    }
+    const input = u.inputTokens ?? 0;
+    const output = u.outputTokens ?? 0;
+    const cacheRead = u.cacheReadInputTokens ?? 0;
+    const cacheCreation = u.cacheCreationInputTokens ?? 0;
+    const total = input + output + cacheRead + cacheCreation;
+    if (total === 0) {
+      continue;
+    }
+    // Versions without the lifetime split are filled in from the assistant lines, see topUpOneHourWrites.
+    const cacheCreation1h = u.cacheCreationEphemeral1hInputTokens ?? 0;
+    snapshot.set(model, { input, output, cacheRead, cacheCreation, cacheCreation1h, total });
+  }
+  return snapshot;
+}
+
+/**
+ * True when `next` cannot continue the running total in `previous`: a model is gone or one of its
+ * counts dropped. The 1-hour count is not compared, because it can be an undercount.
+ */
+function isSdkTotalReset(previous: UsageMap, next: UsageMap): boolean {
+  for (const [model, before] of previous) {
+    const after = next.get(model);
+    if (
+      !after ||
+      after.input < before.input ||
+      after.output < before.output ||
+      after.cacheRead < before.cacheRead ||
+      after.cacheCreation < before.cacheCreation
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/** Model name without Claude Code's `[1m]` context suffix, which the price table does not know. */
+function withoutContextSuffix(model: string): string {
+  return model.replace(/\[1m\]$/i, '');
+}
+
+/** Model name without provider prefixes and Claude Code's `[1m]` context suffix, for matching only. */
+function comparableModelName(model: string): string {
+  return normalizeModelName(withoutContextSuffix(model));
+}
+
+/**
+ * The entry for `model` in a map keyed by comparable names: the exact name first, else one that
+ * differs only by a snapshot date (`-20251001`) present on one side. Two different dates never match.
+ */
+function findByModelName<T>(byName: Map<string, T>, model: string): T | undefined {
+  const name = comparableModelName(model);
+  const undated = (value: string): string => value.replace(/-\d{8}$/, '');
+  return (
+    byName.get(name) ??
+    byName.get(undated(name)) ??
+    [...byName].find(([key]) => undated(key) === name)?.[1]
+  );
+}
+
+/**
+ * Comparable model name -> the backend id (`x-litellm-model-name`) that served it. The rollup
+ * names models without their region, which regional pricing needs; the assistant lines carry it.
+ * A model served by several backends gets the one with the most distinct requests, and the one
+ * read last on a tie. A backend id without a price (an inference-profile ARN, a custom deployment
+ * alias) is left out, so the model keeps the rollup's own name (less `[1m]`), which can be priced.
+ */
+function backendModelIds(parsed: ParsedSession): Map<string, string> {
+  const requestsByModel = new Map<string, Map<string, Set<string>>>();
+  let unkeyedLines = 0;
+  for (const messages of allMessageArrays(parsed)) {
+    for (const { message, requestId } of messages as ClaudeRawMessage[]) {
+      const backendId = parseBackendModelName(message);
+      if (!message?.model || !backendId) {
+        continue;
+      }
+      const model = comparableModelName(message.model);
+      const byBackend = requestsByModel.get(model) ?? new Map<string, Set<string>>();
+      requestsByModel.set(model, byBackend);
+      const requests = byBackend.get(backendId) ?? new Set<string>();
+      // A streaming response repeats its key on several lines; a line without one is its own request.
+      requests.add(message.id || requestId ? `${message.id ?? ''}::${requestId ?? ''}` : `line:${unkeyedLines++}`);
+      // Re-insert so the map's order is the order each backend was last read in.
+      byBackend.delete(backendId);
+      byBackend.set(backendId, requests);
+    }
+  }
+
+  const out = new Map<string, string>();
+  for (const [model, byBackend] of requestsByModel) {
+    let most = 0;
+    for (const [backendId, requests] of byBackend) {
+      if (requests.size >= most && resolvePrice(backendId)) {
+        most = requests.size;
+        out.set(model, backendId);
+      }
+    }
+  }
+  return out;
+}
+
+/**
+ * Raises the 1-hour cache writes in `totals` (keyed by the rollup's own names) to the count on the
+ * assistant lines, one per request, and never above the model's cache writes. Some Claude Code
+ * versions (Cowork's 2.1.202, for one) leave the lifetime split out of `modelUsage`, while their
+ * assistant lines still carry it. Lines are matched by the response's own model name, because one
+ * model can have several backend ids. Rollup names that differ only by `[1m]` share one count, so
+ * only the part none of them reports yet is handed out.
+ */
+function topUpOneHourWrites(totals: UsageMap, parsed: ParsedSession): void {
+  const groups = new Map<string, { names: string[]; missing: number }>();
+  for (const [name, usage] of totals) {
+    const key = comparableModelName(name);
+    const group = groups.get(key) ?? { names: [], missing: 0 };
+    group.names.push(name);
+    group.missing -= usage.cacheCreation1h;
+    groups.set(key, group);
+  }
+  for (const { model, responseModel, usage } of extractClaudeUsageRecords(parsed)) {
+    const group = findByModelName(groups, responseModel ?? model);
+    if (group) {
+      group.missing += usage.cacheCreation1h;
+    }
+  }
+  for (const { names, missing } of groups.values()) {
+    let left = Math.max(missing, 0);
+    for (const name of names) {
+      const usage = totals.get(name)!;
+      const reported = Math.min(usage.cacheCreation1h, usage.cacheCreation);
+      const added = Math.min(left, usage.cacheCreation - reported);
+      left -= added;
+      totals.set(name, { ...usage, cacheCreation1h: reported + added });
+    }
+  }
+}
+
+/**
+ * True when a `result` line carries non-zero usage, i.e. when {@link readClaudeSdkResult} returns a
+ * rollup. Stops at the first such line, so callers that need only this answer skip the full read.
+ */
+function hasSdkRollup(parsed: ParsedSession): boolean {
+  return (messagesOf(parsed) as ClaudeSdkResult[]).some(
+    (raw) => raw.type === 'result' && !!raw.modelUsage && sdkUsageSnapshot(raw.modelUsage).size > 0
+  );
 }
 
 /**
  * Claude-3p / Agent SDK transcripts (Claude Desktop local-agent mode, audit.jsonl)
  * emit `result` lines carrying an authoritative `modelUsage` rollup. Summing the
  * streamed assistant turns over-counts cache reads (and some turns carry no usage at
- * all), so prefer modelUsage when present. Returns null when there is no result line.
+ * all), so prefer modelUsage when present. Each `result` line repeats the running total of
+ * the session so far, so only the last one counts, plus the last one before every reset
+ * (see {@link isSdkTotalReset}). Keys are backend model ids where the assistant lines name one
+ * (see {@link backendModelIds}). Only the 1-hour share of the cache writes is topped up from the
+ * assistant lines (see {@link topUpOneHourWrites}). Returns null when no `result` line has non-zero usage.
  */
 function readClaudeSdkResult(parsed: ParsedSession): UsageMap | null {
-  const out: UsageMap = new Map();
-  let found = false;
+  if (!hasSdkRollup(parsed)) {
+    return null;
+  }
+  const totals: UsageMap = new Map();
+  const addSegment = (segment: UsageMap): void => {
+    for (const [model, usage] of segment) {
+      accumulate(totals, model, usage);
+    }
+  };
+  let current: UsageMap = new Map();
   for (const raw of messagesOf(parsed) as ClaudeSdkResult[]) {
     if (raw.type !== 'result' || !raw.modelUsage) {
       continue;
     }
-    for (const [model, u] of Object.entries(raw.modelUsage)) {
-      if (model === '<synthetic>') {
-        continue;
-      }
-      found = true;
-      const input = u.inputTokens ?? 0;
-      const output = u.outputTokens ?? 0;
-      const cacheRead = u.cacheReadInputTokens ?? 0;
-      const cacheCreation = u.cacheCreationInputTokens ?? 0;
-      accumulate(out, model, {
-        input,
-        output,
-        cacheRead,
-        cacheCreation,
-        // SDK modelUsage rollup carries no TTL breakdown, so any 1h-TTL writes here
-        // fall back to the 5m rate in costBreakdown (a conservative under-estimate).
-        cacheCreation1h: 0,
-        total: input + output + cacheRead + cacheCreation,
-      });
+    const snapshot = sdkUsageSnapshot(raw.modelUsage);
+    if (snapshot.size === 0) {
+      continue; // an error or interrupted turn can report nothing; keep the earlier totals
     }
+    if (isSdkTotalReset(current, snapshot)) {
+      addSegment(current);
+    }
+    current = snapshot;
   }
-  return found ? out : null;
+  addSegment(current);
+  topUpOneHourWrites(totals, parsed);
+  // Rename last: reset detection and the 1-hour top-up both need the rollup's own names.
+  const out: UsageMap = new Map();
+  const backendIds = backendModelIds(parsed);
+  for (const [model, usage] of totals) {
+    accumulate(out, findByModelName(backendIds, model) ?? withoutContextSuffix(model), usage);
+  }
+  return out;
 }
 
 /** Claude Desktop: prefer the SDK modelUsage rollup, else sum assistant usage. */
@@ -982,12 +1151,13 @@ export function gatherUsageDeduped(
     return out;
   }
   if (a === 'claude' || a === 'claude-acp' || a === 'claude-desktop') {
-    // The rollup sums every `result` message in `parsed` — for a session sharing its native
-    // log with others, `parsed` is the ENTIRE shared file, not just this session's own slice.
+    // The rollup is the running total of every `result` message in `parsed` — for a session
+    // sharing its native log with others, `parsed` is the ENTIRE shared file, not just this
+    // session's own slice.
     // Only trust it when this session is the sole owner of its log file (allowRollup); when
     // unsafe, fall through to the windowed per-message path below instead.
-    const sdkRollup = readClaudeSdkResult(parsed);
-    if (allowRollup && sdkRollup) {
+    const sdkRollup = allowRollup ? readClaudeSdkResult(parsed) : null;
+    if (sdkRollup) {
       return sdkRollup; // authoritative SDK rollup
     }
     const out: UsageMap = new Map();
@@ -998,7 +1168,7 @@ export function gatherUsageDeduped(
     // per-message records to fall back to, reports 0 usage here rather than double-counting
     // the rollup across its siblings — the safer of two wrong answers (CR-002), but previously
     // silent. Surface it so a real loss of billed usage isn't invisible.
-    if (!allowRollup && sdkRollup && out.size === 0) {
+    if (!allowRollup && out.size === 0 && hasSdkRollup(parsed)) {
       // logger.warn, not debug: this is a real loss of billed usage for this session (reported
       // as $0), not a routine/expected condition — it must be visible without debug logging on.
       logger.warn(
@@ -1041,7 +1211,7 @@ export function gatherDedupedUsageRecords(
   if (a !== 'claude' && a !== 'claude-acp' && a !== 'claude-desktop') {
     return []; // gemini/opencode/etc — no per-turn series
   }
-  if (allowRollup && readClaudeSdkResult(parsed)) {
+  if (allowRollup && hasSdkRollup(parsed)) {
     return []; // authoritative rollup carries no per-message order
   }
   return takeUnseenRecords(withinWindow(extractClaudeUsageRecords(parsed), windowEnd), seen);

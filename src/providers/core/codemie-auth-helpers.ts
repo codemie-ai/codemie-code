@@ -7,7 +7,9 @@ import type { SSOAuth, SSOLoginResult } from '../plugins/sso/auth/index.js';
 import { authMaterial } from '../plugins/sso/auth/material.js';
 import { buildCookieHeader } from '../plugins/sso/auth/selection.js';
 
-export const DEFAULT_CODEMIE_BASE_URL = 'https://codemie.lab.epam.com';
+import { DEFAULT_CODEMIE_BASE_URL, ensureApiBase } from './codemie-url.js';
+
+export { DEFAULT_CODEMIE_BASE_URL, ensureApiBase };
 
 export interface CodeMieUserInfo {
   userId: string;
@@ -24,32 +26,24 @@ export interface CodeMieUserInfo {
   userType?: string;
 }
 
-export function ensureApiBase(rawUrl: string): string {
-  let base = rawUrl.replace(/\/$/, '');
-  if (!/\/code-assistant-api(\/|$)/i.test(base)) {
-    // Local dev backends (localhost / 127.0.0.1) serve directly at /v1/...
-    // without the nginx-stripped /code-assistant-api prefix.
-    const isLocal = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/i.test(base);
-    if (!isLocal) {
-      base = `${base}/code-assistant-api`;
-    }
-  }
-  return base;
-}
-
 /** Inverse of ensureApiBase(): the CodeMie URL a `.../code-assistant-api` API base belongs to. */
 export function codeMieUrlFromApiBase(apiBase: string): string {
   return apiBase.replace(/\/+$/, '').replace(/\/code-assistant-api(\/.*)?$/i, '');
 }
 
-export function buildAuthHeaders(auth: Record<string, string> | string): Record<string, string> {
+/** The headers that identify this CLI as the client, with no credential. */
+export function clientHeaders(): Record<string, string> {
   const cliVersion = process.env.CODEMIE_CLI_VERSION || 'unknown';
-  const headers: Record<string, string> = {
+  return {
     'Content-Type': 'application/json',
     'User-Agent': `codemie-cli/${cliVersion}`,
     'X-CodeMie-CLI': `codemie-cli/${cliVersion}`,
     'X-CodeMie-Client': 'codemie-cli'
   };
+}
+
+export function buildAuthHeaders(auth: Record<string, string> | string): Record<string, string> {
+  const headers = clientHeaders();
 
   if (typeof auth === 'string') {
     headers.authorization = `Bearer ${auth}`;

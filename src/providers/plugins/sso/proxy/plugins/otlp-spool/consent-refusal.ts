@@ -13,6 +13,7 @@ import type { EvidenceIdentity } from './hold-release.js';
 import { withSessionLock } from './session-lock.js';
 import { readStatusState } from './session-status.js';
 import { destinationRecordFile, listSessionIds, listSessionIdsStrict, withSpoolSegment } from './spool-paths.js';
+import { sessionCollection } from './session-destination.js';
 import { deleteSession } from './sweep.js';
 import { readVerdictState } from './verdict-store.js';
 
@@ -177,6 +178,53 @@ export async function applyRefusals(identity: EvidenceIdentity, options: Refusal
     return affected.size;
   } catch (err) {
     logger.debug('[consent-refusal] pass failed', ...sanitizeLogArgs({ err: err instanceof Error ? err.name : 'error' }));
+    return 0;
+  }
+}
+
+/**
+ * Applies a stored consent `"no"` from a credential-less ingest destination record (`background-destination.json`)
+ * against the ingest spool segment alone: selects sessions belonging to the `ingest` collection whose evidence record
+ * matches `project` under `identity`, writes the `consent_revoked` stop marker first, and deletes their spool files.
+ * Never touches the spool root or login sessions. Never throws.
+ */
+export async function applyIngestSegmentRefusals(
+  identity: EvidenceIdentity,
+  project: string,
+  segment: string
+): Promise<number> {
+  const target = projectKey(project);
+  if (!target) return 0;
+  try {
+    const affected = new Set<string>();
+    await withSpoolSegment(segment, async () => {
+      for (const sessionId of await listSessionIds()) {
+        try {
+          if ((await sessionCollection(sessionId)) !== 'ingest') continue;
+          const key = recordKey(identity.api_identity, identity.owner_hash, sessionId);
+          const found = await readRecord(key);
+          if (!found) continue;
+          if (found.kind !== 'existing' && found.kind !== 'created') continue;
+          const { record } = found;
+          if (!record.project || projectKey(record.project) !== target) continue;
+          const status = await readStatusState(sessionId);
+          if (!(await isGoverned(key, record, status.kind === 'ok' ? status.status.holds?.session?.reason : undefined))) {
+            continue;
+          }
+          await withSessionLock(sessionId, async () => {
+            await writeStop(key, 'consent_revoked', sessionId);
+            await deleteSession(sessionId);
+          });
+          affected.add(sessionId);
+        } catch (err) {
+          logger.debug('[consent-refusal] ingest session skipped', ...sanitizeLogArgs({ sessionId, err: err instanceof Error ? err.name : 'error' }));
+        }
+      }
+    });
+    if (affected.size > 0) logger.info(`[consent-refusal] ${affected.size} ingest session(s) stopped and deleted after a consent refusal`);
+    return affected.size;
+  } catch (err) {
+    logger.debug('[consent-refusal] ingest pass failed', ...sanitizeLogArgs({ err: err instanceof Error ? err.name : 'error' }));
     return 0;
   }
 }

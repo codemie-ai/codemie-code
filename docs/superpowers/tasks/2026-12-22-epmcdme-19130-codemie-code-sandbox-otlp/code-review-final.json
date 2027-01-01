@@ -1,0 +1,765 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "User override after trigger 4: flagged items are the approved design; continue."
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "deterministic",
+      "rationale": "Final round full roster ran; 18 findings, 12 blocking incl. 1 critical (Session-Id/Project headers still sent to ingest). Fix-and-check round follows."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "deterministic",
+      "rationale": "Targeted check: all 12 blocking findings resolved (CR-010 relies on existing idle sweep, no new test). Advisory CR-013..CR-018 left fix-later. risk_flags security, public-api, breaking-change -> escalation trigger 4."
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "User override after trigger 4: flagged items are the approved design; continue."
+    }
+  ],
+  "reviewed_head": "1b4f3ba769e0bf2fdf0442aa7437b2384215bb61",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "Targeted check of the 12-finding fix set: all 12 blocking findings resolved on current source at c3853f7 (0 unresolved, 0 superseded); no advisory ids were in the fix set. Confidence is medium because CR-010 rests on the pre-existing idle-retention sweep of non-current segments (sweep.ts:87-93) with only a comment change and no new test.",
+  "confidence": "medium",
+  "check_confidence": "medium",
+  "risk_flags": [
+    "security",
+    "public-api",
+    "breaking-change"
+  ],
+  "open": 0,
+  "closed": {
+    "fixed": 12,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 0
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/agents/core/evidence/hook-identity.ts",
+      "line": 23,
+      "title": "Session-proxy hooks get the receiver identity",
+      "problem": "currentEvidenceIdentity returns the ingest receiver identity whenever the background record is ingest and ignores its destination argument. stampEvidence uses the ingest identity only when IngestPolicy supplies ingestIdentity, so a session-proxy (SSO launch) hook on an ingest machine is stamped under its login but looked up under RECEIVER_OWNER_HASH. hook-identity.test.ts only calls currentEvidenceIdentity(null).",
+      "impact": "On a machine with an ingest record, transitionGate (claude-code-otlp.plugin.ts:285) and the consent commands (analytics-consent-command.ts:61) of an SSO launch look under the wrong key. They find no record, and resumed hooks can be stopped as sessions of unknown scope. Consumers: transitionGate, copilot-cli-otlp.plugin.ts:136 and the consent commands.",
+      "recommendation": "Return the ingest identity only when the destination reads the daemon state (null or background); for a session-proxy destination fall through to resolveHookCredentials, so the key matches stampEvidence. Add a hook-identity test with an ingest record and a session-proxy destination.",
+      "status": "resolved",
+      "check_notes": "hook-identity.ts:23 reads the ingest record only for a null/background destination; session-proxy falls through to resolveHookCredentials; test added.",
+      "fix": {
+        "change": "hook-identity reads the ingest record only for a null or background destination; session-proxy falls through to the login",
+        "test": "hook-identity.test.ts: ingest record with null and session-proxy destination"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/clients-command.ts",
+      "line": 161,
+      "title": "Ingest machine reported as local folder",
+      "problem": "clients-command.ts:161 and AIConfigCheck.ts:29 detect the local folder by the presence of backgroundCollection().doctorSections. ingestCollection() now defines doctorSections too, so both take the local-folder branch on an ingest machine.",
+      "impact": "On every credential-less machine (normally no CLI profile), codemie doctor reports that analytics go to the local folder, and codemie proxy clients rewrites the codemie proxy connect step into the lead's local install line. Both are wrong for the ingest collection.",
+      "recommendation": "Detect the local folder by collection kind (isLocalMode / kind === 'local') at clients-command.ts:161 and AIConfigCheck.ts:29, as destination-sections.ts does; add tests with an ingest record for both.",
+      "status": "resolved",
+      "check_notes": "clients-command.ts:161 and AIConfigCheck.ts:29 now test kind === 'local'; ingest-record tests added for both.",
+      "fix": {
+        "change": "clients-command and AIConfigCheck detect the local folder by collection kind 'local'",
+        "test": "client-targets.test.ts and doctor-checks.test.ts ingest-record cases"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 653,
+      "title": "Ingest-daemon non-adoption has no test",
+      "problem": "ensureDaemon no longer adopts a live daemon whose state.mode is 'ingest' when adoptLive is set, but no test runs a login connect or ensureDaemon(adoptLive=true) against a live ingest daemon. The 'plain connect replaces the ingest record' test only calls writeStoredDestination.",
+      "impact": "If the guard regresses, a later login proxy connect adopts the upstream-less ingest daemon, its intake refuses hooks once the project record replaces the ingest one, and the login collection silently collects nothing. Consumer: codemie proxy connect via ensureDaemon.",
+      "recommendation": "In connect-orchestrator.test.ts, make checkStatus answer a running state with mode 'ingest', call ensureDaemon with adoptLive true, and assert stopDaemon ran, a profile daemon was spawned and startedInThisRun is true.",
+      "status": "resolved",
+      "check_notes": "connect-orchestrator.test.ts adds ensureDaemon(adoptLive) over a live mode:'ingest' daemon asserting stop, spawn and startedInThisRun.",
+      "fix": {
+        "change": "test only: ensureDaemon with adoptLive over a live ingest daemon stops it and spawns the profile daemon",
+        "test": "connect-orchestrator.test.ts"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/ingest-connect.ts",
+      "line": 105,
+      "title": "Failed connect leaves machine half-switched",
+      "problem": "runIngestConnect writes the ingest record over the previous destination and deletes proxy-connection.json before the daemon starts. A throw from startIngestDaemon, a failed runClaudeCodeOtlp (!written.ok) or a failed /health check exits 1 with no rollback.",
+      "impact": "After a failed connect the machine keeps the ingest record without the previous login destination or connection record, the prior daemon has been stopped, and an ingest daemon may be left running with no settings pointing at it. The command reports failure but the machine is not left as it was.",
+      "recommendation": "Keep the previous record and connection record until the daemon is up and the settings are merged; on any later failure restore them (or write the ingest record last) and stop the ingest daemon started in this run before fail(reason).",
+      "status": "resolved",
+      "check_notes": "ingest-connect.ts snapshots record+connection, rolls back (stop ingest daemon, restore both) on start, settings and /health failure; tests added.",
+      "fix": {
+        "change": "ingest connect snapshots the previous record and connection record, removes the connection record only on success, and restores both and stops the ingest daemon on any later failure",
+        "test": "ingest-connect.test.ts rollback cases"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/ingest-connect.ts",
+      "line": 106,
+      "title": "Local folder replaced without settling spool",
+      "problem": "On a machine whose record is local-folder, the credential-less connect writes the ingest record and spawnNoUpstreamDaemon stops the local daemon (local-daemon.ts:120). It never runs replaceLocalFolder's settlement (resolveMarkers, removal of the local spool), which the login connect does at local-replacement.ts:64-84.",
+      "impact": "Half-done local moves are left unsettled and the local spool is left behind, so those sessions may be stranded. Reachability unconfirmed: whether a later job still finishes the moves under an ingest record was not established. Trigger: sync install, then a credential-less connect.",
+      "recommendation": "When the record is local-folder, replace it the way replaceLocalFolder does (stop the local daemon, write the record, resolveMarkers, remove the local spool), or refuse with a one-line reason.",
+      "status": "resolved",
+      "check_notes": "ingest-connect.ts runs resolveMarkers and removes the local spool after a successful connect over a local-folder record; tests cover success and failure.",
+      "fix": {
+        "change": "a successful connect over the local folder settles its markers and removes the local spool",
+        "test": "ingest-connect.test.ts local folder cases"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/proxy/start.ts",
+      "line": 110,
+      "title": "Profile daemon under ingest record misbehaves",
+      "problem": "proxy start/restart --profile replaces a live ingest daemon with a profile daemon but leaves the ingest record. The tick's ingest branch (otlp.plugin.ts:319) is gated on the absence of analyticsDestination, not on the daemon's ingestIntake, so the profile daemon then forwards as the ingest sender and caches this.segment to the ingest segment. The next hook's ensureIngestOtlpProxy (ingest-daemon.ts:48) stops it again. In the reverse case, an ingest daemon whose record flips falls into the login refresh path, and a cached ingest segment can make the login walk miss its own segment.",
+      "impact": "A profile daemon serving Claude Desktop or other clients sends as the ingest sender, then gets killed by the next Claude Code hook, so daemons swap back and forth whenever the two coexist. Reachability partly confirmed: start.ts:110 replaces the ingest daemon and nothing rewrites the record.",
+      "recommendation": "Gate the tick's ingest branch on config.ingestIntake (the daemon's own mode), not on the absence of analyticsDestination, and do not cache this.segment there; make proxy start/restart --profile replace the ingest record (as for the local folder) or refuse.",
+      "status": "resolved",
+      "check_notes": "otlp.plugin.ts tick gates the ingest branch on config.ingestIntake; start/restart --profile refuse over an ingest record (refuseProfileOverIngest); tests added.",
+      "fix": {
+        "change": "tick ingest branch gated on config.ingestIntake and returns for a changed record; proxy start|restart --profile refused over an ingest record",
+        "test": "otlp.plugin.stored-destination.test.ts and start.test.ts"
+      }
+    },
+    {
+      "id": "CR-007",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/ingest-policy.ts",
+      "line": 33,
+      "title": "Sessions admitted without receiver-assigned owner",
+      "problem": "IngestPolicy.admit continues whenever the record names a project, whatever receiverAssignsOwner says. evidenceInputs then stamps nothing, and the ingest sender's identity is null, so recordedGuard finds no record and the session takes the unstamped legacy path (with its Project header).",
+      "impact": "The mode line and the spec row both promise 'without the flag nothing is stamped or sent', but sessions are spooled and appear to be sent as legacy (or held indefinitely). Reachability unconfirmed: classification could still hold them. Trigger: connect with --project and no --receiver-assigns-owner.",
+      "recommendation": "Make admit() stop when the record does not set receiverAssignsOwner (or make the forwarder refuse unstamped sessions for an ingest sender with identity null), so the mode line's \"nothing will be sent\" holds; add a test.",
+      "status": "resolved",
+      "check_notes": "ingest-policy.ts recordedProject is undefined unless receiverAssignsOwner, so admit() stops; test added.",
+      "fix": {
+        "change": "IngestPolicy admits only when the record sets receiverAssignsOwner",
+        "test": "ingest-policy.test.ts"
+      }
+    },
+    {
+      "id": "CR-008",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/cli/commands/shared/analytics-collection/ingest.ts",
+      "line": 60,
+      "title": "Ingest teardown, status and start untested",
+      "problem": "ingestCollection's teardown, statusLines and daemon.start/restart are reached by sync uninstall (uninstall.ts:264), sync status (status.ts:323) and proxy start|restart without --profile (index.ts:251, :286), but no test runs them. resolve.test.ts only checks kind, hookPolicy and destination().",
+      "impact": "A regression in teardown order or return value, in daemon.start's port parsing, or in the status rows would ship unnoticed. Only the disconnect path (removeIngestLeftovers) is covered.",
+      "recommendation": "Add tests for an ingest record: sync uninstall's teardown stops the daemon, removes the record and Claude Code's entries and returns true; proxy start without --profile calls startIngestDaemon with the parsed port; sync status prints the Mode: ingest rows.",
+      "status": "resolved",
+      "check_notes": "new ingest-collection.test.ts covers teardown order/record removal, daemon start(--port)/restart and Mode: ingest status rows.",
+      "fix": {
+        "change": "test only: teardown order and return, daemon start/restart port, status rows",
+        "test": "ingest-collection.test.ts"
+      }
+    },
+    {
+      "id": "CR-009",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/evidence-send.ts",
+      "line": 82,
+      "title": "Identity headers still sent to ingest URL",
+      "problem": "The spec's --credential-less row requires no owner, project or session header, but the ingest sender only controls headers(). evidenceHeaders (via buildAttributionHeaders, header-injection.plugin.ts:90) still adds X-CodeMie-Session-Id and X-CodeMie-Project, and the legacy branch of requestHeaders (forwarder.ts:173-183) still adds X-CodeMie-Project for a bound session. Nothing strips them for sender.kind 'ingest'. The new test only covers a project-less record and does not check Session-Id.",
+      "impact": "Every --project credential-less connect sends client-asserted session and project identity to the platform entry point. That breaks the spec row, AC2 and story D9 (the platform sets owner, project and logical session from the trusted chat context).",
+      "recommendation": "For sender.kind === 'ingest', strip X-CodeMie-Session-Id and X-CodeMie-Project from both the evidence headers and the legacy/producer headers in requestHeaders (forwarder.ts:173-183); add tests with a project-bound record asserting neither header reaches the ingest URL.",
+      "status": "resolved",
+      "check_notes": "forwarder.ts requestHeaders strips X-CodeMie-Session-Id and X-CodeMie-Project for sender.kind ingest on evidence and legacy paths; project-bound test added.",
+      "fix": {
+        "change": "requestHeaders strips X-CodeMie-Session-Id and X-CodeMie-Project for an ingest sender, evidence and legacy paths",
+        "test": "forwarder.ingest.test.ts project-bound case and evidence session-id assertion"
+      }
+    },
+    {
+      "id": "CR-010",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/sender.ts",
+      "line": 54,
+      "title": "Previous ingest URL's spool stranded",
+      "problem": "The ingest sender walks only the segment of the current ingest URL, and the login sender skips every session whose collection is 'ingest' (tick-processor.ts:293) before any expiry handling. After --ingest-url changes, or after a later plain connect, sessions in the old ingest segment are never walked again.",
+      "impact": "Data spooled for a previous ingest URL is neither forwarded nor expired by retention, so it is silently lost and the disk keeps growing. Trigger: re-running the credential-less connect with another URL, or switching back to a login connect with a backlog.",
+      "recommendation": "On an ingest URL change or a switch away from ingest, also walk (or at least expire under retention) segments whose sessions record collection 'ingest', or reclaim them to the current segment.",
+      "status": "resolved",
+      "check_notes": "Old ingest segments expire via sweepSpool's removeIdleSessions on non-current segments (sweep.ts:87-93, 149); change is a comment only, no new test.",
+      "fix": {
+        "change": "ingest tick keeps caching its segment so the retention sweep expires sessions of an earlier ingest URL's segment (it walks every other segment)",
+        "test": "n/a"
+      }
+    },
+    {
+      "id": "CR-011",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 131,
+      "title": "Ingest intake wiring has no test",
+      "problem": "No test connects ProxyConfig.ingestIntake to the intake OtlpInterceptor builds, or checks that the intake's segment equals the one the ingest sender walks. otlp-intake.test.ts uses its own DEST, forwarder.ingest.test.ts seeds sender.segment directly, and proxy-daemon.test.ts only checks the config shape.",
+      "impact": "If the conditional spread is dropped, or the destination is built with another owner, URL form or collection, the ingest daemon spools where the sender never looks. processLockedTick then skips every session and nothing reaches the ingest URL, with no error and green tests. Consumer: the ingest daemon from proxy-daemon.ts ingestProxyConfig().",
+      "recommendation": "Add an OtlpPlugin test built with { ingestIntake: true } and an ingest record: POST /v1/analytics/hooks, assert the hooks land in spoolSegment({ environmentUrl: ingestUrl, owner: RECEIVER_OWNER_HASH }) with collection 'ingest', equal to (await ingestSender(record)).segment.",
+      "status": "resolved",
+      "check_notes": "otlp.plugin.hooks.test.ts builds OtlpPlugin with ingestIntake and asserts hooks spool into ingestSender(record).segment with collection 'ingest'.",
+      "fix": {
+        "change": "test only: ingestIntake config spools hooks into the ingest sender segment with collection ingest",
+        "test": "otlp.plugin.hooks.test.ts"
+      }
+    },
+    {
+      "id": "CR-012",
+      "kind": "code",
+      "severity": "major",
+      "triage": "patch",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "line": 319,
+      "title": "Ingest tick skips refusals and expiry",
+      "problem": "In ingest mode, tick() returns right after the walk. It skips applyStoredDestinationRefusals/applyConsentRefusals and processPendingOwner, which the no-login path still runs to expire held hook events past retention.",
+      "impact": "With --consent no, held governed sessions may never be stopped and deleted, and owner-pending hook batches in the ingest daemon may never expire. Reachability unconfirmed: whether such holds occur in ingest mode was not established.",
+      "recommendation": "In the ingest branch, after the walk, also apply the consent refusals for the ingest record and run processPendingOwner(undefined) so held hook events expire under retention, as the no-login path does.",
+      "status": "resolved",
+      "check_notes": "ingest tick now runs applyIngestRefusals before the walk and processPendingOwner(undefined) after; ordering test added.",
+      "fix": {
+        "change": "ingest tick applies the record's consent refusals (applyIngestRefusals) and processPendingOwner after the walk",
+        "test": "otlp.plugin.stored-destination.test.ts"
+      }
+    },
+    {
+      "id": "CR-013",
+      "kind": "evidence",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "package.json",
+      "title": "Release step: version bump and image",
+      "problem": "The spec's Release row (new public arguments, next minor npm version, runtime image installs it) is not part of this diff; package.json is not among the changed files.",
+      "impact": "Process step only. The sandbox cannot use the new arguments until a released version is installed in the runtime image.",
+      "recommendation": "Who bumps the minor version and who updates the minion runtime image to install it, and when?",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-014",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/agents/core/evidence/consent-store.ts",
+      "line": 140,
+      "title": "Re-running connect revokes in-flight consent",
+      "problem": "ingestAnswerFor uses String(savedAt) as the consent incarnation id, so every rewrite of the ingest record (even re-running connect with the same --consent yes) changes the id, and the frozen consent_ref of in-flight sessions reads as revoked.",
+      "impact": "Narrow trigger: a connect re-run while sessions are open. The comment says it is deliberate ('rewriting the record is a new answer'), and neither the spec nor the task says so.",
+      "recommendation": "Is a rewrite with an unchanged answer meant to revoke in-flight sessions? If not, derive the id from the answer, project and URL rather than savedAt.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-015",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/proxy/connect-orchestrator.ts",
+      "line": 1193,
+      "title": "beforeExit not run on credential-less failures",
+      "problem": "connectTargets returns runIngestConnect before any path that calls opts.beforeExit, and runIngestConnect's fail() sets process.exitCode itself, so the documented 'a failure that ends the process runs beforeExit first' does not hold for the credential-less path.",
+      "impact": "Reachability unconfirmed: no caller was found that sets beforeExit for a credential-less connect, so there is no user-visible consequence today.",
+      "recommendation": "Run opts.beforeExit before fail() in runIngestConnect, or state in connectTargets' doc that the credential-less path does not use it.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-016",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/cli/commands/shared/analytics-collection/ingest.ts",
+      "line": 52,
+      "title": "Record removed although daemon did not stop",
+      "problem": "removeIngestLeftovers ignores stopIngestDaemon()'s boolean and removes the ingest record even when the daemon was not stopped.",
+      "impact": "Narrow trigger (a stop that fails, e.g. an unprovable pid): disconnect reports success while the ingest daemon keeps running.",
+      "recommendation": "If stopIngestDaemon() answers false, keep the record and throw a ToolExecutionError naming the live daemon.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-017",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/forwarder.ts",
+      "line": 219,
+      "title": "Ingest auth refusals may retry without backoff",
+      "problem": "For an ingest sender a 401/403/302 becomes { kind: 'retry', authRejected: true } and forwardSession stops the pass. No backoff or attempt cap was found in the forwarder for that outcome, while the spec asks for a delivery failure 'with backoff and retention'.",
+      "impact": "Reachability unconfirmed: delivery-state.ts may apply a backoff that was not read. If it does not, a receiver that keeps refusing is retried on every tick, once per session.",
+      "recommendation": "Confirm the authRejected retry goes through the delivery-state backoff and retention; if not, record it as a delivery failure with backoff.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    },
+    {
+      "id": "CR-018",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "type": "question",
+      "file": "src/providers/plugins/sso/proxy/plugins/otlp-spool/policy-cache.ts",
+      "line": 153,
+      "title": "Ingest policy 404 read as legacy",
+      "problem": "probe() treats any non-empty headers as 'authenticated'. The ingest sender always sends clientHeaders(), so a 404 from <ingest>/classification-policy is cached as the legacy capability rather than unknown.",
+      "impact": "Narrow trigger: an ingest receiver (or a gateway in front of it) answering 404 for the policy route. Evidence sessions would then be downgraded to legacy for the re-probe interval.",
+      "recommendation": "Should an ingest receiver's 404 on the policy route mean legacy? If not, compute authed from Authorization/Cookie only.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "no gate row: recommended action",
+        "source": "default",
+        "action": "fix-later"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "Goal / Arguments: credential-less, arg-driven connect; no env switch or fallback; behaves as today without the new arguments",
+      "status": "pass",
+      "notes": "connectTargets branches only on ingestArgsGiven"
+    },
+    {
+      "kind": "spec",
+      "item": "--ingest-url is the one base for all streams and the policy fetch",
+      "status": "pass",
+      "notes": "CLI_ANALYTICS_BASE/SUFFIX; routeUrl and policy probe use the suffix map"
+    },
+    {
+      "kind": "spec",
+      "item": "--credential-less: no Authorization, cookie, owner, project or session header",
+      "status": "partial",
+      "notes": "evidence and legacy headers still carry Session-Id/Project for ingest (CR-009)"
+    },
+    {
+      "kind": "spec",
+      "item": "--project <id>: folder tracked via the one-folder-one-project binding and allowlist",
+      "status": "pass",
+      "notes": "scope 'project'; identity-fields resolves the ingest project"
+    },
+    {
+      "kind": "spec",
+      "item": "--consent yes|no: non-interactive answer stored in the ingest record",
+      "status": "pass",
+      "notes": "consent-store ingestAnswerFor reads it"
+    },
+    {
+      "kind": "spec",
+      "item": "--receiver-assigns-owner: send without the local owner stamp",
+      "status": "pass",
+      "notes": "RECEIVER_OWNER_HASH identity via IngestPolicy; see CR-007 for the unflagged case"
+    },
+    {
+      "kind": "spec",
+      "item": "Funding-route classification stays on; policy from <ingest>/classification-policy",
+      "status": "pass",
+      "notes": "classification takes Sender; refreshPolicy uses sender.routeBase"
+    },
+    {
+      "kind": "spec",
+      "item": "Rejected combinations exit 1 before anything is written; every connect prints the effective mode",
+      "status": "pass",
+      "notes": "ingestConnectRejection precedes writeIngestDestination"
+    },
+    {
+      "kind": "spec",
+      "item": "Record: third kind (version 3, kind ingest); collection members; plain connect replaces it",
+      "status": "pass",
+      "notes": "parseIngestRecord/writeIngestDestination; ingestCollection"
+    },
+    {
+      "kind": "spec",
+      "item": "Daemon mode ingest: no upstream; mode readers updated; adoption seeds no login record",
+      "status": "pass",
+      "notes": "proxy-daemon --mode ingest; isProfileDaemon; ensureDaemon never adopts ingest"
+    },
+    {
+      "kind": "spec",
+      "item": "Sender: one per tick; ingest segment keyed by ingest URL; no backlog sent under another sender",
+      "status": "pass",
+      "notes": "sender.ts; tick-processor collection check"
+    },
+    {
+      "kind": "spec",
+      "item": "Unbound session: sent without Project header, never discarded as no_project",
+      "status": "pass",
+      "notes": "session-project unboundSends"
+    },
+    {
+      "kind": "spec",
+      "item": "Runtime contract: exit 0 only when settings merged and daemon answers /health",
+      "status": "pass",
+      "notes": "runClaudeCodeOtlp then healthFailure"
+    },
+    {
+      "kind": "spec",
+      "item": "Settings merged into ~/.claude/settings.json, foreign keys preserved; disconnect removes them",
+      "status": "pending-stage-7",
+      "notes": "needs execution evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "Hooks: unknown native id continues; no auth check; down daemon never blocks a prompt",
+      "status": "pass",
+      "notes": "IngestPolicy admit/authorize/onBatchNotTaken"
+    },
+    {
+      "kind": "spec",
+      "item": "Spool at <CODEMIE_HOME>/proxy/otlp-spool with existing tunables; stop and flush via proxy stop",
+      "status": "pass",
+      "notes": "no new spool bound or flush command"
+    },
+    {
+      "kind": "spec",
+      "item": "Release: new public arguments, next minor npm version; runtime image installs it",
+      "status": "na",
+      "notes": "process step: release step outside this diff (CR-013)"
+    },
+    {
+      "kind": "spec",
+      "item": "Response handling: 401/403/302 one attempt, never stale, delivery failure with backoff; 2xx ack",
+      "status": "pass",
+      "notes": "exchange returns retry+authRejected; backoff unconfirmed (CR-017)"
+    },
+    {
+      "kind": "spec",
+      "item": "AC1: connect needs no login, TTY or prompt; exit 0 only with a healthy daemon",
+      "status": "pass",
+      "notes": "runIngestConnect reads no profile, asks nothing"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: streams and hooks acknowledged at <ingest> with no identity headers",
+      "status": "partial",
+      "notes": "Session-Id/Project still sent (CR-009); end-to-end needs Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: without the new arguments connect behaves as today; plain connect replaces the ingest record",
+      "status": "pass",
+      "notes": "guarded by ingestArgsGiven"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: --project collects through the allowlist; without it nothing collected and the mode says so",
+      "status": "pass",
+      "notes": "IngestPolicy.admit stops with no project"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: --consent records the answer without a prompt",
+      "status": "pass",
+      "notes": "stored in the ingest record"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: --receiver-assigns-owner sends without owner stamp; needs --credential-less and --ingest-url",
+      "status": "pass",
+      "notes": "rejection first check; stamp ingestIdentity"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: each rejected combination exits 1 and writes nothing",
+      "status": "pass",
+      "notes": "rejection precedes write"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: classification identical; policy from <ingest>/classification-policy; 409 refetch",
+      "status": "pass",
+      "notes": "forwarder.ingest.test.ts"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: hooks never block a prompt and send under a new or unrecorded native id",
+      "status": "pass",
+      "notes": "IngestPolicy"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: resending an acknowledged range leaves backend totals unchanged",
+      "status": "pass",
+      "notes": "identical bytes and event_ids; dedupe is backend-side"
+    },
+    {
+      "kind": "spec",
+      "item": "AC11: auth failure neither loops nor stops sending; resends after recovery",
+      "status": "pass",
+      "notes": "one attempt per pass, cursor kept"
+    },
+    {
+      "kind": "spec",
+      "item": "AC12: status, doctor and disconnect report and remove the ingest mode",
+      "status": "pass",
+      "notes": "ingest.ts members; removeIngestLeftovers; see CR-002, CR-008"
+    },
+    {
+      "kind": "spec",
+      "item": "AC13: a wrong --ingest-url path answering 2xx is covered by a test",
+      "status": "pass",
+      "notes": "forwarder.ingest.test.ts AC13"
+    },
+    {
+      "kind": "spec",
+      "item": "AC14: two homes run two daemons with separate spools; sessions apart per native id",
+      "status": "pending-stage-7",
+      "notes": "needs execution evidence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC1 parity with local launch: same signals, events, attributes",
+      "status": "pass",
+      "notes": "same forwarder, classification and evidence path via Sender"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC2 telemetry/routing enablement rules apply identically",
+      "status": "pass",
+      "notes": "policy reuse with sender swapped"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC5 same logical session across a new native Claude id after resume",
+      "status": "pass",
+      "notes": "IngestPolicy.admit skips the resume gate"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC6 resend does not double events/cost",
+      "status": "pass",
+      "notes": "identical resend; server-side dedupe"
+    },
+    {
+      "kind": "story-ac",
+      "item": "AC7 isolation between simultaneous sessions",
+      "status": "pending-stage-7",
+      "notes": "needs execution evidence"
+    },
+    {
+      "kind": "story-ac",
+      "item": "D9 sandbox sends without user credentials; owner, project and session from trusted chat context",
+      "status": "partial",
+      "notes": "client still sends Session-Id and Project headers (CR-009)"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "8 subjects in range use allowed types (feat, refactor) and allowed scopes (proxy, analytics), imperative, under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "grep of added non-test lines found no require(), no extensionless relative imports; the only console.log/console.error uses are user-facing CLI output in ingest-connect.ts and ingest.ts, matching the sibling proxy commands (connect-orchestrator, start, restart); the guide's rule is against debug output, so not a violation"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "ingest-connect.ts logs through logger with sanitizeLogArgs; ingest sender sends no Authorization, Cookie or project header; no new X-CodeMie-* header literals added in the diff outside the existing injection layer; no hardcoded secrets seen in added lines"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "All four lenses and the standards audit ran; 18 findings (12 blocking, 6 advisory): CR-009 is critical because the ingest sender still sends X-CodeMie-Session-Id and X-CodeMie-Project, so the --credential-less spec row, AC2 and D9 are only partly met. CR-006, CR-007 and CR-012 are capped at major because their reachability was only partly confirmed. 3 acceptance rows are pending-stage-7, the release step is an advisory question (CR-013), 0 deferred, 12 dismissed (see code-review-dismissed.local.md).",
+    "confidence": "medium",
+    "risk_flags": [
+      "security",
+      "public-api",
+      "breaking-change"
+    ]
+  },
+  "change_impact": {
+    "source": "arch-review",
+    "overall": "critical",
+    "level": "critical",
+    "components": [
+      {
+        "name": "proxy connect command and orchestrator (incl. Claude settings connector)",
+        "level": "critical",
+        "why": "connect skips verifySsoCredentials, profile resolution, destination confirmation and the consent prompt; new public flags --credential-less, --ingest-url, --skip-local-checks; --overwrite guard over a login-based home",
+        "files": 24
+      },
+      {
+        "name": "analytics collection resolver and hook collection policy",
+        "level": "critical",
+        "why": "hooks run with no identity or login gate, UserPromptSubmit never runs the auth check, sessions continue under an unrecorded native id",
+        "files": 8
+      },
+      {
+        "name": "proxy daemon start",
+        "level": "critical",
+        "why": "the daemon must start without an upstream login (SSOProxy.start throws without stored SSO credentials); a new start mode",
+        "files": 1
+      },
+      {
+        "name": "OTLP spool tick and forwarder",
+        "level": "critical",
+        "why": "the sender adds no Authorization, cookie, owner, project or session header, sends to a caller-named ingest URL, and 401 no longer marks credentials stale; the trust boundary moves to the platform egress",
+        "files": 21
+      },
+      {
+        "name": "Claude Code hook adapter",
+        "level": "medium",
+        "why": "hooks never block a prompt and send under a new or unrecorded native id; the gate follows --skip-local-checks",
+        "files": 0
+      },
+      {
+        "name": "CLI analytics endpoint constants",
+        "level": "minor",
+        "why": "without the flag the base stays login-derived <base>/v1/analytics/cli-analytics; behaviour unchanged",
+        "files": 1
+      }
+    ],
+    "critical_hits": [
+      "OTLP spool tick and forwarder",
+      "analytics collection resolver and hook collection policy",
+      "proxy connect command and orchestrator (incl. Claude settings connector)",
+      "proxy daemon start"
+    ],
+    "fixup_critical_hits": [],
+    "unlisted_files": [
+      "src/agents/core/event-fields/__tests__/identity-fields.destination-pin.test.ts",
+      "src/agents/core/event-fields/__tests__/identity-fields.test.ts",
+      "src/agents/core/event-fields/identity-fields.ts",
+      "src/agents/core/evidence/__tests__/consent-store.test.ts",
+      "src/agents/core/evidence/__tests__/hook-identity.test.ts",
+      "src/agents/core/evidence/__tests__/owner-pending.test.ts",
+      "src/agents/core/evidence/__tests__/stamp.test.ts",
+      "src/agents/core/evidence/api-identity.ts",
+      "src/agents/core/evidence/consent-store.ts",
+      "src/agents/core/evidence/hook-identity.ts",
+      "src/agents/core/evidence/stamp.ts",
+      "src/bin/__tests__/proxy-daemon.test.ts",
+      "src/cli/commands/doctor/checks/AIConfigCheck.ts",
+      "src/cli/commands/doctor/checks/__tests__/doctor-checks.test.ts",
+      "src/providers/core/codemie-auth-helpers.ts",
+      "src/providers/plugins/sso/__tests__/sso.http-client.cli-analytics-routes.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp-intake.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.credentials-refresh.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.hooks.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.stored-destination.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-intake.ts",
+      "src/providers/plugins/sso/proxy/proxy-types.ts"
+    ],
+    "outside_plan": [
+      "src/agents/core/event-fields/__tests__/identity-fields.destination-pin.test.ts",
+      "src/agents/core/event-fields/__tests__/identity-fields.test.ts",
+      "src/agents/core/evidence/__tests__/hook-identity.test.ts",
+      "src/agents/core/evidence/__tests__/owner-pending.test.ts",
+      "src/cli/commands/doctor/checks/AIConfigCheck.ts",
+      "src/cli/commands/doctor/checks/__tests__/doctor-checks.test.ts",
+      "src/cli/commands/proxy/__tests__/client-targets.test.ts",
+      "src/cli/commands/proxy/__tests__/connect-orchestrator.test.ts",
+      "src/cli/commands/proxy/__tests__/start.test.ts",
+      "src/cli/commands/proxy/clients-command.ts",
+      "src/cli/commands/proxy/cold-start-target.ts",
+      "src/cli/commands/proxy/connect-consent.ts",
+      "src/cli/commands/proxy/daemon-mode.ts",
+      "src/cli/commands/proxy/doctor/compose.ts",
+      "src/cli/commands/proxy/local-daemon.ts",
+      "src/cli/commands/proxy/local-replacement.ts",
+      "src/cli/commands/proxy/otlp-cold-start.ts",
+      "src/cli/commands/proxy/recorded-profile-choice.ts",
+      "src/cli/commands/proxy/restart.ts",
+      "src/cli/commands/proxy/start.ts",
+      "src/cli/commands/shared/analytics-collection/__tests__/resolve.test.ts",
+      "src/cli/commands/shared/analytics-collection/resolve.ts",
+      "src/cli/commands/shared/analytics-collection/types.ts",
+      "src/providers/core/codemie-auth-helpers.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp-intake.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.credentials-refresh.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.hooks.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/__tests__/otlp.plugin.stored-destination.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-intake.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/evidence-lifecycle.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/forwarder.ingest.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/forwarder.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/organization-encoding.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/owner-pending-destination.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/policy-cache.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/sender.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/session-destination.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/session-project.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/__tests__/tick-processor.test.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/classification.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/evidence-send.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/policy-cache.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/response.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-destination.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/session-project.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/spool-io.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp-spool/tick-processor.ts",
+      "src/providers/plugins/sso/proxy/plugins/otlp.plugin.ts",
+      "src/providers/plugins/sso/proxy/proxy-types.ts"
+    ],
+    "confirmed": false,
+    "effect": "raise: critical area OTLP spool tick and forwarder, analytics collection resolver and hook collection policy, proxy connect command and orchestrator (incl. Claude settings connector), proxy daemon start touched"
+  }
+}

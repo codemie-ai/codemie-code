@@ -86,3 +86,29 @@ it('CR-009: without hard links an unreadable record is left as it is', async () 
   expect(await readFile(destinationRecordFile('s-4'), 'utf-8')).toBe('{"project":"Proj');
   expect(await tempFiles()).toEqual([]);
 });
+
+it('records the collection of an ingest destination and reads it back', async () => {
+  const { claimSessionDestination, readSessionDestination, sessionCollection } = await import('../session-destination.js');
+  const ingest = { project: '', environmentUrl: 'https://ingest.example.com', owner: 'receiver', collection: 'ingest' as const };
+
+  expect(await claimSessionDestination('s-5', ingest)).toEqual(ingest);
+  expect(await readSessionDestination('s-5')).toEqual(ingest);
+  expect(await sessionCollection('s-5')).toBe('ingest');
+});
+
+it('a destination with no recorded collection, or no record at all, is a login session', async () => {
+  const { claimSessionDestination, sessionCollection } = await import('../session-destination.js');
+
+  await claimSessionDestination('s-6', DEST);
+  expect(await sessionCollection('s-6')).toBe('login');
+  expect(await sessionCollection('s-7')).toBe('login');
+});
+
+it('an unknown collection value makes the record unreadable', async () => {
+  const { readSessionDestination, sessionCollection } = await import('../session-destination.js');
+  const { destinationRecordFile } = await import('../spool-paths.js');
+  await writeFile(destinationRecordFile('s-8'), JSON.stringify({ ...DEST, collection: 'other' }));
+
+  expect(await readSessionDestination('s-8')).toBeNull();
+  expect(await sessionCollection('s-8')).toBe('login');
+});

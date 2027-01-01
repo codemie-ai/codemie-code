@@ -11,8 +11,9 @@ import { join } from 'node:path';
 
 const m = vi.hoisted(() => ({ stored: { kind: 'none' } as unknown }));
 
-vi.mock('@/cli/commands/shared/analytics-collection/stored-destination.js', () => ({
+vi.mock('@/agents/core/analytics-destination/stored-destination.js', () => ({
   readStoredDestination: vi.fn(async () => m.stored),
+  readBackgroundChoice: vi.fn(async () => ({ kind: 'none' })),
 }));
 vi.mock('@/cli/commands/proxy/cold-start-target.js', () => ({ coldStartTarget: vi.fn(async () => undefined) }));
 vi.mock('@/agents/core/hook-credentials.js', () => ({ resolveHookCredentials: vi.fn(async () => null) }));

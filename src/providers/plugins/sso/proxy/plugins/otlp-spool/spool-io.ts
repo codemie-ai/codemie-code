@@ -17,6 +17,7 @@ import {
   type StreamPolicy,
 } from './session-project.js';
 import { readOrCreateEpoch } from './epoch.js';
+import { sessionCollection } from './session-destination.js';
 import { warnConflictStarted, warnDiscardOnce, warnNoProjectDiscardOnce } from './spool-warnings.js';
 import { fileExists, hooksFileState, readHookProjectNames, readHookReduction, readRange } from './spool-files.js';
 import { scanHookReduction } from './reduction-scan.js';
@@ -165,6 +166,7 @@ export async function applyProjectPolicyLocked(
   const policy = evaluateProjectPolicy(status, {
     hooksSize: hooks.size,
     hooksOnlyAllowed: hooksOnlyForwardAllowed(),
+    unboundSends: (await sessionCollection(sessionId)) === 'ingest',
   });
 
   let hooksBytes = 0;
@@ -248,6 +250,7 @@ export async function isSendAllowed(
     const policy = evaluateProjectPolicy(status, {
       hooksSize: hooks.size,
       hooksOnlyAllowed: hooksOnlyForwardAllowed(),
+      unboundSends: (await sessionCollection(sessionId)) === 'ingest',
     });
     const streamPolicy = stream === 'hooks' ? policy.hooks : policy.otel;
     if (streamPolicy.kind !== 'send' || streamPolicy.project.toLowerCase() !== project.toLowerCase()) {

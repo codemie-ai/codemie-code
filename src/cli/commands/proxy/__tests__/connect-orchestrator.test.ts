@@ -4411,6 +4411,21 @@ describe('ensureOtlpProxy', () => {
       expect(vi.mocked(s.spawner.spawnDaemon).mock.calls[0][0]).toMatchObject({ profile: 'p', project: 'proj', ...FROM_X });
     });
 
+    it('a login start never adopts a live ingest daemon: it is stopped and the profile\'s daemon spawned', async () => {
+      await storeX();
+      const s = await arrange();
+      const { ensureDaemon, buildRequestedConfig } = await import('../connect-orchestrator.js');
+      const ingest = { ...matchingDesktopState({ project: 'proj', ...FROM_X }), mode: 'ingest', profile: '' };
+      vi.mocked(s.daemon.checkStatus).mockResolvedValue({ running: true, state: ingest as never });
+      const config = await s.ConfigLoader.load(process.cwd(), { name: 'p' });
+
+      const result = await ensureDaemon(await buildRequestedConfig('p', config, undefined, 4001), config, false, false, false, true);
+
+      expect(s.daemon.stopDaemon).toHaveBeenCalledTimes(1);
+      expect(s.spawner.spawnDaemon).toHaveBeenCalledTimes(1);
+      expect(result.startedInThisRun).toBe(true);
+    });
+
     it('does not restart a daemon running with the profile\'s own project, whatever project is stored', async () => {
       await storeX();
       const s = await arrange();
@@ -5462,5 +5477,56 @@ describe('connectTargets — the stored background destination (background-desti
 
     expect(recordConnectConsent).toHaveBeenCalledTimes(1);
     expect(atConsent).toEqual({ ...Y, savedAt: undefined });
+  });
+
+  it.each([
+    ['--claude-desktop', { claudeDesktop: true }],
+    ['--vscode', { vscode: true }],
+  ] as const)('over an ingest record, connecting %s alone with --yes writes the project destination inside the daemon lock before wiring targets', async (_flag, targets) => {
+    const { writeIngestDestination, readBackgroundChoice } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
+    expect((await readBackgroundChoice()).kind).toBe('ingest');
+    await setupHappyMocks();
+    const { checkStatus, spawnDaemon } = await import('../daemon-manager.js');
+    vi.mocked(checkStatus).mockResolvedValue({ running: false, state: null });
+    vi.mocked(spawnDaemon).mockResolvedValue(daemonState({ syncCodeMieUrl: Y.loginUrl }) as Awaited<ReturnType<typeof spawnDaemon>>);
+    let kindAtTargetWrite: string | undefined;
+    const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+    vi.mocked(writeVsCodeLanguageModelsConfig).mockImplementation(async () => {
+      kindAtTargetWrite = (await readBackgroundChoice()).kind;
+      return { configPath: '/vscode/models.json', requiresSecretConfiguration: false, modelCount: 5 };
+    });
+    const { writeDesktopConfig } = await import('../connectors/desktop.js');
+    vi.mocked(writeDesktopConfig).mockImplementation(async () => {
+      kindAtTargetWrite = (await readBackgroundChoice()).kind;
+      return { configPath: '/mock/desktop/base/configLibrary/applied.json', activated: true };
+    });
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets, profile: 'p', yes: true });
+
+    expect(process.exitCode).toBe(0);
+    // Project destination was already written under the daemon lock before target wiring began.
+    expect(kindAtTargetWrite).toBe('project');
+    expect((await readBackgroundChoice()).kind).toBe('project');
+    expect(await storedNow()).toEqual({ ...Y, savedAt: undefined });
+  });
+
+  it('over an ingest record, declining replacement confirmation on --vscode leaves the ingest record and daemon untouched', async () => {
+    const { writeIngestDestination, readBackgroundChoice } = await import('@/cli/commands/shared/analytics-collection/stored-destination.js');
+    await writeIngestDestination({ ingestUrl: 'https://ingest.example.com/api', receiverAssignsOwner: true });
+    await setupHappyMocks();
+    const question = vi.fn(async () => ({ answer: false }));
+    vi.doMock('inquirer', () => ({ default: { prompt: question } }));
+    const { spawnDaemon } = await import('../daemon-manager.js');
+    const { writeVsCodeLanguageModelsConfig } = await import('../connectors/vscode.js');
+    const { connectTargets } = await import('../connect-orchestrator.js');
+
+    await connectTargets({ targets: { vscode: true }, profile: 'p' });
+
+    expect(question).toHaveBeenCalledWith([expect.objectContaining({ message: 'Replace the ingest destination with this project?' })]);
+    expect(spawnDaemon).not.toHaveBeenCalled();
+    expect(writeVsCodeLanguageModelsConfig).not.toHaveBeenCalled();
+    expect((await readBackgroundChoice()).kind).toBe('ingest');
   });
 });

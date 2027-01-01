@@ -11,7 +11,8 @@ interface PromptHook {
 
 // `codemie proxy connect` wrote the claude-code-otlp UserPromptSubmit hook with a 30s timeout before
 // EPMCDME-16568; nothing rewrites it on upgrade, so the SSO sign-in wait would be capped at 15s.
-// Only codemie's own entry is raised, and only when its timeout is below the current one.
+// Only codemie's own entry is raised, and only when its timeout is below the current one. A timeout at or below the
+// credential-less one was written by a credential-less connect, where no sign-in waits: it is left alone.
 class RaiseOtlpPromptHookTimeoutMigration implements Migration {
   id = '009-raise-otlp-prompt-hook-timeout';
   description = 'Raise the installed claude-code-otlp UserPromptSubmit hook timeout for the SSO sign-in wait';
@@ -44,6 +45,7 @@ class RaiseOtlpPromptHookTimeoutMigration implements Migration {
           typeof hook?.command === 'string' &&
           hook.command.includes(connector.CODEMIE_COMMAND_MARKER) &&
           typeof hook.timeout === 'number' &&
+          hook.timeout > connector.CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS &&
           hook.timeout < connector.CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS
         ) {
           hook.timeout = connector.CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS;

@@ -297,4 +297,43 @@ describe('spool segments', () => {
 
     expect(posted()).toHaveLength(1);
   });
+
+  it('ingest spool segments preserve interior path slashes and stay stable across credential value rotation', async () => {
+    const { ingestSpoolSegment, ingestBindingFingerprint, spoolSegment } = await import(
+      '@/cli/commands/shared/analytics-collection/destination.js'
+    );
+    const { RECEIVER_OWNER_HASH } = await import('@/agents/core/evidence/api-identity.js');
+
+    const base = {
+      ingestUrl: 'https://ingest.example.com/v1/analytics',
+      project: 'proj-a',
+      receiverAssignsOwner: true,
+      ingestHeaders: { Authorization: 'Bearer tok-1' },
+    };
+
+    // Rotating the credential value keeps the exact same fingerprint and segment.
+    const rotated = { ...base, ingestHeaders: { authorization: 'Bearer tok-2' } };
+    expect(ingestBindingFingerprint(rotated)).toBe(ingestBindingFingerprint(base));
+    expect(ingestSpoolSegment(rotated)).toBe(ingestSpoolSegment(base));
+
+    // Trailing slash, host case, and default port normalize to the same segment; interior slashes stay distinct.
+    expect(ingestSpoolSegment({ ...base, ingestUrl: 'https://INGEST.example.com:443/v1/analytics///' })).toBe(
+      ingestSpoolSegment(base)
+    );
+    expect(ingestSpoolSegment({ ...base, ingestUrl: 'https://ingest.example.com/v1//analytics' })).not.toBe(
+      ingestSpoolSegment(base)
+    );
+    expect(ingestSpoolSegment({ ...base, ingestUrl: 'https://ingest.example.com//v1/analytics' })).not.toBe(
+      ingestSpoolSegment(base)
+    );
+
+    // Intake-side spoolSegment({ environmentUrl, owner, ingestBinding }) agrees identically with ingestSpoolSegment().
+    expect(
+      spoolSegment({
+        environmentUrl: 'https://ingest.example.com/v1//analytics/',
+        owner: RECEIVER_OWNER_HASH,
+        ingestBinding: ingestBindingFingerprint(base),
+      })
+    ).toBe(ingestSpoolSegment({ ...base, ingestUrl: 'https://ingest.example.com/v1//analytics' }));
+  });
 });

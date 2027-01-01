@@ -65,6 +65,8 @@ interface WriteClaudeCodeOtlpOptions {
   promptStatus?: string | null;
   /** The daemon the telemetry settings point at; the live daemon's state when absent. */
   daemon?: { url: string; gatewayKey: string };
+  /** A credential-less connect: no sign-in ever waits, so every hook gets `CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS`. */
+  credentialLess?: boolean;
 }
 
 interface WriteClaudeCodeOtlpResult {
@@ -207,6 +209,13 @@ export const CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS = 90;
  * sign-in completes. This timeout must stay above that wait: the hook must never reach it.
  */
 export const CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS = 180;
+
+/**
+ * The timeout of every hook a credential-less connect (`--credential-less`) writes: no sign-in can happen there, so
+ * nothing needs the longer timeouts above, and the sandbox runtime refuses a codemie hook over 10s (fail-open latency
+ * rule). The longer `PostCompact` wait is cut short too; the hook stays async, so Claude Code never waits on it.
+ */
+export const CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS = 10;
 
 /**
  * Claude Code shows exit-0 hook stderr only in verbose mode, so the "continue automatically" notice
@@ -476,18 +485,21 @@ export async function writeClaudeCodeOtlpConfig(
   }
 
   // --- Merge hooks block ---
-  // `PostCompact` alone is async with a longer timeout; `UserPromptSubmit` gets the SSO-wait timeout.
+  // `PostCompact` alone is async with a longer timeout; `UserPromptSubmit` gets the SSO-wait timeout. A credential-less
+  // connect writes the one short timeout for every event.
   const promptStatus = opts.promptStatus === undefined ? CODEMIE_USER_PROMPT_HOOK_STATUS_MESSAGE : opts.promptStatus;
   const buildCodemieEntry = (eventName: string): HookGroup => {
     const isPostCompact = eventName === 'PostCompact';
     const hook: HookEntry = {
       type: 'command',
       command: `codemie ${CODEMIE_COMMAND_MARKER}`,
-      timeout: isPostCompact
-        ? CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS
-        : eventName === 'UserPromptSubmit'
-          ? CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS
-          : CODEMIE_HOOK_TIMEOUT_SECONDS,
+      timeout: opts.credentialLess
+        ? CODEMIE_CREDENTIAL_LESS_HOOK_TIMEOUT_SECONDS
+        : isPostCompact
+          ? CODEMIE_POST_COMPACT_HOOK_TIMEOUT_SECONDS
+          : eventName === 'UserPromptSubmit'
+            ? CODEMIE_USER_PROMPT_HOOK_TIMEOUT_SECONDS
+            : CODEMIE_HOOK_TIMEOUT_SECONDS,
       ...(isPostCompact ? { async: true } : {}),
       ...(eventName === 'UserPromptSubmit' && promptStatus !== null ? { statusMessage: promptStatus } : {}),
     };
@@ -740,4 +752,45 @@ export async function isClaudeCodeOtlpOnProtobuf(): Promise<boolean> {
   } catch {
     return false;
   }
+}
+
+/** Versioned `claudeOtlp` status block emitted by `codemie proxy status --json` (schemaVersion 1). */
+export interface ClaudeOtlpStatusSummary {
+  hooksInstalled: boolean;
+  maxHookTimeoutSec: number | null;
+  otelEndpointConfigured: boolean;
+}
+
+/**
+ * Summarizes CodeMie's Claude Code OTLP hooks, maximum hook timeout, and local-daemon OTLP endpoint wiring
+ * from `~/.claude/settings.json`. Read-only; never throws (missing or unreadable settings report all false/null).
+ */
+export async function readClaudeOtlpStatusSummary(): Promise<ClaudeOtlpStatusSummary> {
+  let settings: ClaudeSettings;
+  try {
+    settings = await readSettingsFile(getClaudeSettingsPath());
+  } catch {
+    return { hooksInstalled: false, maxHookTimeoutSec: null, otelEndpointConfigured: false };
+  }
+
+  const codemieHooks = Object.values(settings.hooks ?? {})
+    .flatMap((groups) => (Array.isArray(groups) ? groups : []))
+    .flatMap((group) => (isHookGroup(group) ? group.hooks : []))
+    .filter(isHookEntry)
+    .filter(isCodemieCommand);
+
+  const hooksInstalled = codemieHooks.length > 0;
+  let maxHookTimeoutSec: number | null = null;
+  if (hooksInstalled) {
+    const timeouts = codemieHooks
+      .map((hook) => hook.timeout)
+      .filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+    // Only report a numeric maximum when every CodeMie hook specifies an explicit finite timeout.
+    if (timeouts.length === codemieHooks.length) {
+      maxHookTimeoutSec = Math.max(...timeouts);
+    }
+  }
+
+  const otelEndpointConfigured = isOwnedLocalDaemonOtlpEnv(settings.env ?? {});
+  return { hooksInstalled, maxHookTimeoutSec, otelEndpointConfigured };
 }

@@ -789,7 +789,7 @@ describe('reconcileOtherSessions', () => {
   });
 
   it('closes locally a record whose finalize fails with a counted answer with its budget spent; the next pass reaches an older record', async () => {
-    const start = Date.parse('2026-10-01T10:00:00Z');
+    const start = Date.now() - 10 * HOUR;
     const failing = Array.from({ length: 5 }, (_, i) =>
       record({ startTime: start + i * HOUR, activityStartedAt: start + i * HOUR + 60_000, ...spentBudget() }));
     failing.forEach((r) => save(r));
@@ -809,7 +809,7 @@ describe('reconcileOtherSessions', () => {
     expect(failing.map((r) => existsSync(join(sessionsDir, `${r.sessionId}.json`)))).toEqual([false, false, false, false, false]);
     expect(hook.deliverSession).not.toHaveBeenCalled();
     expect(load(failing[0].sessionId, 'completed_')).toMatchObject({
-      status: 'completed', reason: 'interrupted', endTime: Date.parse('2026-10-01T10:01:00Z'), deliveryRealAttempts: 4,
+      status: 'completed', reason: 'interrupted', endTime: start + 60_000, deliveryRealAttempts: 4,
       droppedReason: 'retry budget exhausted',
     });
   });
@@ -1464,6 +1464,40 @@ describe('a copilot-cli record whose transcript lookup could not conclude', () =
 
     expect(load(other.sessionId).correlation).toEqual({ status: 'matched', retryCount: 0, agentSessionId: 'native-codex' });
     expect(hook.processEvent.mock.calls[0][0]).toMatchObject({ session_id: 'native-codex', transcript_path: '' });
+  });
+
+  it('a stale claude-acp record naming no transcript resolves ClaudeSessionAdapter.locateTranscript and ends over the located file', async () => {
+    const { ClaudeSessionAdapter } = await import('../../../plugins/claude/claude.session.js');
+    const located = join(home, 'located.jsonl');
+    writeFileSync(located, '{}\n');
+    const spy = vi.spyOn(ClaudeSessionAdapter.prototype, 'locateTranscript').mockResolvedValue([located]);
+    const stale = record({ agentName: 'claude-acp', correlation: { status: 'pending', retryCount: 0 } });
+    save(stale);
+    const hook = pipeline();
+
+    await reconcileOtherSessions({ env: launchEnv, ownSessionId: 'own', pipeline: hook }).done;
+    const lookups = spy.mock.calls.map(([lookedUp]) => lookedUp);
+    spy.mockRestore();
+
+    expect(lookups).toHaveLength(1);
+    expect(lookups[0]).toMatchObject({ sessionId: stale.sessionId, agentName: 'claude-acp' });
+    expect(hook.processEvent.mock.calls.map(([event]) => event.transcript_path)).toContain(located);
+  });
+
+  it('a claude record that already names its transcript does not call locateTranscript', async () => {
+    const { ClaudeSessionAdapter } = await import('../../../plugins/claude/claude.session.js');
+    const named = join(home, 'named.jsonl');
+    writeFileSync(named, '{}\n');
+    const spy = vi.spyOn(ClaudeSessionAdapter.prototype, 'locateTranscript').mockResolvedValue([]);
+    save(record({ correlation: { status: 'matched', retryCount: 0, agentSessionId: 'native-1', agentSessionFile: named } }));
+    const hook = pipeline();
+
+    await reconcileOtherSessions({ env: launchEnv, ownSessionId: 'own', pipeline: hook }).done;
+    const lookups = spy.mock.calls.length;
+    spy.mockRestore();
+
+    expect(lookups).toBe(0);
+    expect(hook.processEvent).toHaveBeenCalledTimes(1);
   });
 
   it('the plugin\'s SessionStart stores the run\'s home on the record', async () => {

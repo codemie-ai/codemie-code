@@ -304,7 +304,7 @@ describe('AC18 post-eviction fixture and AC16 sticky Personal', () => {
     await stamp(m, 's1');
     await m.vs.recordVerdict(keyOf(m, 's1'), { class: 'personal', status: 'determinate', basis: 'org_no_match', policy_version: 'v1' });
     await m.pc.refreshPolicy(m.io.forwarderIdentity(credentials())!, {
-      baseUrl: 'https://analytics.example.com', headers: { a: 'b' }, now: Date.now() - 2 * DAY,
+      routeBase: 'https://analytics.example.com/v1/analytics/cli-analytics', headers: { a: 'b' }, now: Date.now() - 2 * DAY,
     });
     h.be.policy = { status: 500, body: {} };
     await hook(m, 's1', 'proj-orig');

@@ -1,0 +1,27 @@
+{
+  "schema": 1,
+  "generated": "2026-12-22T00:00:00Z",
+  "dimensions": {
+    "component_scope":      { "score": 5, "label": "XL" },
+    "requirements_clarity": { "score": 3, "label": "M" },
+    "technical_risk":       { "score": 5, "label": "XL" },
+    "file_change_estimate": { "score": 6, "label": "XXL" },
+    "dependencies":         { "score": 2, "label": "S" },
+    "affected_layers":      { "score": 5, "label": "XL" }
+  },
+  "total": 27,
+  "size": "XL",
+  "band_range": "27-31",
+  "files_changed": 80,
+  "routing": "split-required",
+  "key_reasoning": [
+    { "dimension": "component_scope", "reason": "Spans the agents core (event-fields, evidence), the proxy CLI (connect/disconnect/start/daemon/analytics-collection), the SSO provider OTLP plugin and its otlp-spool subsystem (forwarder, sender, policy-cache, tick-processor), and the proxy daemon binary. Multiple subsystems and new abstractions (evidence stamping, consent store, shared analytics-collection resolve/ingest policy, otlp-spool). Single repo, so not XXL." },
+    { "dimension": "technical_risk", "reason": "Security-sensitive surfaces: consent-store, hook/api identity, destination pinning, codemie-auth-helpers, credentials-refresh tests in the OTLP plugin. Auth/authz red flag applied (one +1 bump from L to XL). No exact precedent for the evidence/consent model, and rollback needs a plan for the spool and daemon. Ambiguity: the auth and security red flags both name this dimension; I applied one bump because both describe the same surface. Applying both would give XXL and leave the band at XL." },
+    { "dimension": "file_change_estimate", "reason": "80 files changed (2836+ / 221-), well past the 16+ modified threshold for XXL. Diffstat is the basis; new vs. modified split not determined from paths alone (34 test files, 46 source files)." },
+    { "dimension": "affected_layers", "reason": "Touches CLI/UI (proxy commands), API (sso http-client, OTLP intake), Service (analytics-collection, evidence, event-fields), Persistence (spool-io, consent-store, stored-destination, background destination files), Infrastructure (proxy daemon, daemon-manager, local-daemon) and External (OTLP forwarding to the analytics API). Full stack plus integration layer, cross-cutting identity/consent concerns in several layers: XL." }
+  ],
+  "red_flags_applied": [
+    "Technical Risk bumped from L to XL: affects authentication/authorization (codemie-auth-helpers, credentials refresh, consent store) and security-sensitive identity pinning"
+  ],
+  "split_recommendation": "by-dependency+by-component: evidence-identity-core -> analytics-collection-cli -> otlp-spool-forwarder (3 slices, all in codemie-code; foundation first, CLI wiring after, forwarder/plugin last)"
+}

@@ -113,7 +113,14 @@ import { printAnalyticsProject } from './analytics-project-report.js';
 import { profileDirToRecord } from './profile-scope.js';
 import { printPlainNotice, printSessionAnalyticsNotice, SCOPE_PROJECT_CONSENT_NOTICE } from './session-analytics-notice.js';
 import { daemonAnalyticsOf } from '@/cli/commands/shared/analytics-collection/daemon-analytics.js';
-import { confirmLocalReplacement, isLocalFolderMachine, replaceLocalFolder } from './local-replacement.js';
+import {
+  confirmIngestReplacement,
+  confirmLocalReplacement,
+  isLocalFolderMachine,
+  readIngestDestination,
+  replaceIngestDestination,
+  replaceLocalFolder,
+} from './local-replacement.js';
 import type { StoredDestination } from '@/cli/commands/shared/analytics-collection/stored-destination.js';
 import {
   PROFILE_SOURCE_LABELS,
@@ -124,6 +131,7 @@ import {
   resolveConnectProfile,
   type ConnectDestination,
 } from './connect-destination.js';
+import { ingestArgsGiven, runIngestConnect, type IngestConnectArgs } from './ingest-connect.js';
 
 export const DEFAULT_DAEMON_PORT = 4001;
 
@@ -179,6 +187,8 @@ export interface ConnectOptions {
    * aggregate: they are routed through the proxy whatever they are configured with. Absent is none typed.
    */
   explicitRoutes?: ExplicitRoutes;
+  /** The credential-less connect arguments (`--credential-less --ingest-url ...`); any of them given selects that connect. */
+  ingest?: IngestConnectArgs;
   /** Runs before connect ends the process on a failure (the credential check, `printProxyError`). */
   beforeExit?: () => Promise<void>;
 }
@@ -647,7 +657,8 @@ export async function ensureDaemon(
   killOlder = false
 ): Promise<{ state: DaemonState; startedInThisRun: boolean }> {
   let { running, state } = await checkStatus();
-  if (adoptLive && running && state) {
+  // A live ingest daemon is never adopted by a login start: it is replaced by the profile's.
+  if (adoptLive && running && state && state.mode !== 'ingest') {
     return { state, startedInThisRun: false };
   }
   // Connect has no explicit port option: preserve a matching daemon's actual fallback port.
@@ -1185,6 +1196,9 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
   const { targets } = opts;
   const aggregates = opts.aggregates ?? [];
 
+  // Before the scope, profile and SSO steps: this connect has no login.
+  if (ingestArgsGiven(opts.ingest)) return runIngestConnect(opts, opts.ingest);
+
   if (!hasAnyTarget(targets)) {
     console.log(CONNECT_TARGET_LIST);
     process.exitCode = 1;
@@ -1272,9 +1286,15 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       commandExample,
       ...(opts.keepRecordedProfile && { keepRecordedProfile: true }),
     };
-    // Over the local folder every connect replaces it with the project: the one daemon has one destination.
+    // Over the local folder or an ingest record every connect replaces it with the project: the one daemon has one
+    // destination (otherwise a Desktop/VS Code connect leaves the ingest record behind and the next hook replaces the
+    // profile daemon with a no-upstream ingest daemon).
     localFolder = await isLocalFolderMachine();
-    const resolved = await resolveConnectProfile(hasBackgroundConnector(activeTargets) || localFolder, destinationOptions);
+    const ingestRecord = !localFolder ? await readIngestDestination() : null;
+    const resolved = await resolveConnectProfile(
+      hasBackgroundConnector(activeTargets) || localFolder || ingestRecord !== null,
+      destinationOptions
+    );
     config = resolved.config;
     if (!config.baseUrl) {
       throw new ConfigurationError(renderHint({ reason: 'No API URL configured', command: 'codemie setup' }));
@@ -1334,6 +1354,13 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
     connectDestination = 'stored' in resolved ? await confirmConnectDestination(resolved, destinationOptions) : undefined;
     if (connectDestination === null) return failBeforeDispatch();
     if (localFolder && connectDestination && !(await confirmLocalReplacement(connectDestination.destination, Boolean(opts.yes), commandExample))) {
+      return failBeforeDispatch();
+    }
+    if (
+      ingestRecord &&
+      connectDestination &&
+      !(await confirmIngestReplacement(ingestRecord.ingestUrl, connectDestination.destination, Boolean(opts.yes), commandExample))
+    ) {
       return failBeforeDispatch();
     }
 
@@ -1405,11 +1432,17 @@ export async function connectTargets(opts: ConnectOptions): Promise<ConnectOutco
       // A "no" answered now or already stored: an older daemon must not run its shutdown flush under the old rules.
       agreement?.answer === 'no' || agreement?.storedNo === true
     );
-    const replacing = localFolder ? connectDestination : undefined;
+    const replacingLocal = localFolder ? connectDestination : undefined;
+    const replacingIngest = ingestRecord ? connectDestination : undefined;
     const ensured = await withDaemonLock(DAEMON_LOCK_COMMAND_BUDGET_MS, async () =>
-      replacing ? replaceLocalFolder(replacing.destination, ensure) : ensure());
-    // The replacement wrote the project record: the saver finds nothing left to save.
-    if (replacing) connectDestination = { ...replacing, changed: false };
+      replacingLocal
+        ? replaceLocalFolder(replacingLocal.destination, ensure)
+        : replacingIngest
+          ? replaceIngestDestination(replacingIngest.destination, ensure)
+          : ensure());
+    // The replacement wrote the project record inside the daemon lock: the saver finds nothing left to save.
+    const replaced = replacingLocal ?? replacingIngest;
+    if (replaced) connectDestination = { ...replaced, changed: false };
     state = ensured.state;
     startedInThisRun = ensured.startedInThisRun;
   } catch (error) {

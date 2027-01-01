@@ -10,6 +10,9 @@
  * deletions affect only that worker's copy of process.env, never the invoking
  * shell. Variables set by the project's `test.env` (see vitest.config.ts) are kept:
  * the config lists their names in VITEST_PRESERVE_ENV.
+ *
+ * The network settings stay readable with a HOST_NETWORK_ prefix (HOST_NETWORK_HTTPS_PROXY), for a test that runs
+ * the real npm.
  */
 const ISOLATED_PREFIXES = ['CODEMIE_', 'ANTHROPIC_', 'CLAUDE_CODE_', 'OPENAI_', 'AWS_'];
 const ISOLATED_NAMES = new Set(['HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY', 'NODE_EXTRA_CA_CERTS']);
@@ -26,6 +29,7 @@ for (const key of Object.keys(process.env)) {
   const name = key.toUpperCase();
   const isolated = ISOLATED_NAMES.has(name) || ISOLATED_PREFIXES.some((prefix) => name.startsWith(prefix));
   if (isolated && !preserved.has(name)) {
+    if (ISOLATED_NAMES.has(name)) process.env[`HOST_NETWORK_${key}`] = process.env[key];
     delete process.env[key];
   }
 }

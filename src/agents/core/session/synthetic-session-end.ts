@@ -7,10 +7,10 @@ import type { Session } from './types.js';
 import { logger } from '@/utils/logger.js';
 import { assertSessionStateListable, recordNoTranscript, recordTranscriptCorrelation, transcriptExists } from './no-transcript-correlation.js';
 
-async function locateTranscript(record: Session): Promise<string[]> {
+async function locateTranscript(record: Session, options?: { stranded?: boolean }): Promise<string[]> {
   const { AgentRegistry } = await import('../../registry.js');
   const adapter = AgentRegistry.getAgent(record.agentName)?.getSessionAdapter?.();
-  return (await adapter?.locateTranscript?.(record)) ?? [];
+  return (await adapter?.locateTranscript?.(record, options)) ?? [];
 }
 
 function endEvent(record: Session, transcripts: string[], agentSessionId: string | undefined): SessionEndEvent {
@@ -32,7 +32,7 @@ async function otherAgentEnd(record: Session, flush: boolean): Promise<SessionEn
   let found: string[] = named ? [named] : [];
   if (!named && flush) {
     try {
-      found = await locateTranscript(record);
+      found = await locateTranscript(record, { stranded: true });
     } catch (error) {
       logger.debug(`[reconcile] Transcript lookup failed for ${record.sessionId}:`, error);
     }

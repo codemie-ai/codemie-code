@@ -1,0 +1,243 @@
+{
+  "schema": "sdlc-factory/code-review-final@1",
+  "passed": true,
+  "decision": "approve",
+  "gate_decision": {
+    "gate": "code-review.check",
+    "decision": "approve",
+    "source": "hitl",
+    "rationale": "Check round approved: CR-001 and CR-006 resolved; CR-002..CR-005 waived by user"
+  },
+  "gates": [
+    {
+      "gate": "code-review.final",
+      "decision": "request-changes",
+      "source": "hitl",
+      "rationale": "User: fix CR-001 and CR-006; CR-002..CR-005 wont-fix (T2 excluded, no production change)"
+    },
+    {
+      "gate": "code-review.check",
+      "decision": "approve",
+      "source": "hitl",
+      "rationale": "Check round approved: CR-001 and CR-006 resolved; CR-002..CR-005 waived by user"
+    }
+  ],
+  "reviewed_head": "790052bdcbdedaba6242acd8b39a6fe47d400468",
+  "rounds": [
+    "final",
+    "check"
+  ],
+  "rationale": "CR-001 resolved: the test now asserts the record is active with no metrics or completed file before startPass (test lines 123-127). CR-002..CR-005 were waived by the user and are not graded; advisory CR-006 resolved via a runtime-verified dead pid.",
+  "confidence": "medium",
+  "check_confidence": "high",
+  "risk_flags": [],
+  "open": 0,
+  "closed": {
+    "fixed": 1,
+    "moot": 0,
+    "decided": 0,
+    "wont_fix": 4
+  },
+  "findings": [
+    {
+      "id": "CR-001",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/__tests__/claude-acp.hard-kill-reconcile.test.ts",
+      "title": "AC1 red reason not asserted",
+      "problem": "The scenario test never asserts the pre-reconcile state (record active, no metrics), so it cannot show the stranded condition it claims to cover; the diff has no production change, so red on cc83bd45 is not demonstrable.",
+      "impact": "The regression test may pass without proving the hard-kill scenario; required criterion AC1 is partial. Reachability not independently verified.",
+      "recommendation": "Assert before startPass that the record is status active with no metrics file, and document how the red state on cc83bd45 was established.",
+      "status": "resolved",
+      "check_notes": "Test asserts status active, no metrics file, no completed record before startPass",
+      "fix": {
+        "change": "assert record active, no metrics, no completed file before startPass",
+        "test": "claude-acp.hard-kill-reconcile.test.ts"
+      },
+      "disposition": {
+        "rationale": "recommended action accepted",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    },
+    {
+      "id": "CR-002",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/__tests__/claude-acp.hard-kill-reconcile.test.ts",
+      "title": "AC3 graceful end then reconcile untested",
+      "problem": "No test runs onSessionEnd (graceful finalize) followed by a reconcile pass and checks totals stay 7/2.",
+      "impact": "Double counting after a graceful end is unguarded; required criterion AC3 failed.",
+      "recommendation": "Add a test that finalizes via onSessionEnd, runs startPass, and expects 7/2.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "T2 excluded by the user's decision; no production code was changed, so the extra coverage (AC3/AC4/AC5/5-per-start cap) is deferred to a follow-up",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-003",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/__tests__/claude-acp.hard-kill-reconcile.test.ts",
+      "title": "AC4 recycled-pid case untested",
+      "problem": "Only a live owner with matching ownerStartedAt is tested; a live pid with a different ownerStartedAt (recycled) is not.",
+      "impact": "A recycled pid could leave a stranded record unfinalized undetected; required criterion AC4 partial.",
+      "recommendation": "Add a test seeding ownerPid=process.pid with a mismatched ownerStartedAt and expect it finalized.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "T2 excluded by the user's decision; no production code was changed, so the extra coverage (AC3/AC4/AC5/5-per-start cap) is deferred to a follow-up",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-004",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/__tests__/claude-acp.hard-kill-reconcile.test.ts",
+      "title": "AC5 two stranded records sharing cwd untested",
+      "problem": "Only one stranded record with one transcript is seeded; OTHER_ID is a live owner case, so cross-assignment of transcripts is untested.",
+      "impact": "Two hard-killed sessions in one directory could take each other's line metrics; required criterion AC5 failed.",
+      "recommendation": "Seed two stranded records in the same cwd with distinct transcripts and assert each gets its own totals.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "T2 excluded by the user's decision; no production code was changed, so the extra coverage (AC3/AC4/AC5/5-per-start cap) is deferred to a follow-up",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-005",
+      "kind": "code",
+      "severity": "critical",
+      "triage": "patch",
+      "file": "src/agents/plugins/claude/__tests__/claude-acp.hard-kill-reconcile.test.ts",
+      "title": "AC6 five-per-start cap and timing doc missing",
+      "problem": "No test seeds more than 5 stranded records to show 5 are handled per start, and no QA/spec timing text is in the diff.",
+      "impact": "Backlog-handling behavior is unproven and undocumented; required criterion AC6 failed.",
+      "recommendation": "Add a test with >5 stranded records asserting 5 finalized per start, and add the timing note to the QA text.",
+      "status": "wont-fix",
+      "disposition": {
+        "rationale": "T2 excluded by the user's decision; no production code was changed, so the extra coverage (AC3/AC4/AC5/5-per-start cap) is deferred to a follow-up",
+        "source": "hitl",
+        "action": "wont-fix"
+      }
+    },
+    {
+      "id": "CR-006",
+      "kind": "code",
+      "severity": "minor",
+      "triage": "advisory",
+      "file": "src/agents/plugins/claude/__tests__/claude-acp.hard-kill-reconcile.test.ts",
+      "line": 31,
+      "title": "Hardcoded DEAD_PID may be live",
+      "problem": "DEAD_PID = 999_999 can be a live process on hosts with a high pid_max (Linux up to 4194304).",
+      "impact": "Trigger is a rare host with a process at that pid; the record's ownerStartedAt differs so recycled-pid logic may still finalize it. Reachability unconfirmed; intermittent failure at worst.",
+      "recommendation": "Pick a pid verified dead at runtime (e.g. decrement from a large value until process.kill(pid,0) throws ESRCH).",
+      "status": "resolved",
+      "check_notes": "findDeadPid walks down from 4194000 until process.kill(pid,0) reports ESRCH",
+      "fix": {
+        "change": "DEAD_PID found at runtime via process.kill ESRCH probe",
+        "test": "n/a"
+      },
+      "disposition": {
+        "rationale": "user chose to fix",
+        "source": "hitl",
+        "action": "fix-now"
+      }
+    }
+  ],
+  "deferred": [],
+  "coverage_graded_at": "final",
+  "business_review": [
+    {
+      "kind": "spec",
+      "item": "AC1: red-first scenario test, empty agentSessionFile, locateTranscript fallback, completed record, 7/2 metrics",
+      "status": "partial",
+      "notes": "No red-reason assertion; no production change so red on cc83bd45 not shown"
+    },
+    {
+      "kind": "spec",
+      "item": "AC2: no double count after one and two reconcile passes",
+      "status": "pass",
+      "notes": "Asserted 7/2 after both passes"
+    },
+    {
+      "kind": "spec",
+      "item": "AC3: graceful onSessionEnd then reconcile keeps totals 7/2",
+      "status": "fail",
+      "notes": "No test exercises onSessionEnd followed by reconcile"
+    },
+    {
+      "kind": "spec",
+      "item": "AC4: recycled pid finalized; live same-start owner untouched",
+      "status": "partial",
+      "notes": "Live owner covered; recycled-pid case untested"
+    },
+    {
+      "kind": "spec",
+      "item": "AC5: two stranded records sharing a cwd, no cross-assignment",
+      "status": "fail",
+      "notes": "Only one stranded record seeded"
+    },
+    {
+      "kind": "spec",
+      "item": "AC6: documented timing; >5 stranded records handled 5 per start",
+      "status": "fail",
+      "notes": "No QA text and no test for the 5-record cap"
+    },
+    {
+      "kind": "spec",
+      "item": "AC7: stdin close and SIGTERM still finalize",
+      "status": "pending-stage-7",
+      "notes": "Proof is existing suite/runtime evidence"
+    },
+    {
+      "kind": "spec",
+      "item": "AC8: plain claude unchanged, existing tests pass",
+      "status": "pending-stage-7",
+      "notes": "Full-suite result owned by Stage 7"
+    },
+    {
+      "kind": "spec",
+      "item": "AC9: encode-project-dir symlink case skipped on EPERM",
+      "status": "pass",
+      "notes": "ctx.skip() on EPERM, rethrows otherwise"
+    },
+    {
+      "kind": "spec",
+      "item": "AC10: new commits with Refs footers, no ticket key in subject",
+      "status": "partial",
+      "notes": "Not verifiable from diff; standards audit found subjects compliant"
+    }
+  ],
+  "standards_review": [
+    {
+      "kind": "commit-format",
+      "status": "pass",
+      "notes": "2 subjects use type test with allowed scope agents, imperative, under 100 chars"
+    },
+    {
+      "kind": "code-quality",
+      "status": "pass",
+      "notes": "2 test files changed; .js import extensions, kebab-case *.test.ts naming, no console.log, no any found in the new test file"
+    },
+    {
+      "kind": "security",
+      "status": "pass",
+      "notes": "test-only change using temp dirs and mocked fetch with dummy values; no real credentials, logging of secrets or unsafe path handling"
+    }
+  ],
+  "final_round": {
+    "decision": "request-changes",
+    "rationale": "Acceptance lens found required criteria AC3, AC5, AC6 unmet and AC1, AC4 partial in the new test file; 1 advisory (hardcoded dead pid). Blind and verification-gap lenses not in balanced profile; reachability pass (2.3) was not run, so findings keep lens-derived grading; 0 deferred, 0 dismissed.",
+    "confidence": "medium",
+    "risk_flags": []
+  }
+}

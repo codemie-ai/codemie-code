@@ -6,6 +6,7 @@
  * Kept free of the connect machinery: ordinary hooks import it.
  */
 import { isDaemonAlive, readConnectionRecord, readState, type DaemonState } from './daemon-manager.js';
+import { isProfileDaemon } from './daemon-mode.js';
 
 /** A daemon state a start can rebuild the daemon from: one that names its upstream. */
 export type RestartableState = DaemonState & { targetUrl: string; provider: string };
@@ -53,7 +54,7 @@ export async function afterState(): Promise<Extract<ColdStartTarget, { kind: 're
  * daemon a start cannot relaunch from, or the local folder's daemon, which runs on no profile).
  */
 async function stateTarget(state: DaemonState): Promise<Extract<ColdStartTarget, { kind: 'state' }> | 'none'> {
-  if (state.mode === 'local') return 'none';
+  if (!isProfileDaemon(state)) return 'none';
   if (isRestartableState(state) || (await isDaemonAlive(state))) return { kind: 'state', profile: state.profile, state };
   return 'none';
 }

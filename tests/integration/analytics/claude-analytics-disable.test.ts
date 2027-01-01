@@ -89,7 +89,8 @@ function installHooks(trackedProjects?: string[]): void {
 }
 
 /** Logs are written by every run, tracked or not, so they say nothing about forwarding. */
-const skipLogs = (rel: string): boolean => rel === 'logs' || rel.startsWith('logs/');
+// The hook's Node compile cache is a performance cache, not analytics state: a hook run may create it even when it forwards nothing.
+const skipLogs = (rel: string): boolean => rel === 'logs' || rel.startsWith('logs/') || rel === 'cache' || rel.startsWith('cache/');
 
 /**
  * Written by the hook only after the analytics gate let the event through: it resolves the

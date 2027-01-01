@@ -259,6 +259,37 @@ describe('new-contract forwarding', () => {
     expect(noteFailureMock).toHaveBeenCalledWith(expect.objectContaining({ reason: 'response_unverified' }));
   });
 
+  describe('an ingest sender whose receiver assigns the owner (credential-less connect, EPMCDME-19130 D13)', () => {
+    const consented = { ...record, consent_ref: 'abcdef0123456789' };
+    const ingest = async () => {
+      const { ingestSender } = await import('../sender.js');
+      const sender = await ingestSender({ ingestUrl: 'https://ingest.example.com/cli-analytics', receiverAssignsOwner: true, savedAt: 1 });
+      return (await import('../forwarder.js')).forwardSession('s1', true, undefined, undefined, undefined, sender);
+    };
+
+    it('takes the project the receiver reports as the binding, not the local --project', async () => {
+      readRecordMock.mockResolvedValue({ kind: 'existing', record: consented });
+      fetchMock.mockImplementation(async () => respond(200, {}, echo('project', 's0-codeminions')));
+      await ingest();
+      expect(fetchMock).toHaveBeenCalled();
+      expect(advanceCursorMock).toHaveBeenCalled();
+      expect(writeStopMock).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['no echo at all', {}],
+      ['wrong contract', { 'X-CodeMie-Publication-Contract': '2', 'X-CodeMie-Destination': 'project', 'X-CodeMie-Bound-Project': 's0-codeminions' }],
+      ['a personal destination', echo('personal')],
+      ['a project destination with no bound project', echo('project')],
+    ])('still verifies the contract and the destination kind (%s)', async (_n, headers) => {
+      readRecordMock.mockResolvedValue({ kind: 'existing', record: consented });
+      fetchMock.mockImplementation(async () => respond(200, {}, headers as Record<string, string>));
+      await ingest();
+      expect(advanceCursorMock).not.toHaveBeenCalled();
+      expect(writeStopMock).toHaveBeenCalledWith(expect.any(String), 'response_unverified', 's1');
+    });
+  });
+
   it('N0 acceptance without the echo is unverified too', async () => {
     fetchMock.mockImplementation(async () => respond(200, {}));
     await run();

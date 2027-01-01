@@ -14,6 +14,7 @@ import {
   listSpoolSegments,
   reducingFile,
   reductionMarkerFile,
+  segmentDestinationRecordFile,
   statusFile,
   streamFile,
   withSpoolSegment,
@@ -201,13 +202,28 @@ export async function deleteSession(sessionId: string): Promise<boolean> {
     reductionMarkerFile(sessionId), // before the status: a failed delete leaves a status that still carries the decision, never an orphan marker
     statusFile(sessionId),
   ];
-  if (currentSpoolSegment()) paths.push(destinationRecordFile(sessionId));
   let gone = true;
   for (const path of paths) {
     try {
       await unlink(path);
     } catch (err) {
       if ((err as NodeJS.ErrnoException).code !== 'ENOENT') gone = false; // a missing file is already gone
+    }
+  }
+  if (currentSpoolSegment()) {
+    let hadLocal = true;
+    try {
+      await unlink(segmentDestinationRecordFile(sessionId));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') hadLocal = false;
+      else gone = false;
+    }
+    if (!hadLocal) {
+      try {
+        await unlink(destinationRecordFile(sessionId));
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code !== 'ENOENT') gone = false;
+      }
     }
   }
   logger.debug('[otlp-sweep] swept session', ...sanitizeLogArgs({ sessionId, gone }));

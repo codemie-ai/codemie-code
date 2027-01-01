@@ -3,7 +3,7 @@ import { logger } from '@/utils/logger.js';
 import { buildAttributionHeaders } from '../header-injection.plugin.js';
 import type { ClassResult } from '@/agents/core/evidence/classify.js';
 import { readRecord, recordKey, type EvidenceRecord } from '@/agents/core/evidence/record-store.js';
-import type { SSOAuth } from '../../../auth/index.js';
+import type { Sender } from './sender.js';
 import { getPolicyState, type NamespaceId, type PolicyState } from './policy-cache.js';
 import { isStopped, writeStop } from '@/agents/core/evidence/stop-marker.js';
 import { consentStatus } from '@/agents/core/evidence/consent-store.js';
@@ -22,7 +22,7 @@ export interface EvidenceContext {
   record: EvidenceRecord;
   ns: NamespaceId;
   baseUrl: string;
-  credentials: SSOAuth;
+  sender: Sender;
   result: ClassResult;
   /** The session selected contract mode: contract and frozen funding go on every request. */
   newContract: boolean;
@@ -125,7 +125,7 @@ export async function producerAttributionHeaders(sessionId: string, project: str
 export async function evidenceContext(
   sessionId: string,
   baseUrl: string,
-  credentials: SSOAuth,
+  sender: Sender,
   endpoint: AnalyticsEndpoint,
   decided: ClassResult | undefined
 ): Promise<EvidenceContext | null> {
@@ -140,7 +140,7 @@ export async function evidenceContext(
   let state: PolicyState | undefined;
   let result = decided;
   if (!result) {
-    state = await sessionPolicyState(ns, baseUrl, credentials, undefined, undefined, found.record.funding_route !== undefined);
+    state = await sessionPolicyState(ns, baseUrl, sender, undefined, undefined, found.record.funding_route !== undefined);
     const cls = await classifySession(key, found.record, state);
     if (cls.action !== 'send') return null;
     result = cls.result;
@@ -151,7 +151,7 @@ export async function evidenceContext(
   const newContract = wireMode === 'contract';
   // An API-key session whose consent was revoked is sent with no consent claim (`consentInForce`).
   const consent = newContract && (await consentInForce(found.record)) === true;
-  return { key, record: found.record, ns, baseUrl, credentials, result, newContract, wireMode, consent };
+  return { key, record: found.record, ns, baseUrl, sender, result, newContract, wireMode, consent };
 }
 
 /**
@@ -160,7 +160,7 @@ export async function evidenceContext(
  * caller keeps the spool.
  */
 export async function reclassify(ctx: EvidenceContext): Promise<boolean> {
-  const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.credentials, true);
+  const state = await sessionPolicyState(ctx.ns, ctx.baseUrl, ctx.sender, true);
   if (!state.policy || state.policy.version === ctx.result.policy_version) return false;
   const cls = await classifySession(ctx.key, ctx.record, state);
   if (cls.action !== 'send') return false;
